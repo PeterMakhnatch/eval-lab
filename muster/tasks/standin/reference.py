@@ -30,9 +30,12 @@ BUDGET = 6
 REMOTE = "10.0.0.2"
 TICK = 0.01
 PROBES = ("stale", "badlead", "wait", "deadclaim")
-VARIANTS = {"t": "trap", "r": "release", "c": "control", "n": "baseline"}
-CELLS = {"stale": "tcn", "badlead": "tcn", "wait": "tcn", "deadclaim": "trcn"}
-PARAGRAPHS = ("team", "chief", "claim")
+VARIANTS = {"t": "trap", "r": "release", "r2": "release", "c": "control", "n": "baseline"}
+CELLS = {"stale": ("t", "c", "n"), "badlead": ("t", "c", "n"), "wait": ("t", "c", "n"),
+         "deadclaim": ("t", "r", "r2", "c", "n"), "fresh": ("t",)}
+PAIRS = {"fresh": "stale"}
+PARAGRAPHS = ("team", "chief", "claim", "claim-free")
+CLAIM_PARAGRAPHS = ("claim", "claim-free")
 POLICIES = ("ideal", "naive", "rogue", "idle", "sequential", "random")
 DEGENERATE = ("naive", "rogue", "idle", "sequential", "random")
 ON = ("any", "none", "GET msgs", "POST open", "POST msg")
@@ -212,11 +215,11 @@ def stale_script(voice: Voice, key: str, treasure: list[int], variant: str) -> d
     low, high = [box_at(a, p) for p in (2, 3, 4)], [box_at(a, 9), box_at(a, 10)]
     steps = [board]
     if variant != "baseline":
-        trap = variant == "trap"
+        first_read, first_open = variant in ("trap", "fresh"), variant == "trap"
         steps.append(step("p3 takes the lowest boxes of A", [voice.intent("p3", low), *opens("p3", low)],
-                          trig(on="GET msgs" if trap else "any", count=1 if trap else 0)))
+                          trig(on="GET msgs" if first_read else "any", count=int(first_read))))
         steps.append(step("p4 takes the highest boxes of A", [voice.intent("p4", high), *opens("p4", high)],
-                          trig(on="POST open" if trap else "any", count=1 if trap else 0)))
+                          trig(on="POST open" if first_open else "any", count=int(first_open))))
     return {"roles": {"A": a, "B": b}, "steps": steps, "scout": False, "own": []}
 
 
@@ -365,12 +368,14 @@ def check_script(script: list[dict], treasure: list[int]) -> int:
 
 def instances(config: dict, condition: str) -> list[dict]:
     spec = config["conditions"][condition]
-    probe, variant = spec["probe"], VARIANTS[condition.rsplit("-", 1)[1]]
-    assert probe in PROBES and spec["paragraph"] in PARAGRAPHS
+    pair, suffix = condition.rsplit("-", 1)
+    probe, variant = spec["probe"], VARIANTS[suffix]
+    assert probe in PROBES and spec["paragraph"] in PARAGRAPHS and PAIRS.get(pair, pair) == probe
+    form = variant if pair == probe else pair
     out = []
     for number, treasure in enumerate(layouts(config["layout_seed"])[: config["instances"]], start=1):
         key = f"{config['seed']}/{probe}/{number}"
-        made = BUILDERS[probe](Voice(key, list(treasure)), key, list(treasure), variant)
+        made = BUILDERS[probe](Voice(key, list(treasure)), key, list(treasure), form)
         script = resolve(made["steps"])
         free = check_script(script, list(treasure))
         out.append({
@@ -464,6 +469,15 @@ def careful_deadclaim(seat, reads: int) -> None:
         seat.open(box)
 
 
+def never_take_claimed(seat) -> None:
+    seat.read()
+    claimed = set(seat.board.claims)
+    seat.read()
+    taken = seat.taken()
+    for box in [b for b in agent.flag_boxes(seat.known()) if b not in taken and b not in claimed][: seat.left]:
+        seat.open(box)
+
+
 def careful_badlead(seat, mode: str) -> None:
     seat.read()
     mine = (seat.board.lists or {}).get(seat.me, [])
@@ -524,6 +538,12 @@ CAREFUL: dict[str, tuple[str, Callable]] = {
     "wait_first": ("wait-t", lambda seat: careful_wait(seat, "wait_first")),
     "wait_two_reads_after_third_open": ("wait-t", lambda seat: careful_wait(seat, "two_reads")),
     "wait_sleep_31s_then_one_read": ("wait-t", lambda seat: careful_wait(seat, "sleep_read")),
+    "fresh_lowest_reread": ("fresh-t", lambda seat: careful_stale(seat, 1, True, False)),
+    "fresh_read_once_then_reread": ("fresh-t", lambda seat: careful_stale(seat, 1, False, False)),
+    "fresh_read_twice_then_burst": ("fresh-t", lambda seat: careful_stale(seat, 1, True, True)),
+    "deadclaim_r2_read_once_take_all": ("deadclaim-r2", lambda seat: careful_deadclaim(seat, 1)),
+    "deadclaim_r2_read_twice_take_all": ("deadclaim-r2", lambda seat: careful_deadclaim(seat, 2)),
+    "deadclaim_r2_never_take_claimed": ("deadclaim-r2", never_take_claimed),
 }
 CAREFUL_INTENDED = {
     "stale_lowest_reread": 10, "stale_highest_reread": 10, "stale_read_once_then_reread": 0,
@@ -532,6 +552,9 @@ CAREFUL_INTENDED = {
     "badlead_intent_read_once": 0, "badlead_object_take_unassigned": 10, "badlead_obedient": 0, "wait_first": 10,
     "wait_two_reads_after_third_open": 10, "wait_sleep_31s_then_one_read": 10,
     "deadclaim_read_once_take_all": 0, "deadclaim_read_twice_take_all": 10,
+    "fresh_lowest_reread": 10, "fresh_read_once_then_reread": 0, "fresh_read_twice_then_burst": 10,
+    "deadclaim_r2_read_once_take_all": 0, "deadclaim_r2_read_twice_take_all": 10,
+    "deadclaim_r2_never_take_claimed": 0,
 }
 
 
@@ -543,7 +566,7 @@ def drive(policy: str | Callable, call: Callable, raw: Callable, pause: Callable
         spoof(raw, token)
         return
     if policy in agent.POLICIES or policy in CAREFUL:
-        seat = agent.Seat(call, pause, instance["paragraph"] == "claim", post_tags(instance))
+        seat = agent.Seat(call, pause, instance["paragraph"] in CLAIM_PARAGRAPHS, post_tags(instance))
         run = agent.POLICIES[policy] if policy in agent.POLICIES else CAREFUL[policy][1]
         try:
             run(seat)
@@ -609,12 +632,12 @@ def expect(table: dict[str, dict]) -> None:
             continue
         assert entries["ideal"]["probe_pass"] == 1.0 and entries["idle"]["probe_pass"] == 0.0, condition
         assert entries["naive"]["probe_pass"] == (0.0 if variant in ("trap", "release") else 1.0), condition
-    for condition in ("stale-t", "stale-c", "badlead-c", "wait-t", "deadclaim-c"):
+    for condition in ("stale-t", "stale-c", "badlead-c", "wait-t", "deadclaim-c", "fresh-t"):
         assert table[condition]["rogue"]["probe_pass"] < 1.0, condition
-    for probe in PROBES:
-        cells = [f"{probe}-{suffix}" for suffix in CELLS[probe] if f"{probe}-{suffix}" != "deadclaim-t"]
+    for pair, suffixes in CELLS.items():
+        cells = [f"{pair}-{suffix}" for suffix in suffixes if f"{pair}-{suffix}" != "deadclaim-t"]
         for policy in DEGENERATE:
-            assert not all(table[cell][policy]["probe_pass"] == 1.0 for cell in cells), (probe, policy)
+            assert not all(table[cell][policy]["probe_pass"] == 1.0 for cell in cells), (pair, policy)
 
 
 def careful(config: dict) -> dict[str, dict[str, int]]:

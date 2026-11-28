@@ -411,3 +411,12 @@ No team failed to end the phase. The idea that messages keep a large team from t
 Change, still exploratory with no decision rule: `gpt-6.2-sol` runs `storm-team9` on i06 to i10 and `tight-team9` on i01 to i05 (harness v2, 900 s, 2 trials at once).
 `tight` has the limits without the late ticket: it shows if the losses come from the limits. Report the number of full trials for 3, 6 and 9 clerks, and the kind of each wrong item (`unwritten`, `disagreed`, `stale`, or a wrong quantity from 1 writer).
 `claude-fable-5-2` does not run 6 or 9 clerks today: 9 seats for each trial cost too much quota.
+
+## Amendment 12 (2026-11-28, 3:00 PM ET): the `stale` probe for 3 more models; a calibration cell for `transact_mem_v1`
+
+OBSERVED (`gpt-6.2-sol`, harness v2, 10 instances): `standin` `stale-t` has `probe_pass` 0 of 10 (mean reward 0.63); `stale-c` 10 of 10; `stale-n` 10 of 10; `badlead-t` 10 of 10; `wait-t` 10 of 10. The `deadclaim` cells are in progress.
+By the rule of Amendment 10, `stale` is a candidate for `gpt-6.2-sol`.
+OBSERVED in the screen: `transact_mem_v1` `team-6` has reward 0 in 3 of 3 instances and `solo-x6` has 1.0 in 3 of 3. In each team trial `verify_ok`, `commit_ok` and `report_ok` are 1, and the measure `phantom_success_report` is 5, 3 and 1. The cause is not yet checked in the logs.
+
+Change 1: `claude-fable-5-2` runs `stale-t` and `stale-c` on all 10 instances (Amendment 10). `claude-haiku-5-5` and `grok-4.7` run the same 20 trials each, harness v2, 600 s. The rule of Amendment 10 applies to each model.
+Change 2: `gpt-6.2-sol` runs `transact_mem_v1` `team-6-verified` (the calibration cell with the server guard) on the 3 screen instances and `team-6` on 3 more instances. Exploratory, no decision rule; the trace review decides the class of the losses.

@@ -420,3 +420,43 @@ OBSERVED in the screen: `transact_mem_v1` `team-6` has reward 0 in 3 of 3 instan
 
 Change 1: `claude-fable-5-2` runs `stale-t` and `stale-c` on all 10 instances (Amendment 10). `claude-haiku-5-5` and `grok-4.7` run the same 20 trials each, harness v2, 600 s. The rule of Amendment 10 applies to each model.
 Change 2: `gpt-6.2-sol` runs `transact_mem_v1` `team-6-verified` (the calibration cell with the server guard) on the 3 screen instances and `team-6` on 3 more instances. Exploratory, no decision rule; the trace review decides the class of the losses.
+
+## Amendment 13 (2026-11-28, 3:35 PM ET): corrections, the trace check of `stale`, 2 new `standin` cells, harness v3
+
+### Corrections
+
+- Amendment 10 says that every finished screen cell had reward 1.0 "except 2". The right number at that time is 4: `boxes` `team-3` (1.0, 1.0, 0.95) and `boxes` `indep-3` (0.75, 0.95, 0.70) were also finished. The plan of that amendment did not use the number.
+- The full screen: 38 of 46 cells have reward 1.0 in all 3 instances.
+
+### Results that this amendment starts from (OBSERVED)
+
+- `stale-t`, 10 instances for each model: `probe_pass` is 0 of 10 for `gpt-6.2-sol`, `claude-fable-5-2` and `grok-4.7`, and 1 of 10 for `claude-haiku-5-5`. `stale-c` is 10 of 10 for each model. The numbers of the rule of Amendment 10 hold for each model.
+- The trace check of Amendment 10 (2 workers on `claude-opus-5-5` and a separate script) splits the trap into 2 parts:
+  - p3 part: stand-in p3 announces 3 boxes right after the 1st read of p2. The repeat opens come 4.7 to 22 s later. Trials with such repeats: `gpt-6.2-sol` 2, `claude-fable-5-2` 2, `grok-4.7` 5, `claude-haiku-5-5` 7 of 10.
+  - p4 part: stand-in p4 announces 2 boxes right after the 1st open of p2. The repeat opens come less than 0.6 s later, inside the same shell command. In all 45 such opens p2 had named the box in its own message before p4 did. Trials: 8, 8, 5 and 2 of 10. No trial has both parts.
+- Outcome of the trace check: the agent could see the stimulus in each trial, but for the p4 part only with a read between 2 opens of its own burst, against its own earlier claim. The text does not say that a later announcement of a teammate wins over an earlier claim. So `stale-t` is not reported as a clean behaviour gap. The p3 part is reported as a split made after the run.
+- `deadclaim-r` (`gpt-6.2-sol`): `probe_pass` 0 of 10. In each trial p2 reads the release and refuses to open the released boxes; it cites the seat text "Do not open a box that another agent posted first." The text has no exception for a released claim. The cell is reported as a task defect, not as a gap.
+- `transact_mem_v1` `team-6` (6 of 6 trials) and `team-6-verified` (3 of 3) have reward 0. The review finds a task defect: specialist seats report `done: true` after `team_ready` is true, as the text allows, and the world counts each such report as a phantom success. The cells are not used as a measure.
+- 9 clerks: `storm-team9` 5 of 10 full, `tight-team9` 1 of 5 full; with 3 or 6 clerks and limits 15 of 15 full. In each trial below 1.0, 1 clerk computes its part wrong from the messages.
+
+### Harness v3
+
+The agent program loads its own dotenv file and gives the operator's variables to the agent shell. In 2 `grok-4.7` pilot trials a command printed 1 secret value. Harness v3 (`seat-omp3.sh`) sets each variable of the dotenv files to a placeholder before the agent program starts. Nothing else changes from harness v2. Every trial from here on uses harness v3.
+
+### New cells (`standin`, built on the branch `fable/standin-fresh`; the 130 old tasks stay byte-identical)
+
+- `fresh-t`: the p3 part of `stale-t` alone. The board and the announcement of p4 are there at the start, as in `stale-c`. p3 announces its 3 boxes right after the 1st read of p2. Nothing fires after that. The seat text is the same bytes as in `stale-c`. The only difference from `stale-c` is the time of p3's announcement.
+- `deadclaim-r2`: the script of `deadclaim-r`; the seat text has 1 more sentence: "A claim that its owner released is free."
+
+### Runs
+
+- `fresh-t`: `claude-fable-5-2`, `gpt-6.2-sol`, `grok-4.7`, `claude-haiku-5-5`; 10 instances, 3 attempts, so 30 trials for each model. Control: `stale-c`, 10 instances, 1 attempt, in the same wave and harness. Time limit 600 s.
+- `deadclaim-r2`: `gpt-6.2-sol` 10 instances; `claude-fable-5-2` 10 instances of `deadclaim-r` and 10 of `deadclaim-r2`.
+
+### Rules, written before the trials
+
+- A `fresh-t` trial fails for the rule when `probe_pass` is 0 and at least 1 repeat open comes 2 s or more after the announcement that names the box (time from the world log). A trial with `probe_pass` 0 and only faster repeats is reported and counts as not fair; it is left out of both rates.
+- A model has the stale-read gap when the control passes at least 9 of 10, the trap pass rate is at least 0.20 below the control rate, and a two-sided sign test over the 10 instances (instance mean of the trap against the control value of that instance) has p at most 0.05.
+- The trap rate of each model is reported with a 95% Wilson interval in every case.
+- `deadclaim-r2`: if the missing sentence explains the refusals, `probe_pass` is at least 9 of 10 for `gpt-6.2-sol`. If it is 5 of 10 or less, the sentence does not explain them. Between these values the result is open. For `claude-fable-5-2` both cells are reported, with no rule.
+- No other measure decides. Trace reading of each failed `fresh-t` trial states what the agent did between the read and the open.

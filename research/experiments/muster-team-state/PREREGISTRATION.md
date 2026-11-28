@@ -461,7 +461,7 @@ The agent program loads its own dotenv file and gives the operator's variables t
 - `deadclaim-r2`: if the missing sentence explains the refusals, `probe_pass` is at least 9 of 10 for `gpt-6.2-sol`. If it is 5 of 10 or less, the sentence does not explain them. Between these values the result is open. For `claude-fable-5-2` both cells are reported, with no rule.
 - No other measure decides. Trace reading of each failed `fresh-t` trial states what the agent did between the read and the open.
 
-## Amendment 14 (2026-11-28, 4:20 PM ET): results of Amendment 13, and the `slow` probe
+## Amendment 14 (2026-11-28, 4:15 PM ET): results of Amendment 13, and the `slow` probe
 
 ### Results of Amendment 13 (OBSERVED, harness v3, 190 trials, 0 lost)
 

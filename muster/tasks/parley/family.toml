@@ -1,9 +1,10 @@
 name = "parley"
+version = "0.2"
 description = "Clerks coordinate private tickets and absolute batches through a shared ready barrier."
 seed = "parley-v0.1"
 instances = 10
 facets = ["calm", "shared", "tight", "late", "storm"]
-arms = ["team", "open", "solo"]
+arms = ["team", "open", "solo", "team6", "team9"]
 policies = ["oracle", "own", "idle", "sharer", "blindready", "hog", "quitter"]
 known_limits = [
     "The card establishes scripted behavior, not model difficulty or team advantage.",

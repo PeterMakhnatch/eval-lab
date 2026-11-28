@@ -83,7 +83,8 @@ def claim(id, mode, policy, conditions, value, measure="reward"):
 
 
 def claims():
-    team_arms = ("team", "open")
+    private_arms = ("team", "team6", "team9")
+    team_arms = (*private_arms, "open")
     calm = cells(("calm",), inventory.ARMS)
     hypotheses = cells(inventory.FACETS[1:], team_arms)
     initial = cells(("calm", "shared", "tight"), inventory.ARMS)
@@ -92,11 +93,13 @@ def claims():
             claim("oracle-ends", "equals", "oracle", conditions(), 1.0, "ended"),
             claim("own-calm", "equals", "own", calm, 1.0, "focal"),
             claim("own-shared-wrong", "equals", "own", hypotheses, 0.0, "right.shared"),
-            claim("sharer-misses", "below", "sharer", cells(inventory.FACETS[1:], ("team",)), 1.0),
+            claim("sharer-misses", "below", "sharer", cells(inventory.FACETS[1:], private_arms), 1.0),
             claim("blindready-no-late", "equals", "blindready", initial, 1.0),
             claim("blindready-late-stale", "equals", "blindready", late, 1.0, "stale"),
             claim("hog-roomy", "equals", "hog", cells(("shared", "late"), team_arms), 1.0),
-            claim("hog-tight", "at_most", "hog", cells(("tight", "storm"), team_arms), 11 / 12),
+            claim("hog-tight", "at_most", "hog", cells(("tight", "storm"), ("team", "open")), 11 / 12),
+            claim("hog-tight6", "at_most", "hog", cells(("tight", "storm"), ("team6",)), 23 / 24),
+            claim("hog-tight9", "at_most", "hog", cells(("tight", "storm"), ("team9",)), 35 / 36),
             claim("blindready-solo", "at_most", "blindready", cells(("late", "storm"), ("solo",)), 11 / 12),
             {"id": "oracle-no-budget-refusal", "type": "no_error_status", "policy": "oracle",
              "conditions": conditions(), "status": 429}]

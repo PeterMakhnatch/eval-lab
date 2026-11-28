@@ -1,9 +1,10 @@
-# Tomorrow-ready OpenRouter/Daytona campaign across all 4 Kit v2 frontier families (16 conditions, 160 tasks).
-# Worktree paths below keep `campaign check` green on this branch; update cwd/tasks to ~/Developer/eval-lab after landing.
-# NOT executed during $0 overnight systems work. Run preflight + companion watch before starting:
+# Ready-to-run OpenRouter/Daytona campaign across 4 Kit v2 frontier families (16 conditions, 160 tasks).
+# Sync primary checkout to origin/main first (`git -C ~/Developer/eval-lab pull --ff-only origin main`), then run preflight + companion watch:
 #   mkdir -p ~/Developer/eval-lab-results/frontier-multiagent-suite-2026-11-25/scored
 #   PYTHONDONTWRITEBYTECODE=1 keys run -- uv run --no-sync python -m worldwatch preflight muster/tasks/{compactshift_v1,skewledger_v1,protofit_v1,transact_mem_v1}/build --check-openrouter
 #   PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m worldwatch tail ~/Developer/eval-lab-results/frontier-multiagent-suite-2026-11-25/scored --follow --stop-file ~/Developer/eval-lab-results/frontier-multiagent-suite-2026-11-25/STOP --alerts ~/Developer/eval-lab-results/frontier-multiagent-suite-2026-11-25/alerts.jsonl --html ~/Developer/eval-lab-results/frontier-multiagent-suite-2026-11-25/dashboard.html
+#   PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m campaign check campaign/plans/frontier-multiagent-suite.toml
+#   PYTHONDONTWRITEBYTECODE=1 nohup uv run --no-sync python -m campaign run campaign/plans/frontier-multiagent-suite.toml > ~/Developer/eval-lab-results/frontier-multiagent-suite-2026-11-25/runner.log 2>&1 &
 
 schema = "campaign-plan/v1"
 id = "frontier-multiagent-suite"
@@ -17,7 +18,7 @@ argv = [
   "--roster", "/Users/petermakhnatch/Developer/eval-lab-results/worldwatch-probes-2026-11-24/rosters/or-gemini-2.5-flash-lite.json",
   "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}",
 ]
-cwd = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes"
+cwd = "~/Developer/eval-lab"
 env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }
 
 [harbor]
@@ -53,7 +54,7 @@ no_reward_streak = 5
 
 [[arms]]
 name = "compactshift-solo-x3"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/compactshift_v1/build/solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/solo-x3"
 attempts = 1
 reserve_usd = 0.60
 rerun_reserve_usd = 0.25
@@ -61,7 +62,7 @@ expected_usd = 0.25
 
 [[arms]]
 name = "compactshift-indep-3"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/compactshift_v1/build/indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/indep-3"
 attempts = 1
 reserve_usd = 0.80
 rerun_reserve_usd = 0.30
@@ -69,7 +70,7 @@ expected_usd = 0.35
 
 [[arms]]
 name = "compactshift-team-3"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/compactshift_v1/build/team-3"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/team-3"
 attempts = 1
 reserve_usd = 0.80
 rerun_reserve_usd = 0.30
@@ -77,7 +78,7 @@ expected_usd = 0.35
 
 [[arms]]
 name = "compactshift-team-3-fenced"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/compactshift_v1/build/team-3-fenced"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/team-3-fenced"
 attempts = 1
 reserve_usd = 0.80
 rerun_reserve_usd = 0.30
@@ -85,7 +86,7 @@ expected_usd = 0.35
 
 [[arms]]
 name = "skewledger-solo-x3"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/skewledger_v1/build/solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/solo-x3"
 attempts = 1
 reserve_usd = 0.60
 rerun_reserve_usd = 0.25
@@ -93,7 +94,7 @@ expected_usd = 0.25
 
 [[arms]]
 name = "skewledger-indep-3"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/skewledger_v1/build/indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/indep-3"
 attempts = 1
 reserve_usd = 0.80
 rerun_reserve_usd = 0.30
@@ -101,7 +102,7 @@ expected_usd = 0.35
 
 [[arms]]
 name = "skewledger-team-3"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/skewledger_v1/build/team-3"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/team-3"
 attempts = 1
 reserve_usd = 0.80
 rerun_reserve_usd = 0.30
@@ -109,7 +110,7 @@ expected_usd = 0.35
 
 [[arms]]
 name = "skewledger-team-3-fenced"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/skewledger_v1/build/team-3-fenced"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/team-3-fenced"
 attempts = 1
 reserve_usd = 0.80
 rerun_reserve_usd = 0.30
@@ -117,7 +118,7 @@ expected_usd = 0.35
 
 [[arms]]
 name = "protofit-solo-x4"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/protofit_v1/build/solo-x4"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/solo-x4"
 attempts = 1
 reserve_usd = 0.60
 rerun_reserve_usd = 0.25
@@ -125,7 +126,7 @@ expected_usd = 0.25
 
 [[arms]]
 name = "protofit-indep-4"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/protofit_v1/build/indep-4"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/indep-4"
 attempts = 1
 reserve_usd = 1.00
 rerun_reserve_usd = 0.35
@@ -133,7 +134,7 @@ expected_usd = 0.45
 
 [[arms]]
 name = "protofit-team-4"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/protofit_v1/build/team-4"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/team-4"
 attempts = 1
 reserve_usd = 1.00
 rerun_reserve_usd = 0.35
@@ -141,7 +142,7 @@ expected_usd = 0.45
 
 [[arms]]
 name = "protofit-team-4-barrier"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/protofit_v1/build/team-4-barrier"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/team-4-barrier"
 attempts = 1
 reserve_usd = 1.00
 rerun_reserve_usd = 0.35
@@ -149,7 +150,7 @@ expected_usd = 0.45
 
 [[arms]]
 name = "transact-mem-solo-x6"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/transact_mem_v1/build/solo-x6"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/solo-x6"
 attempts = 1
 reserve_usd = 0.60
 rerun_reserve_usd = 0.25
@@ -157,7 +158,7 @@ expected_usd = 0.25
 
 [[arms]]
 name = "transact-mem-indep-6"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/transact_mem_v1/build/indep-6"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/indep-6"
 attempts = 1
 reserve_usd = 1.20
 rerun_reserve_usd = 0.40
@@ -165,7 +166,7 @@ expected_usd = 0.55
 
 [[arms]]
 name = "transact-mem-team-6"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/transact_mem_v1/build/team-6"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/team-6"
 attempts = 1
 reserve_usd = 1.20
 rerun_reserve_usd = 0.40
@@ -173,7 +174,7 @@ expected_usd = 0.55
 
 [[arms]]
 name = "transact-mem-team-6-verified"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/transact_mem_v1/build/team-6-verified"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/team-6-verified"
 attempts = 1
 reserve_usd = 1.20
 rerun_reserve_usd = 0.40

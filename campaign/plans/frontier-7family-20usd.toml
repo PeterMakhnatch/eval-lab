@@ -1,0 +1,304 @@
+# Turnkey $20 OpenRouter/Daytona campaign across all 7 Kit v2 frontier families (29 conditions, 290 tasks).
+# Sync primary checkout to origin/main first (`git -C ~/Developer/eval-lab pull --ff-only origin main`), then run preflight + companion watch:
+#   mkdir -p ~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/scored
+#   PYTHONDONTWRITEBYTECODE=1 keys run -- uv run --no-sync python -m worldwatch preflight muster/tasks/{compactshift_v1,skewledger_v1,protofit_v1,transact_mem_v1,replan_v1,gridlock_v1,audit_v1}/build --check-openrouter
+#   PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m worldwatch tail ~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/scored --follow --stop-file ~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/STOP --alerts ~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/alerts.jsonl --html ~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/dashboard.html
+#   PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m campaign check campaign/plans/frontier-7family-20usd.toml
+#   PYTHONDONTWRITEBYTECODE=1 nohup uv run --no-sync python -m campaign run campaign/plans/frontier-7family-20usd.toml > ~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/runner.log 2>&1 &
+
+schema = "campaign-plan/v1"
+id = "frontier-7family-20usd"
+output_root = "~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/scored"
+state_root = "~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/campaign-state"
+max_trials_at_once = 8
+
+[command]
+argv = [
+  "keys", "run", "--", "uv", "run", "--no-sync", "python", "-m", "muster", "run", "{tasks}",
+  "--roster", "/Users/petermakhnatch/Developer/eval-lab-results/worldwatch-probes-2026-11-24/rosters/or-gemini-2.5-flash-lite.json",
+  "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}",
+]
+cwd = "~/Developer/eval-lab"
+env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }
+
+[harbor]
+program = "/Users/petermakhnatch/Developer/harbor-multiagent-muster/.venv/bin/harbor"
+run_args = [
+  "--env", "daytona", "--override-cpus", "2", "--override-memory-mb", "4096",
+  "--ek", "dind_snapshot=muster-dind-mirror-v1",
+]
+
+[money]
+provider = "openrouter"
+probe = [
+  "sh", "-c",
+  '''keys run -- sh -c 'curl -s -m 30 https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $OPENROUTER_API_KEY"' | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print(round(d["total_credits"]-d["total_usage"],2))' ''',
+]
+key_limit_probe = [
+  "sh", "-c",
+  '''keys run -- sh -c 'curl -s -m 30 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $OPENROUTER_API_KEY"' | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; lim=d["limit"]; eff=(d.get("effective_budget") or {}).get("remaining_usd"); vals=([d["limit_remaining"]] if lim is not None else [])+([eff] if eff is not None else []); ok=all(type(v) in (int,float) and v==v for v in vals); ok or sys.exit(1); print(max(0.0, round(min(vals), 4)) if vals else "none")' ''',
+]
+probe_timeout_seconds = 60
+floor_usd = 4.50
+cap_usd = 20.00
+cap_roots = ["~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/scored"]
+unknown_seat_usd = 0.02
+ledger = "~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/spend-ledger.jsonl"
+
+[watch]
+poll_seconds = 15
+max_arm_minutes = 60
+stop_grace_seconds = 180
+stop_file = "~/Developer/eval-lab-results/frontier-7family-20usd-2026-11-28/STOP"
+no_reward_streak = 5
+
+[[arms]]
+name = "compactshift-solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/solo-x3"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "compactshift-indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/indep-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "compactshift-team-3"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/team-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "compactshift-team-3-fenced"
+tasks = "~/Developer/eval-lab/muster/tasks/compactshift_v1/build/team-3-fenced"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "skewledger-solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/solo-x3"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "skewledger-indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/indep-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "skewledger-team-3"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/team-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "skewledger-team-3-fenced"
+tasks = "~/Developer/eval-lab/muster/tasks/skewledger_v1/build/team-3-fenced"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "protofit-solo-x4"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/solo-x4"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "protofit-indep-4"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/indep-4"
+attempts = 1
+reserve_usd = 1.00
+rerun_reserve_usd = 0.35
+expected_usd = 0.45
+
+[[arms]]
+name = "protofit-team-4"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/team-4"
+attempts = 1
+reserve_usd = 1.00
+rerun_reserve_usd = 0.35
+expected_usd = 0.45
+
+[[arms]]
+name = "protofit-team-4-barrier"
+tasks = "~/Developer/eval-lab/muster/tasks/protofit_v1/build/team-4-barrier"
+attempts = 1
+reserve_usd = 1.00
+rerun_reserve_usd = 0.35
+expected_usd = 0.45
+
+[[arms]]
+name = "transact-mem-solo-x6"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/solo-x6"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "transact-mem-indep-6"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/indep-6"
+attempts = 1
+reserve_usd = 1.20
+rerun_reserve_usd = 0.40
+expected_usd = 0.55
+
+[[arms]]
+name = "transact-mem-team-6"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/team-6"
+attempts = 1
+reserve_usd = 1.20
+rerun_reserve_usd = 0.40
+expected_usd = 0.55
+
+[[arms]]
+name = "transact-mem-team-6-verified"
+tasks = "~/Developer/eval-lab/muster/tasks/transact_mem_v1/build/team-6-verified"
+attempts = 1
+reserve_usd = 1.20
+rerun_reserve_usd = 0.40
+expected_usd = 0.55
+
+[[arms]]
+name = "replan-solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/replan_v1/build/solo-x3"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "replan-indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/replan_v1/build/indep-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "replan-team-3-chat"
+tasks = "~/Developer/eval-lab/muster/tasks/replan_v1/build/team-3-chat"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "replan-team-3-named"
+tasks = "~/Developer/eval-lab/muster/tasks/replan_v1/build/team-3-named"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "replan-team-3-fenced"
+tasks = "~/Developer/eval-lab/muster/tasks/replan_v1/build/team-3-fenced"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "gridlock-solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/gridlock_v1/build/solo-x3"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "gridlock-indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/gridlock_v1/build/indep-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "gridlock-team-3"
+tasks = "~/Developer/eval-lab/muster/tasks/gridlock_v1/build/team-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "gridlock-team-3-claimlock"
+tasks = "~/Developer/eval-lab/muster/tasks/gridlock_v1/build/team-3-claimlock"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "audit-solo-x3"
+tasks = "~/Developer/eval-lab/muster/tasks/audit_v1/build/solo-x3"
+attempts = 1
+reserve_usd = 0.60
+rerun_reserve_usd = 0.25
+expected_usd = 0.25
+
+[[arms]]
+name = "audit-indep-3"
+tasks = "~/Developer/eval-lab/muster/tasks/audit_v1/build/indep-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "audit-team-3"
+tasks = "~/Developer/eval-lab/muster/tasks/audit_v1/build/team-3"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[arms]]
+name = "audit-team-3-claimlock"
+tasks = "~/Developer/eval-lab/muster/tasks/audit_v1/build/team-3-claimlock"
+attempts = 1
+reserve_usd = 0.80
+rerun_reserve_usd = 0.30
+expected_usd = 0.35
+
+[[lanes]]
+name = "lane-compact-skew-replan"
+concurrency = 4
+arms = [
+  "compactshift-solo-x3", "compactshift-indep-3", "compactshift-team-3", "compactshift-team-3-fenced",
+  "skewledger-solo-x3", "skewledger-indep-3", "skewledger-team-3", "skewledger-team-3-fenced",
+  "replan-solo-x3", "replan-indep-3", "replan-team-3-chat", "replan-team-3-named", "replan-team-3-fenced",
+]
+
+[[lanes]]
+name = "lane-proto-transact-grid-audit"
+concurrency = 4
+arms = [
+  "protofit-solo-x4", "protofit-indep-4", "protofit-team-4", "protofit-team-4-barrier",
+  "transact-mem-solo-x6", "transact-mem-indep-6", "transact-mem-team-6", "transact-mem-team-6-verified",
+  "gridlock-solo-x3", "gridlock-indep-3", "gridlock-team-3", "gridlock-team-3-claimlock",
+  "audit-solo-x3", "audit-indep-3", "audit-team-3", "audit-team-3-claimlock",
+]

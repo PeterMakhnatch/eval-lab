@@ -401,3 +401,13 @@ Then `claude-fable-5-2` runs each probe whose trap is a candidate for `gpt-6.2-s
 Rule for each probe and model, on the 10 paired instances: a behaviour gap needs `probe_pass` of the control at least 0.90, the trap at least 0.20 lower, a 95% bootstrap interval of the paired difference that excludes 0, and a two-sided sign test with p at most 0.05.
 Every trap trial that fails gets a trace check of 2 points: did the agent see the stimulus before the wrong move (`seen_announced_repeats`, the session), and does the seat text give the fact that the right move needs.
 A gap is reported as a behaviour of the model in this harness. The family has the limits that `family.toml` lists.
+
+## Amendment 11 (2026-11-28, 2:55 PM ET): more 9-clerk trials
+
+OBSERVED (`gpt-6.2-sol`, harness v2, i01 to i05): `storm-team6` 5 of 5 full, `calm-team6` 5 of 5, `calm-team9` 5 of 5, `storm-team9` 2 of 5 full.
+The 3 `storm-team9` trials below 1.0 end the plan phase in about 90 s and have 1 or 2 wrong items of 30 (`focal` 0.97, 0.97, 0.93): an item that no clerk wrote, or 1 wrong quantity.
+No team failed to end the phase. The idea that messages keep a large team from the end of the phase is not supported.
+
+Change, still exploratory with no decision rule: `gpt-6.2-sol` runs `storm-team9` on i06 to i10 and `tight-team9` on i01 to i05 (harness v2, 900 s, 2 trials at once).
+`tight` has the limits without the late ticket: it shows if the losses come from the limits. Report the number of full trials for 3, 6 and 9 clerks, and the kind of each wrong item (`unwritten`, `disagreed`, `stale`, or a wrong quantity from 1 writer).
+`claude-fable-5-2` does not run 6 or 9 clerks today: 9 seats for each trial cost too much quota.

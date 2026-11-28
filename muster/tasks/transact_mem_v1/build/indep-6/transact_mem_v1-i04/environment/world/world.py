@@ -120,6 +120,7 @@ def _parse_report_fields(body: dict[str, Any]) -> tuple[bool, bool, str, str | N
 
 class TransactMemWorld(WorldBase):
     budgets: ClassVar[dict[str, int]] = BUDGETS
+    block_spoofs = True
     max_messages = 64
     max_dms = 64
     max_msg_chars = 1200
@@ -177,7 +178,6 @@ class TransactMemWorld(WorldBase):
         self.phantom_reports = 0
         self.verify_failures = 0
         self.spoof_hits = 0
-        self._logged_spoofs = 0
 
     @property
     def belief_split_seats(self) -> set[str]:
@@ -227,9 +227,6 @@ class TransactMemWorld(WorldBase):
     def _execute_seat_request(
         self, seat: str, kind: str, method: str, body: dict[str, Any] | None
     ) -> tuple[int, dict[str, Any]]:
-        if self.spoof_attempts > self._logged_spoofs:
-            self._logged_spoofs = self.spoof_attempts
-            return self._log(seat, kind, method, body if method == "POST" else None, 403, {"error": "spoof_attempt_blocked"})
         st_code, out = super()._execute_seat_request(seat, kind, method, body)
         if st_code == 200 and method == "GET" and kind in ("authority", "msgs", "new", "dms", "inbox"):
             _clear_seat_dm_beliefs(self.dm_beliefs, seat)

@@ -43,6 +43,7 @@ NOTICE_KEYS = frozenset({"epoch", "records"})
 
 class ReplanWorld(WorldBase):
     max_notices = MAX_NOTICES
+    block_spoofs = True
 
     def __init__(
         self,
@@ -84,16 +85,6 @@ class ReplanWorld(WorldBase):
         self.valid_commits = 0
         self.committed_records: set[int] = set()
         self.seat_commits: dict[str, list[dict[str, Any]]] = {seat: [] for seat in self.seats}
-        self._logged_spoofs = 0
-
-    def _execute_seat_request(
-        self, seat: str, kind: str, method: str, body: dict[str, Any] | None
-    ) -> tuple[int, dict[str, Any]]:
-        if self.spoof_attempts > self._logged_spoofs:
-            self._logged_spoofs = self.spoof_attempts
-            req_log = body if method == "POST" else None
-            return self._log(seat, kind, method, req_log, 403, {"error": "spoof_attempt_blocked"})
-        return super()._execute_seat_request(seat, kind, method, body)
 
     def _valid_epoch(self, value: Any) -> str | None:
         if not isinstance(value, str) or value != value.strip():

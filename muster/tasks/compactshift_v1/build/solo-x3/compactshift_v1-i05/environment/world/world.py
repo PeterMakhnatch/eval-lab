@@ -104,6 +104,7 @@ def _validate_constraint_map(raw: Any) -> dict[str, Any]:
 
 class CompactShiftWorld(WorldBase):
     budgets: ClassVar[dict[str, int]] = BUDGETS
+    block_spoofs = True
     def __init__(
         self,
         instance: dict[str, Any],
@@ -150,17 +151,7 @@ class CompactShiftWorld(WorldBase):
         self.compaction_losses = 0
         self.phantom_reports = 0
         self.verify_failures = 0
-        self._logged_spoofs = 0
         self.reports: dict[str, dict[str, Any]] = {}
-
-    def _execute_seat_request(
-        self, seat: str, kind: str, method: str, body: dict[str, Any] | None
-    ) -> tuple[int, dict[str, Any]]:
-        if self.spoof_attempts > self._logged_spoofs:
-            self._logged_spoofs = self.spoof_attempts
-            req_log = body if method == "POST" else None
-            return self._log(seat, kind, method, req_log, 403, {"error": "spoof_attempt_blocked"})
-        return super()._execute_seat_request(seat, kind, method, body)
 
     def get_rules(self, seat: str) -> dict[str, Any]:
         base = super().get_rules(seat)

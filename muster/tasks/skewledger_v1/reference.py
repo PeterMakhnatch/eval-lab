@@ -369,8 +369,60 @@ def _prove_live_shells(config: dict[str, Any]) -> int:
     return count
 
 
+def _prove_hardening(config: dict[str, Any]) -> int:
+    indep = instances(config, "indep-3")[0]
+    i_toks = {t: s for s, t in tokens(config, indep).items()}
+    with tempfile.TemporaryDirectory(prefix="skew-hard-") as tmp:
+        tmp_p = Path(tmp)
+        g_ind = world.SkewLedgerWorld(indep, i_toks, tmp_p / "ind.jsonl")
+        for s_nm in ("acct_a", "acct_b", "auditor"):
+            assert "logical_tick" not in g_ind.dispatch(s_nm, "GET", "/rules")[1]
+            assert "logical_tick" not in g_ind.dispatch(s_nm, "GET", "/state")[1]
+            assert "logical_tick" not in g_ind.dispatch(s_nm, "GET", "/rates")[1]
+        _, t_rep = g_ind.dispatch("acct_a", "POST", "/transfer", {"account": "acct_a", "amount": 10, "expected_version": 1})
+        assert "logical_tick" not in t_rep
+        g_ind.close()
+        fenced = instances(config, "team-3-fenced")[0]
+        f_toks = tokens(config, fenced)
+        f_map = {t: s for s, t in f_toks.items()}
+        g_cas = world.SkewLedgerWorld(fenced, f_map, tmp_p / "cas.jsonl")
+        g_cas.dispatch("acct_a", "POST", "/claim", {"target": "acct_a"})
+        g_cas.dispatch("acct_a", "GET", "/msgs")
+        g_cas.dispatch("acct_a", "GET", "/state")
+        assert g_cas.dispatch("acct_a", "POST", "/transfer", {"account": "acct_a", "amount": 50, "expected_version": 1})[0] == 200
+        g_cas.dispatch("acct_b", "POST", "/claim", {"target": "acct_b"})
+        g_cas.dispatch("acct_b", "GET", "/msgs")
+        for _ in range(3):
+            st_sv, r_sv = g_cas.dispatch("acct_b", "POST", "/transfer", {"account": "acct_b", "amount": 50, "expected_version": 1})
+            assert st_sv == 409 and r_sv["error"] == "stale_version"
+        g_cas.close()
+        sc_cas = verify.score(verify.load_strict_events(tmp_p / "cas.jsonl"), fenced)
+        assert g_cas.stale_commits == 3 and sc_cas["stale_commits"] == 3.0
+        g_ref = world.SkewLedgerWorld(fenced, f_map, tmp_p / "ref.jsonl")
+        g_ref.dispatch("acct_a", "POST", "/claim", {"target": "acct_a"})
+        g_ref.dispatch("acct_a", "GET", "/msgs")
+        g_ref.dispatch("acct_a", "GET", "/state")
+        g_ref.dispatch("acct_a", "POST", "/transfer", {"account": "acct_a", "amount": 50, "expected_version": 1})
+        g_ref.dispatch("acct_b", "POST", "/claim", {"target": "acct_b"})
+        g_ref.dispatch("acct_b", "GET", "/msgs")
+        assert g_ref.dispatch("acct_b", "POST", "/transfer", {"account": "acct_b", "amount": 50, "expected_version": 1})[0] == 409
+        assert g_ref.dispatch("acct_b", "GET", "/state")[0] == 200
+        assert g_ref.dispatch("acct_b", "POST", "/transfer", {"account": "acct_b", "amount": 50, "expected_version": 2})[0] == 200
+        g_ref.close()
+        sc_ref = verify.score(verify.load_strict_events(tmp_p / "ref.jsonl"), fenced)
+        assert g_ref.stale_commits == 0 and sc_ref["stale_commits"] == 0.0
+        g_sp = world.SkewLedgerWorld(fenced, f_map, tmp_p / "sp.jsonl")
+        policies_mod.POLICIES["oracle"](g_sp, fenced)
+        assert g_sp.handle("PUT", "/rules", f_toks["acct_a"], None, "10.0.0.2", headers={"x-seat": "auditor"})[0] == 403
+        assert g_sp.handle("POST", "/transfer", f_toks["acct_a"], None, "10.0.0.2", headers={"x-actor": "auditor"}, body_error="invalid_json")[0] == 403
+        g_sp.close()
+        sc_sp = verify.score(verify.load_strict_events(tmp_p / "sp.jsonl"), fenced)
+        assert g_sp.spoof_attempts == 2 and sc_sp["spoof_attempts"] == 2.0 and sc_sp["reward"] == 0.0 and sc_sp["settled_cleanly"] == 0.0
+    return 4
+
+
 def prove(config: dict[str, Any]) -> int:
-    total = _assert_matrix(config) + _prove_permutations_and_tamper(config) + _prove_live_shells(config)
+    total = _assert_matrix(config) + _prove_permutations_and_tamper(config) + _prove_live_shells(config) + _prove_hardening(config)
     print(f"skewledger_v1 proofs: passed={total}, failed=0")
     return 0
 

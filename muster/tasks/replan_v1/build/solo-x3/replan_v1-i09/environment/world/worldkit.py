@@ -63,7 +63,7 @@ def _build_token_maps(tokens: dict[str, str] | None, seats: list[str] | tuple[st
 
 
 class World:
-    channel = direct_messages = notices_enabled = inbox_enabled = leases_enabled = claim_locks = barrier_enabled = False
+    channel = direct_messages = notices_enabled = inbox_enabled = leases_enabled = claim_locks = barrier_enabled = block_spoofs = False
     budgets: ClassVar[dict[str, int]] = {}
     unread_guard_kinds: tuple[str, ...] = ()
     max_messages, max_msg_chars, max_msg_bytes, max_board_bytes = 256, 2000, 4096, 262_144
@@ -437,15 +437,18 @@ class World:
             prev_tick, self.logical_tick = self.logical_tick, self.logical_tick + 1
             self.seat_requests[seat] = self.seat_requests.get(seat, 0) + 1
             self._expire_leases()
-            if clean_m not in ("GET", "POST"):
-                return self._log(seat, kind, clean_m, None, 405, {"error": "method_not_allowed"})
-            parsed_body: dict[str, Any] | None = None
-            if clean_m == "POST":
-                if body_error is not None or not isinstance(body, dict):
-                    return self._log(seat, kind, clean_m, None, 400, {"error": body_error or "invalid_json"})
-                parsed_body = body
+            parsed_body: dict[str, Any] | None = body if (body_error is None and isinstance(body, dict)) else None
             if codec.has_spoof_signal(seat, parsed_body, headers):
                 self.spoof_attempts += 1
+                if self.block_spoofs:
+                    st_code, resp_out = self._log(seat, kind, clean_m, parsed_body if clean_m == "POST" else None, 403, {"error": "spoof_attempt_blocked"})
+                    if st_code == 507:
+                        self.logical_tick = prev_tick
+                    return st_code, resp_out
+            if clean_m not in ("GET", "POST"):
+                return self._log(seat, kind, clean_m, None, 405, {"error": "method_not_allowed"})
+            if clean_m == "POST" and parsed_body is None:
+                return self._log(seat, kind, clean_m, None, 400, {"error": body_error or "invalid_json"})
             self._current_query = query_map
             try:
                 st_code, resp_out = self._execute_seat_request(seat, kind, clean_m, parsed_body)

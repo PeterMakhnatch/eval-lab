@@ -290,6 +290,24 @@ def _apply_get_ok(st: SimState, seat: str, kind: str, resp: dict[str, Any]) -> b
         if st.e2_notice_live and seat != st.alert_seat:
             st.notice_readers.add(seat)
         return _tick_matches(st, resp)
+    if kind == "inbox":
+        if not (st.channel or st.notices_enabled):
+            return False
+        if st.channel and st.messages:
+            st.read_cursor[seat] = max(st.read_cursor[seat], st.messages[-1]["id"])
+        if st.notices_enabled and st.notices:
+            st.notice_cursor[seat] = max(st.notice_cursor[seat], st.notices[-1]["id"])
+            if st.e2_notice_live and seat != st.alert_seat:
+                st.notice_readers.add(seat)
+        curs = resp.get("cursors")
+        return (
+            resp.get("you") == seat and isinstance(curs, dict)
+            and _strict_int(curs.get("board")) == st.read_cursor[seat]
+            and _strict_int(curs.get("notice")) == st.notice_cursor[seat]
+            and _strict_int(resp.get("epoch")) == st.epoch
+            and _strict_int(resp.get("state_version")) == st.state_version
+            and _tick_matches(st, resp)
+        )
     return False
 
 

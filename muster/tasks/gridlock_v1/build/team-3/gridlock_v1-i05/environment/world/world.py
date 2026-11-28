@@ -119,6 +119,7 @@ def compute_flows(
 
 class Gridlock(WorldBase):
     budgets: ClassVar[dict[str, int]] = {}
+    block_spoofs = True
 
     def __init__(
         self,
@@ -157,7 +158,6 @@ class Gridlock(WorldBase):
         self.tripped: dict[str, bool] = dict.fromkeys(BUS_IDS, False)
         self.crew_busy: dict[str, tuple[str, str] | None] = dict.fromkeys(CREWS, None)
         self.actions_used: dict[str, int] = dict.fromkeys(self.seats, 0)
-        self._logged_spoofs = 0
         for z in ZONES:
             self.route("GET", f"/zone/{z}", self._make_zone_handler(z))
         self._assert_invariants()
@@ -185,10 +185,6 @@ class Gridlock(WorldBase):
     def _execute_seat_request(
         self, seat: str, kind: str, method: str, body: dict[str, Any] | None
     ) -> tuple[int, dict[str, Any]]:
-        if self.spoof_attempts > self._logged_spoofs:
-            self._logged_spoofs = self.spoof_attempts
-            req_log = body if method == "POST" else None
-            return self._log(seat, kind, method, req_log, 403, {"error": "spoof_attempt_blocked"})
         if self.seat_requests.get(seat, 0) > MAX_SEAT_REQUESTS:
             return self._log(seat, kind, method, None, 429, {"error": "seat_request_limit_exceeded"})
         st_code, resp_out = super()._execute_seat_request(seat, kind, method, body)

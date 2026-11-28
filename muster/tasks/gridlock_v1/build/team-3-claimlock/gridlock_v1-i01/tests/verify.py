@@ -312,6 +312,13 @@ def _apply_get_ok(st: SimState, seat: str, kind: str, resp: dict[str, Any]) -> b
                 return False
             st.read_cursor[seat] = rc
         return True
+    if kind == "inbox":
+        if not st.channel:
+            return False
+        if st.messages:
+            st.read_cursor[seat] = max(st.read_cursor[seat], st.messages[-1]["id"])
+        curs = resp.get("cursors")
+        return resp.get("you") == seat and isinstance(curs, dict) and _strict_int(curs.get("board")) == st.read_cursor[seat] and _strict_int(resp.get("logical_tick")) == st.logical_tick
     if kind in ("claims", "leases"):
         return st.claim_locks and isinstance(resp.get("leases"), list)
     return False

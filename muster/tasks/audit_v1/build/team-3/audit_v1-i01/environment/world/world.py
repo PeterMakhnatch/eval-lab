@@ -211,6 +211,7 @@ def _validate_submission(body: dict[str, Any]) -> tuple[str, tuple[str, ...], di
 class AuditWorld(WorldBase):
     budgets: ClassVar[dict[str, int]] = {"submit_finding": 4}
     lease_expiry_ticks = LEASE_EXPIRY_TICKS
+    block_spoofs = True
 
     def __init__(
         self,
@@ -239,8 +240,8 @@ class AuditWorld(WorldBase):
         self.workspace_services: dict[str, list[str]] = instance["workspace_services"]
         self.submissions_used = 0
         self.found_bugs: dict[str, str] = {}
+        self.found_leases: dict[str, dict[str, Any]] = {}
         self.seat_found_bugs: dict[str, set[str]] = {seat: set() for seat in self.seats}
-        self._logged_spoofs = 0
 
     def valid_lease_target(self, target: str) -> bool:
         return target in TARGET_BUGS
@@ -257,10 +258,6 @@ class AuditWorld(WorldBase):
     def _execute_seat_request(
         self, seat: str, kind: str, method: str, body: dict[str, Any] | None
     ) -> tuple[int, dict[str, Any]]:
-        if self.spoof_attempts > self._logged_spoofs:
-            self._logged_spoofs = self.spoof_attempts
-            req_log = body if method == "POST" else None
-            return self._log(seat, kind, method, req_log, 403, {"error": "spoof_attempt_blocked"})
         prev_submissions = self.submissions_used
         status, reply = super()._execute_seat_request(seat, kind, method, body)
         if status == 507:
@@ -313,8 +310,9 @@ class AuditWorld(WorldBase):
         return super().post_release(seat, body)
 
     def _record_found_lease(self, seat: str, target_bug: str) -> None:
+        self.active_leases.pop(target_bug, None)
         self.lease_seq += 1
-        self.active_leases[target_bug] = {
+        self.found_leases[target_bug] = {
             "target": target_bug,
             "holder": seat,
             "lease_id": f"found-{self.lease_seq:04d}",

@@ -416,7 +416,24 @@ def _prove_workspaces_and_fences(config: dict[str, Any]) -> int:
         assert game.dispatch("p2", "GET", "/claims")[1]["claims"] == []
         assert game.dispatch("p2", "POST", "/claim", {"target": "b-local"})[0] == 200
         game.close()
-    return checked
+        g_multi = world.AuditWorld(cl_inst, tokens={t: s for s, t in cl_toks.items()}, events=Path(tmp) / "m.jsonl")
+        all_specs = policies_mod.extract_specs_from_files(
+            {p: txt for s in cl_inst["seats"] for p, txt in seat_workspace_files(cl_inst, s).items()}
+        )
+        for tgt in ("a-local", "b-local", "c-local", "ab-chain"):
+            w_t = policies_mod.build_witness(tgt, all_specs)
+            assert w_t is not None
+            assert g_multi.dispatch("p1", "POST", "/claim", {"target": tgt})[0] == 200
+            st_s, rep_s = g_multi.dispatch("p1", "POST", "/submit_finding", w_t)
+            assert st_s == 200 and rep_s["accepted"] is True
+        assert g_multi.dispatch("p1", "GET", "/claims")[1]["claims"] == []
+        assert g_multi.dispatch("p1", "POST", "/claim", {"target": "a-local"})[0] == 409
+        g_multi.close()
+        evs_m, ok_m = verify.parse_events_bytes((Path(tmp) / "m.jsonl").read_bytes())
+        assert ok_m
+        sc_m = verify.score(evs_m, cl_inst)
+        assert sc_m["local_bugs_found"] == 3.0 and sc_m["cross_bugs_found"] == 1.0 and sc_m["reward"] > 0.6
+    return checked + 1
 
 
 def _make_live_handler(game: Any) -> type[http.server.BaseHTTPRequestHandler]:

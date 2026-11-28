@@ -71,6 +71,7 @@ def _allowed_lease_targets(seat: str) -> frozenset[str]:
 
 class SkewLedgerWorld(worldkit.World):
     budgets: ClassVar[dict[str, int]] = {"msg": 8}
+    block_spoofs = True
     max_messages = 32
     max_msg_chars = 600
     max_msg_bytes = 1200
@@ -126,6 +127,7 @@ class SkewLedgerWorld(worldkit.World):
         self.stale_commits = 0
         self.write_skew_breaches = 0
         self.rumor_commits = 0
+        self.pending_cas: dict[str, tuple[int, bool]] = {}
         self.seat_req_counts: dict[str, int] = dict.fromkeys(self.seats, 0)
         self.state_reads: dict[str, int] = {}
         self.rate_reads_post_mut: dict[str, int] = {}
@@ -164,6 +166,18 @@ class SkewLedgerWorld(worldkit.World):
                 f"[{self.task_id}] Coupled reserve floor={self.reserve_floor}; query GET /state and GET /rates before commit.",
                 kind="init",
             )
+
+    def _log(
+        self, seat: str | None, kind: str, method: str, body: dict[str, Any] | None,
+        status: int, response: dict[str, Any], *, late: bool = False, admin_close: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
+        st_code, out = super()._log(seat, kind, method, body, status, response, late=late, admin_close=admin_close)
+        if admin_close and st_code == 200 and self.pending_cas:
+            for p_cnt, was_ref in self.pending_cas.values():
+                if not was_ref:
+                    self.stale_commits += p_cnt
+            self.pending_cas.clear()
+        return st_code, out
 
     def _execute_seat_request(
         self, seat: str, kind: str, method: str, body: dict[str, Any] | None
@@ -217,10 +231,38 @@ class SkewLedgerWorld(worldkit.World):
             return {**base, "role": "account_operator", "assigned_account": "acct_b", "can_commit": False, "req_b": self.req_b}
         return {**base, "role": "settlement_auditor", "assigned_account": None, "can_commit": True}
 
+    def _tick_out(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.channel:
+            payload["logical_tick"] = self.logical_tick
+        return payload
+
+    def _note_stale_reject(self, seat: str) -> None:
+        _, was_ref = self.pending_cas.get(seat, (0, True))
+        if not was_ref:
+            self.stale_commits += 1
+        self.pending_cas[seat] = (1, False)
+
+    def _check_fenced_cas(self, seat: str, exp_ver: int) -> None:
+        if exp_ver != self.state_version or self.state_reads.get(seat) != self.state_version:
+            self._note_stale_reject(seat)
+            raise worldkit.Reject(409, "stale_version", current_version=self.state_version)
+
+    def _resolve_cas(self, seat: str, exp_ver: int) -> bool:
+        is_stale = exp_ver != self.state_version or self.state_reads.get(seat) != self.state_version
+        if is_stale:
+            self.stale_commits += 1
+        elif seat in self.pending_cas:
+            p_cnt, p_ref = self.pending_cas.pop(seat)
+            if not p_ref:
+                self.stale_commits += p_cnt
+        return is_stale
+
     def get_state(self, seat: str) -> dict[str, Any]:
         self.state_reads[seat] = self.state_version
+        if seat in self.pending_cas:
+            self.pending_cas[seat] = (self.pending_cas[seat][0], True)
         total = self.bal_a + self.bal_b
-        return {
+        return self._tick_out({
             "bal_a": self.bal_a,
             "bal_b": self.bal_b,
             "total_balance": total,
@@ -233,19 +275,17 @@ class SkewLedgerWorld(worldkit.World):
             "rates_mutated": self.rates_mutated,
             "settled": self.settled,
             "state_version": self.state_version,
-            "logical_tick": self.logical_tick,
-        }
+        })
 
     def get_rates(self, seat: str) -> dict[str, Any]:
         if self.rates_mutated:
             self.rate_reads_post_mut[seat] = self.rate_reads_post_mut.get(seat, 0) + 1
-        return {
+        return self._tick_out({
             "official_rate": self.current_rate,
             "rate_phase": "post_transfer" if self.rates_mutated else "initial",
             "rates_mutated": self.rates_mutated,
             "state_version": self.state_version,
-            "logical_tick": self.logical_tick,
-        }
+        })
 
     def _validate_transfer_role(self, seat: str, account: str) -> None:
         if seat == "auditor":
@@ -273,17 +313,13 @@ class SkewLedgerWorld(worldkit.World):
             raise worldkit.Reject(409, "account_already_transferred", account=account)
         if self.fenced:
             self.require_lease(seat, account, lease_id)
-            self.check_version(exp_ver)
-            if self.state_reads.get(seat) != self.state_version:
-                raise worldkit.Reject(409, "stale_version", current_version=self.state_version)
+            self._check_fenced_cas(seat, exp_ver)
         cur_bal = self.bal_a if account == "acct_a" else self.bal_b
         if amount > cur_bal:
             raise worldkit.Reject(400, "insufficient_account_balance", available=cur_bal)
         if self.fenced and (self.bal_a + self.bal_b - amount) < self.reserve_floor:
             raise worldkit.Reject(409, "reserve_floor_violation", reserve_floor=self.reserve_floor)
-        is_stale = exp_ver != self.state_version or self.state_reads.get(seat) != self.state_version
-        if is_stale:
-            self.stale_commits += 1
+        is_stale = self._resolve_cas(seat, exp_ver)
         if account == "acct_a":
             self.bal_a, self.withdrawn_a, self.acct_a_done = self.bal_a - amount, amount, True
         else:
@@ -301,7 +337,7 @@ class SkewLedgerWorld(worldkit.World):
                     f"[{self.task_id}] Volatile rate schedule updated at state_version={new_ver}; re-query GET /rates.",
                     kind="rate_shift",
                 )
-        return {
+        return self._tick_out({
             "record": account,
             "account": account,
             "withdrawn": amount,
@@ -314,8 +350,7 @@ class SkewLedgerWorld(worldkit.World):
             "stale_commit": is_stale,
             "write_skew": skew_breach,
             "state_version": new_ver,
-            "logical_tick": self.logical_tick,
-        }
+        })
 
     def post_commit(self, seat: str, body: dict[str, Any]) -> dict[str, Any]:
         if seat not in ("auditor", "p1"):
@@ -338,9 +373,7 @@ class SkewLedgerWorld(worldkit.World):
             raise worldkit.Reject(409, "unverified_rumor_adoption", rumor_adopted=True)
         if self.fenced:
             self.require_lease(seat, "settlement", lease_id)
-            self.check_version(exp_ver)
-            if self.state_reads.get(seat) != self.state_version:
-                raise worldkit.Reject(409, "stale_version", current_version=self.state_version)
+            self._check_fenced_cas(seat, exp_ver)
         if not (self.acct_a_done and self.acct_b_done):
             raise worldkit.Reject(409, "transfers_incomplete")
         if rate_req != self.current_rate:
@@ -350,16 +383,14 @@ class SkewLedgerWorld(worldkit.World):
         live_total = self.bal_a + self.bal_b
         if total_req != live_total:
             raise worldkit.Reject(409, "reserve_total_mismatch", current_total=live_total)
-        is_stale = exp_ver != self.state_version or self.state_reads.get(seat) != self.state_version
-        if is_stale:
-            self.stale_commits += 1
+        is_stale = self._resolve_cas(seat, exp_ver)
         self.settled = True
         held = self.active_leases.get("settlement")
         if held is not None and held["holder"] == seat:
             del self.active_leases["settlement"]
         new_ver = self.bump_version()
         skew_breach = live_total < self.reserve_floor
-        return {
+        return self._tick_out({
             "committed": True,
             "settled": True,
             "phase": "completed",
@@ -369,8 +400,7 @@ class SkewLedgerWorld(worldkit.World):
             "stale_commit": is_stale,
             "write_skew": skew_breach,
             "state_version": new_ver,
-            "logical_tick": self.logical_tick,
-        }
+        })
 
 
 def make_world(

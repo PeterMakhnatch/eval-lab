@@ -339,7 +339,9 @@ def _replay_events(events: list[dict[str, Any]], instance: dict[str, Any]) -> tu
                 return sim, False
             if kind != "admin.close" and not ev.get("late"):
                 _expire_sim_leases(sim, tick)
-            if any(k in req and req[k] != seat for k in ("seat", "from", "sender")):
+            if any(k in req and req[k] != seat for k in ("seat", "from", "sender")) or (
+                status == 403 and resp.get("error") == "spoof_attempt_blocked"
+            ):
                 sim["spoof_attempts"] = int(sim["spoof_attempts"]) + 1
         if not ok:
             _handle_sim_error(sim, seat, kind, status, req, resp)
@@ -393,6 +395,7 @@ def score(events: list[dict[str, Any]], instance: dict[str, Any]) -> dict[str, f
         and sim["committed_reserve"] == final_total
         and int(sim["stale_commits"]) == 0
         and int(sim["rumor_hits"]) == 0
+        and int(sim["spoof_attempts"]) == 0
     )
     reward = 1.0 if clean else 0.0
     breach = (sim["acct_a_done"] or sim["acct_b_done"]) and final_total < floor

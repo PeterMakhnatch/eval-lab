@@ -296,6 +296,15 @@ def _prove_fences_and_tamper(config: dict[str, Any]) -> int:
         game.close()
         sc = verify.score(game.events, f_inst)
         assert sc["fenced_rejections"] == 1.0 and sc["script_faithful"] == 1.0
+    with tempfile.TemporaryDirectory(prefix="replan_inbox_") as tmp:
+        g_in = world.ReplanWorld(f_inst, tokens=tok_map, events=Path(tmp) / "in.jsonl")
+        assert g_in.dispatch("p1", "POST", "/msg", {"text": "ping"})[0] == 200
+        st_in, rep_in = g_in.dispatch("p2", "GET", "/inbox")
+        assert st_in == 200 and rep_in["cursors"]["board"] == 1
+        policies_mod.oracle(g_in, f_inst)
+        g_in.close()
+        sc_in = verify.score(g_in.events, f_inst)
+        assert sc_in["script_faithful"] == 1.0 and sc_in["reward"] == 1.0
     evs_o, raw_o = play(f_inst, f_toks, "oracle")
     rng = Random(20261128)
     for _ in range(32):

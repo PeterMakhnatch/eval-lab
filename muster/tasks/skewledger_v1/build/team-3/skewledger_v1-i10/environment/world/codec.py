@@ -410,7 +410,7 @@ def encode_logged_event(
     safe_req: Any = None
     if isinstance(body, dict):
         try:
-            safe_req = json_safe(body, MAX_JSON_DEPTH, 8000)
+            safe_req = json_safe(body, MAX_JSON_DEPTH, MAX_JSON_NODES)
         except (TypeError, ValueError):
             safe_req = None
     try:

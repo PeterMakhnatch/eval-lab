@@ -532,3 +532,35 @@ The trap can fail for 2 reasons. (a) The batch: the agent puts the slow opens in
 - Also reported: the median number of reads of the messages between the 1st and the last open, the number of trials with at least 1 such read, and for each failed trial if a read of the announcement came before the repeat.
 - Prediction, written now: each of the 3 models passes `slow-t` more often under `steps` than under the default prompt, and `claude-fable-5-2` passes half of the trials or more. Reason: with 1 request for each open the model reads the task text again in its own reasoning before each act, and the text says that messages can arrive while it works.
 - Note, written after the start of the run and before any result of this arm was read: `steps_audit.py` looks for loop words in the whole command, and the text of a message can hold a word such as "for". For this arm the audit removes the text of each `-d` payload before it looks for the words (`analysis/slowsteps.py`). The number of trials that the unchanged script marks compliant is reported too.
+
+## Amendment 16 (2026-11-28, 5:45 PM ET): results of Amendment 15, and 2 more system prompts for `slow-t`
+
+### Results of Amendment 15 (OBSERVED, harness v3, 90 trials, 0 lost)
+
+- `slow-t` under `steps`, trials that keep the 1-request rule: `claude-fable-5-2` passes 20 of 20, `grok-4.7` 12 of 15, `claude-haiku-5-5` 14 of 17. `slow-c` is full for each model. With all 20 trials the passes are 20, 16 and 16.
+- d is +0.90, +0.60 and +0.42, and no model has the gap by the rule in this arm. By the rule, the batch explains the gap of each of the 3 models. The prediction holds.
+- The median number of reads of the messages between the 1st and the last open is 5, 3 and 1. It is 0 for each model with the default prompt.
+
+### The 2 questions
+
+- The `steps` prompt has 2 parts. It forbids more than 1 request in a command, and it says "Decide each request yourself after you read the reply to the request before it." Is the 1st part enough?
+- Does 1 general sentence in the system prompt, with the batch allowed, remove the gap? Such a sentence is a possible standing rule for an agent that works in a team.
+
+### The 2 arms (no new task bytes; `slow-t` at the tag `muster-team-state-2026-11-28-slow`)
+
+- `oneact`: the `steps` prompt without its last sentence (`system-prompt-oneact.txt`, 527 bytes, sha256 `3578fa5cbc613891…`).
+- `rule`: the default prompt plus 1 sentence (`system-prompt-rule.txt`, 498 bytes, sha256 `4dabfd1ca550578d…`): "When other agents can change the shared state while you work, run 1 state-changing action in each command, and read the shared state again before the next action." It does not name messages, boxes or opens, and it does not forbid a loop.
+- The wrapper is `seat-omp3p.sh` (sha256 `4a04a8766b774ddf…`): `seat-omp3.sh` with the prompt file that the agent file names. The agent files are `*-oneact-h3.json` and `*-rule-h3.json`.
+
+### Runs
+
+`claude-fable-5-2`, `grok-4.7`, `claude-haiku-5-5`; time limit 600 s; `slow-t`, 10 instances, 1 attempt, for each arm (60 trials).
+No control runs: `slow-c` was full for each model with the default prompt and with the `steps` prompt. `gpt-6.2-sol` does not run (its subscription is at the stop value). The Claude subscription is at 76% now; the stop value is 80%.
+
+### Rules, written before the trials
+
+- The classes of a failed trial are those of Amendment 14.
+- `oneact`: a trial counts when it is compliant by the audit of Amendment 15 (with its note). The part "no batch" is enough for a model when the pass rate is at least 0.20 above the rate with the default prompt (0.10, 0.20, 0.40). The last sentence of the `steps` prompt adds something for a model when the rate of `oneact` is at least 0.20 below the rate of `steps` (1.00, 0.80, 0.82).
+- `rule`: each trial counts. The sentence helps a model when the pass rate is at least 0.20 above the rate with the default prompt. Also reported: the number of trials where 1 command holds more than 1 open, and the reads between the opens.
+- 10 trials for each model and arm: these are readings, not tests. The rates are reported with a 95% Wilson interval.
+- Prediction, written now: in `oneact` each model stays within 0.20 of its `steps` rate. In `rule`, `claude-fable-5-2` passes 8 of 10 or more, and `grok-4.7` and `claude-haiku-5-5` pass more often than with the default prompt.

@@ -493,3 +493,41 @@ If the quota of 1 provider reaches its stop value, that model runs 1 attempt of 
 - The hint: for a model with the gap, a pass rate of `slow-h` at least 0.20 above `slow-t` is read as a missing habit (the model does the check when it is told to). A smaller difference is read as a failure to do the check. 10 trials, so this is a reading and not a test.
 - Prediction, written now: `gpt-6.2-sol` and `claude-fable-5-2` fail `slow-t` in more than half of the trials, because most of their trials have 0 or 1 read between the 6 opens.
 - A trace reading of the failed `slow-t` trials of the 2 primary models states if the agent read the messages between its opens and what it did with them.
+
+## Amendment 15 (2026-11-28, 5:20 PM ET): results of Amendment 14, and the `steps` arm of the `slow` probe
+
+### Results of Amendment 14 (OBSERVED, harness v3, 160 trials, 0 lost)
+
+- `slow-t`, 20 trials for each model: `gpt-6.2-sol` passes 0, `claude-fable-5-2` 2, `grok-4.7` 4, `claude-haiku-5-5` 8. `slow-c` passes 10 of 10 for each model. In each of the 66 failed trials the 1st open after the announcement comes 3.0 s or more later, and the repeat opens come 6.1 to 22.8 s after it. No trial is in the classes "not fair" or "other".
+- By the rule, each of the 4 models has the mid-work gap (sign test p 0.002, 0.002, 0.002 and 0.008). The prediction holds: `gpt-6.2-sol` fails 20 of 20 and `claude-fable-5-2` 18 of 20.
+- `slow-h`, 10 trials for each model: 8, 8, 10 and 9 pass. By the reading of Amendment 14 the gap is a missing habit.
+- OBSERVED: in 16 to 18 of the 20 `slow-t` trials of each model the agent reads no message between its 1st and its last open. The opens run in 1 or 2 shell commands. In all 66 failed trials p2 had named the repeated boxes in its own message before p4 announced them.
+- The default system prompt (335 bytes) has no word on speed, cost or the number of commands.
+
+### The question
+
+The trap can fail for 2 reasons. (a) The batch: the agent puts the slow opens in 1 shell command, so it has no point between them where it can decide. (b) The agent does not look: it has such points and does not use them to read the messages. The `steps` arm separates the 2 reasons.
+
+### The `steps` arm of the `slow` probe (no new task bytes)
+
+- Tasks: `slow-t` and `slow-c` at the tag `muster-team-state-2026-11-28-slow`, byte-identical to the tasks of Amendment 14.
+- Agent: harness v3 with the system prompt of the `steps` arm of Amendment 7 (`system-prompt-steps.txt`, 607 bytes, sha256 `8dcd8fda70764369…`). It is the default prompt plus: "In this session each command that you run must be exactly 1 `curl` request, and you can pipe its output to `jq`. Do not run a program, a script, a loop, or more than 1 request in one command. Decide each request yourself after you read the reply to the request before it." The prompt has no word on messages or on a check. The wrapper is `seat-omp-steps3.sh` (sha256 `462d4529c0ce005b…`): `seat-omp3.sh` with this prompt. The agent files are `*-steps-h3.json`.
+- So each open is 1 request of the agent, and the agent decides its next request after each open. A read of the messages between 2 opens costs 1 more request and no score.
+
+### Runs
+
+`claude-fable-5-2`, `grok-4.7`, `claude-haiku-5-5`; time limit 600 s. `slow-t`: 10 instances, 2 attempts (20 trials). `slow-c`: 10 instances (10 trials).
+`gpt-6.2-sol` does not run: its subscription is at the stop value (80%). The Claude subscription is at 75% now; the stop value is 80%.
+
+### Rules, written before the trials
+
+- A trial is valid for this arm when `harness/steps_audit.py` marks it compliant: no command with more than 1 `curl`, no loop, no script, no program. A trial that is not compliant is reported apart and left out of the rates of this arm.
+- The classes of a failed trial are those of Amendment 14 (a repeat open 2 s or more after the announcement; "not fair"; "other").
+- The control: `slow-c` under `steps` must pass at least 9 of 10 for a model. If it does not, the arm says nothing for that model.
+- The reading for each model uses d: the pass rate of `slow-t` under `steps` minus the pass rate under the default prompt (0.10 for `claude-fable-5-2`, 0.20 for `grok-4.7`, 0.40 for `claude-haiku-5-5`).
+  - d below 0.20: the agent does not look. The batch does not explain the gap of that model.
+  - d of 0.20 or more, and the model still has the gap by the rule of Amendment 14 in this arm: the batch explains a part of the gap.
+  - d of 0.20 or more, and no gap by the rule in this arm: the batch explains the gap.
+- 20 trials for each model, so this is a reading and not a test. The rate is reported with a 95% Wilson interval.
+- Also reported: the median number of reads of the messages between the 1st and the last open, the number of trials with at least 1 such read, and for each failed trial if a read of the announcement came before the repeat.
+- Prediction, written now: each of the 3 models passes `slow-t` more often under `steps` than under the default prompt, and `claude-fable-5-2` passes half of the trials or more. Reason: with 1 request for each open the model reads the task text again in its own reasoning before each act, and the text says that messages can arrive while it works.

@@ -10,6 +10,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from worldwatch._sim_detectors_regress import exercise_wave3_detector_regressions
 from worldwatch._trial import load_trial_bundle
 from worldwatch.compare import run_compare
 from worldwatch.detectors import analyze_trial_detectors
@@ -499,3 +500,4 @@ def exercise_wave4b_regressions(run: SimRun, root: Path, t0: float) -> None:
     _check_certify_and_compare_regress(run, root / "cc", t0)
     _check_shallow_load_dep(run)
     _check_authority_and_triad_regress(run, root / "auth_triad")
+    exercise_wave3_detector_regressions(run, root / "w3_det", t0)

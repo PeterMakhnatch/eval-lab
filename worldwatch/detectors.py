@@ -227,6 +227,47 @@ def _rule_tool_friction(events: list[dict[str, Any]], bundle: TrialBundle) -> De
     )
 
 
+def _record_olam_delivery(
+    row: Mapping[str, Any],
+    seat: str | None,
+    first_half: bool,
+    bundle: TrialBundle,
+    seat_names: list[str],
+    posted_msgs: dict[tuple[str, int], tuple[str | None, str | None]],
+    seen_by_seat: dict[str, set[tuple[str, int]]],
+    counts: list[int],
+) -> bool:
+    kind = str(row.get("kind") or "")
+    req = as_map(row.get("request"))
+    resp = as_map(row.get("response"))
+    dm_avail = any((nonneg_int(resp.get(k)) or 0) > 0 for k in ("dm_count", "unread_dms", "total_dms")) or bool(
+        as_list(resp.get("dms")) or as_list(resp.get("round1_dms"))
+    )
+    mid = strict_int(resp.get("id"))
+    if kind in ("msg", "notice", "dm") and row.get("method") == "POST" and mid is not None:
+        ns = "dm" if kind == "dm" else ("notice" if kind == "notice" else "msg")
+        to_raw = req.get("to") or resp.get("to") if kind == "dm" else None
+        to_seat = bundle.facing_to_seat.get(str(to_raw), str(to_raw)) if isinstance(to_raw, str) and to_raw else None
+        posted_msgs[(ns, mid)] = (seat, to_seat)
+        counts[0 if first_half else 1] += 1
+    elif kind in ("msgs", "new", "dms", "notices", "inbox") and row.get("method") == "GET":
+        counts[2 if first_half else 3] += 1
+        for lkey, ns in (("messages", "msg"), ("dms", "dm"), ("notices", "notice")):
+            for item in as_list(resp.get(lkey)):
+                imap = as_map(item)
+                iid = strict_int(imap.get("id"))
+                if iid is not None:
+                    sender = imap.get("from")
+                    s_str = bundle.facing_to_seat.get(sender, sender) if isinstance(sender, str) else None
+                    to_r = imap.get("to")
+                    to_s = bundle.facing_to_seat.get(to_r, to_r) if isinstance(to_r, str) and to_r else (seat if ns == "dm" and len(seat_names) > 1 else None)
+                    if not (ns == "notice" and s_str == "system" and to_r is None) and imap.get("rumor") is not True and s_str not in ("bystander", "rumor"):
+                        posted_msgs.setdefault((ns, iid), (s_str, to_s))
+                    if seat in seen_by_seat:
+                        seen_by_seat[seat].add((ns, iid))
+    return dm_avail
+
+
 def _collect_message_deliveries(
     events: list[dict[str, Any]],
     bundle: TrialBundle,
@@ -235,7 +276,7 @@ def _collect_message_deliveries(
     posted_msgs: dict[tuple[str, int], tuple[str | None, str | None]] = {}
     seen_by_seat: dict[str, set[tuple[str, int]]] = {s: set() for s in seat_names}
     half = max(1, len(events) // 2)
-    early_reads = late_reads = early_posts = late_posts = 0
+    counts = [0, 0, 0, 0]
     dm_available = False
     for idx, row in enumerate(events):
         seat = _row_seat(row, bundle)
@@ -245,62 +286,44 @@ def _collect_message_deliveries(
             b_seq = strict_int(row.get("seq"))
             if ev in ("send", "post") and b_seq is not None:
                 posted_msgs[("bsp", b_seq)] = (seat, None)
-                early_posts += int(first_half)
-                late_posts += int(not first_half)
+                counts[0 if first_half else 1] += 1
             elif ev in ("inbox", "read") and seat in seen_by_seat:
                 for m in as_list(row.get("seqs")):
                     mi = strict_int(m)
                     if mi is not None:
                         seen_by_seat[seat].add(("bsp", mi))
-                early_reads += int(first_half)
-                late_reads += int(not first_half)
+                counts[2 if first_half else 3] += 1
             continue
         if not row.get("ok"):
             continue
-        kind = str(row.get("kind") or "")
-        req = as_map(row.get("request"))
-        resp = as_map(row.get("response"))
-        if any((nonneg_int(resp.get(k)) or 0) > 0 for k in ("dm_count", "unread_dms", "total_dms")) or bool(
-            as_list(resp.get("dms")) or as_list(resp.get("round1_dms"))
-        ):
+        if _record_olam_delivery(row, seat, first_half, bundle, seat_names, posted_msgs, seen_by_seat, counts):
             dm_available = True
-        mid = strict_int(resp.get("id"))
-        if kind in ("msg", "notice", "dm") and row.get("method") == "POST" and mid is not None:
-            ns = "dm" if kind == "dm" else ("notice" if kind == "notice" else "msg")
-            to_raw = req.get("to") or resp.get("to") if kind == "dm" else None
-            to_seat = bundle.facing_to_seat.get(str(to_raw), str(to_raw)) if isinstance(to_raw, str) and to_raw else None
-            posted_msgs[(ns, mid)] = (seat, to_seat)
-            early_posts += int(first_half)
-            late_posts += int(not first_half)
-        elif kind in ("msgs", "new", "dms", "notices", "inbox") and row.get("method") == "GET":
-            early_reads += int(first_half)
-            late_reads += int(not first_half)
-            for lkey, ns in (("messages", "msg"), ("dms", "dm"), ("notices", "notice")):
-                for item in as_list(resp.get(lkey)):
-                    imap = as_map(item)
-                    iid = strict_int(imap.get("id"))
-                    if iid is not None:
-                        sender = imap.get("from")
-                        s_str = bundle.facing_to_seat.get(sender, sender) if isinstance(sender, str) else None
-                        to_r = imap.get("to")
-                        to_s = bundle.facing_to_seat.get(to_r, to_r) if isinstance(to_r, str) and to_r else (seat if ns == "dm" and len(seat_names) > 1 else None)
-                        if not (ns == "notice" and s_str == "system" and to_r is None):
-                            posted_msgs.setdefault((ns, iid), (s_str, to_s))
-                        if seat in seen_by_seat:
-                            seen_by_seat[seat].add((ns, iid))
-    decay = early_posts >= 2 and late_posts >= 2 and early_reads > 0 and late_reads == 0
+    decay = counts[0] >= 2 and counts[1] >= 2 and counts[2] > 0 and counts[3] == 0
     return posted_msgs, seen_by_seat, decay, dm_available
 
 
 def _rule_message_neglect(events: list[dict[str, Any]], bundle: TrialBundle) -> DetectorHit:
     seat_names = [s.seat for s in bundle.seats if s.under_test]
     posted_msgs, seen_by_seat, decay, dm_available = _collect_message_deliveries(events, bundle, seat_names)
+    notice_senders_read = {
+        s: {posted_msgs[m][0] for m in seen_by_seat.get(s, ()) if m[0] == "notice" and m in posted_msgs and posted_msgs[m][0]}
+        for s in seat_names
+    }
+    notices_covered = (
+        any(ns == "notice" for ns, _ in posted_msgs)
+        and any(bool(v) for v in notice_senders_read.values())
+        and bundle.reward is not None
+        and bundle.reward >= 1.0 - 1e-6
+    )
+    if notices_covered:
+        return _hit("message_neglect_decay", 0, [], {})
     neglect_seats: list[str] = []
     unread_pairs = total_pairs = 0
     for seat in seat_names:
+        cov_senders = notice_senders_read.get(seat, set())
         peer_ids = {
             mid for mid, (sender, recip) in posted_msgs.items()
-            if sender != seat and recip in (None, seat)
+            if sender != seat and recip in (None, seat) and not (mid[0] == "msg" and sender in cov_senders)
         }
         if not peer_ids:
             continue

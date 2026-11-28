@@ -100,5 +100,11 @@
     "step": "f14/deadlock-zero-events",
     "invariant": "empty-events-log-deadlock-fires-zero-world-activity",
     "known": false
+  },
+  {
+    "seed": 116,
+    "step": "w3-regress/dup-scale",
+    "invariant": "linear-olam-dup-classify",
+    "known": false
   }
 ]

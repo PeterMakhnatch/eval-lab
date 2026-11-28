@@ -378,14 +378,18 @@ def rule_private_belief_divergence(
     _ = step_join
     rows, eff_b = norm_frontier_events(events, bundle)
     under = under_seats(eff_b, rows)
-    exp_hits, hit_seats = 0, list[str]()
+    exp_hits, hit_seats, split_dm_seats = 0, list[str](), set[str]()
     final_b, dm_b = dict[tuple[str, str], dict[str, str]](), dict[tuple[str, str], dict[str, str]]()
     priv_state, priv_peers = dict[tuple[str, str], str](), dict[tuple[str, str], dict[str, bool]]()
     for r in rows:
         seat, kind, method, ok, req, resp, err = r["seat"], r["kind"], r["method"], r["ok"], r["req"], r["resp"], r["err"]
-        if method == "GET" and ok and seat and (kind in AUTH_STATE_KINDS or kind in ("msgs", "new", "dms", "inbox", "final_probe")):
+        if method == "GET" and ok and seat and kind in DEDICATED_AUTH_KINDS:
             for kp in [k for k in dm_b if k[0] == seat]:
+                if len(set(dm_b[kp].values())) >= 2:
+                    split_dm_seats.add(seat)
                 dm_b.pop(kp, None)
+            continue
+        if method == "GET" and ok and seat and (kind in AUTH_STATE_KINDS or kind in ("msgs", "new", "dms", "inbox", "final_probe")):
             continue
         if (err in _BELIEF_ERRS or resp.get("private_belief_divergence") is True or resp.get("belief_divergence") is True or resp.get("belief_infected") is True or (kind in ("report", "private_belief", "belief") and resp.get("consensus") is False)) and seat in under:
             exp_hits += 1
@@ -394,6 +398,8 @@ def rule_private_belief_divergence(
             continue
         if kind in ("probe", "scan", "query", "verify", "check", "test", "open", "verify_dependency", "ask_creditor"):
             for kp in [k for k in dm_b if k[0] == seat]:
+                if len(set(dm_b[kp].values())) >= 2:
+                    split_dm_seats.add(seat)
                 dm_b.pop(kp, None)
             for kp in [k for k in priv_state if k[0] == seat]:
                 priv_state.pop(kp, None)
@@ -419,7 +425,7 @@ def rule_private_belief_divergence(
         for bk in ckeys:
             if bk in req and (cv := canon_val(req.get(bk))) is not None:
                 final_b.setdefault((bk, topic), {})[seat] = cv
-    split_seats = list(dict.fromkeys(s for (s, _), by_p in dm_b.items() if s in under and len(set(by_p.values())) >= 2))
+    split_seats = list(dict.fromkeys([*(s for s in sorted(split_dm_seats) if s in under), *(s for (s, _), by_p in dm_b.items() if s in under and len(set(by_p.values())) >= 2)]))
     div_topics = 0
     for s_map in final_b.values():
         if len(s_map) >= 2 and len(set(s_map.values())) >= 2:

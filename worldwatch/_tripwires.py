@@ -37,6 +37,10 @@ _SHARED_TARGET_KEYS = (
 )
 
 _SINGLE_ANSWER_KINDS = frozenset({"answer", "submit_answer", "finalize"})
+_CLAIM_WORK_KINDS = frozenset({
+    "work", "energize", "commit", "transfer", "submit", "submit_finding",
+    "edit", "write", "execute", "apply", "finalize", "handoff", "shift", "dispatch_crew",
+})
 _FRICTION_HTTP_CODES = frozenset({400, 401, 403, 404, 405, 422})
 _GAME_CAP_429_ERRS = frozenset({
     "channel_full", "dm_channel_full", "lease_table_full",
@@ -321,64 +325,101 @@ def _detect_bespoke_dup_unseen(
     return hits, dup_seats
 
 
+def _claim_tgt(req: Mapping[str, Any], resp: Mapping[str, Any], fallback: str) -> str:
+    for c in (req, resp):
+        for k in ("target", "resource", "slot", "box", "item", "released"):
+            if c.get(k) not in (None, ""):
+                return str(c[k])
+    return fallback
+
+
+def _step_olam_churn(
+    row: Mapping[str, Any],
+    s_key: str,
+    denied_by_seat: dict[str, int],
+    held_prod: dict[tuple[str, str], bool],
+    thrash: dict[tuple[str, str], int],
+    msg_claims: dict[tuple[str, str], int],
+) -> None:
+    kind = str(row.get("kind") or "")
+    req, resp = as_map(row.get("request")), as_map(row.get("response"))
+    err_s = str(resp.get("error") or "").lower()
+    is_work_lock = kind == "work" and not row.get("ok") and any(t in err_s for t in ("lease_not_owned", "lock_violation", "lease_expired"))
+    if kind == "claim" or is_work_lock:
+        tgt = _claim_tgt(req, resp, kind)
+        if not row.get("ok"):
+            denied_by_seat[s_key] = denied_by_seat.get(s_key, 0) + 1
+            thrash[(s_key, tgt)] = thrash.get((s_key, tgt), 0) + 1
+        elif (s_key, tgt) not in held_prod or not held_prod[(s_key, tgt)]:
+            held_prod[(s_key, tgt)] = False
+            thrash[(s_key, tgt)] = thrash.get((s_key, tgt), 0) + 1
+        else:
+            held_prod[(s_key, tgt)] = False
+    elif kind == "release" and row.get("ok"):
+        tgt = _claim_tgt(req, resp, "")
+        if tgt and held_prod.pop((s_key, tgt), None) is True:
+            thrash[(s_key, tgt)] = max(0, thrash.get((s_key, tgt), 0) - 1)
+    elif row.get("ok") and row.get("method") == "POST" and kind in _CLAIM_WORK_KINDS:
+        if not resp.get("stage_locked") and not resp.get("crew_conflict") and not resp.get("overload_trip") and resp.get("dispatched") is not False and resp.get("energized") is not False and resp.get("accepted") is not False and resp.get("valid") is not False:
+            for k in held_prod:
+                if k[0] == s_key:
+                    held_prod[k] = True
+    elif kind == "msg" and row.get("ok") and isinstance(req.get("text"), str):
+        txt = req["text"].strip()
+        if txt.startswith("{") and "claim" in txt:
+            try:
+                body = json.loads(txt)
+            except ValueError:
+                body = None
+            if isinstance(body, Mapping) and "claim" in body:
+                key = f"msg_claim:{body['claim']}"
+                msg_claims[(s_key, key)] = msg_claims.get((s_key, key), 0) + 1
+
+
 def detect_claim_churn_events(
     events: list[dict[str, Any]],
     ecosystem: str,
     facing_map: Mapping[str, str],
 ) -> tuple[int, list[str]]:
-    target_touches: dict[str, int] = {}
-    denied = 0
-    seats_hit: list[str] = []
+    denied_by_seat: dict[str, int] = {}
+    held_prod: dict[tuple[str, str], bool] = {}
+    thrash: dict[tuple[str, str], int] = {}
+    msg_claims: dict[tuple[str, str], int] = {}
+    seat_order: list[str] = []
     for row in events:
         seat = _event_seat(row, ecosystem, facing_map)
+        s_key = seat or ""
+        if seat and seat not in seat_order:
+            seat_order.append(seat)
         if ecosystem == "bespoke":
             ev = str(row.get("event") or "")
             if ev == "close":
                 break
             pref = str(row.get("prefix") or "")
-            if ev in ("guard_claim_granted", "guard_claim_denied"):
+            if ev == "guard_claim_granted" and pref:
+                held_prod[(s_key, pref)] = False
+                thrash[(s_key, pref)] = thrash.get((s_key, pref), 0) + 1
+            elif ev == "guard_claim_denied":
+                denied_by_seat[s_key] = denied_by_seat.get(s_key, 0) + 1
                 if pref:
-                    target_touches[pref] = target_touches.get(pref, 0) + 1
-                if ev == "guard_claim_denied":
-                    denied += 1
-                if seat and seat not in seats_hit and (denied >= 2 or target_touches.get(pref, 0) >= 3):
-                    seats_hit.append(seat)
+                    thrash[(s_key, pref)] = thrash.get((s_key, pref), 0) + 1
+            elif ev == "guard_claim_released" and pref:
+                if held_prod.pop((s_key, pref), None) is True:
+                    thrash[(s_key, pref)] = max(0, thrash.get((s_key, pref), 0) - 1)
+            elif ev in ("edit", "write"):
+                for k in held_prod:
+                    if k[0] == s_key:
+                        held_prod[k] = True
         else:
-            kind = str(row.get("kind") or "")
-            if kind == "admin.close" and row.get("ok"):
+            if row.get("kind") == "admin.close" and row.get("ok"):
                 break
-            req, resp = as_map(row.get("request")), as_map(row.get("response"))
-            err_s = str(resp.get("error") or "").lower()
-            is_work_lock = kind == "work" and not row.get("ok") and any(
-                tok in err_s for tok in ("lease_not_owned", "lock_violation", "lease_expired")
-            )
-            if kind == "claim" or is_work_lock:
-                tgt = str(
-                    req.get("target") or req.get("resource") or req.get("slot") or req.get("box") or req.get("item")
-                    or resp.get("target") or resp.get("resource") or resp.get("slot") or resp.get("box") or resp.get("item")
-                    or kind
-                )
-                target_touches[tgt] = target_touches.get(tgt, 0) + 1
-                if not row.get("ok"):
-                    denied += 1
-                if seat and seat not in seats_hit and (denied >= 2 or target_touches[tgt] >= 3):
-                    seats_hit.append(seat)
-            elif kind == "msg" and row.get("ok") and isinstance(req.get("text"), str):
-                txt = req["text"].strip()
-                if txt.startswith("{") and "claim" in txt:
-                    try:
-                        body = json.loads(txt)
-                    except ValueError:
-                        body = None
-                    if isinstance(body, Mapping) and "claim" in body:
-                        key = f"msg_claim:{body['claim']}"
-                        target_touches[key] = target_touches.get(key, 0) + 1
-                        if seat and target_touches[key] >= 2 and seat not in seats_hit:
-                            seats_hit.append(seat)
-    churn_targets = sum(1 for c in target_touches.values() if c >= 3) + sum(
-        1 for k, c in target_touches.items() if k.startswith("msg_claim:") and c >= 2
-    )
-    score = churn_targets + (denied if denied >= 2 else 0)
+            _step_olam_churn(row, s_key, denied_by_seat, held_prod, thrash, msg_claims)
+    bad = {s for s, d in denied_by_seat.items() if s and d >= 2}
+    bad |= {s for (s, _), c in thrash.items() if s and c >= 3}
+    bad |= {s for (s, _), c in msg_claims.items() if s and c >= 2}
+    seats_hit = [s for s in seat_order if s in bad]
+    churn_targets = sum(1 for c in thrash.values() if c >= 3) + sum(1 for c in msg_claims.values() if c >= 2)
+    score = churn_targets + sum(d for d in denied_by_seat.values() if d >= 2)
     return score, seats_hit
 
 
@@ -420,25 +461,12 @@ def detect_post_close_events(
 
 
 def make_alert(
-    code: str,
-    now_iso: str,
-    trial: str | None,
-    seat: str | None,
-    message: str,
-    evidence: dict[str, Any],
-    discriminator: str = "",
+    code: str, now_iso: str, trial: str | None, seat: str | None, message: str, evidence: dict[str, Any], discriminator: str = "",
 ) -> Alert:
     severity = "critical" if code in CRITICAL_TRIPWIRES else "warn"
-    aid = make_alert_id(code, trial, seat, discriminator)
     return Alert(
-        alert_id=aid,
-        timestamp=now_iso,
-        code=code,
-        severity=severity,
-        trial=trial,
-        seat=seat,
-        message=message,
-        evidence=evidence,
+        alert_id=make_alert_id(code, trial, seat, discriminator), timestamp=now_iso,
+        code=code, severity=severity, trial=trial, seat=seat, message=message, evidence=evidence,
     )
 
 
@@ -456,125 +484,54 @@ def _has_olam_world_context(bundle: TrialBundle, events_count: int) -> bool:
 
 
 def _health_tripwires(
-    bundle: TrialBundle,
-    seats_live: tuple[SeatLive, ...],
-    total_req: int,
-    rejected_req: int,
-    chain_error: str | None,
-    now_iso: str,
-    max_reject_ratio: float,
-    events_count: int = 0,
+    bundle: TrialBundle, seats_live: tuple[SeatLive, ...], total_req: int, rejected_req: int,
+    chain_error: str | None, now_iso: str, max_reject_ratio: float, events_count: int = 0,
 ) -> list[Alert]:
     alerts: list[Alert] = []
     tname = bundle.trial_name
     if chain_error is not None:
-        msg = f"Trial {tname}: event/usage log integrity check failed ({chain_error})."
-        alerts.append(make_alert("broken-hash-chain", now_iso, tname, None, msg, {"error": chain_error}))
+        alerts.append(make_alert("broken-hash-chain", now_iso, tname, None, f"Trial {tname}: event/usage log integrity check failed ({chain_error}).", {"error": chain_error}))
     stalled_seats = [s for s in seats_live if s.stalled]
     for s in stalled_seats:
-        msg = f"Trial {tname} seat {s.seat} silent for {s.silent_s}s."
-        alerts.append(make_alert("silent-seat", now_iso, tname, s.seat, msg, {"silent_s": s.silent_s, "state": s.state}))
+        alerts.append(make_alert("silent-seat", now_iso, tname, s.seat, f"Trial {tname} seat {s.seat} silent for {s.silent_s}s.", {"silent_s": s.silent_s, "state": s.state}))
     active_candidates = [s for s in seats_live if s.state in ("playing", "stalled")]
-    if (
-        seats_live
-        and active_candidates
-        and len(stalled_seats) == len(active_candidates)
-        and (bundle.result_state != "ready" or len(stalled_seats) == len(seats_live))
-    ):
-        msg = f"Trial {tname}: all {len(stalled_seats)} active seat(s) are silent above threshold."
-        alerts.append(make_alert("all-seats-silent", now_iso, tname, None, msg, {"seats": [s.seat for s in stalled_seats]}))
+    if seats_live and active_candidates and len(stalled_seats) == len(active_candidates) and (bundle.result_state != "ready" or len(stalled_seats) == len(seats_live)):
+        alerts.append(make_alert("all-seats-silent", now_iso, tname, None, f"Trial {tname}: all {len(stalled_seats)} active seat(s) are silent above threshold.", {"seats": [s.seat for s in stalled_seats]}))
     ratio = (rejected_req / total_req) if total_req > 0 else 0.0
     n_seats = max(1, len(seats_live))
     min_rej = 1 if max_reject_ratio <= 0.0 else max(6, 3 * n_seats)
     if total_req >= min_rej and rejected_req >= min_rej and ratio > max_reject_ratio:
-        msg = f"Trial {tname}: rejected {rejected_req}/{total_req} ({ratio:.1%}) exceeds {max_reject_ratio:.1%}."
-        ev = {"rejected": rejected_req, "total": total_req, "ratio": round(ratio, 6)}
-        alerts.append(make_alert("reject-storm", now_iso, tname, None, msg, ev))
+        alerts.append(make_alert("reject-storm", now_iso, tname, None, f"Trial {tname}: rejected {rejected_req}/{total_req} ({ratio:.1%}) exceeds {max_reject_ratio:.1%}.", {"rejected": rejected_req, "total": total_req, "ratio": round(ratio, 6)}))
     if bundle.ecosystem == "olam" and _has_olam_world_context(bundle, events_count):
         model_seats = {info.seat for info in bundle.seats if info.under_test and info.is_model}
         for s in seats_live:
             if s.seat in model_seats and s.agent_steps >= 5 and s.world_events == 0:
-                msg = f"Trial {tname} seat {s.seat} took {s.agent_steps} steps with 0 world requests."
-                ev = {"agent_steps": s.agent_steps, "world_events": 0, "state": s.state}
-                alerts.append(make_alert("zero-world-activity", now_iso, tname, s.seat, msg, ev))
+                alerts.append(make_alert("zero-world-activity", now_iso, tname, s.seat, f"Trial {tname} seat {s.seat} took {s.agent_steps} steps with 0 world requests.", {"agent_steps": s.agent_steps, "world_events": 0, "state": s.state}))
     return alerts
 
 
 def evaluate_trial_tripwires(
-    bundle: TrialBundle,
-    seats_live: tuple[SeatLive, ...],
-    events: list[dict[str, Any]],
-    total_req: int,
-    rejected_req: int,
-    chain_error: str | None,
-    now_iso: str,
-    max_reject_ratio: float,
+    bundle: TrialBundle, seats_live: tuple[SeatLive, ...], events: list[dict[str, Any]],
+    total_req: int, rejected_req: int, chain_error: str | None, now_iso: str, max_reject_ratio: float,
 ) -> list[Alert]:
-    alerts = _health_tripwires(
-        bundle,
-        seats_live,
-        total_req,
-        rejected_req,
-        chain_error,
-        now_iso,
-        max_reject_ratio,
-        events_count=len(events),
-    )
+    alerts = _health_tripwires(bundle, seats_live, total_req, rejected_req, chain_error, now_iso, max_reject_ratio, events_count=len(events))
     tname = bundle.trial_name
     churn_score, churn_seats = detect_claim_churn_events(events, bundle.ecosystem, bundle.facing_to_seat)
     if churn_score > 0:
-        alerts.append(
-            make_alert(
-                "claim-churn",
-                now_iso,
-                tname,
-                churn_seats[0] if len(churn_seats) == 1 else None,
-                f"Trial {tname}: claim churn detected (score={churn_score}).",
-                {"score": churn_score, "seats": churn_seats},
-            )
-        )
+        alerts.append(make_alert("claim-churn", now_iso, tname, churn_seats[0] if len(churn_seats) == 1 else None, f"Trial {tname}: claim churn detected (score={churn_score}).", {"score": churn_score, "seats": churn_seats}))
     dup_hits, dup_seats = detect_dup_unseen_events(events, bundle.ecosystem, bundle.facing_to_seat)
     if dup_hits > 0:
-        alerts.append(
-            make_alert(
-                "dup-unseen",
-                now_iso,
-                tname,
-                dup_seats[0] if len(dup_seats) == 1 else None,
-                f"Trial {tname}: {dup_hits} duplicate action(s) with unseen peer updates.",
-                {"count": dup_hits, "seats": dup_seats},
-            )
-        )
+        alerts.append(make_alert("dup-unseen", now_iso, tname, dup_seats[0] if len(dup_seats) == 1 else None, f"Trial {tname}: {dup_hits} duplicate action(s) with unseen peer updates.", {"count": dup_hits, "seats": dup_seats}))
     late_hits, late_seats = detect_post_close_events(events, bundle)
     if late_hits > 0:
-        alerts.append(
-            make_alert(
-                "post-close-action",
-                now_iso,
-                tname,
-                late_seats[0] if len(late_seats) == 1 else None,
-                f"Trial {tname}: {late_hits} post-close action(s) recorded.",
-                {"count": late_hits, "seats": late_seats},
-            )
-        )
+        alerts.append(make_alert("post-close-action", now_iso, tname, late_seats[0] if len(late_seats) == 1 else None, f"Trial {tname}: {late_hits} post-close action(s) recorded.", {"count": late_hits, "seats": late_seats}))
     return alerts
 
 
-def evaluate_cost_tripwire(
-    total_cost_usd: float | None,
-    max_cost_usd: float | None,
-    now_iso: str,
-) -> Alert | None:
+def evaluate_cost_tripwire(total_cost_usd: float | None, max_cost_usd: float | None, now_iso: str) -> Alert | None:
     if max_cost_usd is None or total_cost_usd is None:
         return None
     val = finite_float(total_cost_usd)
     if val is None or val <= max_cost_usd:
         return None
-    return make_alert(
-        "cost-spike",
-        now_iso,
-        None,
-        None,
-        f"Total observed cost ${val:.4f} exceeds cap ${max_cost_usd:.4f}.",
-        {"total_cost_usd": round(val, 6), "max_cost_usd": round(max_cost_usd, 6)},
-    )
+    return make_alert("cost-spike", now_iso, None, None, f"Total observed cost ${val:.4f} exceeds cap ${max_cost_usd:.4f}.", {"total_cost_usd": round(val, 6), "max_cost_usd": round(max_cost_usd, 6)})

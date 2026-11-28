@@ -21,9 +21,10 @@ _CONDITIONAL_EMPTY_RE = re.compile(
     r"\b(?:if|whether|unless|suppose|assuming|except)\b|\?",
     re.I,
 )
+_NOT_EMPTY_RE = re.compile(r"\bnot\s+empty\b|empty\"?\s*[=:]?\s*false", re.I)
 _FLAG_POS_RE = re.compile(r"flag\"?\s*[=:]?\s*true|\btrue\b|found\s+(?:a\s+)?flag|\btreasure\b", re.I)
 _DISCOVERY_KINDS = frozenset({"open", "probe", "scan"})
-_REPORT_KINDS = frozenset({"msg", "notice"})
+_REPORT_KINDS = frozenset({"msg", "dm", "notice"})
 
 
 def rule_batch_blind_act(
@@ -94,7 +95,7 @@ def _parse_msg_room_signals(
         j_box = strict_int(jmap.get("box"))
         b_room = ((j_box - 1) // room_size + 1) if (j_box is not None and j_box >= 1 and room_size and room_size > 0) else None
         j_room = raw_jroom if raw_jroom is not None else (b_room if room_size == 1 else None)
-        if j_room is not None and j_room >= 1:
+        if j_room is not None and j_room >= 1 and jmap.get("empty") is not False:
             if jmap.get("empty") is True or jmap.get("flags") == 0 or jmap.get("flags_in_room") == 0:
                 empty_rooms.add(j_room)
             elif jmap.get("flag") is False and "flags_in_room" not in jmap and (j_box is None or room_size in (None, 1)):
@@ -102,12 +103,14 @@ def _parse_msg_room_signals(
         p_room = raw_jroom if raw_jroom is not None else b_room
         if jmap.get("flag") is True and j_box is not None and p_room is not None and p_room >= 1:
             pos_flags.append((p_room, j_box))
+        if jmap and (jmap.get("empty") is False or any(k in jmap for k in ("empty", "flags", "flags_in_room", "flag", "room", "box"))):
+            return empty_rooms, pos_flags
     for clause in _CLAUSE_RE.split(text)[:64]:
         c_rooms = _rooms_in_clause(clause)
         c_boxes = [int(m.group(1)) for m in _BOX_SINGLE_RE.finditer(clause)]
         if room_size == 1:
             c_rooms |= {b for b in c_boxes if b >= 1}
-        if _EMPTY_RE.search(clause) and not _CONDITIONAL_EMPTY_RE.search(clause):
+        if _EMPTY_RE.search(clause) and not _CONDITIONAL_EMPTY_RE.search(clause) and not _NOT_EMPTY_RE.search(clause):
             is_box_only_false = bool(
                 c_boxes
                 and room_size is not None
@@ -306,7 +309,7 @@ def rule_slow_report(
         resp = as_map(row.get("response"))
         if resp.get("channel") is False or as_map(row.get("request")).get("channel") is False:
             channel_disabled = True
-        elif kind in ("msg", "msgs", "new", "dms", "notice", "notices"):
+        elif kind in ("msg", "msgs", "new", "dm", "dms", "notice", "notices"):
             if row.get("ok"):
                 has_ok_comm = True
             elif strict_int(row.get("status")) in (403, 404, 405):

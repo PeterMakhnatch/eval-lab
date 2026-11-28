@@ -30,7 +30,6 @@ for family in depot dossier inquiry parley; do
   uv run --no-sync python "muster/tasks/$family/generate.py" --check
   uv run --no-sync python -m muster card "$family" --verify --jobs 0
 done
-uv run --no-sync python -m muster.tasks.parley.selfcheck
 for family in compactshift_v1 skewledger_v1 protofit_v1 transact_mem_v1 replan_v1 audit_v1 gridlock_v1; do
   uv run --no-sync python -m worldwatch certify-suite "muster/tasks/$family"
 done

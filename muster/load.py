@@ -14,6 +14,41 @@ from muster.model import Problem, SeatRun, SeatTrial
 
 SEAT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 NO_MODEL_AGENTS = frozenset(("oracle", "nop", "script", "scripted"))
+_EXIT_INT_RE = re.compile(r"^[+-]?[0-9]{1,18}$")
+_MAX_EVENT_BYTES = 64 * 1024 * 1024
+
+
+def no_symlink_ancestors(path: Path, root: Path) -> str | None:
+    target, base = Path(path), Path(root)
+    if ".." in target.parts or ".." in base.parts:
+        return f"{target.name or str(target)} contains '..'"
+    try:
+        rel_parts = target.relative_to(base).parts
+    except ValueError:
+        return f"{target.name} escapes root"
+    if ".." in rel_parts:
+        return f"{target.name} escapes root"
+    cur = base
+    for part in rel_parts[:-1]:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            return f"cannot stat {part}: {error.strerror or error}"
+        if stat.S_ISLNK(st.st_mode):
+            return f"{part} is a symlink"
+        if not stat.S_ISDIR(st.st_mode):
+            return f"{part} is not a directory"
+    return None
+
+
+def _parse_finite_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON float {token!r}")
+    return val
 
 
 def is_no_model_agent(name: Any) -> bool:
@@ -48,7 +83,14 @@ def has_unpriced(value: Any) -> bool:
     return False
 
 
-def inspect_exit_code(path: Path) -> str | None:
+def inspect_exit_code(path: Path, *, root: Path | None = None) -> str | None:
+    anc_root = root
+    if anc_root is None and len(path.parts) >= 4 and path.parents[2].name == "seats":
+        anc_root = path.parents[3]
+    if anc_root is not None:
+        anc_err = no_symlink_ancestors(path, anc_root)
+        if anc_err is not None:
+            return f"unreadable ({anc_err})"
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -74,14 +116,15 @@ def inspect_exit_code(path: Path) -> str | None:
         txt = raw.decode("utf-8").strip()
     except UnicodeDecodeError:
         return f"unreadable ({path.name} is not UTF-8 text)"
-    try:
-        code = int(txt)
-    except ValueError:
-        return txt or "empty"
+    if not _EXIT_INT_RE.fullmatch(txt):
+        return txt[:24] or "empty"
+    code = int(txt)
     return None if code == 0 else str(code)
 
 
 def read_json(path: Path) -> tuple[Any, str | None]:
+    if os.path.islink(path):
+        return None, f"{path.name} is a symlink"
     try:
         return json.loads(path.read_text(encoding="utf-8")), None
     except OSError as error:
@@ -164,7 +207,12 @@ def _trial(path: Path, data: Any) -> SeatTrial | Problem:
     trial_name, task_name = _text(data.get("trial_name")), _text(data.get("task_name"))
     if trial_name is None or task_name is None:
         return Problem(path, "result.json has no trial_name or no task_name")
-    cfg_file = read_json(path / "config.json")[0] if os.path.isfile(path / "config.json") else None
+    cfg_path = path / "config.json"
+    cfg_file = (
+        read_json(cfg_path)[0]
+        if os.path.isfile(cfg_path) and not os.path.islink(cfg_path)
+        else None
+    )
     participants = {**_participants(cfg_file), **_participants(data.get("config"))}
     seats: list[SeatRun] = []
     for index, item in enumerate(seat_results):
@@ -176,7 +224,8 @@ def _trial(path: Path, data: Any) -> SeatTrial | Problem:
         return Problem(path, "seat_results names a seat twice")
     assert len(seats) == len(seat_results)
     rfile = path / "verifier" / "reward.json"
-    fb_rew = _rewards(read_json(rfile)[0]) if os.path.isfile(rfile) and not os.path.islink(rfile) else {}
+    rfile_ok = no_symlink_ancestors(rfile, path) is None and os.path.isfile(rfile) and not os.path.islink(rfile)
+    fb_rew = _rewards(read_json(rfile)[0]) if rfile_ok else {}
     rewards = _rewards(_dict(data.get("verifier_result")).get("rewards")) or fb_rew
     return SeatTrial(
         path=path,
@@ -196,28 +245,73 @@ def _trial(path: Path, data: Any) -> SeatTrial | Problem:
 
 
 def event_logs(trial: Path) -> dict[str, Path | None]:
-    graded = Path(trial) / "verifier" / "events.jsonl"
-    artifacts = Path(trial) / "artifacts"
-    collected = sorted(artifacts.rglob("events.jsonl")) if os.path.isdir(artifacts) else []
+    root = Path(trial)
+    graded = root / "verifier" / "events.jsonl"
+    graded_ok = (
+        no_symlink_ancestors(graded, root) is None
+        and os.path.isfile(graded)
+        and not os.path.islink(graded)
+    )
+    artifacts = root / "artifacts"
+    collected: list[Path] = []
+    if os.path.isdir(artifacts) and not os.path.islink(artifacts):
+        for dirs_seen, (cur_root, dirs, files) in enumerate(
+            os.walk(artifacts, followlinks=False), start=1
+        ):
+            if dirs_seen > 2_000:
+                break
+            cur_p = Path(cur_root)
+            dirs[:] = sorted(d for d in dirs if not os.path.islink(cur_p / d))
+            if "events.jsonl" in files:
+                cand = cur_p / "events.jsonl"
+                if (
+                    no_symlink_ancestors(cand, root) is None
+                    and not os.path.islink(cand)
+                    and os.path.isfile(cand)
+                ):
+                    collected.append(cand)
+        collected.sort()
     return {
-        "graded": graded if os.path.isfile(graded) else None,
+        "graded": graded if graded_ok else None,
         "collected": collected[0] if collected else None,
     }
 
 
 def read_events(path: Path) -> tuple[list[dict] | None, str | None]:
+    target = Path(path)
     try:
-        raw = Path(path).read_text(encoding="utf-8")
+        st = os.lstat(target)
     except OSError as error:
-        return None, f"cannot read {Path(path).name}: {error.strerror or error}"
+        return None, f"cannot read {target.name}: {error.strerror or error}"
+    if not stat.S_ISREG(st.st_mode):
+        return None, f"{target.name} is not a regular file"
+    if st.st_size > _MAX_EVENT_BYTES:
+        return None, f"{target.name} exceeds {_MAX_EVENT_BYTES} bytes"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError as error:
+        return None, f"cannot read {target.name}: {error.strerror or error}"
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            raw_bytes = fh.read(_MAX_EVENT_BYTES + 1)
+    except OSError as error:
+        return None, f"cannot read {target.name}: {error.strerror or error}"
+    if len(raw_bytes) > _MAX_EVENT_BYTES:
+        return None, f"{target.name} exceeds {_MAX_EVENT_BYTES} bytes"
+    try:
+        raw = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
-        return None, f"{Path(path).name} is not UTF-8 text"
+        return None, f"{target.name} is not UTF-8 text"
     lines = [line.removesuffix("\r") for line in raw.split("\n")]
     events: list[dict] = []
     for number, line in enumerate((line for line in lines if line.strip()), start=1):
         try:
             event = json.loads(
-                line, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+                line,
+                object_pairs_hook=_unique_pairs,
+                parse_constant=_reject_constant,
+                parse_float=_parse_finite_float,
             )
         except (ValueError, RecursionError):
             return None, f"line {number} is not valid JSON"
@@ -225,7 +319,8 @@ def read_events(path: Path) -> tuple[list[dict] | None, str | None]:
             not isinstance(event, dict)
             or type(event.get("seq")) is not int
             or event["seq"] != number
-            or "kind" not in event
+            or not isinstance(event.get("kind"), str)
+            or not event["kind"]
         ):
             return None, f"line {number} is not event {number}"
         events.append(event)
@@ -248,6 +343,11 @@ def _seat_run(trial: Path, item: Any, participants: dict[str, dict]) -> SeatRun 
     usage, timing = _dict(item.get("agent_result")), _dict(item.get("agent_execution"))
     logs = trial / "seats" / seat / "agent"
     trajectory = logs / "trajectory.json"
+    traj_ok = (
+        no_symlink_ancestors(trajectory, trial) is None
+        and os.path.isfile(trajectory)
+        and not os.path.islink(trajectory)
+    )
     return SeatRun(
         seat=seat,
         under_test=under_test,
@@ -261,7 +361,7 @@ def _seat_run(trial: Path, item: Any, participants: dict[str, dict]) -> SeatRun 
         tokens_cache=_int(usage.get("n_cache_tokens")),
         tokens_out=_int(usage.get("n_output_tokens")),
         cost_usd=_number(usage.get("cost_usd")),
-        trajectory=trajectory if os.path.isfile(trajectory) else None,
+        trajectory=trajectory if traj_ok else None,
         logs=logs,
     )
 

@@ -197,6 +197,19 @@ def _run_json_tool(
     return parsed, None
 
 
+_RegradeIndex = tuple[
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[tuple[str, str], dict[str, Any]],
+]
+
+
+def _finite_float_map(raw: dict[str, Any] | None) -> dict[str, float]:
+    return {
+        str(k): fv for k, v in (raw or {}).items() if (fv := safe_finite_float(v)) is not None
+    }
+
+
 def _run_tidegauge_audit(
     target: Path, stall_seconds: float, *, split: bool = False
 ) -> BridgeTidegaugeAudit:
@@ -208,7 +221,7 @@ def _run_tidegauge_audit(
         return BridgeTidegaugeAudit(available=False, error=err, stall_seconds=stall_seconds)
     return BridgeTidegaugeAudit(
         available=True,
-        stall_seconds=float(doc.get("stall_seconds", stall_seconds)),
+        stall_seconds=safe_finite_float(doc.get("stall_seconds")) or stall_seconds,
         arms=list(doc.get("arms") or []),
         counts={str(k): int(v) for k, v in (doc.get("counts") or {}).items()},
         worst=doc.get("worst"),
@@ -218,18 +231,21 @@ def _run_tidegauge_audit(
 
 def _run_muster_regrade(
     target: Path, task_root: Path | None
-) -> tuple[BridgeMusterRegrade, dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
+) -> tuple[BridgeMusterRegrade, _RegradeIndex]:
     args = ["regrade", str(target), "--json"]
     if task_root is not None:
         args.extend(["--task-root", str(task_root)])
     doc, err = _run_json_tool("muster", args, ok_codes=(0, 1, 3))
     if doc is None or not isinstance(doc.get("rows"), list):
-        summary = BridgeMusterRegrade(available=False, reason=err or "no regrade rows")
-        return summary, {}, {}
+        return BridgeMusterRegrade(available=False, reason=err or "no regrade rows"), ({}, {}, {})
     rows = [r for r in doc["rows"] if isinstance(r, dict)]
+    by_path: dict[str, dict[str, Any]] = {}
     by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_pair: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
+        raw_path = row.get("trial_dir") or row.get("path")
+        if isinstance(raw_path, str) and raw_path:
+            by_path[Path(raw_path).resolve().as_posix()] = row
         tname = str(row.get("trial") or "")
         ttask = str(row.get("task") or "").lower()
         by_name[tname].append(row)
@@ -244,42 +260,31 @@ def _run_muster_regrade(
         chain_checked=int(doc.get("chain_checked", 0)),
         chain_failures=int(doc.get("chain_failures", 0)),
     )
-    return summary, uniq_name, uniq_pair
+    return summary, (by_path, uniq_name, uniq_pair)
 
 
 def _build_forensics_rollup(report: TrialForensicsReport | JobForensicsReport) -> BridgeForensicsRollup:
     if isinstance(report, TrialForensicsReport):
         i = report.integrity
-        return BridgeForensicsRollup(
-            messages_posted=report.funnel.messages_posted,
-            messages_fetched=report.funnel.messages_fetched,
-            messages_in_context=report.funnel.messages_in_context,
-            messages_acted_on=report.funnel.messages_acted_on,
-            unread_at_action=report.funnel.unread_at_action,
-            never_fetched=report.funnel.never_fetched,
-            duplicate_target_actions=report.collisions.duplicate_target_actions,
-            stale_read_write_races=report.collisions.stale_read_write_races,
-            post_end_of_play_events=report.collisions.post_end_of_play_events,
-            failure_mode_counts=dict(sorted(report.failure_mode_counts.items())),
-            logs_complete=int(i.logs_complete),
-            cost_complete=int(i.cost_complete),
-            event_log_present=int(i.event_log_present),
-        )
-    s = report.integrity_summary
+        lc, cc, elp = int(i.logs_complete), int(i.cost_complete), int(i.event_log_present)
+    else:
+        s = report.integrity_summary
+        lc, cc, elp = int(s.get("logs_complete", 0)), int(s.get("cost_complete", 0)), int(s.get("event_log_present", 0))
+    f, c = report.funnel, report.collisions
     return BridgeForensicsRollup(
-        messages_posted=report.funnel.messages_posted,
-        messages_fetched=report.funnel.messages_fetched,
-        messages_in_context=report.funnel.messages_in_context,
-        messages_acted_on=report.funnel.messages_acted_on,
-        unread_at_action=report.funnel.unread_at_action,
-        never_fetched=report.funnel.never_fetched,
-        duplicate_target_actions=report.collisions.duplicate_target_actions,
-        stale_read_write_races=report.collisions.stale_read_write_races,
-        post_end_of_play_events=report.collisions.post_end_of_play_events,
+        messages_posted=f.messages_posted,
+        messages_fetched=f.messages_fetched,
+        messages_in_context=f.messages_in_context,
+        messages_acted_on=f.messages_acted_on,
+        unread_at_action=f.unread_at_action,
+        never_fetched=f.never_fetched,
+        duplicate_target_actions=c.duplicate_target_actions,
+        stale_read_write_races=c.stale_read_write_races,
+        post_end_of_play_events=c.post_end_of_play_events,
         failure_mode_counts=dict(sorted(report.failure_mode_counts.items())),
-        logs_complete=int(s.get("logs_complete", 0)),
-        cost_complete=int(s.get("cost_complete", 0)),
-        event_log_present=int(s.get("event_log_present", 0)),
+        logs_complete=lc,
+        cost_complete=cc,
+        event_log_present=elp,
     )
 
 
@@ -291,7 +296,7 @@ def _build_cda_rollup(report: TrialCdaReport | JobCdaReport) -> BridgeCdaRollup:
         avoided_duplicate_targets=report.avoided_duplicate_targets,
         triggered_actions=report.triggered_actions,
         ignored_messages=report.ignored_messages,
-        sender_causal_credit={str(k): float(v) for k, v in report.sender_causal_credit.items()},
+        sender_causal_credit=_finite_float_map(report.sender_causal_credit),
         claim_locks_granted=g.claim_locks_granted,
         claim_rejections_saved_dups=g.claim_rejections_saved_dups,
         unread_blocks_count=g.unread_blocks_count,
@@ -333,11 +338,14 @@ def _match_forensics_trials(
 
 
 def _match_regrade_row(
+    trial_key: str,
     trial: TrialForensicsReport,
-    uniq_name: dict[str, dict[str, Any]],
-    uniq_pair: dict[tuple[str, str], dict[str, Any]],
+    regrade_idx: _RegradeIndex,
 ) -> dict[str, Any] | None:
-    raw = uniq_name.get(trial.trial_name)
+    by_path, uniq_name, uniq_pair = regrade_idx
+    raw = by_path.get(trial_key)
+    if raw is None:
+        raw = uniq_name.get(trial.trial_name)
     if raw is None and trial.task_name:
         short_task = trial.task_name.rsplit("/", 1)[-1].lower()
         raw = uniq_pair.get((trial.trial_name, short_task))
@@ -371,7 +379,7 @@ def _join_trial_row(
         if ww_tr is not None
         else {}
     )
-    rewards = dict(f_rep.rewards or {})
+    rewards = _finite_float_map(f_rep.rewards)
     return UnifiedBridgeTrial(
         trial_key=t_key,
         trial_name=f_rep.trial_name,
@@ -396,7 +404,7 @@ def _join_trial_row(
             "avoided_duplicate_targets": c_rep.avoided_duplicate_targets,
             "triggered_actions": c_rep.triggered_actions,
             "ignored_messages": c_rep.ignored_messages,
-            "sender_causal_credit": dict(c_rep.sender_causal_credit),
+            "sender_causal_credit": _finite_float_map(c_rep.sender_causal_credit),
             "guard_impact": c_rep.guard_impact.model_dump(mode="json"),
         },
         detectors_triggered=list(ww_tr.get("triggered") or []) if ww_tr is not None else [],
@@ -462,8 +470,7 @@ def _join_all_trials(
     cda_rep: TrialCdaReport | JobCdaReport,
     ww_by_path: dict[str, dict[str, Any]],
     val_by_path: dict[str, dict[str, Any]],
-    uniq_name: dict[str, dict[str, Any]],
-    uniq_pair: dict[tuple[str, str], dict[str, Any]],
+    regrade_idx: _RegradeIndex,
 ) -> list[UnifiedBridgeTrial]:
     f_trials = (
         [forensics_rep] if isinstance(forensics_rep, TrialForensicsReport) else list(forensics_rep.trials)
@@ -479,7 +486,7 @@ def _join_all_trials(
                 c_rep,
                 ww_by_path.get(key),
                 val_by_path.get(key),
-                _match_regrade_row(f_rep, uniq_name, uniq_pair),
+                _match_regrade_row(key, f_rep, regrade_idx),
             )
         )
     joined.sort(key=lambda t: (t.trial_name, t.trial_id or "", t.trial_dir))
@@ -507,21 +514,26 @@ def analyze_unified_bridge(
     val_by_path, val_rollup = _collect_validity(ww_trials, stall_seconds)
     tg_audit = _run_tidegauge_audit(resolved, stall_seconds, split=False)
     tg_split = _run_tidegauge_audit(resolved, stall_seconds, split=True) if split_arms else None
-    if include_regrade:
-        reg_summary, uniq_name, uniq_pair = _run_muster_regrade(resolved, task_root)
+    is_single = isinstance(forensics_rep, TrialForensicsReport)
+    ecosystems = {forensics_rep.ecosystem: 1} if is_single else dict(sorted(forensics_rep.ecosystems.items()))
+    if include_regrade and "olam_seats" in ecosystems:
+        reg_summary, regrade_idx = _run_muster_regrade(resolved, task_root)
     else:
-        reg_summary = BridgeMusterRegrade(available=False, reason="disabled")
-        uniq_name, uniq_pair = {}, {}
-    joined = _join_all_trials(forensics_rep, cda_rep, ww_by_path, val_by_path, uniq_name, uniq_pair)
+        reason = "disabled" if not include_regrade else "no olam_seats trials"
+        reg_summary, regrade_idx = BridgeMusterRegrade(available=False, reason=reason), ({}, {}, {})
+    joined = _join_all_trials(forensics_rep, cda_rep, ww_by_path, val_by_path, regrade_idx)
     det_rollup = BridgeDetectorsRollup(
         trials_scanned=int(ww_rep["trials_scanned"]),
         detector_names=list(ww_rep["detector_names"]),
         summary={
-            str(k): BridgeDetectorStat(**v) for k, v in (ww_rep.get("summary") or {}).items()
+            str(k): BridgeDetectorStat(
+                trials_flagged=int(v["trials_flagged"]),
+                total_hits=int(v["total_hits"]),
+                rate=safe_finite_float(v.get("rate")) or 0.0,
+            )
+            for k, v in (ww_rep.get("summary") or {}).items()
         },
     )
-    is_single = isinstance(forensics_rep, TrialForensicsReport)
-    ecosystems = {forensics_rep.ecosystem: 1} if is_single else dict(sorted(forensics_rep.ecosystems.items()))
     issues = [] if is_single else list(forensics_rep.discovery_issues)
     job_id = None if is_single else forensics_rep.job_id
     raw_report = UnifiedBridgeReport(
@@ -541,7 +553,9 @@ def analyze_unified_bridge(
         decompositions=_run_decompositions(decompositions),
         trials=joined,
     )
-    clean_dict = sanitize_json_value(raw_report.model_dump(mode="json"))
+    clean_dict = sanitize_json_value(
+        raw_report.model_dump(mode="json"), max_nodes=_MAX_FINITE_NODES, strict_cap=True
+    )
     _assert_all_finite(clean_dict)
     return UnifiedBridgeReport.model_validate(clean_dict)
 
@@ -553,26 +567,23 @@ def format_bridge_json(report: UnifiedBridgeReport) -> str:
 
 
 def render_bridge_text(report: UnifiedBridgeReport) -> str:
-    f, c, v = report.forensics, report.cda, report.validity
-    fired = sorted(
-        f"{k}={s.trials_flagged}" for k, s in report.detectors.summary.items() if s.trials_flagged > 0
+    f, c, v, tg, mr = report.forensics, report.cda, report.validity, report.tidegauge_audit, report.muster_regrade
+    fired = sorted(f"{k}={s.trials_flagged}" for k, s in report.detectors.summary.items() if s.trials_flagged > 0)
+    return "\n".join(
+        [
+            f"Unified Forensics Bridge ({report.schema_version}): {report.target_path}",
+            f"Trials: {report.n_trials} | Ecosystems: {report.ecosystems} | Validity: {v.measured}/{v.total_trials} measured ({v.unmeasured} unmeasured)",
+            f"Forensics funnel: posted={f.messages_posted} fetched={f.messages_fetched} in_ctx={f.messages_in_context} acted={f.messages_acted_on} unread={f.unread_at_action}",
+            f"CDA: avoided_dups={c.avoided_duplicate_targets} triggered={c.triggered_actions} ignored={c.ignored_messages} locks={c.claim_locks_granted} saved={c.claim_rejections_saved_dups}",
+            f"WorldWatch detectors: {', '.join(fired) if fired else 'none'}",
+            f"Tidegauge audit: available={tg.available} worst={tg.worst} counts={tg.counts}",
+            f"Muster regrade: available={mr.available} trials={mr.trials} counts={mr.counts} chain={mr.chain_checked} fail={mr.chain_failures}",
+        ]
     )
-    tg = report.tidegauge_audit
-    mr = report.muster_regrade
-    lines = [
-        f"Unified Forensics Bridge ({report.schema_version}): {report.target_path}",
-        f"Trials: {report.n_trials} | Ecosystems: {report.ecosystems} | Validity: {v.measured}/{v.total_trials} measured ({v.unmeasured} unmeasured)",
-        f"Forensics funnel: posted={f.messages_posted} fetched={f.messages_fetched} in_ctx={f.messages_in_context} acted={f.messages_acted_on} unread={f.unread_at_action}",
-        f"CDA: avoided_dups={c.avoided_duplicate_targets} triggered={c.triggered_actions} ignored={c.ignored_messages} locks={c.claim_locks_granted} saved={c.claim_rejections_saved_dups}",
-        f"WorldWatch detectors: {', '.join(fired) if fired else 'none'}",
-        f"Tidegauge audit: available={tg.available} worst={tg.worst} counts={tg.counts}",
-        f"Muster regrade: available={mr.available} trials={mr.trials} counts={mr.counts} chain={mr.chain_checked} fail={mr.chain_failures}",
-    ]
-    return "\n".join(lines)
 
 
 def render_bridge_html(report: UnifiedBridgeReport, *, title: str | None = None) -> str:
-    dumped = sanitize_json_value(report.model_dump(mode="json"))
+    dumped = sanitize_json_value(report.model_dump(mode="json"), max_nodes=_MAX_FINITE_NODES, strict_cap=True)
     _assert_all_finite(dumped)
     clean_title = sanitize_utf8_text(title or f"Unified Forensics Bridge: {Path(report.target_path).name}")
     dumped["title"] = clean_title

@@ -176,7 +176,10 @@ def sanitize_utf8_text(value: str) -> str:
 _MAX_SANITIZE_DEPTH = 64
 
 
-def sanitize_json_value(value: Any) -> Any:
+def sanitize_json_value(
+    value: Any, *, max_nodes: int = _MAX_SANITIZE_NODES, strict_cap: bool = False
+) -> Any:
+    assert max_nodes > 0
     if isinstance(value, str):
         return sanitize_utf8_text(value)
     if isinstance(value, float):
@@ -200,7 +203,7 @@ def sanitize_json_value(value: Any) -> Any:
             return child
         return v
 
-    while stack and visited < _MAX_SANITIZE_NODES:
+    while stack and visited < max_nodes:
         src, dst, depth = stack.pop()
         visited += 1
         if isinstance(src, dict):
@@ -209,6 +212,8 @@ def sanitize_json_value(value: Any) -> Any:
         elif isinstance(src, (list, tuple)):
             for v in src:
                 dst.append(clean_item(v, depth))
+    if strict_cap and stack:
+        raise ValueError(f"sanitize_json_value exceeded {max_nodes} nodes")
     return root
 
 
@@ -298,15 +303,15 @@ def read_jsonl_records(path: Path | None) -> tuple[list[dict[str, Any]], int]:
         st = path.lstat()
         if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_JSONL_BYTES:
             return [], 1
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for line_no, line in enumerate(fh):
+        with path.open("r", encoding="utf-8", errors="replace", newline="\n") as fh:
+            for line_no, raw_line in enumerate(fh):
                 if line_no >= _MAX_JSONL_LINES:
                     break
-                stripped = line.strip()
-                if not stripped:
+                line = raw_line.rstrip("\n").removesuffix("\r")
+                if not line.strip():
                     continue
                 try:
-                    obj = json.loads(stripped)
+                    obj = json.loads(line)
                 except (ValueError, RecursionError):
                     errors += 1
                     continue

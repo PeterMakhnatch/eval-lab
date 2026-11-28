@@ -21,35 +21,133 @@ MAX_CHAIN_LINES = 1_000_000
 MAX_CHAIN_BYTES = 64 * 1024 * 1024
 _READ_CHUNK = 65_536
 _TRANSIENT_MODS = ("worldkit", "codec")
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SYS_PREFIXES = tuple(
+    p for p in {Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()}
+)
+
+
+def clone_json(value: Any, *, max_nodes: int = 2_000_000) -> Any:
+    if not isinstance(value, dict | list):
+        return value if isinstance(value, str | int | float | bool | type(None)) else copy.deepcopy(value)
+    root: Any = {} if isinstance(value, dict) else []
+    stack: list[tuple[Any, Any]] = [(value, root)]
+    visited = 0
+    while stack:
+        visited += 1
+        assert visited <= max_nodes
+        src, dst = stack.pop()
+        items = src.items() if isinstance(src, dict) else enumerate(src)
+        for k, v in items:
+            if isinstance(v, dict):
+                child: Any = {}
+                stack.append((v, child))
+            elif isinstance(v, list):
+                child = []
+                stack.append((v, child))
+            else:
+                child = v if isinstance(v, str | int | float | bool | type(None)) else copy.deepcopy(v)
+            if isinstance(dst, dict):
+                dst[k] = child
+            else:
+                dst.append(child)
+    return root
+
+
+def _world_module_names(world: Path) -> set[str]:
+    names = set(_TRANSIENT_MODS)
+    if world.is_dir():
+        for entry in sorted(world.iterdir())[:256]:
+            if entry.is_file() and entry.suffix == ".py":
+                names.add(entry.stem)
+            elif entry.is_dir() and not entry.name.startswith("."):
+                names.add(entry.name)
+    return names
+
+
+def _is_task_local_mod(name: str, mod: Any, task_res: Path, local_names: set[str]) -> bool:
+    if name in local_names or any(name.startswith(f"{n}.") for n in local_names):
+        return True
+    if mod is None:
+        return False
+    mfile = getattr(mod, "__file__", None)
+    if isinstance(mfile, str):
+        try:
+            rfile = Path(mfile).resolve()
+            if rfile.is_relative_to(task_res):
+                return True
+            if not any(rfile.is_relative_to(p) for p in _SYS_PREFIXES) and not rfile.is_relative_to(_REPO_ROOT):
+                return True
+        except (OSError, ValueError):
+            pass
+    mpath = getattr(mod, "__path__", None)
+    if mpath:
+        for p in list(mpath)[:32]:
+            try:
+                if Path(p).resolve().is_relative_to(task_res):
+                    return True
+            except (OSError, ValueError):
+                pass
+    return False
+
+
+def _snapshot_and_clear_mods(task_res: Path, local_names: set[str]) -> tuple[set[str], dict[str, Any]]:
+    before = set(sys.modules)
+    saved: dict[str, Any] = {}
+    for k in list(sys.modules):
+        mod = sys.modules[k]
+        if _is_task_local_mod(k, mod, task_res, local_names):
+            saved[k] = mod
+            sys.modules.pop(k, None)
+    return before, saved
+
+
+def _collect_and_restore_mods(
+    before: set[str],
+    saved: dict[str, Any],
+    task_mods: dict[str, Any],
+    task_res: Path,
+    local_names: set[str],
+    *,
+    capture: bool,
+) -> None:
+    for k in list(sys.modules):
+        mod = sys.modules[k]
+        if (k not in before and _is_task_local_mod(k, mod, task_res, local_names)) or k in local_names:
+            if capture:
+                task_mods[k] = mod
+            sys.modules.pop(k, None)
+    for k in list(saved):
+        sys.modules[k] = saved[k]
 
 
 def _wrap_task_scorer(
-    raw_score: Callable[[list[dict], dict], dict], world: Path, task_mods: dict[str, ModuleType]
+    raw_score: Callable[[list[dict], dict], dict],
+    world: Path,
+    task_mods: dict[str, ModuleType],
+    task_res: Path,
+    local_names: set[str],
 ) -> Callable[[list[dict], dict], dict]:
     world_dir = str(world)
 
-    def isolated_score(events: list[dict], instance: dict) -> dict:
+    def isolated_score(ev_rows: list[dict], instance: dict) -> dict:
         saved_path, saved_flag = list(sys.path), sys.dont_write_bytecode
-        caller_mods = {k: sys.modules[k] for k in _TRANSIENT_MODS if k in sys.modules}
-        for name in _TRANSIENT_MODS:
-            sys.modules.pop(name, None)
+        before, caller_mods = _snapshot_and_clear_mods(task_res, local_names)
         sys.modules.update(task_mods)
         if world_dir in sys.path:
             sys.path.remove(world_dir)
         sys.path.insert(0, world_dir)
         sys.dont_write_bytecode = True
         try:
-            result = raw_score(copy.deepcopy(events), copy.deepcopy(instance))
-            for name in _TRANSIENT_MODS:
-                if name in sys.modules:
-                    task_mods[name] = sys.modules[name]
+            result = raw_score(clone_json(ev_rows), clone_json(instance))
+            _collect_and_restore_mods(before, caller_mods, task_mods, task_res, local_names, capture=True)
             return result
+        except BaseException:
+            _collect_and_restore_mods(before, caller_mods, task_mods, task_res, local_names, capture=False)
+            raise
         finally:
             sys.path[:] = saved_path
             sys.dont_write_bytecode = saved_flag
-            for name in _TRANSIENT_MODS:
-                sys.modules.pop(name, None)
-            sys.modules.update(caller_mods)
 
     return isolated_score
 
@@ -64,41 +162,37 @@ def load_score(task: Path) -> tuple[Callable[[list[dict], dict], dict] | None, d
         return None, None, f"cannot read the task's instance.json: {type(error).__name__}"
     if not isinstance(instance, dict):
         return None, None, "the task's instance.json is not a JSON object"
-    mod_name = f"muster_verify_{abs(hash(str(task.resolve())))}"
+    task_res = task.resolve()
+    mod_name = f"muster_verify_{abs(hash(str(task_res)))}"
     spec = importlib.util.spec_from_file_location(mod_name, verify)
     if spec is None or spec.loader is None:
         return None, None, "cannot import tests/verify.py"
     module = importlib.util.module_from_spec(spec)
     saved_path, saved_flag = list(sys.path), sys.dont_write_bytecode
-    caller_mods = {k: sys.modules[k] for k in _TRANSIENT_MODS if k in sys.modules}
+    local_names = _world_module_names(world)
+    before, caller_mods = _snapshot_and_clear_mods(task_res, local_names)
     had_prev, prev_mod = (mod_name in sys.modules), sys.modules.get(mod_name)
     task_mods: dict[str, ModuleType] = {}
-    for name in _TRANSIENT_MODS:
-        sys.modules.pop(name, None)
     sys.path.insert(0, str(world))
     sys.dont_write_bytecode = True
     sys.modules[mod_name] = module
     try:
         spec.loader.exec_module(module)
-        for name in _TRANSIENT_MODS:
-            if name in sys.modules:
-                task_mods[name] = sys.modules[name]
+        _collect_and_restore_mods(before, caller_mods, task_mods, task_res, local_names, capture=True)
     except (Exception, SystemExit) as error:
         if had_prev and prev_mod is not None:
             sys.modules[mod_name] = prev_mod
         else:
             sys.modules.pop(mod_name, None)
+        _collect_and_restore_mods(before, caller_mods, task_mods, task_res, local_names, capture=False)
         return None, None, f"tests/verify.py does not import: {type(error).__name__}: {error}"
     finally:
         sys.path[:] = saved_path
         sys.dont_write_bytecode = saved_flag
-        for name in _TRANSIENT_MODS:
-            sys.modules.pop(name, None)
-        sys.modules.update(caller_mods)
     raw_score = getattr(module, "score", None)
     if not callable(raw_score):
         return None, None, "tests/verify.py has no score(events, instance)"
-    return _wrap_task_scorer(raw_score, world, task_mods), copy.deepcopy(instance), None
+    return _wrap_task_scorer(raw_score, world, task_mods, task_res, local_names), clone_json(instance), None
 
 
 def replay(
@@ -110,13 +204,12 @@ def replay(
 ) -> tuple[dict, str | None]:
     if not isinstance(instance, dict):
         return {}, "instance is not a JSON object"
-    caller_mods = {k: sys.modules[k] for k in _TRANSIENT_MODS if k in sys.modules}
     had_key = "WORLD_HMAC_KEY" in os.environ
     saved_key = os.environ.get("WORLD_HMAC_KEY")
     if hmac_key is not None:
         os.environ["WORLD_HMAC_KEY"] = hmac_key
     try:
-        raw = score(copy.deepcopy(event_rows), copy.deepcopy(instance))
+        raw = score(clone_json(event_rows), clone_json(instance))
     except (Exception, SystemExit) as error:
         return {}, f"score() failed: {type(error).__name__}: {error}"
     finally:
@@ -125,10 +218,6 @@ def replay(
                 os.environ["WORLD_HMAC_KEY"] = saved_key
             else:
                 os.environ.pop("WORLD_HMAC_KEY", None)
-        for name in _TRANSIENT_MODS:
-            if name not in caller_mods:
-                sys.modules.pop(name, None)
-        sys.modules.update(caller_mods)
     if not isinstance(raw, dict):
         return {}, f"score() returned {type(raw).__name__}, expected dict"
     rewards: dict[str, float] = {}
@@ -213,6 +302,21 @@ def read_chain_text(path: Path, max_bytes: int = MAX_CHAIN_BYTES) -> tuple[str |
         return None, f"{target.name} is not UTF-8 text"
 
 
+def _match_row_hash(event: dict[str, Any], eh: str) -> tuple[str | None, bool, str | None]:
+    had_val_err = False
+    for esc_ascii in (False, True):
+        try:
+            digest = events.entry_hash(event, ensure_ascii=esc_ascii)
+        except ValueError:
+            had_val_err = True
+            continue
+        if hmac.compare_digest(eh, digest):
+            return digest, esc_ascii, None
+    if had_val_err:
+        return None, False, "holds a value that has no canonical JSON form"
+    return None, False, "was changed after it was written (entry_hash differs)"
+
+
 def _link_problem(
     event: object, idx: int, previous: str, hmac_key: str | None, *, has_hmac: bool = False
 ) -> str | None:
@@ -225,12 +329,9 @@ def _link_problem(
         return "has no prev_hash and entry_hash"
     if not hmac.compare_digest(event["prev_hash"], previous):
         return "does not follow the line before it (prev_hash differs)"
-    try:
-        digest = events.entry_hash(event)
-    except ValueError:
-        return "holds a value that has no canonical JSON form"
-    if not hmac.compare_digest(event["entry_hash"], digest):
-        return "was changed after it was written (entry_hash differs)"
+    digest, _, err = _match_row_hash(event, event["entry_hash"])
+    if digest is None:
+        return err
     if hmac_key is None:
         return "has no valid hmac digest" if has_hmac and not _is_digest(event.get("hmac")) else None
     given = event.get("hmac")
@@ -252,8 +353,20 @@ def _reject_constant(token: str) -> Any:
     raise ValueError(f"non-finite JSON constant {token!r}")
 
 
+def _parse_finite_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON float {token!r}")
+    return val
+
+
 def parse_strict_json(text: str) -> Any:
-    return json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+    return json.loads(
+        text,
+        object_pairs_hook=_unique_pairs,
+        parse_constant=_reject_constant,
+        parse_float=_parse_finite_float,
+    )
 
 
 def read_json_bounded(path: Path, max_bytes: int = 16 * 1024 * 1024) -> tuple[Any, str | None]:
@@ -300,8 +413,9 @@ def check_event_chain(
         problem = _link_problem(row, idx, previous, hmac_key, has_hmac=has_hmac)
         if problem is not None:
             return False, f"line {number} {problem}", len(rows)
-        canon = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-        if stripped != canon:
+        canon_f = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        canon_t = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        if stripped not in (canon_f, canon_t):
             return False, f"line {number} is not in canonical JSON form", len(rows)
         previous = row["entry_hash"]
     if expected_head is not None and not hmac.compare_digest(previous, expected_head):
@@ -369,7 +483,7 @@ def regrade_trial(
     replayed, error = replay(
         score,
         log,
-        copy.deepcopy(instance) if isinstance(instance, dict) else instance,
+        clone_json(instance) if isinstance(instance, dict) else instance,
         hmac_key=hmac_key,
     )
     if error:

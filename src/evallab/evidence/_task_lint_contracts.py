@@ -432,9 +432,10 @@ def lint_static_security_contract(
 ) -> None:
     env_dir = task_dir / "environment"
     if env_dir.exists() or env_dir.is_symlink():
-        py_files, py_escaped = iter_bounded_files(
-            task_dir, env_dir, suffixes=frozenset({".py"}), max_files=201
+        env_files, env_escaped = iter_bounded_files(
+            task_dir, env_dir, suffixes=None, max_files=2_000
         )
+        py_files = [p for p in env_files if p.suffix == ".py"]
         if len(py_files) > 200:
             msg = "environment/ exceeds 200 Python files (static scan cap exceeded)"
             emit(
@@ -444,10 +445,14 @@ def lint_static_security_contract(
                 msg,
                 "environment",
             )
-        for esc in py_escaped:
-            msg = f"Environment path escapes task dir ({esc.name})"
-            emit("unsafe_path_escape", "error", "isolation_hazards", msg, "environment")
         root_res = task_dir.resolve()
+        for esc in env_escaped:
+            try:
+                esc_rel = esc.relative_to(root_res).as_posix()
+            except ValueError:
+                esc_rel = "environment"
+            msg = f"Environment path escapes task dir ({esc.name})"
+            emit("unsafe_path_escape", "error", "isolation_hazards", msg, esc_rel)
         for p in py_files[:200]:
             txt, _ = read_bounded_text(task_dir, p)
             if txt is not None and _HARDCODED_SIGN_SECRET_RE.search(txt):

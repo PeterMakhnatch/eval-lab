@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 import stat
@@ -54,6 +55,24 @@ def _claim_lock_target(request: dict[str, Any], response: dict[str, Any]) -> str
     return None
 
 
+def _match_muster_entry_hash(body: dict[str, Any], eh: str) -> str | None:
+    for esc_ascii in (False, True):
+        try:
+            canon = json.dumps(
+                body,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=esc_ascii,
+                allow_nan=False,
+            )
+            digest = hashlib.sha256(canon.encode("utf-8")).hexdigest()
+        except (TypeError, ValueError, UnicodeEncodeError, RecursionError):
+            continue
+        if hmac.compare_digest(eh, digest):
+            return digest
+    return None
+
+
 def verify_muster_hash_chain(rows: list[dict[str, Any]]) -> list[bool] | None:
     if len(rows) > _MAX_CHAIN_ROWS:
         return [False] * _MAX_CHAIN_ROWS
@@ -74,28 +93,19 @@ def verify_muster_hash_chain(rows: list[dict[str, Any]]) -> list[bool] | None:
             intact
             and type(rec.get("seq")) is int
             and rec.get("seq") == idx
-            and rec.get("prev_hash") == prev
+            and isinstance(rec.get("prev_hash"), str)
+            and hmac.compare_digest(rec["prev_hash"], prev)
             and isinstance(eh, str)
             and _HEX64_RE.fullmatch(eh) is not None
             and hm_ok
         )
         if ok_row:
+            assert isinstance(eh, str)
             body = {k: v for k, v in rec.items() if k not in _UNSIGNED_CHAIN_KEYS}
-            try:
-                canon = json.dumps(
-                    body,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                    allow_nan=False,
-                )
-                digest = hashlib.sha256(canon.encode("utf-8")).hexdigest()
-            except (TypeError, ValueError, UnicodeEncodeError, RecursionError):
-                ok_row = False
-            else:
-                ok_row = digest == eh
-                if ok_row:
-                    prev = digest
+            matched = _match_muster_entry_hash(body, eh)
+            ok_row = matched is not None
+            if matched is not None:
+                prev = matched
         if not ok_row:
             intact = False
         flags.append(intact)

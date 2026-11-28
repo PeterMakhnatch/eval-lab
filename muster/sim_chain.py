@@ -6,6 +6,8 @@ from random import Random
 from typing import Any
 
 from muster import events, load, regrade
+from muster.commands.regrade import exit_status as regrade_exit
+from muster.commands.regrade import report as regrade_report
 from muster.sim_fixture import Run
 
 KEY = "sim-world-hmac-key"
@@ -180,3 +182,169 @@ def _tamper(run: Run, rng: Random, path: Path, sealed: list[dict], signed: list[
         "stripped-or-empty-log-fails-when-key-or-head-expected",
         not ok_key and not ok_head and not ok_empty_key and not ok_empty_head,
     )
+
+
+def _check_rt3b_json_and_events(run: Run, root: Path) -> None:
+    ascii_rows = events.chain(
+        [
+            {"seq": 1, "t": 1.0, "seat": "p1", "kind": "msg", "response": {"text": "caf\u00e9"}},
+            {"seq": 2, "t": 2.0, "seat": "p2", "kind": "rules", "response": {"text": "ok\u2713"}},
+        ],
+        KEY,
+        ensure_ascii=True,
+    )
+    ascii_text = "".join(
+        json.dumps(r, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
+        for r in ascii_rows
+    )
+    ascii_path = root / "ascii-chain.jsonl"
+    ascii_path.write_text(ascii_text, encoding="utf-8")
+    ok_file, prob_file = regrade.verify_event_chain(ascii_path, KEY)
+    status_str, prob_str, count_str = regrade.check_event_chain(ascii_text, hmac_key=KEY)
+    run.require(
+        "rt3b/ascii-chain",
+        "ensure-ascii-true-hash-verifies",
+        ok_file and prob_file is None and status_str is True and prob_str is None and count_str == 2,
+        f"file={(ok_file, prob_file)} text={(status_str, prob_str, count_str)}",
+    )
+    bad_json_ok = False
+    try:
+        regrade.parse_strict_json('{"x": 1e400}')
+    except ValueError:
+        bad_json_ok = True
+    inf_path = root / "inf-events.jsonl"
+    inf_path.write_text('{"seq": 1, "t": 1e400, "seat": "p1", "kind": "rules"}\n', encoding="utf-8")
+    _, inf_err = load.read_events(inf_path)
+    run.require("rt3b/inf-json", "non-finite-float-rejected", bad_json_ok and inf_err is not None)
+    huge_rows = [
+        {"seq": 1, "t": 10**400, "seat": "p1", "kind": "msg", "response": {"id": 1}},
+        {"seq": 2, "t": 1.0, "seat": "p2", "kind": "msgs", "response": {"messages": [{"id": 1, "from": "p1"}]}},
+    ]
+    summary = events.summarize(huge_rows)
+    kind_rejected = False
+    try:
+        events.summarize([{"seq": 1, "t": 1.0, "seat": "p1", "kind": 123}])
+    except ValueError:
+        kind_rejected = True
+    run.require(
+        "rt3b/events-summarize",
+        "huge-lag-bounded-and-non-string-kind-rejected",
+        isinstance(summary, dict) and kind_rejected,
+    )
+
+
+def _check_rt3b_exit_and_deep_clone(run: Run, root: Path) -> None:
+    ex_dir = root / "exit-checks"
+    ex_dir.mkdir(parents=True, exist_ok=True)
+    for tag, raw, expect_ok in (
+        ("sup", "²\n", False),
+        ("under", "0_0\n", False),
+        ("long", ("1" * 25) + "\n", False),
+        ("plus0", "+0\n", True),
+        ("zerozero", "00\n", True),
+    ):
+        p = ex_dir / f"{tag}.txt"
+        p.write_text(raw, encoding="utf-8")
+        res = load.inspect_exit_code(p)
+        run.require(
+            f"rt3b/exit-{tag}",
+            "ascii-exit-code-validation",
+            (res is None) == expect_ok,
+            f"got={res}",
+        )
+    outside = root / "outside-agent"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "exit_code.txt").write_text("0\n", encoding="utf-8")
+    sym_agent = ex_dir / "seats" / "p1" / "agent"
+    sym_agent.parent.mkdir(parents=True, exist_ok=True)
+    sym_agent.symlink_to(outside, target_is_directory=True)
+    sym_err = load.inspect_exit_code(sym_agent / "exit_code.txt")
+    run.require(
+        "rt3b/exit-sym-ancestor",
+        "symlinked-agent-dir-rejected",
+        sym_err is not None and "symlink" in sym_err,
+        f"got={sym_err}",
+    )
+    deep: dict[str, Any] = {"leaf": 1}
+    for _ in range(450):
+        deep = {"n": deep}
+    cloned = regrade.clone_json(deep)
+    rewards, err = regrade.replay(lambda _rows, inst: {"r": int(isinstance(inst, dict))}, [], deep)
+    run.require(
+        "rt3b/deep-clone",
+        "no-recursion-error-on-450-nested-json",
+        isinstance(cloned, dict) and rewards.get("r") == 1.0 and err is None,
+        f"rewards={rewards} err={err}",
+    )
+
+
+def _check_rt3b_task_isolation_and_cli(run: Run, root: Path) -> None:
+    iso = root / "iso-tasks"
+    for name, val in (("t1", 111), ("t2", 222)):
+        tdir = iso / name
+        wdir = tdir / "environment" / "world"
+        vdir = tdir / "tests"
+        wdir.mkdir(parents=True, exist_ok=True)
+        vdir.mkdir(parents=True, exist_ok=True)
+        (wdir / "__init__.py").write_text("", encoding="utf-8")
+        (wdir / "instance.json").write_text("{}", encoding="utf-8")
+        (wdir / "helper.py").write_text(f"VAL = {val}\n", encoding="utf-8")
+        (vdir / "verify.py").write_text(
+            "from helper import VAL\ndef score(rows, inst):\n    return {'reward': float(VAL)}\n",
+            encoding="utf-8",
+        )
+    sc1, _, err1 = regrade.load_score(iso / "t1")
+    sc2, _, err2 = regrade.load_score(iso / "t2")
+    s1 = sc1([], {})["reward"] if sc1 is not None else None
+    s2 = sc2([], {})["reward"] if sc2 is not None else None
+    run.require(
+        "rt3b/sys-modules",
+        "task-world-modules-isolated",
+        err1 is None and err2 is None and s1 == 111.0 and s2 == 222.0,
+        f"{s1},{s2} errs={(err1, err2)}",
+    )
+    bad_root = root / "bad-corrupt-root"
+    bad_trial = bad_root / "corrupt-r"
+    (bad_trial / "verifier").mkdir(parents=True, exist_ok=True)
+    (bad_trial / "result.json").write_text("{corrupt", encoding="utf-8")
+    rep_corrupt = regrade_report(bad_root, iso)
+    code_corrupt = regrade_exit(rep_corrupt["counts"])
+    rows_corrupt = rep_corrupt["rows"]
+    sym_root = root / "bad-sym-root"
+    sym_trial = sym_root / "sym-verifier"
+    sym_trial.mkdir(parents=True, exist_ok=True)
+    real_v = root / "real-verifier"
+    real_v.mkdir(parents=True, exist_ok=True)
+    (real_v / "events.jsonl").write_text('{"seq": 1, "t": 1.0, "seat": "p1", "kind": "rules"}\n', encoding="utf-8")
+    (sym_trial / "verifier").symlink_to(real_v, target_is_directory=True)
+    (sym_trial / "result.json").write_text(
+        json.dumps(
+            {
+                "trial_name": "sym-verifier",
+                "task_name": "t1",
+                "seat_results": [{"seat": "p1", "under_test": True, "agent_info": {"name": "oracle"}}],
+                "verifier_result": {"rewards": {"reward": 111.0}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_sym = regrade_report(sym_root, iso)
+    code_sym = regrade_exit(rep_sym["counts"])
+    rows_sym = rep_sym["rows"]
+    run.require(
+        "rt3b/regrade-errors",
+        "corrupt-result-and-symlink-verifier-fail-nonzero",
+        code_corrupt == 1
+        and len(rows_corrupt) == 1
+        and rows_corrupt[0]["status"] == "corrupt-trial"
+        and code_sym == 1
+        and len(rows_sym) == 1
+        and rows_sym[0]["status"] == "corrupt-log",
+        f"corrupt={(code_corrupt, rows_corrupt)} sym={(code_sym, rows_sym)}",
+    )
+
+
+def check_rt3b_hardening(run: Run, root: Path) -> None:
+    _check_rt3b_json_and_events(run, root)
+    _check_rt3b_exit_and_deep_clone(run, root)
+    _check_rt3b_task_isolation_and_cli(run, root)

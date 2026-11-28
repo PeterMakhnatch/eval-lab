@@ -121,10 +121,10 @@ def iter_bounded_files(
             if filename is not None and fname != filename:
                 continue
             fpath = cur_p / fname
-            if suffixes is not None and fpath.suffix not in suffixes:
-                continue
             if safe_contained_path(root, fpath) is None:
                 escaped.append(fpath)
+                continue
+            if suffixes is not None and fpath.suffix not in suffixes:
                 continue
             found.append(fpath)
             if len(found) >= max_files:
@@ -254,6 +254,57 @@ def _is_unsafe_privileged(raw_priv: Any) -> bool:
     return "$" in s or s.lower() not in _FALSE_STRINGS
 
 
+def _is_unsafe_compose_path(
+    raw: str, *, task_dir: Path | None, base_dir: Path | None
+) -> bool:
+    s = raw.strip()
+    if not s:
+        return False
+    norm = posixpath.normpath(s.replace("\\", "/"))
+    if _is_host_bind_source(s) or ".." in s.replace("\\", "/").split("/") or norm.startswith(("..", "/")):
+        return True
+    if task_dir is not None and base_dir is not None:
+        return safe_contained_path(task_dir, base_dir / s) is None
+    return False
+
+
+def _lint_service_build_and_env(
+    svc_name: str,
+    raw_svc: dict[str, Any],
+    hz: Callable[[str, LintSeverity, str], None],
+    *,
+    task_dir: Path | None,
+    compose_dir: Path | None,
+) -> None:
+    raw_build = raw_svc.get("build")
+    if isinstance(raw_build, str):
+        if _is_unsafe_compose_path(raw_build, task_dir=task_dir, base_dir=compose_dir):
+            hz("unsafe_path_escape", "error", f"'{svc_name}' build path escapes ({raw_build})")
+    elif isinstance(raw_build, dict):
+        ctx_dir = compose_dir
+        ctx = raw_build.get("context")
+        if isinstance(ctx, str):
+            if _is_unsafe_compose_path(ctx, task_dir=task_dir, base_dir=compose_dir):
+                hz("unsafe_path_escape", "error", f"'{svc_name}' build.context escapes ({ctx})")
+            elif compose_dir is not None:
+                ctx_dir = compose_dir / ctx.strip()
+        elif ctx is not None:
+            hz("unsafe_path_escape", "error", f"'{svc_name}' has non-string build.context")
+        df = raw_build.get("dockerfile")
+        if isinstance(df, str) and _is_unsafe_compose_path(df, task_dir=task_dir, base_dir=ctx_dir):
+            hz("unsafe_path_escape", "error", f"'{svc_name}' build.dockerfile escapes ({df})")
+    elif raw_build is not None:
+        hz("unsafe_path_escape", "error", f"'{svc_name}' has invalid build spec")
+    raw_ef = raw_svc.get("env_file")
+    items = [raw_ef] if isinstance(raw_ef, str) else (raw_ef[:128] if isinstance(raw_ef, list) else [])
+    if raw_ef is not None and not isinstance(raw_ef, (str, list)):
+        hz("unsafe_path_escape", "error", f"'{svc_name}' has invalid env_file")
+    for item in items:
+        ef_p = item if isinstance(item, str) else (item.get("path") if isinstance(item, dict) else None)
+        if not isinstance(ef_p, str) or _is_unsafe_compose_path(ef_p, task_dir=task_dir, base_dir=compose_dir):
+            hz("unsafe_path_escape", "error", f"'{svc_name}' env_file escapes ({item})")
+
+
 def _lint_service_hazards(
     svc_name: str,
     raw_svc: dict[str, Any],
@@ -313,6 +364,7 @@ def _lint_service_hazards(
                 hz("compose_host_bind_mount", "error", f"'{svc_name}' mounts host ({vol})")
     elif vols is not None:
         hz("compose_host_bind_mount", "error", f"'{svc_name}' has non-list volumes")
+    _lint_service_build_and_env(svc_name, raw_svc, hz, task_dir=task_dir, compose_dir=compose_dir)
 
 
 def _resolve_seat_networks(
@@ -499,10 +551,8 @@ def _lint_top_volumes_and_aliases(
             ext = raw_ncfg.get("external")
             ext_name = str(ext.get("name") or "").strip() if isinstance(ext, dict) else ""
             explicit = str(raw_ncfg.get("name") or "").strip()
-            if explicit:
-                net_aliases[nk] = f"__extnet:{explicit}"
-            elif ext_name:
-                net_aliases[nk] = f"__extnet:{ext_name}"
+            if explicit or ext_name:
+                net_aliases[nk] = f"__extnet:{explicit or ext_name}"
             elif ext is True:
                 net_aliases[nk] = f"__extnet:{nk}"
     return net_aliases
@@ -524,37 +574,26 @@ def lint_compose_file(
     if compose_path is None:
         if require_seat_contract:
             rel_def = "environment/docker-compose.yaml"
-            msg = f"Olam seat task requires {rel_def}"
-            emit("missing_docker_compose", "error", "compose_contract", msg, rel_def)
+            emit("missing_docker_compose", "error", "compose_contract", f"Olam seat task requires {rel_def}", rel_def)
         return None, None, {}
     raw_txt, escaped = read_bounded_text(task_dir, compose_path)
     if escaped:
-        msg = f"{compose_path.name} escapes task dir"
-        emit("unsafe_path_escape", "error", "isolation_hazards", msg, compose_path.name)
+        emit("unsafe_path_escape", "error", "isolation_hazards", f"{compose_path.name} escapes task dir", compose_path.name)
         return None, None, {}
     rel_compose = compose_path.resolve().relative_to(task_dir.resolve()).as_posix()
     try:
         compose = yaml.safe_load(raw_txt or "")
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
-        msg = f"Malformed YAML in {rel_compose}: {exc}"
-        emit("invalid_docker_compose_yaml", "error", "compose_contract", msg, rel_compose)
+        emit("invalid_docker_compose_yaml", "error", "compose_contract", f"Malformed YAML in {rel_compose}: {exc}", rel_compose)
         return None, rel_compose, {}
     services = compose.get("services") if isinstance(compose, dict) else None
     if not isinstance(compose, dict) or not isinstance(services, dict):
-        msg = f"{rel_compose} has no 'services' mapping"
-        emit("compose_missing_services", "error", "compose_contract", msg, rel_compose)
+        emit("compose_missing_services", "error", "compose_contract", f"{rel_compose} has no 'services' mapping", rel_compose)
         return None, rel_compose, {}
-    net_aliases = _lint_top_volumes_and_aliases(
-        task_dir, compose_path.parent, compose, rel_compose, emit
-    )
+    net_aliases = _lint_top_volumes_and_aliases(task_dir, compose_path.parent, compose, rel_compose, emit)
     lint_compose_services(
-        services,
-        seats,
-        rel_compose,
-        emit,
+        services, seats, rel_compose, emit,
         require_seat_contract=require_seat_contract,
-        task_dir=task_dir,
-        compose_dir=compose_path.parent,
-        net_aliases=net_aliases,
+        task_dir=task_dir, compose_dir=compose_path.parent, net_aliases=net_aliases,
     )
     return compose, rel_compose, net_aliases

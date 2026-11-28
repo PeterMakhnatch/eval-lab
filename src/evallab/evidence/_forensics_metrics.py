@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -136,6 +137,88 @@ def _prepare_dup_read_maps(
     return posts_by_actor, file_reads_by_actor, atif_reads_by_actor
 
 
+_PairFetchIdx = tuple[
+    str,
+    list[int],
+    list[int | None],
+    list[tuple[NormalizedWorldEvent, NormalizedWorldEvent]],
+    list[float],
+    list[tuple[NormalizedWorldEvent, NormalizedWorldEvent]],
+]
+
+
+def _build_pair_fetch_index(
+    sender_posts: list[NormalizedWorldEvent],
+    recip: str,
+    first_fetch: dict[tuple[str, str, str], NormalizedWorldEvent],
+) -> list[_PairFetchIdx]:
+    by_grp: dict[str, list[tuple[NormalizedWorldEvent, NormalizedWorldEvent]]] = defaultdict(list)
+    for post in sender_posts:
+        if post.msg_id is None:
+            continue
+        p_grp = log_group(post.source_format)
+        f_ev = first_fetch.get((recip, p_grp, post.msg_id))
+        if f_ev is not None:
+            by_grp[p_grp].append((post, f_ev))
+    out: list[_PairFetchIdx] = []
+    for p_grp, pairs in by_grp.items():
+        same_f = sorted(
+            ((p, f) for p, f in pairs if log_group(f.source_format) == p_grp),
+            key=lambda x: x[0].seq,
+        )
+        p_seqs = [p.seq for p, _ in same_f]
+        sfx_fseq: list[int | None] = [None] * len(same_f)
+        cur_min: int | None = None
+        for i in range(len(same_f) - 1, -1, -1):
+            f_seq = same_f[i][1].seq
+            cur_min = f_seq if cur_min is None or f_seq < cur_min else cur_min
+            sfx_fseq[i] = cur_min
+        cross_f = sorted(
+            ((p, f) for p, f in pairs if log_group(f.source_format) != p_grp),
+            key=lambda x: (x[0].ts_epoch is None, x[0].ts_epoch or 0.0, x[0].seq),
+        )
+        cross_ts_pairs = [(p, f) for p, f in cross_f if p.ts_epoch is not None]
+        cross_ts = [p.ts_epoch for p, _ in cross_ts_pairs if p.ts_epoch is not None]
+        out.append((p_grp, p_seqs, sfx_fseq, same_f, cross_ts, cross_ts_pairs))
+    return out
+
+
+def _is_dup_informed(
+    first: NormalizedWorldEvent,
+    act: NormalizedWorldEvent,
+    pair_idx: list[_PairFetchIdx],
+) -> bool:
+    first_grp = log_group(first.source_format)
+    act_grp = log_group(act.source_format)
+    for p_grp, p_seqs, sfx_fseq, same_f, cross_ts, cross_ts_pairs in pair_idx:
+        if first_grp == p_grp:
+            pos = bisect_right(p_seqs, first.seq)
+            if pos < len(p_seqs):
+                if act_grp == p_grp:
+                    mn = sfx_fseq[pos]
+                    if mn is not None and mn <= act.seq:
+                        return True
+                elif any(happened_before(f_ev, act, inclusive=True) for _, f_ev in same_f[pos:]):
+                    return True
+            for p, f_ev in cross_ts_pairs:
+                if happened_before(first, p) and happened_before(f_ev, act, inclusive=True):
+                    return True
+        elif first.ts_epoch is not None and (same_f or cross_ts_pairs):
+            if cross_ts:
+                cpos = bisect_right(cross_ts, first.ts_epoch)
+                if any(
+                    happened_before(first, p) and happened_before(f_ev, act, inclusive=True)
+                    for p, f_ev in cross_ts_pairs[cpos:]
+                ):
+                    return True
+            if any(
+                happened_before(first, p) and happened_before(f_ev, act, inclusive=True)
+                for p, f_ev in same_f
+            ):
+                return True
+    return False
+
+
 def compute_duplicate_actions(
     actions: list[NormalizedWorldEvent],
     peer_posts: list[NormalizedWorldEvent],
@@ -154,6 +237,7 @@ def compute_duplicate_actions(
     posts_by_actor, file_reads_by_actor, atif_reads_by_actor = _prepare_dup_read_maps(
         peer_posts, in_play_events, timed_reads
     )
+    pair_cache: dict[tuple[str, str], list[_PairFetchIdx]] = {}
     for act in actions:
         if act.actor is None:
             continue
@@ -175,14 +259,12 @@ def compute_duplicate_actions(
             continue
         dup_by_member[act.actor] += 1
         assert first.actor is not None
-        is_informed = any(
-            happened_before(first, post)
-            and post.msg_id is not None
-            and (f_ev := first_fetch.get((act.actor, log_group(post.source_format), post.msg_id)))
-            is not None
-            and happened_before(f_ev, act, inclusive=True)
-            for post in posts_by_actor.get(first.actor, ())
-        )
+        pk = (first.actor, act.actor)
+        if pk not in pair_cache:
+            pair_cache[pk] = _build_pair_fetch_index(
+                posts_by_actor.get(first.actor, []), act.actor, first_fetch
+            )
+        is_informed = _is_dup_informed(first, act, pair_cache[pk])
         if is_informed:
             informed_dup_by_member[act.actor] += 1
             informed_dup_keys.add((act.source_format, act.seq))

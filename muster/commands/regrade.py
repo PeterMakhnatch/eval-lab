@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import os
 import stat
 from pathlib import Path
@@ -9,7 +8,7 @@ from typing import Any
 
 from muster import load, regrade, render
 from muster.commands import emit
-from muster.model import InputError, SeatTrial
+from muster.model import InputError, Problem, SeatTrial
 
 MAX_CHAIN_BYTES = regrade.MAX_CHAIN_BYTES
 _READ_CHUNK = 65_536
@@ -46,13 +45,23 @@ def _task_dir(trial: SeatTrial, root: Path | None) -> Path | None:
 def _event_logs(trial_path: Path) -> dict[str, Path | None]:
     logs = load.event_logs(trial_path)
     graded = Path(trial_path) / "verifier" / "events.jsonl"
-    if logs["graded"] is None and os.path.lexists(graded):
+    vdir = Path(trial_path) / "verifier"
+    if logs["graded"] is None and (os.path.islink(vdir) or os.path.lexists(graded)):
         logs = {**logs, "graded": graded}
+    adir = Path(trial_path) / "artifacts"
+    if logs["collected"] is None and os.path.islink(adir):
+        logs = {**logs, "collected": adir / "events.jsonl"}
     return logs
 
 
-def _read_bounded_utf8(path: Path, max_bytes: int = MAX_CHAIN_BYTES) -> tuple[str | None, str | None]:
+def _read_bounded_utf8(
+    path: Path, max_bytes: int = MAX_CHAIN_BYTES, *, root: Path | None = None
+) -> tuple[str | None, str | None]:
     assert max_bytes >= 1
+    if root is not None:
+        anc_err = load.no_symlink_ancestors(path, root)
+        if anc_err is not None:
+            return None, anc_err
     try:
         info = os.lstat(path)
     except OSError as error:
@@ -92,9 +101,9 @@ def _read_bounded_utf8(path: Path, max_bytes: int = MAX_CHAIN_BYTES) -> tuple[st
 
 
 def _check_one_chain(
-    path: Path, hmac_key: str | None, cap: int, *, allow_unhashed: bool = False
+    path: Path, hmac_key: str | None, cap: int, *, allow_unhashed: bool = False, root: Path | None = None
 ) -> tuple[bool | None, str | None]:
-    content, read_error = _read_bounded_utf8(path, cap)
+    content, read_error = _read_bounded_utf8(path, cap, root=root)
     if read_error is not None or content is None:
         return False, read_error
     if allow_unhashed and hmac_key is not None:
@@ -108,16 +117,16 @@ def _check_one_chain(
 
 
 def _chain(
-    logs: dict[str, Path | None], hmac_key: str | None, max_bytes: int | None = None
+    logs: dict[str, Path | None], hmac_key: str | None, max_bytes: int | None = None, *, root: Path | None = None
 ) -> dict[str, Any]:
     graded, collected = logs["graded"], logs["collected"]
     primary = graded or collected
     if primary is None:
         return {}
     cap = MAX_CHAIN_BYTES if max_bytes is None else max_bytes
-    status, problem = _check_one_chain(primary, hmac_key, cap)
+    status, problem = _check_one_chain(primary, hmac_key, cap, root=root)
     if graded is not None and collected is not None and status is not False:
-        c_status, c_problem = _check_one_chain(collected, hmac_key, cap, allow_unhashed=True)
+        c_status, c_problem = _check_one_chain(collected, hmac_key, cap, allow_unhashed=True, root=root)
         if c_status is False:
             status, problem = False, f"collected: {c_problem}"
         elif status is None and c_status is True:
@@ -128,9 +137,13 @@ def _chain(
     return shown | ({"chain_problem": problem} if problem else {})
 
 
-def _safe_read_events(path: Path | None) -> tuple[list[dict] | None, str | None]:
+def _safe_read_events(path: Path | None, *, root: Path | None = None) -> tuple[list[dict] | None, str | None]:
     if path is None:
         return None, None
+    if root is not None:
+        anc_err = load.no_symlink_ancestors(path, root)
+        if anc_err is not None:
+            return None, anc_err
     try:
         info = os.lstat(path)
     except OSError as error:
@@ -142,44 +155,90 @@ def _safe_read_events(path: Path | None) -> tuple[list[dict] | None, str | None]
     return load.read_events(path)
 
 
+def _regrade_one_trial(
+    trial: SeatTrial,
+    task_root: Path | None,
+    hmac_key: str | None,
+    scorers: dict[Path, tuple],
+) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "trial": trial.trial_name,
+        "trial_dir": str(trial.path.resolve()),
+        "task": trial.task,
+        "roster": trial.roster_key(),
+    }
+    logs = _event_logs(trial.path)
+    row.update(_chain(logs, hmac_key, root=trial.path))
+    task = _task_dir(trial, task_root)
+    if task is None:
+        return {**row, "status": "no-task", "differences": {}, "late_actions": []}
+    if task not in scorers:
+        scorers[task] = regrade.load_score(task)
+    score, instance, reason = scorers[task]
+    if score is None or not isinstance(instance, dict):
+        return {
+            **row,
+            "status": "no-score",
+            "reason": reason or "invalid task instance",
+            "differences": {},
+            "late_actions": [],
+        }
+    events: dict[str, list[dict] | None] = {}
+    for name, path in logs.items():
+        events[name], error = _safe_read_events(path, root=trial.path)
+        if error:
+            row[f"{name}_log_problem"] = error
+    outcome = regrade.regrade_trial(
+        trial.rewards,
+        events["graded"],
+        events["collected"],
+        score,
+        regrade.clone_json(instance),
+        hmac_key=hmac_key,
+    )
+    log_prob = row.get("graded_log_problem") or row.get("collected_log_problem")
+    if log_prob:
+        outcome = {**outcome, "status": "corrupt-log", "reason": log_prob}
+    return {**row, **outcome}
+
+
 def report(
     directory: Path, task_root: Path | None = None, hmac_key: str | None = None
 ) -> dict[str, Any]:
-    items = list(load.walk(Path(directory)))
+    base = Path(directory)
+    if not os.path.isdir(base):
+        raise InputError(f"no seat trial under {directory}")
+    items = list(load.walk(base))
     trials = [item for item in items if isinstance(item, SeatTrial)]
-    if not trials:
+    problems = [
+        item
+        for item in items
+        if isinstance(item, Problem)
+        and (
+            item.reason not in ("not a seat trial", "trial has no result.json")
+            or os.path.isdir(item.path / "seats")
+        )
+    ]
+    if not trials and not problems:
         raise InputError(f"no seat trial under {directory}")
     scorers: dict[Path, tuple] = {}
-    rows: list[dict[str, Any]] = []
-    for trial in trials:
-        row: dict[str, Any] = {"trial": trial.trial_name, "task": trial.task, "roster": trial.roster_key()}
-        logs = _event_logs(trial.path)
-        row.update(_chain(logs, hmac_key))
-        task = _task_dir(trial, task_root)
-        if task is None:
-            rows.append({**row, "status": "no-task", "differences": {}, "late_actions": []})
-            continue
-        if task not in scorers:
-            scorers[task] = regrade.load_score(task)
-        score, instance, reason = scorers[task]
-        if score is None or not isinstance(instance, dict):
-            rows.append(
-                {**row, "status": "no-score", "reason": reason or "invalid task instance", "differences": {}, "late_actions": []}
-            )
-            continue
-        events: dict[str, list[dict] | None] = {}
-        for name, path in logs.items():
-            events[name], error = _safe_read_events(path)
-            if error:
-                row[f"{name}_log_problem"] = error
-        outcome = regrade.regrade_trial(
-            trial.rewards, events["graded"], events["collected"], score, copy.deepcopy(instance), hmac_key=hmac_key
+    rows: list[dict[str, Any]] = [
+        _regrade_one_trial(trial, task_root, hmac_key, scorers) for trial in trials
+    ]
+    for prob in problems:
+        rows.append(
+            {
+                "trial": prob.path.name,
+                "trial_dir": str(prob.path.resolve()),
+                "task": None,
+                "roster": None,
+                "status": "corrupt-trial",
+                "reason": prob.reason,
+                "differences": {},
+                "late_actions": [],
+            }
         )
-        log_prob = row.get("graded_log_problem") or row.get("collected_log_problem")
-        if log_prob and outcome["status"] != "no-log":
-            outcome = {**outcome, "status": "corrupt-log", "reason": log_prob}
-        rows.append({**row, **outcome})
-    assert len(rows) == len(trials)
+    assert len(rows) == len(trials) + len(problems)
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
@@ -247,6 +306,6 @@ def run(args: argparse.Namespace) -> int:
 
 def exit_status(counts: dict[str, int]) -> int:
     assert counts and all(count > 0 for count in counts.values())
-    if counts.get("mismatch") or counts.get("corrupt-log"):
+    if counts.get("mismatch") or counts.get("corrupt-log") or counts.get("corrupt-trial"):
         return 1
     return 0 if set(counts) == {"match"} else 3

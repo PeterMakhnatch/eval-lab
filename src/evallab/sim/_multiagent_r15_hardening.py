@@ -34,6 +34,7 @@ from evallab.evidence.multiagent_adapter import (
 )
 from evallab.evidence.seat_cda import analyze_normalized_trial_cda
 from evallab.evidence.world_events import NormalizedWorldEvent, WorldEventLog
+from evallab.sim._multiagent_rt3_rt5 import check_rt3_rt5_regressions
 from evallab.sim.engine import Simulation
 
 
@@ -530,3 +531,4 @@ def check_r15_hardening(sim: Simulation, rng: Random) -> None:
     _check_r15_tool_join(sim)
     _check_r15_public_rollout(sim)
     _check_r15_seat_cda_handoff_and_echo(sim)
+    check_rt3_rt5_regressions(sim, rng)

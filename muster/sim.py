@@ -18,7 +18,7 @@ from typing import Any, TypedDict
 from muster import events
 from muster.cli import main as muster_main
 from muster.regrade import replay as regrade_replay
-from muster.sim_chain import check_chain
+from muster.sim_chain import check_chain, check_rt3b_hardening
 from muster.sim_fixture import (
     Evidence,
     Run,
@@ -208,7 +208,7 @@ def _log_faults(run: Run, trial: Trial, evidence: Evidence) -> None:
     )
     for name, payload, diagnostic in faults:
         trial.graded.write_bytes(payload)
-        row = _regrade(run, trial, name, "no-log", 3)
+        row = _regrade(run, trial, name, "corrupt-log", 1)
         run.require(f"regrade/{name}", "corruption-is-diagnosed", row.get("graded_log_problem") == diagnostic)
         if name == "invalid-encoding":
             run.require(f"regrade/{name}", "non-utf8-flags-chain-broken", row.get("chain_ok") is False)
@@ -426,6 +426,7 @@ def _run_seed(seed: int) -> Run:
                 with run.section("kitv2"):
                     _check_kit_v2_replay(run, root)
                     _check_regrade_regressions(run)
+                    check_rt3b_hardening(run, root)
             with run.section("chain"):
                 check_chain(run, rng, root)
     if seed % _HORDE_PERIOD == 0:

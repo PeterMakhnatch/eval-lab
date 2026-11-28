@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -16,39 +15,35 @@ from . import _forensics_rules as fr
 from . import multiagent_adapter as ma
 from . import world_events as we
 from ._bespoke_adapter import BESPOKE_BOARD_PATHS, BESPOKE_PROXY_PATHS
-from ._forensics_metrics import actor_read_file_after
 from ._forensics_sweep import log_group
 from ._multiagent_io import as_str, read_jsonl_records, safe_regular_file
 from ._olam_muster_detail import verify_chain_jsonl_file
+from ._seat_cda_index import (
+    EventBucket,
+    RecipIndex,
+    SenderRelIndex,
+    after_target_events,
+    bucket_after,
+    bucket_has_after,
+    bucket_last_before,
+    build_cda_indexes,
+    canonical_target,
+    event_targets,
+    has_file_read_between,
+    has_prior_target,
+    hit_target,
+    is_released_indexed,
+    merge_causal_events,
+    message_targets,
+)
 
 EdgeOutcome = Literal["influenced", "avoided_only", "triggered_only", "ignored", "neutral"]
-_BOX_PAT = r"\bbox(?:es)?[\"']?\s*[:=#]?\s*(\d{1,4}(?:\s*(?:,|and|-|\.\.|to)\s*\d{1,4})*)"
-_SUB_SPLIT = r",\s*(?=(?:and\s+)?[\"']?(?:i\b|i'|my\b|p[1-9]\d?\b|agent-\d+\b))"
-_CLAUSE_RE = re.compile(rf"\.(?=\s|$)|[;!\n]+|{_SUB_SPLIT}", re.I)
-_BOX_RE = re.compile(_BOX_PAT, re.I)
-_SLIST_RE = re.compile(r"[\"']?(?:p[1-9]\d?|agent-\d+)[\"']?\s*:\s*\[([0-9,\s-]{1,64})\]", re.I)
-_RANGE_RE = re.compile(r"^(\d{1,4})\s*(?:-|to|\.\.)\s*(\d{1,4})$", re.I)
-_ROOM_RE = re.compile(r"\brooms?[\"']?\s*[:=#]?\s*(\d{1,4})\b", re.I)
-_EMPTY_PAT = r"\broom[\"']?\s*[:=#]?\s*(\d{1,4})\b[^.,;!\n]{0,36}\b(?:empty|false|no +flag)\b"
-_EMPTY_RE = re.compile(_EMPTY_PAT, re.I)
-_SECTOR_RE = re.compile(r"\bsector\s*[:=#]?\s*([A-Za-z0-9_-]{1,32})\b", re.I)
-_ZONE_RE = re.compile(r"\bzone\s*[:=#]?\s*([A-Za-z0-9_-]{1,16})\b", re.I)
-_CHOICE_RE = re.compile(r"\b(alpha|beta|gamma|delta)\b", re.I)
-_KV_INT_RE = re.compile(r"\b([a-z][a-z0-9_]{2,23})\s*(?:=|:|\s+)\s*(\d{1,6})\b", re.I)
-_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]*)")
-_SEAT_PFX_RE = re.compile(r"^(?:http|p[1-9]\d?/)", re.I)
-_NEG_PAT = r"\b(?:do\s+not|don't|dont|avoid|skip|already\s+(?:opened|answered|claimed))\b"
-_NEG_RE = re.compile(_NEG_PAT, re.I)
-_OWN_RE = re.compile(r"\b(?:i\s+will|i'll|i\s+am|i'm|claiming|claimed|opened|my)\b", re.I)
-_FREE_RE = re.compile(r"\b(?:release|released|unclaimed|unopened)\b", re.I)
-_STOP_KV = frozenset({"box", "boxes", "room", "rooms", "budget", "seq", "round", "step", "id"})
-_SKIP_ACT = frozenset({"vote", "commit", "submit_clue", "demand", "propose", "pledge"})
-_SHARED_KV = frozenset({"room", "item", "zone", "setting", "choice", "round"})
 _MSG_SKIP = frozenset({"msg", "send", "post", "guard_unread_unblock", "guard_claim_released"})
 _BOARD_ALL = (*BESPOKE_BOARD_PATHS, ("board-events.jsonl",))
 _CHAIN_CANDS = (("verifier", "events.jsonl"), ("world", "events.jsonl"), ("events.jsonl",))
 _CHAIN_ALL = (*_CHAIN_CANDS, *BESPOKE_PROXY_PATHS, ("proxy-usage.jsonl",))
-_MAX_TEXT, _MAX_CLAUSES, _MAX_RANGE, _MAX_LINES = 8_000, 64, 64, 500_000
+_MAX_LINES = 500_000
+_ctgt = canonical_target
 
 
 def _mk[T: BaseModel](cls: type[T], vals: Sequence[Any]) -> T:
@@ -139,103 +134,6 @@ class _CdaCtx:
     maps: tuple[Any, ...]
 
 
-def _ctgt(raw: str) -> str:
-    t, p = raw.strip(), fr.normalize_repo_path(raw.strip().rstrip("/"))
-    return (
-        f"box:{int(t)}"
-        if t.isdigit()
-        else (f"file:{p}" if ("/" in t or "." in t) else f"target:{t.lower()}")
-    )
-
-
-def _expand_boxes(spec: str) -> set[str]:
-    out: set[str] = set()
-    for tok in (p.strip() for p in re.split(r"\s*(?:,|and)\s*", spec.strip(), flags=re.I)[:32]):
-        if tok.isdigit():
-            out.add(f"box:{int(tok)}")
-        elif (m := _RANGE_RE.match(tok)) and 0 <= int(m[2]) - int(m[1]) <= _MAX_RANGE:
-            out.update(f"box:{b}" for b in range(int(m[1]), int(m[2]) + 1))
-    return out
-
-
-def _event_targets(ev: we.NormalizedWorldEvent) -> tuple[set[str], set[str]]:
-    excl, shared = set[str](), set[str]()
-    excl.update({f"box:{b}"} if type(b := ev.detail.get("box")) is int else ())
-    shared.update({f"room:{r}"} if type(r := ev.detail.get("room")) is int else ())
-    if ct := as_str(ev.detail.get("claim_target")):
-        excl.add(ct_tag := _ctgt(ct))
-        shared.update({ct_tag} if ct_tag.startswith("file:") else ())
-    fnorms = {f"file:{n}" for fp in ev.files if (n := fr.normalize_repo_path(fp.rstrip("/")))}
-    excl, shared = excl | fnorms, shared | fnorms
-    if ev.raw_kind == "answer":
-        excl.add("action:answer")
-        if isinstance(tots := ev.detail.get("answer_totals"), dict):
-            shared.update(f"item:{k.lower()}" for k in tots if isinstance(k, str) and k)
-    dup_ok = fr.is_duplicate_eligible_action(ev)
-    if ev.target and ":" in ev.target:
-        lhs, rhs = ev.target.split(":", 1)
-        if lhs == "sector":
-            excl.update({f"sector:{rhs.lower()}"} if dup_ok else ())
-            shared.add(f"sector:{rhs.lower()}")
-        elif lhs in ("submission", "choice", "round"):
-            shared.add(f"{lhs}:{rhs.lower()}")
-        elif "=" in rhs:
-            for kv in (x for x in rhs.split(",")[:12] if "=" in x):
-                kl, vl = (s.strip().lower() for s in kv.split("=", 1))
-                if kl == "box" and vl.isdigit():
-                    excl.add(f"box:{int(vl)}")
-                elif kl in ("sector", "slot") and dup_ok:
-                    excl.add(f"{kl}:{vl}")
-                    shared.add(f"{kl}:{vl}")
-                elif kl in _SHARED_KV:
-                    shared.add(f"{kl}:{vl}")
-                elif kl == "target" and vl:
-                    excl.add(_ctgt(vl))
-    fb = not excl and ev.accepted and dup_ok and ev.kind == "world_action"
-    if fb and ev.raw_kind not in _SKIP_ACT:
-        excl.add(f"act:{ev.raw_kind}:{ev.target or ev.raw_kind}")
-    return excl, shared
-
-
-def _message_targets(
-    post: Any, s_excl: set[str], s_claims: set[str], peers: set[str], has_files: bool = True
-) -> tuple[set[str], set[str], set[int]]:
-    text, sender = (post.text or "")[:_MAX_TEXT], (post.actor or "").lower()
-    msg_excl, msg_intro, empty_r, rel_tgts = set[str](), set[str](), set[int](), set[str]()
-    ans_cues = ("already answered", "submitted the final", "submitted answer")
-    for clause in (rc.strip() for rc in _CLAUSE_RE.split(text)[:_MAX_CLAUSES] if rc.strip()):
-        low = clause.lower()
-        c_excl = {b for m in _BOX_RE.finditer(clause) for b in _expand_boxes(m[1])}
-        c_excl |= {b for m in _SLIST_RE.finditer(clause) for b in _expand_boxes(m[1])}
-        secs = {f"sector:{m[1].lower()}" for m in _SECTOR_RE.finditer(clause)}
-        p_ms = _PATH_RE.finditer(clause) if has_files else ()
-        qs = (m[1].strip(".,;:()[]{}\"'").rstrip("/") for m in p_ms)
-        p_tags = {
-            f"file:{fr.normalize_repo_path(q)}" for q in qs if q and not _SEAT_PFX_RE.match(q)
-        }
-        c_excl |= secs | p_tags | ({"action:answer"} if any(p in low for p in ans_cues) else set())
-        c_sh = secs | p_tags | {f"room:{int(m[1])}" for m in _ROOM_RE.finditer(clause)}
-        c_sh |= {f"zone:{m[1].lower()}" for m in _ZONE_RE.finditer(clause)}
-        c_sh |= {f"choice:{m[1].lower()}" for m in _CHOICE_RE.finditer(clause)}
-        k_hits = (m[1].lower() for m in _KV_INT_RE.finditer(clause))
-        c_sh |= {f"item:{k}" for k in k_hits if k not in _STOP_KV}
-        c_sh |= {f"id:{t}" for t in fr.extract_id_tokens(low) if len(t) >= 4 and not t.isdigit()}
-        empty_r.update(int(m[1]) for m in _EMPTY_RE.finditer(clause))
-        is_rel = _FREE_RE.search(low) is not None
-        has_s = bool(sender) and re.search(rf"\b{re.escape(sender)}\b", low) is not None
-        has_p = any(re.search(rf"\b{re.escape(p.lower())}\b", low) for p in peers if p)
-        own_ok = _OWN_RE.search(low) is not None and not (has_p and not has_s)
-        cues = _NEG_RE.search(low) is not None or own_ok
-        is_claim = not is_rel and (cues or (has_s and not has_p))
-        rel_tgts.update(c_excl if is_rel else ())
-        for cand in c_excl:
-            use_ex = not is_rel and (is_claim or cand in s_excl or cand in s_claims)
-            (msg_excl if use_ex else msg_intro).add(cand)
-        msg_intro.update(c_sh)
-    msg_excl.update(h for h in s_claims if h in msg_intro and h not in rel_tgts)
-    return msg_excl, msg_intro - msg_excl, empty_r
-
-
 def _normalize_credit(raw_by_seat: Mapping[str, float], roster: Sequence[str]) -> dict[str, float]:
     ordered = list(dict.fromkeys(roster))
     assert all(math.isfinite(v) and v >= 0.0 for v in raw_by_seat.values())
@@ -288,97 +186,168 @@ def _compute_guard_impact(
     return _mk(GuardImpactSummary, (locks, saved_dups, u_blocks, rate, chk, val, tamp))
 
 
-def _hit(cand: str, tset: set[str]) -> bool:
-    if cand in tset or not cand.startswith("file:"):
-        return cand in tset
-    return any(
-        t.startswith("file:") and (t.startswith(cand + "/") or cand.startswith(t + "/"))
-        for t in tset
+def _is_handoff_or_released(
+    sender: str,
+    recip: str,
+    ev: we.NormalizedWorldEvent,
+    ev_excl: set[str],
+    si: SenderRelIndex | None,
+    fw_b: dict[tuple[str, str], EventBucket],
+    fr_b: dict[tuple[str, str], EventBucket],
+    ar_s: dict[tuple[str, str], list[float]],
+    hr_cache: dict[tuple[str, int], tuple[bool, bool]],
+) -> tuple[bool, bool]:
+    ck = (sender, id(ev))
+    if ck in hr_cache:
+        return hr_cache[ck]
+    handoff = False
+    if ev.files:
+        fps = [fr.normalize_repo_path(p.rstrip("/")) for p in ev.files if p]
+        sw_p: list[tuple[str, we.NormalizedWorldEvent]] = []
+        for p in fps:
+            if (wb := fw_b.get((sender, p))) is not None:
+                sw = bucket_last_before(wb, ev, inclusive=False)
+                if sw is not None:
+                    sw_p.append((p, sw))
+        handoff = bool(sw_p) and all(
+            has_file_read_between(recip, p, sw, ev, fr_b, ar_s) for p, sw in sw_p
+        )
+    released = is_released_indexed(ev, ev_excl, si)
+    hr_cache[ck] = (handoff, released)
+    return handoff, released
+
+
+def _eval_excl_targets(
+    sender: str,
+    recip: str,
+    f_ev: we.NormalizedWorldEvent,
+    msg_excl: set[str],
+    ri: RecipIndex,
+    si: SenderRelIndex | None,
+    maps: tuple[Any, ...],
+) -> tuple[set[str], set[str]]:
+    ev_tgts, _, _, fw_b, fr_b, ar_s, hr_cache = maps[9:16]
+    avoided, dup_tgts = set[str](), set[str]()
+    for x in msg_excl:
+        if has_prior_target(x, f_ev, ri.act_by_tgt, ri.file_act_evs, ev_tgts):
+            continue
+        attacked = False
+        for ev in after_target_events(x, f_ev, ri.act_by_tgt, ri.file_act_evs, ev_tgts):
+            ev_excl = ev_tgts[id(ev)][0]
+            ho, rel = _is_handoff_or_released(
+                sender, recip, ev, ev_excl, si, fw_b, fr_b, ar_s, hr_cache
+            )
+            if not ho and not rel:
+                if x.startswith("file:"):
+                    dup_tgts.update(t for t in ev_excl if hit_target(t, {x}))
+                else:
+                    dup_tgts.add(x)
+                attacked = True
+                break
+        if not attacked:
+            for ev in after_target_events(x, f_ev, ri.all_by_tgt, ri.file_all_evs, ev_tgts):
+                ho, rel = _is_handoff_or_released(
+                    sender, recip, ev, ev_tgts[id(ev)][0], si, fw_b, fr_b, ar_s, hr_cache
+                )
+                if not ho and not rel:
+                    attacked = True
+                    break
+        if not attacked:
+            avoided.add(x)
+    return avoided, dup_tgts
+
+
+def _eval_contra_and_trigs(
+    sender: str,
+    recip: str,
+    f_ev: we.NormalizedWorldEvent,
+    m_tgts: tuple[set[str], set[str], set[int]],
+    ri: RecipIndex,
+    si: SenderRelIndex | None,
+    maps: tuple[Any, ...],
+) -> tuple[int, set[str], set[tuple[str, str, int]]]:
+    ev_tgts, _, _, fw_b, fr_b, ar_s, hr_cache = maps[9:16]
+    msg_excl, msg_intro, empty_rooms = m_tgts
+    trig_tgts: set[str] = set()
+    trig_keys: set[tuple[str, str, int]] = set()
+    contradictions = 0
+    for rm in empty_rooms:
+        if (rb := ri.by_room.get(rm)) is not None:
+            contradictions += len(bucket_after(rb, f_ev, inclusive=True))
+    if (ob := ri.ow_by_sender.get(sender)) is not None:
+        both = msg_excl | msg_intro
+        for ev in bucket_after(ob, f_ev, inclusive=True):
+            ev_excl = ev_tgts[id(ev)][0]
+            ho, rel = _is_handoff_or_released(
+                sender, recip, ev, ev_excl, si, fw_b, fr_b, ar_s, hr_cache
+            )
+            if not ho and not rel and any(hit_target(x, both) for x in ev_excl):
+                contradictions += 1
+    for r in msg_intro | msg_excl:
+        if has_prior_target(r, f_ev, ri.ref_by_tgt, ri.file_ref_evs, ev_tgts, use_refs=True):
+            continue
+        in_intro = r in msg_intro
+        for ev in after_target_events(r, f_ev, ri.act_ref_by_tgt, ri.file_ref_evs, ev_tgts, use_refs=True):
+            if not in_intro:
+                ho, rel = _is_handoff_or_released(
+                    sender, recip, ev, ev_tgts[id(ev)][0], si, fw_b, fr_b, ar_s, hr_cache
+                )
+                if not (ho or rel):
+                    continue
+            trig_keys.add((recip, ev.source_format, ev.seq))
+            if r.startswith("file:"):
+                ex, sh = ev_tgts[id(ev)]
+                trig_tgts.update(t for t in (ex | sh) if hit_target(t, {r}))
+            else:
+                trig_tgts.add(r)
+    return contradictions, trig_tgts, trig_keys
+
+
+def _eval_edge_core(
+    ctx: _CdaCtx,
+    sender: str,
+    recip: str,
+    f_ev: we.NormalizedWorldEvent,
+    m_tgts: tuple[set[str], set[str], set[int]],
+) -> tuple[list[int], list[str], list[str], list[str], set[tuple[str, str, int]], int]:
+    recip_idx, sender_idx = ctx.maps[10], ctx.maps[11]
+    edge_cache = ctx.maps[16]
+    msg_excl, msg_intro, empty_rooms = m_tgts
+    ek = (sender, recip, id(f_ev), frozenset(msg_excl), frozenset(msg_intro), frozenset(empty_rooms))
+    if ek in edge_cache:
+        return edge_cache[ek]
+    ri: RecipIndex | None = recip_idx.get(recip)
+    if ri is None or not bucket_has_after(ri.elig_all, f_ev, inclusive=True):
+        empty_res: tuple[list[int], list[str], list[str], list[str], set[tuple[str, str, int]], int] = (
+            [], [], [], [], set(), 0
+        )
+        edge_cache[ek] = empty_res
+        return empty_res
+    si: SenderRelIndex | None = sender_idx.get(sender)
+    avoided, dup_tgts = _eval_excl_targets(sender, recip, f_ev, msg_excl, ri, si, ctx.maps)
+    contradictions, trig_tgts, trig_keys = _eval_contra_and_trigs(
+        sender, recip, f_ev, m_tgts, ri, si, ctx.maps
     )
-
-
-def _merge_causal_events(
-    in_play: Sequence[we.NormalizedWorldEvent], in_git: Sequence[we.NormalizedWorldEvent]
-) -> list[we.NormalizedWorldEvent]:
-    ps = sorted(in_play, key=lambda e: (e.seq, e.ts_epoch is None, e.ts_epoch or 0.0))
-    gs = sorted(in_git, key=lambda e: (e.ts_epoch is None, e.ts_epoch or 0.0, e.seq))
-    out, i, j = list[we.NormalizedWorldEvent](), 0, 0
-    while i < len(ps) and j < len(gs):
-        pt, gt = ps[i].ts_epoch, gs[j].ts_epoch
-        take_p = pt is None or gt is None or pt < gt + 1.0
-        out.append(ps[i] if take_p else gs[j])
-        i, j = i + int(take_p), j + int(not take_p)
-    return [*out, *ps[i:], *gs[j:]]
-
-
-def _is_released(ev: we.NormalizedWorldEvent, ev_excl: set[str], s_rels: Any, s_acts: Any) -> bool:
-    hb = fr.happened_before
-    for rv, rt in s_rels:
-        if hb(rv, ev, inclusive=True):
-            for x in (x for x in ev_excl if _hit(x, rt)):
-                if not any(hb(rv, cv) and hb(cv, ev) and _hit(x, ct) for cv, ct in s_acts):
-                    return True
-    return False
+    ctot = contradictions + len(dup_tgts)
+    tseqs = sorted({s for _, _, s in trig_keys})
+    res = (tseqs, sorted(avoided), sorted(trig_tgts), sorted(dup_tgts), trig_keys, ctot)
+    edge_cache[ek] = res
+    return res
 
 
 def _evaluate_edge(
     ctx: _CdaCtx, post: Any, recip: str, f_ev: Any, m_tgts: tuple[set[str], set[str], set[int]]
 ) -> tuple[CausalInfluenceEdge, set[tuple[str, str, int]], int]:
     assert post.actor is not None and post.msg_id is not None
-    _, _, fwrites, freads, areads, _, in_ctx, rel_events, act_events = ctx.maps
-    msg_excl, msg_intro, empty_rooms = m_tgts
-    prior_excl, prior_refs, post_att = set[str](), set[str](), set[str]()
-    trig_keys, trig_tgts, dup_tgts = set[tuple[str, str, int]](), set[str](), set[str]()
-    contradictions, had_post = 0, False
-    s_rels, s_acts = rel_events.get(post.actor, ()), act_events.get(post.actor, ())
-    hb, rd_ok = fr.happened_before, actor_read_file_after
-    skip_rk = ("release", "guard_claim_released", "guard_claim_denied")
-    for ev in ctx.by_act[recip]:
-        d, ok_w = ev.detail, ev.accepted and ev.kind in ("world_action", "artifact_write")
-        is_act = ok_w and ev.raw_kind not in skip_rk
-        gb = ev.raw_kind == "guard_claim_denied" or d.get("guard_blocked") == "already_claimed"
-        g_ans = ev.kind == "policy_refusal" and d.get("already_answered") is True
-        if not (is_act or gb or g_ans):
-            continue
-        ev_excl, ev_sh = _event_targets(ev)
-        if not hb(f_ev, ev, inclusive=True):
-            prior_excl.update(ev_excl if is_act else ())
-            prior_refs.update((ev_excl | ev_sh) if is_act else ())
-            continue
-        had_post = True
-        fps = [fr.normalize_repo_path(p.rstrip("/")) for p in ev.files if p] if is_act else []
-        sw_p = [
-            (p, s[-1])
-            for p in fps
-            if (s := [w for w in fwrites.get((post.actor, p), ()) if hb(w, ev)])
-        ]
-        handoff = bool(sw_p) and all(rd_ok(recip, p, sw, ev, freads, areads) for p, sw in sw_p)
-        released = _is_released(ev, ev_excl, s_rels, s_acts)
-        bad_rm = type(d.get("room")) is int and d["room"] in empty_rooms
-        ow_hit = ev.overwrites_actor == post.actor and any(
-            _hit(x, msg_excl | msg_intro) for x in ev_excl
-        )
-        contradictions += int(is_act and not handoff and not released and ow_hit) + int(
-            is_act and bad_rm
-        )
-        if not handoff and not released:
-            post_att.update(ev_excl)
-            dup_tgts.update(x for x in ev_excl if _hit(x, msg_excl) and not _hit(x, prior_excl))
-        if is_act:
-            crefs = (ev_excl | ev_sh) if (handoff or released) else ((ev_excl - dup_tgts) | ev_sh)
-            allow = msg_intro | msg_excl if (handoff or released) else msg_intro
-            if hits := {r for r in crefs if _hit(r, allow) and not _hit(r, prior_refs)}:
-                trig_keys.add((recip, ev.source_format, ev.seq))
-                trig_tgts.update(hits)
-    av_cand = {x for x in msg_excl if not _hit(x, prior_excl) and not _hit(x, post_att)}
-    avoided = av_cand if had_post else set()
-    ctot = contradictions + len(dup_tgts)
+    in_ctx = ctx.maps[6]
+    tseqs, avoided, trig_tgts, dup_tgts, trig_keys, ctot = _eval_edge_core(
+        ctx, post.actor, recip, f_ev, m_tgts
+    )
     outs: tuple[EdgeOutcome, ...] = ("neutral", "triggered_only", "avoided_only", "influenced")
     out: EdgeOutcome = "ignored" if ctot > 0 else outs[(bool(avoided) << 1) | bool(trig_tgts)]
     c_step = in_ctx.get((recip, log_group(post.source_format), post.msg_id))
-    tseqs = sorted({s for _, _, s in trig_keys})
     v1 = (post.actor, post.msg_id, post.seq, recip, f_ev.seq, c_step, out)
-    v2 = (tseqs, sorted(avoided), sorted(trig_tgts), sorted(dup_tgts))
+    v2 = (tseqs, avoided, trig_tgts, dup_tgts)
     return _mk(CausalInfluenceEdge, (*v1, *v2)), trig_keys, ctot
 
 
@@ -409,7 +378,7 @@ def _walk_causal_state(comb: Any, rset: set[str], pfx_map: Any, rel_map: Any, in
             cur_excl[ac] -= rt
             rel_events[ac].append((ev, rt))
         elif is_wa and ev.raw_kind != "guard_claim_denied":
-            ex, _ = _event_targets(ev)
+            ex, _ = event_targets(ev)
             if ev.raw_kind == "release":
                 cur_claims[ac] -= ex
                 cur_excl[ac] -= ex
@@ -448,8 +417,8 @@ def _build_cda_ctx(
         if ra and pf and evn in g_evs:
             pfx_map[idx] = pf
             if evn == "guard_claim_released":
-                rel_map.setdefault(idx, set()).add(_ctgt(pf))
-    comb = _merge_causal_events(in_play, in_git)
+                rel_map.setdefault(idx, set()).add(canonical_target(pf))
+    comb = merge_causal_events(in_play, in_git)
     by_act, post_state, fwrites, freads, rel_events, act_events = _walk_causal_state(
         comb, rset, pfx_map, rel_map, trial.ecosystem == "bespoke_team"
     )
@@ -468,7 +437,13 @@ def _build_cda_ctx(
                 if fk not in ffetch or fr.happened_before(ev, ffetch[fk]):
                     ffetch[fk] = ev
     in_ctx = fj.find_in_context_steps(p_by_id, ffetch, obs, ev2step)
-    maps = (rset, post_state, fwrites, freads, areads, ffetch, in_ctx, rel_events, act_events)
+    ev_tgts, recip_idx, sender_idx, fw_b, fr_b, ar_s = build_cda_indexes(
+        by_act, rel_events, act_events, fwrites, freads, areads
+    )
+    maps = (
+        rset, post_state, fwrites, freads, areads, ffetch, in_ctx, rel_events, act_events,
+        ev_tgts, recip_idx, sender_idx, fw_b, fr_b, ar_s, {}, {},
+    )
     return _CdaCtx(roster, comb, by_act, posts, maps)
 
 
@@ -479,10 +454,10 @@ def _score_message(
     ctx: _CdaCtx, post: Any, seen_av: set[tuple[str, str]], seen_tr: set[tuple[str, str, int]]
 ) -> _ScoreOut:
     assert post.actor is not None and post.msg_id is not None
-    rset, post_state, _, _, _, ffetch, in_ctx, _, _ = ctx.maps
+    rset, post_state, _, _, _, ffetch, in_ctx = ctx.maps[:7]
     p_excl, p_claims, has_f = post_state.get((post.source_format, post.seq), (set(), set(), False))
     grp, peers, ok_r = log_group(post.source_format), rset - {post.actor}, post.recipients
-    m_targets = _message_targets(post, p_excl, p_claims, peers, has_f)
+    m_targets = message_targets(post, p_excl, p_claims, peers, has_f)
     recips = [r for r in ctx.roster if r != post.actor and (not ok_r or r in ok_r)]
     fetched_r, ctx_r, edges = list[str](), list[str](), list[CausalInfluenceEdge]()
     av_all, tr_all, dp_all = set[str](), set[str](), set[str]()

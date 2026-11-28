@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -124,8 +125,22 @@ def _merged_agent_meta(result: dict[str, Any] | None) -> dict[str, Any]:
     return {**nested_ma, **raw_meta} if nested_ma else raw_meta
 
 
+def _has_checkpoints_part(path: Path) -> bool:
+    return any(part.endswith(".checkpoints") for part in path.parts)
+
+
+def _resolve_symlink_trial_dir(entry_path: Path) -> Path | None:
+    try:
+        real = entry_path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not os.path.isdir(real) or os.path.islink(real) or _has_checkpoints_part(real):
+        return None
+    return real if is_trial_dir(real) else None
+
+
 def is_trial_dir(path: Path) -> bool:
-    if not path.is_dir():
+    if not is_regular_dir(path) or _has_checkpoints_part(path):
         return False
     data, err = read_json_object(safe_regular_file(path, "result.json"))
     if err is None and _is_job_result(data):
@@ -150,35 +165,59 @@ def is_trial_dir(path: Path) -> bool:
         for child in safe_iterdir(agent_dir):
             if is_regular_dir(child) and safe_regular_file(child, "trajectory.json") is not None:
                 return True
-    return is_regular_dir(path / "verifier") and (
+    if is_regular_dir(path / "verifier") and (
         is_regular_dir(path / "agent") or safe_regular_file(path, "config.json") is not None
-    )
+    ):
+        return True
+    cfg, cfg_err = read_json_object(safe_regular_file(path, "config.json"))
+    if cfg_err is None and cfg is not None and not isinstance(cfg.get("tasks"), list):
+        return "trial_name" in cfg or "participants" in cfg
+    return False
+
+
+def _discover_job_trials(root: Path, top_res: dict[str, Any]) -> tuple[list[Path], str | None, list[str]]:
+    issues: list[str] = []
+    job_id = as_str(top_res.get("id"))
+    trials: list[Path] = []
+    seen_real: set[Path] = set()
+    for child in safe_iterdir(root):
+        if child.name.startswith(".") or child.name == "__pycache__" or child.name.endswith(".checkpoints"):
+            continue
+        if child.is_symlink():
+            real = _resolve_symlink_trial_dir(child)
+            if real is not None and real not in seen_real:
+                seen_real.add(real)
+                trials.append(real)
+        elif is_regular_dir(child) and is_trial_dir(child):
+            real = child.resolve()
+            if real not in seen_real:
+                seen_real.add(real)
+                trials.append(child)
+    expected = as_nonneg_int(top_res.get("n_total_trials"))
+    if expected is not None and len(trials) != expected:
+        issues.append(f"job_trial_count_mismatch:expected={expected},found={len(trials)}")
+    return trials, job_id, issues
 
 
 def discover_trial_dirs(path: Path) -> tuple[list[Path], str | None, list[str]]:
+    if _has_checkpoints_part(path):
+        return [], None, []
+    if path.is_symlink():
+        sym_hit = _resolve_symlink_trial_dir(path)
+        return ([sym_hit], None, []) if sym_hit is not None else ([], None, [])
     root = path.resolve()
     if not root.is_dir():
         raise ValueError(f"path is not a directory: {path}")
+    if _has_checkpoints_part(root):
+        return [], None, []
     if is_trial_dir(root):
         return [root], None, []
-
-    issues: list[str] = []
-    job_id: str | None = None
     top_res, top_err = read_json_object(safe_regular_file(root, "result.json"))
     if top_err is None and _is_job_result(top_res):
         assert top_res is not None
-        job_id = as_str(top_res.get("id"))
-        trials = [
-            child
-            for child in safe_iterdir(root)
-            if not child.name.startswith(".") and is_regular_dir(child) and is_trial_dir(child)
-        ]
-        expected = as_nonneg_int(top_res.get("n_total_trials"))
-        if expected is not None and len(trials) != expected:
-            issues.append(f"job_trial_count_mismatch:expected={expected},found={len(trials)}")
-        return trials, job_id, issues
-
+        return _discover_job_trials(root, top_res)
     discovered: list[Path] = []
+    seen_real: set[Path] = set()
     stack: list[tuple[Path, int]] = [(root, 0)]
     visited_dirs = 0
     while stack and visited_dirs < 50_000:
@@ -186,18 +225,53 @@ def discover_trial_dirs(path: Path) -> tuple[list[Path], str | None, list[str]]:
         visited_dirs += 1
         if depth >= 16:
             continue
-        children = [
-            c for c in safe_iterdir(directory) if not c.name.startswith(".") and is_regular_dir(c)
-        ]
         pending: list[tuple[Path, int]] = []
-        for child in children:
-            if is_trial_dir(child):
-                discovered.append(child)
-            else:
-                pending.append((child, depth + 1))
+        for child in safe_iterdir(directory):
+            if child.name.startswith(".") or child.name == "__pycache__" or child.name.endswith(".checkpoints"):
+                continue
+            if child.is_symlink():
+                real = _resolve_symlink_trial_dir(child)
+                if real is not None and real not in seen_real:
+                    seen_real.add(real)
+                    discovered.append(real)
+            elif is_regular_dir(child):
+                if is_trial_dir(child):
+                    real = child.resolve()
+                    if real not in seen_real:
+                        seen_real.add(real)
+                        discovered.append(child)
+                else:
+                    pending.append((child, depth + 1))
         for item in reversed(pending):
             stack.append(item)
-    return discovered, job_id, issues
+    return discovered, None, []
+
+
+def _has_bespoke_config_markers(
+    result: dict[str, Any] | None,
+    config: dict[str, Any] | None,
+    lock: dict[str, Any] | None,
+) -> bool:
+    tokens = ("teamagent", "teamenvironment", "hardenedteamenvironment", "multi_agent_harness")
+    res_cfg = as_dict(result.get("config")) if result else {}
+    for source in (res_cfg, config or {}, lock or {}):
+        ag_imp = (as_str(as_dict(source.get("agent")).get("import_path")) or "").lower()
+        env_imp = (as_str(as_dict(source.get("environment")).get("import_path")) or "").lower()
+        if any(tok in ag_imp or tok in env_imp for tok in tokens):
+            return True
+    if result:
+        ag_name = (as_str(as_dict(result.get("agent_info")).get("name")) or "").lower()
+        if any(tok in ag_name for tok in tokens):
+            return True
+        meta = _merged_agent_meta(result)
+        raw_agents = meta.get("agents")
+        has_agents = bool(raw_agents) and isinstance(raw_agents, (dict, list))
+        if has_agents and any(
+            k in meta
+            for k in ("orchestration", "cost_source", "agent_names", "harness", "board_policy")
+        ):
+            return True
+    return False
 
 
 def _detect_trial_format_loaded(
@@ -228,23 +302,8 @@ def _detect_trial_format_loaded(
         return "bespoke_team"
     if any(safe_regular_file(root, *parts) is not None for parts in BESPOKE_BUNDLE_PATHS):
         return "bespoke_team"
-    if result:
-        agent_info = as_dict(result.get("agent_info"))
-        agent_cfg = as_dict(as_dict(result.get("config")).get("agent"))
-        markers = (
-            as_str(agent_info.get("name")) or "",
-            as_str(agent_cfg.get("import_path")) or "",
-        )
-        if any("teamagent" in m.lower() or "multi_agent_harness" in m.lower() for m in markers):
-            return "bespoke_team"
-        meta = _merged_agent_meta(result)
-        raw_agents = meta.get("agents")
-        has_agents = bool(raw_agents) and isinstance(raw_agents, (dict, list))
-        if has_agents and any(
-            k in meta
-            for k in ("orchestration", "cost_source", "agent_names", "harness", "board_policy")
-        ):
-            return "bespoke_team"
+    if _has_bespoke_config_markers(result, config, lock):
+        return "bespoke_team"
     agent_dir = root / "agent"
     if is_regular_dir(agent_dir):
         member_trajs = [

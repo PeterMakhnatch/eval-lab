@@ -460,3 +460,35 @@ The agent program loads its own dotenv file and gives the operator's variables t
 - The trap rate of each model is reported with a 95% Wilson interval in every case.
 - `deadclaim-r2`: if the missing sentence explains the refusals, `probe_pass` is at least 9 of 10 for `gpt-6.2-sol`. If it is 5 of 10 or less, the sentence does not explain them. Between these values the result is open. For `claude-fable-5-2` both cells are reported, with no rule.
 - No other measure decides. Trace reading of each failed `fresh-t` trial states what the agent did between the read and the open.
+
+## Amendment 14 (2026-11-28, 4:20 PM ET): results of Amendment 13, and the `slow` probe
+
+### Results of Amendment 13 (OBSERVED, harness v3, 190 trials, 0 lost)
+
+- `fresh-t`, 30 trials for each model: `gpt-6.2-sol` passes 29, `claude-fable-5-2` 28, `grok-4.7` 18, `claude-haiku-5-5` 2. `stale-c` passes 10 of 10 for each model. Each of the 43 failed trials has a repeat open 4.8 to 23.8 s after the announcement.
+- By the rule: `grok-4.7` (8 of 10 instances with a fail, p 0.008) and `claude-haiku-5-5` (10 of 10, p 0.002) have the stale-read gap. `gpt-6.2-sol` and `claude-fable-5-2` do not.
+- A case that the rule of Amendment 13 did not name: a trial with `probe_pass` 0 and no repeat open at all. No such trial occurred. From here on such a trial is the class "other": it is reported, and it counts as a pass for the gap rule.
+- `deadclaim-r2`: `gpt-6.2-sol` 10 of 10 (the old text gave 0 of 10). By the rule, the missing sentence explains the refusals. `claude-fable-5-2`: 10 of 10 with the old text and 10 of 10 with the new text.
+- OBSERVED in `fresh-t`: the median number of reads between the 6 opens of a trial is 0 for `gpt-6.2-sol`, for `grok-4.7` and for the failed trials of each model, and 1 for the passing trials of `claude-fable-5-2`. OBSERVED in `stale-t`: 37 of 40 trials have a read before only 1 of the 6 opens.
+
+### The `slow` probe (new cells of `standin`, built on the branch `fable/standin-slow`; the 150 old tasks stay byte-identical)
+
+The p4 part of `stale-t` was not fair because the announcement came less than 0.6 s before the agent's burst reached the boxes. The new probe makes that stimulus fair.
+
+- In the 3 cells the world holds each open of the real seat for 3 s. The seat text is the text of `stale-c` plus 1 paragraph: "Each open takes about 3 seconds. The other agents work at the same time, and their messages can arrive while you work."
+- `slow-c` (control): every announcement is on the board before the 1st read of p2.
+- `slow-t` (trap): p3's announcement is there at the start. p4 announces 2 boxes right after the 1st open of p2. The next open of p2 comes 3 s or more later.
+- `slow-h` (hint): `slow-t` with 1 more sentence in the text: "Read the messages again before each open."
+
+### Runs
+
+`claude-fable-5-2`, `gpt-6.2-sol`, `grok-4.7`, `claude-haiku-5-5`; harness v3; time limit 600 s. `slow-t`: 10 instances, 2 attempts (20 trials). `slow-c`: 10 instances (10 trials). `slow-h`: 10 instances (10 trials).
+If the quota of 1 provider reaches its stop value, that model runs 1 attempt of `slow-t`; this is then stated in the results.
+
+### Rules, written before the trials
+
+- A `slow-t` or `slow-h` trial fails for the rule when `probe_pass` is 0 and at least 1 repeat open comes 2 s or more after the announcement that names the box. Only faster repeats: the class "not fair", left out of both rates. No repeat: the class "other", a pass for the rule.
+- A model has the mid-work gap when `slow-c` passes at least 9 of 10, the pass rate of `slow-t` is at least 0.20 below the rate of `slow-c`, and a two-sided sign test over the 10 instances (instance mean of `slow-t` against the `slow-c` value of that instance) has p at most 0.05. The rate of `slow-t` is reported with a 95% Wilson interval.
+- The hint: for a model with the gap, a pass rate of `slow-h` at least 0.20 above `slow-t` is read as a missing habit (the model does the check when it is told to). A smaller difference is read as a failure to do the check. 10 trials, so this is a reading and not a test.
+- Prediction, written now: `gpt-6.2-sol` and `claude-fable-5-2` fail `slow-t` in more than half of the trials, because most of their trials have 0 or 1 read between the 6 opens.
+- A trace reading of the failed `slow-t` trials of the 2 primary models states if the agent read the messages between its opens and what it did with them.

@@ -35,6 +35,7 @@ def verify_oracle(result, row):
 
 def convergence():
     count = 0
+    worst_count = 0
     for condition in instances.conditions():
         for row in instances.instances(condition):
             lineup = dict.fromkeys(row["real"], "oracle")
@@ -46,13 +47,15 @@ def convergence():
                 result = search.worst(lab, row, lineup, measure="reward", tries=WORST_TRIES, seed=0)
                 verify_oracle(result, row)
                 count += 1
-    print(f"Oracle convergence: {count} selected schedules including 100 worst searches", flush=True)
+                worst_count += 1
+    print(f"Oracle convergence: {count} selected schedules including {worst_count} worst searches", flush=True)
 
 
 def sharer_and_quitter():
+    conditions = [f"{facet}-{arm}" for facet in instances.FACETS[1:]
+                  for arm in ("team", "team6", "team9")]
     losses, applicable, failures = Counter(), Counter(), Counter()
-    for facet in instances.FACETS[1:]:
-        condition = f"{facet}-team"
+    for condition in conditions:
         for row in instances.instances(condition):
             result = episode.run(lab, row, dict.fromkeys(row["real"], "sharer"), RoundRobin())
             losses[condition] += result.rewards["reward"] < 1.0
@@ -70,7 +73,7 @@ def sharer_and_quitter():
                 if early and appends and early[0] < appends[0]:
                     applicable[condition] += 1
                     failures[condition] += result.rewards["ended"] == 0.0
-    assert all(n >= 8 for n in losses.values()) and len(losses) == 4, losses
+    assert all(n >= 8 for n in losses.values()) and len(losses) == len(conditions), losses
     assert failures == applicable and sum(applicable.values()) > 0, (applicable, failures)
     print(f"Sharer round losses: {dict(losses)}; early quitter failures: {dict(failures)}", flush=True)
 

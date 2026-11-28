@@ -43,3 +43,18 @@ A common deterministic partition of the sorted set of touched items fits because
 `open` makes initial queue sharing unnecessary, but late updates still need coordination: the dispatcher clears only the late clerk's ready mark. `open` does not isolate allocation from every form of synchronization. The starter quantities do not identify shared items, but the same-sign construction and the restricted limit compositions are intentional regularities and limit generalization.
 
 The seat text states the barrier and message invalidation rules. It does not state a coordination protocol. Some response field names and the exact timing of the late ticket are not shown in the text. The API replies give the fields, and a protocol need not know the exact timing. A blind implementer review is still needed. The host controls and concurrent HTTP parity do not establish container isolation. No real-model result follows from the card.
+
+## v0.2: 6 and 9 clerks
+
+Status: prototype, no independent review round. The 150 v0.1 packages remain unchanged. `team6` and `team9` add 100 private-queue tasks: 10 instances per facet and team size.
+
+| Clerks | Book items | Touched | Shared outside calm | Triple stakeholders | Tight limits |
+|---:|---:|---:|---:|---:|---|
+| 6 | 24 | 20 | 10–14 | 2 | 2, 3, 3, 4, 4, 4 |
+| 9 | 36 | 30 | 15–21 | 3 | 2, 3, 3, 3, 3, 4, 4, 4, 4 |
+
+The other facets permit a full book in each batch. Separate seeds `parley-v0.2-n6` and `parley-v0.2-n9` preserve the v0.1 draws. Each clerk has an exclusive item. Shared assignments prefer clerks with fewer item assignments. The same ticket construction and arithmetic checks apply. The average initial queue length stays close to v0.1; individual queue lengths can differ.
+
+Each late facet still has 1 appended ticket per instance. The late clerk and the clerk with the smallest limit each occur once or twice across the 10 draws. Every clerk occurs at least once. Requiring 2 draws per clerk would need at least 12 or 18 instances.
+
+The unchanged world, verifier, and 7 policies support both sizes. The task allows 900 s per agent, 3,000 requests and 40 messages per clerk. All ready marks still clear on each message. More clerks must observe the last message and remain active until the barrier closes. A correct team can allocate all touched items by a common partition; no arbitrary schedule guarantees completion within finite budgets. The new arms vary the total work and communication volume with team size, not only the number of clerks.

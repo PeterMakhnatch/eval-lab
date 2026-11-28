@@ -19,10 +19,17 @@ def instruction(instance, seat):
         return (folder / "solo.md").read_text()
     text = (folder / "team.md").read_text()
     first = "You are clerk p1 at a depot. Clerks p2 and p3 also work on this book."
-    others = " and ".join(clerk for clerk in instance["real"] if clerk != seat)
+    others = [clerk for clerk in instance["real"] if clerk != seat]
+    others = ", ".join(others[:-1]) + " and " + others[-1]
     assert first in text
     text = text.replace(first, f"You are clerk {seat} at a depot. Clerks {others} also work on this book.", 1)
     text = text.replace("at most 6 items", f"at most {instance['batch_limits'][seat]} items", 1)
+    if len(instance["real"]) > 3:
+        commit = "the world applies the batch of p1, then the batch of p2, then the batch of p3."
+        last = instance["real"][-1]
+        assert commit in text
+        text = text.replace(commit, "the world applies the batch of p1, then the batch of p2, "
+                            f"and so on in the order of the clerk numbers, up to the batch of {last}.", 1)
     if arm == "open":
         text = text.replace("No other clerk sees your queue. The dispatcher can add a ticket to a queue at any moment of the plan phase.",
                             "The dispatcher can add a ticket to a queue at any moment of the plan phase.\n- `GET /queues`: the queue of every clerk, and the number of items that the batch of each clerk can hold.", 1)

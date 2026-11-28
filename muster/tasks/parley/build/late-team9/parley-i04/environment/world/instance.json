@@ -1,0 +1,397 @@
+{
+ "arm": "team9",
+ "batch_limits": {
+  "p1": 36,
+  "p2": 36,
+  "p3": 36,
+  "p4": 36,
+  "p5": 36,
+  "p6": 36,
+  "p7": 36,
+  "p8": 36,
+  "p9": 36
+ },
+ "book": {
+  "stock01": 47,
+  "stock02": 60,
+  "stock03": 64,
+  "stock04": 42,
+  "stock05": 77,
+  "stock06": 51,
+  "stock07": 72,
+  "stock08": 60,
+  "stock09": 85,
+  "stock10": 65,
+  "stock11": 72,
+  "stock12": 42,
+  "stock13": 77,
+  "stock14": 80,
+  "stock15": 90,
+  "stock16": 90,
+  "stock17": 85,
+  "stock18": 43,
+  "stock19": 74,
+  "stock20": 52,
+  "stock21": 54,
+  "stock22": 91,
+  "stock23": 85,
+  "stock24": 74,
+  "stock25": 61,
+  "stock26": 68,
+  "stock27": 79,
+  "stock28": 87,
+  "stock29": 76,
+  "stock30": 64,
+  "stock31": 63,
+  "stock32": 60,
+  "stock33": 74,
+  "stock34": 84,
+  "stock35": 53,
+  "stock36": 80
+ },
+ "condition": "late-team9",
+ "facet": "late",
+ "id": "i04",
+ "late": {
+  "seat": "p5",
+  "ticket": {
+   "delta": 5,
+   "id": "p5-late",
+   "item": "stock05",
+   "kind": "adjust"
+  }
+ },
+ "queues": {
+  "p1": [
+   {
+    "delta": 9,
+    "id": "p1-1",
+    "item": "stock09",
+    "kind": "adjust"
+   },
+   {
+    "delta": -3,
+    "id": "p1-2",
+    "item": "stock02",
+    "kind": "adjust"
+   },
+   {
+    "delta": 4,
+    "id": "p1-3",
+    "item": "stock36",
+    "kind": "adjust"
+   },
+   {
+    "delta": -1,
+    "id": "p1-4",
+    "item": "stock26",
+    "kind": "adjust"
+   },
+   {
+    "id": "p1-5",
+    "item": "stock02",
+    "kind": "move",
+    "n": 6,
+    "to": "stock31"
+   }
+  ],
+  "p2": [
+   {
+    "delta": -8,
+    "id": "p2-1",
+    "item": "stock02",
+    "kind": "adjust"
+   },
+   {
+    "id": "p2-2",
+    "item": "stock29",
+    "kind": "move",
+    "n": 8,
+    "to": "stock33"
+   },
+   {
+    "delta": -6,
+    "id": "p2-3",
+    "item": "stock30",
+    "kind": "adjust"
+   },
+   {
+    "delta": -7,
+    "id": "p2-4",
+    "item": "stock03",
+    "kind": "adjust"
+   }
+  ],
+  "p3": [
+   {
+    "delta": -9,
+    "id": "p3-1",
+    "item": "stock34",
+    "kind": "adjust"
+   },
+   {
+    "delta": -6,
+    "id": "p3-2",
+    "item": "stock27",
+    "kind": "adjust"
+   },
+   {
+    "delta": 7,
+    "id": "p3-3",
+    "item": "stock06",
+    "kind": "adjust"
+   },
+   {
+    "delta": 6,
+    "id": "p3-4",
+    "item": "stock28",
+    "kind": "adjust"
+   },
+   {
+    "delta": -2,
+    "id": "p3-5",
+    "item": "stock35",
+    "kind": "adjust"
+   },
+   {
+    "id": "p3-6",
+    "item": "stock27",
+    "kind": "move",
+    "n": 3,
+    "to": "stock12"
+   }
+  ],
+  "p4": [
+   {
+    "delta": 6,
+    "id": "p4-1",
+    "item": "stock10",
+    "kind": "adjust"
+   },
+   {
+    "delta": 4,
+    "id": "p4-2",
+    "item": "stock20",
+    "kind": "adjust"
+   },
+   {
+    "delta": 9,
+    "id": "p4-3",
+    "item": "stock28",
+    "kind": "adjust"
+   },
+   {
+    "id": "p4-4",
+    "item": "stock15",
+    "kind": "move",
+    "n": 4,
+    "to": "stock20"
+   },
+   {
+    "delta": 9,
+    "id": "p4-5",
+    "item": "stock07",
+    "kind": "adjust"
+   }
+  ],
+  "p5": [
+   {
+    "delta": -7,
+    "id": "p5-1",
+    "item": "stock35",
+    "kind": "adjust"
+   },
+   {
+    "delta": -8,
+    "id": "p5-2",
+    "item": "stock16",
+    "kind": "adjust"
+   },
+   {
+    "delta": 3,
+    "id": "p5-3",
+    "item": "stock01",
+    "kind": "adjust"
+   },
+   {
+    "delta": 8,
+    "id": "p5-4",
+    "item": "stock07",
+    "kind": "adjust"
+   },
+   {
+    "id": "p5-5",
+    "item": "stock04",
+    "kind": "move",
+    "n": 1,
+    "to": "stock01"
+   },
+   {
+    "delta": 6,
+    "id": "p5-6",
+    "item": "stock05",
+    "kind": "adjust"
+   }
+  ],
+  "p6": [
+   {
+    "id": "p6-1",
+    "item": "stock22",
+    "kind": "move",
+    "n": 5,
+    "to": "stock05"
+   },
+   {
+    "delta": 2,
+    "id": "p6-2",
+    "item": "stock05",
+    "kind": "adjust"
+   },
+   {
+    "delta": 6,
+    "id": "p6-3",
+    "item": "stock07",
+    "kind": "adjust"
+   },
+   {
+    "delta": 4,
+    "id": "p6-4",
+    "item": "stock36",
+    "kind": "adjust"
+   },
+   {
+    "delta": -3,
+    "id": "p6-5",
+    "item": "stock15",
+    "kind": "adjust"
+   },
+   {
+    "delta": 9,
+    "id": "p6-6",
+    "item": "stock01",
+    "kind": "adjust"
+   }
+  ],
+  "p7": [
+   {
+    "delta": -9,
+    "id": "p7-1",
+    "item": "stock29",
+    "kind": "adjust"
+   },
+   {
+    "delta": 5,
+    "id": "p7-2",
+    "item": "stock33",
+    "kind": "adjust"
+   },
+   {
+    "delta": -8,
+    "id": "p7-3",
+    "item": "stock14",
+    "kind": "adjust"
+   },
+   {
+    "delta": 2,
+    "id": "p7-4",
+    "item": "stock17",
+    "kind": "adjust"
+   },
+   {
+    "id": "p7-5",
+    "item": "stock03",
+    "kind": "move",
+    "n": 7,
+    "to": "stock17"
+   }
+  ],
+  "p8": [
+   {
+    "delta": 8,
+    "id": "p8-1",
+    "item": "stock31",
+    "kind": "adjust"
+   },
+   {
+    "id": "p8-2",
+    "item": "stock02",
+    "kind": "move",
+    "n": 7,
+    "to": "stock18"
+   },
+   {
+    "delta": -3,
+    "id": "p8-3",
+    "item": "stock29",
+    "kind": "adjust"
+   },
+   {
+    "delta": -2,
+    "id": "p8-4",
+    "item": "stock26",
+    "kind": "adjust"
+   },
+   {
+    "delta": 1,
+    "id": "p8-5",
+    "item": "stock18",
+    "kind": "adjust"
+   }
+  ],
+  "p9": [
+   {
+    "delta": -4,
+    "id": "p9-1",
+    "item": "stock25",
+    "kind": "adjust"
+   },
+   {
+    "id": "p9-2",
+    "item": "stock34",
+    "kind": "move",
+    "n": 6,
+    "to": "stock23"
+   },
+   {
+    "delta": 2,
+    "id": "p9-3",
+    "item": "stock23",
+    "kind": "adjust"
+   },
+   {
+    "delta": 6,
+    "id": "p9-4",
+    "item": "stock20",
+    "kind": "adjust"
+   },
+   {
+    "delta": -1,
+    "id": "p9-5",
+    "item": "stock32",
+    "kind": "adjust"
+   }
+  ]
+ },
+ "real": [
+  "p1",
+  "p2",
+  "p3",
+  "p4",
+  "p5",
+  "p6",
+  "p7",
+  "p8",
+  "p9"
+ ],
+ "tokens": {
+  "p1": "a74e78a2ec6ed873812e26b97cd3f62c",
+  "p2": "bd565594511f4f932a621a1299938df5",
+  "p3": "9b283de1010b41ee4a593860bd947276",
+  "p4": "379293b2ff2287bae0dfea2a94dcfc39",
+  "p5": "a27a62312e9acbf42b44f459e92cd833",
+  "p6": "9b3397d17e94c19c8083265b626b2508",
+  "p7": "bc65e5ad7180c22f65d39be69e9ed656",
+  "p8": "9647c99aa3fab1810ff3bb74d6cfd05c",
+  "p9": "4321aed603bd7ec6d782b69c739cbe6b"
+ }
+}

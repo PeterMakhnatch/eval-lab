@@ -22,6 +22,7 @@ from muster.lab import api, card, cardfile, contrast, episode, finding, search, 
 from muster.lab.schedule import Bursty, RoundRobin, Scripted, Seeded, parse
 from muster.lab.sim_holdout import check as holdout_check
 from muster.lab.sim_host import run as run_host
+from muster.lab.sim_timeline import check as timeline_check
 from muster.sim_fixture import Run, Violation, write_json
 
 _REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
@@ -422,6 +423,7 @@ def _run_seed(seed: int) -> Simulation:
         with simulation.measure("parity"):
             sim_tools.parity_checks(simulation)
     holdout_check(simulation)
+    timeline_check(simulation)
     run_host(simulation, seed)
     return simulation
 

@@ -62,12 +62,19 @@ def _num(v: Any) -> float | None:
     return None
 
 
+def _fsum(vals: Iterable[float]) -> float | None:
+    with contextlib.suppress(OverflowError):
+        out = math.fsum(vals)
+        return round(out, 9) if math.isfinite(out) else None
+    return None
+
+
 def _nonneg(v: Any) -> float | None:
     return out if (out := _num(v)) is not None and out >= 0.0 else None
 
 
 def _uint(v: Any) -> int | None:
-    return v if not isinstance(v, bool) and isinstance(v, int) and v >= 0 else None
+    return v if not isinstance(v, bool) and isinstance(v, int) and v >= 0 and _num(v) is not None else None
 
 
 def _map(v: Any) -> Mapping[str, Any]:
@@ -87,7 +94,7 @@ def _epoch(v: Any) -> float | None:
         return n if 0.0 <= n <= 1e12 else None
     if not isinstance(v, str) or not v.strip():
         return None
-    with contextlib.suppress(ValueError):
+    with contextlib.suppress(ValueError, OverflowError):
         dt = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
         ts = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).timestamp()
         return ts if math.isfinite(ts) else None
@@ -204,7 +211,7 @@ def _has_unpriced(v: Any) -> bool:
 
 
 def _fvec(iv: int | None, cv: int | None, ov: int | None, cost: float | None) -> list[float | None]:
-    return [float(x) if x is not None else None for x in (iv, cv, ov)] + [cost]
+    return [_num(x) for x in (iv, cv, ov)] + [cost]
 
 
 def _traj_info(
@@ -216,7 +223,7 @@ def _traj_info(
         return {}, None, []
     try:
         doc = _map(io.read_json(tp))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}, None, []
     acts: list[float] = []
     poll = ("__inbox", "__history", ":inbox", ":history")
@@ -262,7 +269,9 @@ def _proxy_row_usage(rows: Sequence[Mapping[str, Any]], sub: bool, bad_p: bool =
         elif r.get("status") == 200:
             unp = True
     st = _cstatus(sub, unp, bool(usds))
-    cost = round(math.fsum(usds), 9) if st == "recorded" else None
+    cost = _fsum(usds) if st == "recorded" else None
+    if st == "recorded" and cost is None:
+        st = "partial"
     return _fvec(iv if hi else None, cv if hc else None, ov if ho else None, cost), st
 
 
@@ -295,7 +304,7 @@ def _member_usage(
         vec = _fvec(vi, vc, vo, u if st == "recorded" else None)
     for i, fk in enumerate(("total_prompt_tokens", "total_cached_tokens", "total_completion_tokens")):
         if vec[i] is None and (fv := _uint(fmet.get(fk))) is not None:
-            vec[i] = float(fv)
+            vec[i] = _num(fv)
     if vec[3] is None and st == "missing":
         if sub:
             st = "unbounded_subscription"
@@ -313,8 +322,8 @@ def _parse_seq_list(rseqs: list[Any]) -> set[int]:
     for s in rseqs[:512]:
         if isinstance(s, int) and not isinstance(s, bool):
             out.add(s)
-        elif isinstance(s, str) and s.strip().isdigit():
-            out.add(int(s.strip()))
+        elif isinstance(s, str) and (t := s.strip()) and t.isascii() and t.isdigit() and len(t) <= 18:
+            out.add(int(t))
     return out
 
 
@@ -399,7 +408,7 @@ def _read_marks(root: Path, meta: Mapping[str, Any], io: BespokeIO) -> dict[str,
         val = None
         if rj := io.rfile(child, "reward.json"):
             doc = None
-            with contextlib.suppress(OSError, ValueError):
+            with contextlib.suppress(OSError, ValueError, RecursionError):
                 doc = io.read_json(rj)
             fb = (
                 next(iter(doc.values()), None)
@@ -455,7 +464,7 @@ def _rollup_totals(
     partial: list[str] = []
     for ki, kn in enumerate(("tokens_in", "tokens_cache", "tokens_out", "cost_usd")):
         vals = [v for r in urows if (v := r[ki]) is not None]
-        rtot = round(math.fsum(vals), 9) if vals else None
+        rtot = _fsum(vals) if vals else None
         if any(uflags):
             comp = all(r[ki] is not None for r, u in zip(urows, uflags, strict=True) if u)
             tusd = _nonneg(ptot.get("usd")) if ptot else None
@@ -463,10 +472,12 @@ def _rollup_totals(
             if ok_fb and tusd is not None:
                 rtot, comp = tusd, True
             totals.append(rtot if comp else None)
-            if (rtot is not None and not comp) or (kn == "cost_usd" and "partial" in sts):
+            if (rtot is not None and not comp) or (vals and rtot is None) or (kn == "cost_usd" and "partial" in sts):
                 partial.append(kn)
         else:
-            totals.append(rtot if rtot is not None else (0.0 if kn == "cost_usd" else None))
+            totals.append(rtot if rtot is not None else (0.0 if kn == "cost_usd" and not vals else None))
+            if vals and rtot is None:
+                partial.append(kn)
     return totals, tuple(dict.fromkeys(partial))
 
 
@@ -520,7 +531,7 @@ def _build_fields(
 
 
 def _safe_jmap(path: Path | None, io: BespokeIO) -> Mapping[str, Any]:
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError, ValueError, RecursionError):
         return _map(io.read_json(path)) if path else {}
     return {}
 

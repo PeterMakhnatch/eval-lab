@@ -87,7 +87,7 @@ def _lines(path: Path) -> list[tuple[int, dict[str, Any]]]:
             continue
         try:
             item = json.loads(line)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise LedgerError(f"{path}:{number} is not JSON; the ledger is damaged") from error
         if isinstance(item, dict):
             found.append((number, item))
@@ -105,8 +105,13 @@ def entries(path: Path, campaign: str) -> list[dict[str, Any]]:
 
 
 def _amount(value: Any) -> float:
-    valid = not isinstance(value, bool) and isinstance(value, int | float) and math.isfinite(value)
-    return float(value) if valid else 0.0
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return 0.0
+    try:
+        out = float(value)
+    except OverflowError:
+        return 0.0
+    return out if math.isfinite(out) else 0.0
 
 
 def _stamp(text: Any) -> datetime | None:
@@ -120,8 +125,13 @@ def _stamp(text: Any) -> datetime | None:
 
 
 def _number(value: Any) -> float | None:
-    valid = not isinstance(value, bool) and isinstance(value, int | float) and math.isfinite(value) and value >= 0
-    return float(value) if valid else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        out = float(value)
+    except OverflowError:
+        return None
+    return out if math.isfinite(out) and out >= 0 else None
 
 
 def _foreign_lines(path: Path, campaign: str) -> tuple[dict[Key, list[tuple[int, dict[str, Any]]]], Counter[Key]]:

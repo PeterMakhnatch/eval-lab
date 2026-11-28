@@ -115,11 +115,13 @@ def amount(value: object) -> Decimal | None:
     cost = value if isinstance(value, Decimal) else Decimal(str(value))
     if not cost.is_finite() or not 0 <= cost < MAX_AMOUNT:
         return None
+    if not cost:
+        return Decimal(0)
     exponent = cost.as_tuple().exponent
     assert isinstance(exponent, int)
     if exponent < -30:
         return None
-    return cost if cost else Decimal(0)
+    return cost
 
 
 def mapping(value: object) -> dict[str, Any]:

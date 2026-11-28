@@ -25,9 +25,7 @@ SEAT_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 PULL_LIMIT = re.compile(r"429 Too Many Requests|toomanyrequests|pull rate limit", re.IGNORECASE)
 BUILD_FAILED = re.compile(r"build failed|failed to build|failed to solve", re.IGNORECASE)
 
-INVALID_REWARD_EXCEPTIONS = frozenset(
-    ["EnvironmentStartTimeoutError", "SandboxBuildFailedError", "AgentSetupTimeoutError", "HealthcheckError", "SandboxLikelyOutOfMemoryError", "MemoryLimitExceededError", "SSHAccessError", "GKEExecStreamClosedError", "GKEPodNotFoundError", "RuntimeRequestError", "AddTestsDirError", "DownloadVerifierDirError", "ApiError", "ApiRateLimitError", "ApiInternalServerError", "ApiOverloadedError", "ApiConnectionClosedError", "ApiResponseStalledError", "UnknownApiError", "NetworkConnectionError", "ApiConnectionError", "ApiUsageLimitError", "RateLimitError", "InternalServerError", "ServiceUnavailableError", "APIConnectionError", "APIError", "Timeout", "UnsupportedModelParametersError", "BadRequestError", "UnprocessableEntityError", "UnsupportedParamsError", "APIResponseValidationError", "BudgetExceededError", "VerifierTimeoutError", "RewardFileNotFoundError", "RewardFileEmptyError", "VerifierOutputParseError", "AgentAuthenticationError", "ModelNotFoundError", "ApiProviderResourceNotFoundError", "AuthenticationError", "PermissionDeniedError", "NotFoundError", "ServiceOperationsUnsupportedError", "VercelScopeError", "DspyImportError", "MissingExtraError", "RegradeError", "CancelledError"]
-)
+INVALID_REWARD_EXCEPTIONS = frozenset(["EnvironmentStartTimeoutError", "SandboxBuildFailedError", "AgentSetupTimeoutError", "HealthcheckError", "SandboxLikelyOutOfMemoryError", "MemoryLimitExceededError", "SSHAccessError", "GKEExecStreamClosedError", "GKEPodNotFoundError", "RuntimeRequestError", "AddTestsDirError", "DownloadVerifierDirError", "ApiError", "ApiRateLimitError", "ApiInternalServerError", "ApiOverloadedError", "ApiConnectionClosedError", "ApiResponseStalledError", "UnknownApiError", "NetworkConnectionError", "ApiConnectionError", "ApiUsageLimitError", "RateLimitError", "InternalServerError", "ServiceUnavailableError", "APIConnectionError", "APIError", "Timeout", "UnsupportedModelParametersError", "BadRequestError", "UnprocessableEntityError", "UnsupportedParamsError", "APIResponseValidationError", "BudgetExceededError", "VerifierTimeoutError", "RewardFileNotFoundError", "RewardFileEmptyError", "VerifierOutputParseError", "AgentAuthenticationError", "ModelNotFoundError", "ApiProviderResourceNotFoundError", "AuthenticationError", "PermissionDeniedError", "NotFoundError", "ServiceOperationsUnsupportedError", "VercelScopeError", "DspyImportError", "MissingExtraError", "RegradeError", "CancelledError"])
 
 _DEFAULTS: dict[str, Any] = {
     "timeout_multiplier": 1.0, "agent_timeout_multiplier": None, "verifier_timeout_multiplier": None,
@@ -145,7 +143,7 @@ def _sum(values: Iterable[float | None]) -> float | None:
     for value in values:
         if value is not None:
             total = (total or 0) + value
-    return total
+    return total if total is not None and math.isfinite(total) else None
 
 
 def _usage_fields(totals: Sequence[float | None]) -> dict[str, Any]:
@@ -308,7 +306,7 @@ def _read_jsonl(path: Path) -> list[Mapping[str, Any]]:
                     continue
                 try:
                     item = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     rows.append({"__torn__": True})
                     continue
                 rows.append(item if isinstance(item, Mapping) else {"__torn__": True})
@@ -328,9 +326,12 @@ def _read_small_text(path: Path) -> str | None:
 
 
 def _rfile(root: Path, *parts: str) -> Path | None:
-    p = root.joinpath(*parts)
+    cur = root
     with contextlib.suppress(OSError):
-        return p if not p.is_symlink() and p.is_file() else None
+        for part in parts:
+            if not part or part in (".", "..") or "/" in part or "\\" in part or (cur := cur / part).is_symlink():
+                return None
+        return cur if cur.is_file() else None
     return None
 
 
@@ -469,7 +470,7 @@ def _job(here: Path, result: Any) -> Job | None:
     if not isinstance(result, Mapping) or "n_total_trials" not in result:
         return None
     version = None
-    with contextlib.suppress(OSError, ValueError):
+    with contextlib.suppress(OSError, ValueError, RecursionError):
         version = _get(_read_regular_json(here, "lock.json"), "harbor.version")
     v_str = version if isinstance(version, str) else None
     return Job(here, v_str, _count(result.get("n_total_trials")), _count(_get(result, "stats.n_retries")))
@@ -480,13 +481,12 @@ def _safe_parse_trial(
 ) -> Trial | Problem:
     try:
         return parse_trial(here, data, reward_key, version)
-    except (OSError, TypeError, ValueError, AttributeError) as error:
+    except (OSError, TypeError, ValueError, AttributeError, OverflowError, RecursionError) as error:
         return Problem(err_path, f"unexpected shape: {error}")
 
 
 def _read_regular_json(here: Path, name: str) -> Any:
-    path = _rfile(here, name)
-    if path is None:
+    if (path := _rfile(here, name)) is None:
         raise OSError("symlink")
     return _read_json(path)
 

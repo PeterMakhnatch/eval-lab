@@ -30,7 +30,11 @@ def _table(header: tuple[str, ...], rows: list[list[str]]) -> list[str]:
 def _et(stamp: str | None) -> str:
     if stamp is None:
         return '-'
-    return datetime.fromisoformat(stamp).astimezone(ET).isoformat()
+    parsed = datetime.fromisoformat(stamp)
+    try:
+        return parsed.astimezone(ET).isoformat()
+    except OverflowError:
+        return parsed.isoformat()
 
 
 def _share(count: int, share: float | None) -> str:

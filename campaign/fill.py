@@ -58,7 +58,7 @@ def run_detector(system: System, plan: Plan, arm_dir: Path, owner: int) -> list[
     if not arm_dir.is_dir():
         return []
     argv = [render(arg, {"arm_dir": str(arm_dir)}) for arg in plan.detector]
-    code, text = system.capture(argv, plan.detector_timeout_seconds, owner)
+    code, text = system.capture(argv, plan.detector_timeout_seconds, owner, scrub_keys=plan.key_env is not None)
     if code != 0:
         raise Stop("detector", f"the detector ended with {code} on {arm_dir}")
     names: list[str] = []

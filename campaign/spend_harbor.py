@@ -79,10 +79,26 @@ def _skipped(root: Root, path: Path) -> bool:
     return any(part in TRIAL_PARTS for part in parts)
 
 
+def _has_symlink(root: Path, path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if not path.is_relative_to(root):
+        return False
+    cur = root
+    for part in path.relative_to(root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
 def _load(at: Located, limit: int, *, optional: bool = False) -> dict[str, Any] | None:
     assert limit > 0
     try:
-        info = at.path.stat()
+        if _has_symlink(at.root.path, at.path):
+            at.flag("symlinked path")
+            return None
+        info = at.path.lstat()
         if not stat.S_ISREG(info.st_mode):
             at.flag("not a regular file")
             return None

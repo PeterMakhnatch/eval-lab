@@ -48,7 +48,11 @@ class Trajectory:
 def _amount(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and value >= 0 else None
+    try:
+        out = float(value)
+    except OverflowError:
+        return None
+    return out if math.isfinite(out) and out >= 0 else None
 
 
 def _count(value: Any) -> int | None:
@@ -131,7 +135,7 @@ def parse_trajectory(path: Path, data: Mapping[str, Any]) -> Trajectory:
 
 def read_trajectory(trial_dir: Path) -> Trajectory | None:
     path = trial_dir / "agent" / "trajectory.json"
-    if path.is_symlink():
+    if (trial_dir / "agent").is_symlink() or path.is_symlink():
         return Trajectory(path, problem="unreadable: symlink")
     try:
         with open(path, encoding="utf-8") as handle:

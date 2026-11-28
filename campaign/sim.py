@@ -18,7 +18,17 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import Any, TypedDict
 
-from campaign import evidence, fill, ledger, report, sim_admission, sim_cost, sim_keyenv, sim_spend
+from campaign import (
+    evidence,
+    fill,
+    ledger,
+    report,
+    sim_admission,
+    sim_cost,
+    sim_hardening,
+    sim_keyenv,
+    sim_spend,
+)
 from campaign.plan import RERUN_TAG, Plan, PlanError, base_arm, load, parse, sha256_file
 from campaign.runner import (
     LOCK_NOTE_SECONDS,
@@ -1116,6 +1126,7 @@ def _run_seed(seed: int) -> Run:
             sim_admission.replay(run, seed, root / "admission")
         if seed == 0:
             _check_ledger_void_and_orphan_settle(run, root)
+            sim_hardening.replay(run, root / "hardening", sim.plan())
     return run
 
 

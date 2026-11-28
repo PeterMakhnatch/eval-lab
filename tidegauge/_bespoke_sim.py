@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from tidegauge.load import bespoke_telemetry, load_arm
+from tidegauge import _bespoke as bsp
+from tidegauge.atif import read_trajectory
+from tidegauge.load import _rfile, _safe_parse_trial, bespoke_telemetry, load_arm
+from tidegauge.model import Problem
 from tidegauge.sim_fixture import START, Outcome, Scenario, TrialSpec, write_job, write_json
 
 BESPOKE_NAMES = ("amber-cedar-hawk", "brisk-pine-otter", "calm-river-lynx", "dawn-stone-finch")
@@ -302,6 +307,121 @@ def _check_bespoke_trunc(root: Path, require_fn: Callable[[str, str, bool], None
     )
 
 
+def _check_bespoke_overflow_and_seq(
+    root: Path, require_fn: Callable[[str, str, bool], None]
+) -> None:
+    huge = 10**400
+    pr_vec, pr_st = bsp._proxy_row_usage(
+        [{"tokens": {"input": huge}, "usd": 1e308}, {"usd": 1e308}], False
+    )
+    mem_vec, mem_st = bsp._member_usage(
+        [], ({}, {}), {}, {"total_prompt_tokens": huge}, (False, False, False, None, False)
+    )
+    tot_vec, tot_part = bsp._rollup_totals(
+        [[1e308, None, None, 1e308], [1e308, None, None, 1e308]],
+        [True, True],
+        ["recorded", "recorded"],
+        {},
+        False,
+        False,
+    )
+    helpers_ok = (
+        bsp._uint(huge) is None
+        and bsp._fvec(huge, None, None, None) == [None, None, None, None]
+        and pr_vec == [None, None, None, None]
+        and pr_st == "partial"
+        and mem_vec == [None, None, None, None]
+        and mem_st == "missing"
+        and tot_vec == [None, None, None, None]
+        and tot_part == ("tokens_in", "cost_usd")
+        and bsp._parse_seq_list(["1", "\u00b2", "1" * 5000, " 42 ", 7, True]) == {1, 42, 7}
+    )
+    require_fn("bespoke/hardening", "overflow-and-seq-helpers", helpers_ok)
+    ov_root = root / "b-hard-ov"
+    tdir = ov_root / "t0"
+    write_bespoke_trial(tdir, TrialSpec("t000", 0, 1.0, 0), k=2, cost_mode="none")
+    _write_jsonl(
+        tdir / "agent" / "proxy-usage.jsonl",
+        [
+            {"agent": "amber-cedar-hawk", "tokens": {"input": huge}, "usd": 1e308, "status": 200},
+            {"agent": "brisk-pine-otter", "tokens": {"input": 10}, "usd": 1e308, "status": 200},
+        ],
+    )
+    _write_jsonl(
+        tdir / "agent" / "board-events.jsonl",
+        [
+            {"ts": 1001.0, "event": "register", "agent": "amber-cedar-hawk"},
+            {"ts": 1002.0, "event": "send", "seq": 2, "agent": "brisk-pine-otter"},
+            {"ts": 1015.0, "event": "inbox", "agent": "amber-cedar-hawk", "seqs": ["\u00b2", "1" * 5000, "2"]},
+        ],
+    )
+    arm_ov = load_arm(ov_root)
+    ov_ok = len(arm_ov.trials) == 1 and not arm_ov.problems and arm_ov.trials[0].cost_usd is None
+    require_fn("bespoke/hardening", "overflow-and-seq-load-arm", ov_ok)
+
+
+def _check_bespoke_symlinks(root: Path, require_fn: Callable[[str, str, bool], None]) -> None:
+    sec_root, out = root / "b-hard-sec", root / "b-hard-outside"
+    out.mkdir(parents=True)
+    write_json(out / "proxy-usage.json", {"budget_enforced": True, "total_cost_usd": 9.99})
+    write_json(
+        out / "trajectory.json",
+        {"schema_version": "ATIF-v1.6", "final_metrics": {"total_prompt_tokens": 999}},
+    )
+    t_dir, t_slot = sec_root / "t-dir", sec_root / "t-slot"
+    write_bespoke_trial(t_dir, TrialSpec("t000", 0, 1.0, 0), k=1, cost_mode="none")
+    shutil.rmtree(t_dir / "agent")
+    (t_dir / "agent").symlink_to(out)
+    write_bespoke_trial(t_slot, TrialSpec("t001", 1, 1.0, 0), k=1, cost_mode="none")
+    shutil.rmtree(t_slot / "agent" / "agent-0")
+    (t_slot / "agent" / "agent-0").symlink_to(out)
+    arm_s = load_arm(sec_root)
+    traj = read_trajectory(t_dir)
+    sym_ok = (
+        _rfile(t_dir, "agent", "proxy-usage.json") is None
+        and _rfile(t_slot, "agent", "agent-0", "trajectory.json") is None
+        and len(arm_s.trials) == 2
+        and all(t.cost_usd != 9.99 and t.tokens_in != 999 for t in arm_s.trials)
+        and traj is not None
+        and traj.problem == "unreadable: symlink"
+    )
+    require_fn("bespoke/hardening", "rfile-rejects-intermediate-symlinks", sym_ok)
+
+
+def _check_bespoke_recursion_and_symlinks(
+    root: Path, require_fn: Callable[[str, str, bool], None]
+) -> None:
+    deep = "[" * 20_000 + "]" * 20_000
+    d_root = root / "b-hard-deep"
+    dt = d_root / "t0"
+    write_bespoke_trial(dt, TrialSpec("t000", 0, 1.0, 0), k=1, cost_mode="none")
+    (dt / "agent" / "agent-0" / "trajectory.json").write_text(deep, encoding="utf-8")
+    (dt / "marks" / "m30" / "reward.json").write_text(deep, encoding="utf-8")
+    (dt / "agent" / "proxy-usage.json").write_text(deep, encoding="utf-8")
+    (dt / "agent" / "board-events.jsonl").write_text(deep + "\n", encoding="utf-8")
+    arm_d = load_arm(d_root)
+    bad_root = root / "b-hard-badres"
+    (bad_root / "t0").mkdir(parents=True)
+    (bad_root / "t0" / "result.json").write_text(deep, encoding="utf-8")
+    arm_b = load_arm(bad_root)
+    prev_digits = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(640)
+        parsed = _safe_parse_trial(
+            dt, {"trial_name": 10**1000, "task_name": "t0"}, None, None, dt / "result.json"
+        )
+    finally:
+        sys.set_int_max_str_digits(prev_digits)
+    deep_ok = (
+        len(arm_d.trials) == 1
+        and not arm_d.problems
+        and len(arm_b.problems) == 1
+        and isinstance(parsed, Problem)
+    )
+    require_fn("bespoke/hardening", "recursion-and-str-digits", deep_ok)
+    _check_bespoke_symlinks(root, require_fn)
+
+
 def check_bespoke_suite(
     case: Scenario,
     root: Path,
@@ -347,3 +467,5 @@ def check_bespoke_suite(
     _check_bespoke_modes(b_root, require_fn)
     _check_bespoke_redteam(b_root, require_fn, close_fn)
     _check_bespoke_trunc(root, require_fn)
+    _check_bespoke_overflow_and_seq(root, require_fn)
+    _check_bespoke_recursion_and_symlinks(root, require_fn)

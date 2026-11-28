@@ -4,7 +4,7 @@ import re
 import tomllib
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
@@ -154,6 +154,13 @@ def _money(usd: Decimal) -> str:
     return format(usd, 'f')
 
 
+def _zone_day(stamp: datetime, timezone: tzinfo) -> str:
+    try:
+        return stamp.astimezone(timezone).date().isoformat()
+    except OverflowError:
+        return date.min.isoformat() if stamp.year == 1 else date.max.isoformat()
+
+
 @dataclass
 class Lane:
     spend: Spend = field(default_factory=Spend)
@@ -248,7 +255,7 @@ class Summary:
         self.total.add(entry)
         self.models[entry.model].add(entry)
         for zone, timezone in (('UTC', UTC), ('ET', ET)):
-            day = entry.time.astimezone(timezone).date().isoformat()
+            day = _zone_day(entry.time, timezone)
             self.days[zone][day, lane, entry.model].add(entry)
         if entry.route == 'openrouter' and entry.time <= self.as_of:
             if lane in self.key_recorded:

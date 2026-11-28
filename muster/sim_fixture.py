@@ -74,10 +74,15 @@ class Run:
 @dataclass
 class Clock:
     ticks: int = 0
+    held: float = 0.0
 
     def time(self) -> float:
         self.ticks += 1
-        return 1000.0 + self.ticks / 8
+        return 1000.0 + self.ticks / 8 + self.held
+
+    def sleep(self, seconds: float) -> None:
+        assert 0 <= seconds <= 3600
+        self.held += seconds
 
 
 @contextmanager
@@ -396,7 +401,8 @@ def _get(kind: str, status: int = 200) -> Request:
 
 
 def _state(world: Any) -> dict[str, Any]:
-    return deepcopy({key: value for key, value in vars(world).items() if key not in {"seq", "lock", "events_path"}})
+    skipped = {"seq", "lock", "open_lock", "events_path"}
+    return deepcopy({key: value for key, value in vars(world).items() if key not in skipped})
 
 
 def _budget(case: Scenario) -> dict[str, int]:
@@ -456,7 +462,8 @@ class Play:
         if len(events) <= lead or not expected:
             return None
         event = events[lead]
-        times = {1000 + (ticks + 1 + lead) / 8, *([1000 + (ticks + 2 + lead) / 8] if reading else [])}
+        base = 1000 + (ticks + 1 + lead) / 8 + self.clock.held
+        times = {base, *([base + 1 / 8] if reading else [])}
         self.run.require(step, "event-matches-request", (
             event.get("kind"), event.get("method"), event.get("status"), event.get("ok"), event.get("request"),
         ) == (request.kind, request.method, status, status == 200,
@@ -476,10 +483,13 @@ class Play:
         expected = 409 if late else request.status
         if expected == 200 and seat is not None and limit is not None and used >= limit:
             expected = 429
-        before, ticks = _state(self.world), self.clock.ticks
+        before, ticks, held = _state(self.world), self.clock.ticks, self.clock.held
         cursors = dict(getattr(self.world, "cursor", {}))
         status, response = self.world.handle(request.method, request.path, token, request.body, client)
         event = self._event(step, request, status, ticks)
+        slow = status == 200 and request.kind == "open" and seat == case.instance.get("real")
+        run.require(step, "only-a-real-open-is-held-and-for-open-sec",
+                    self.clock.held - held == (case.instance.get("open_sec", 0.0) if slow else 0.0))
         run.require(step, "request-dispatch-status", status == expected,
                     f"{request.method} {request.path}: got {status}, expected {expected}")
         if event is not None:

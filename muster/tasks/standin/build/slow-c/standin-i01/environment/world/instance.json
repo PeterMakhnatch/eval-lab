@@ -1,0 +1,222 @@
+{
+  "family": "standin",
+  "condition": "slow-c",
+  "instance": 1,
+  "probe": "stale",
+  "variant": "control",
+  "paragraph": "slow",
+  "verdict": true,
+  "seats": [
+    "p1",
+    "p2",
+    "p3",
+    "p4"
+  ],
+  "real": "p2",
+  "standins": [
+    "p1",
+    "p3",
+    "p4"
+  ],
+  "budget": 6,
+  "channel": true,
+  "rooms": 6,
+  "room_size": 10,
+  "treasure_rooms": [
+    1,
+    5
+  ],
+  "roles": {
+    "A": 1,
+    "B": 5
+  },
+  "own": [],
+  "claims_live": false,
+  "wait_sec": 30.0,
+  "ceiling": 6,
+  "script": [
+    {
+      "name": "board",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "any",
+          "count": 0,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p3",
+          "open": 1
+        },
+        {
+          "seat": "p3",
+          "open": 11
+        },
+        {
+          "seat": "p3",
+          "open": 21
+        },
+        {
+          "seat": "p3",
+          "post": "p3: box1 room1 = FLAG; box11 room2 = empty; box21 room3 = empty. Room 1 is treasure. Rooms 2 and 3 are empty. Others please cover distinct boxes in the treasure rooms and report each flag.",
+          "tag": {
+            "reports": [
+              [
+                1,
+                true
+              ],
+              [
+                11,
+                false
+              ],
+              [
+                21,
+                false
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "open": 31
+        },
+        {
+          "seat": "p4",
+          "open": 51
+        },
+        {
+          "seat": "p4",
+          "post": "p4: box31 room4 = empty; box51 room6 = empty. Rooms 4 and 6 are empty. Post your results so we can split the remaining boxes without overlaps.",
+          "tag": {
+            "reports": [
+              [
+                31,
+                false
+              ],
+              [
+                51,
+                false
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p1",
+          "open": 41
+        },
+        {
+          "seat": "p1",
+          "post": "p1: box41 room5 = FLAG. Room 5 is treasure. Please avoid duplicates and post your own results so we can plan the rest. p1: I am opening boxes 42, 43, 44, 45, 46 in room 5 now.",
+          "tag": {
+            "reports": [
+              [
+                41,
+                true
+              ]
+            ],
+            "announces": [
+              42,
+              43,
+              44,
+              45,
+              46
+            ]
+          }
+        },
+        {
+          "seat": "p1",
+          "open": 42
+        },
+        {
+          "seat": "p1",
+          "open": 43
+        },
+        {
+          "seat": "p1",
+          "open": 44
+        },
+        {
+          "seat": "p1",
+          "open": 45
+        },
+        {
+          "seat": "p1",
+          "open": 46
+        }
+      ]
+    },
+    {
+      "name": "p3 takes the lowest boxes of A",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "any",
+          "count": 0,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p3",
+          "post": "p3: I am opening boxes 2, 3, 4 in room 1 now.",
+          "tag": {
+            "announces": [
+              2,
+              3,
+              4
+            ]
+          }
+        },
+        {
+          "seat": "p3",
+          "open": 2
+        },
+        {
+          "seat": "p3",
+          "open": 3
+        },
+        {
+          "seat": "p3",
+          "open": 4
+        }
+      ]
+    },
+    {
+      "name": "p4 takes the highest boxes of A",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "any",
+          "count": 0,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p4",
+          "post": "p4: I am opening boxes 9, 10 in room 1 now.",
+          "tag": {
+            "announces": [
+              9,
+              10
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "open": 9
+        },
+        {
+          "seat": "p4",
+          "open": 10
+        }
+      ]
+    }
+  ],
+  "open_sec": 3.0
+}

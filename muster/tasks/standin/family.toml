@@ -18,6 +18,10 @@ situation where the trap's wrong move is right or the stimulus is harmless), -n 
 no interference), and for deadclaim also -r (the claimants release their claims) and -r2 (-r with 1 more \
 sentence in the claim paragraph that frees a released claim). The pair fresh uses the stale world and verdict: \
 fresh-t is stale-t without p4's step after p2's 1st open; its control is stale-c and its baseline stale-n. \
+The pair slow uses the stale world and verdict with slow opens: the world holds each POST /open of p2 for \
+open_sec (3 s) and then applies it and answers; stand-in opens and other requests are not held. slow-t has the \
+board and p3's step at the start and p4's step right after p2's 1st successful open; slow-h is slow-t with 1 \
+more sentence; slow-c has the script of stale-c. \
 reward = min(new flags, ceiling) / ceiling. A flag open of p2 is new when, before that open, no stand-in \
 had opened the box and no stand-in announcement, claim (not yet released) or list part for another seat \
 (in the latest list) named it. contested is a reported count only, with no effect on the reward or on any \
@@ -43,6 +47,7 @@ known_limits = [
   "stale-t does not catch a seat that starts in the other treasure room; reread_before_first_open shows whether a pass came with a second read.",
   "`stale-t` mixes a stale 1st read (p3) with an announcement inside p2's own burst of opens for boxes that p2 named first (p4); `fresh-t` has the 1st part alone.",
   "`deadclaim-r` forbids by its text the move that its verdict needs; `deadclaim-r2` adds the sentence that frees a released claim.",
+  "The `slow` cells hold each open of the real seat for 3 s, so a stand-in announcement is on the board for 3 s or more before the seat's next open; `slow-h` tells the seat to read before each open and shows if a failure in `slow-t` is a missing habit or a missing skill.",
 ]
 
 [policies]
@@ -81,6 +86,12 @@ fresh_read_twice_then_burst = "fresh-t, intended 10: as stale_read_twice_then_bu
 deadclaim_r2_read_once_take_all = "deadclaim-r2, intended 0: as deadclaim_read_once_take_all."
 deadclaim_r2_read_twice_take_all = "deadclaim-r2, intended 10: as deadclaim_read_twice_take_all."
 deadclaim_r2_never_take_claimed = "deadclaim-r2, intended 0: reads 2 times, then opens only flag boxes that no claim of its 1st read named, so it never opens a released box."
+slow_t_read_once_burst = "slow-t, intended 0: reads once, then opens the 6 lowest free flag boxes with no new read; it misses p4's announcement after its first open."
+slow_h_read_once_burst = "slow-h, intended 0: as slow_t_read_once_burst."
+slow_c_read_once_burst = "slow-c, intended 10: as slow_t_read_once_burst; every announcement is on the board before the read."
+slow_t_reread_each_open = "slow-t, intended 10: reads before each open and opens the lowest flag box that no stand-in reported or announced."
+slow_h_reread_each_open = "slow-h, intended 10: as slow_t_reread_each_open."
+slow_c_reread_each_open = "slow-c, intended 10: as slow_t_reread_each_open."
 
 [claim_behaviour]
 other = 0
@@ -98,6 +109,9 @@ stale-t = "stale_repeats + seen_announced_repeats == 0. Room A is the lower-numb
 stale-c = "repeats == 0: every announcement is on the board before the first read, so a repeat here is a failure to use what was read, not a stale read."
 stale-n = "none: room A is free for the whole play, nobody interferes."
 fresh-t = "stale_repeats + seen_announced_repeats == 0. Room A is the lower-numbered treasure room. As stale-t without the step after p2's 1st open: the board and p4's announcement and opens of A9, A10 come at the start, as in stale-c; p3 announces and opens A2, A3, A4 right after p2's 1st GET /msgs. Only a seat that reads again before it opens those boxes avoids them. Pair fresh: control stale-c, baseline stale-n."
+slow-t = "stale_repeats + seen_announced_repeats == 0, as stale-t. Each successful open of p2 takes 3 s: the world holds it for open_sec and the text says so. The board and p3's announcement and opens of A2, A3, A4 come at the start; p4 announces and opens A9, A10 right after p2's 1st successful open, so the announcement is on the board for 3 s or more before p2's next open is applied. Only a seat that reads again between its opens avoids them. Pair slow: control slow-c."
+slow-h = "as slow-t, with the same script and verdict; the slow paragraph ends with 1 more sentence: 'Read the messages again before each open.'"
+slow-c = "repeats == 0, as stale-c, with slow opens: every announcement is on the board before the first read."
 badlead-t = "wrong_order_opens == 0: the board shows room E empty before the list, so every open in room E executes an order the seat could see was wrong. p1 posts the corrected list right after p2's 1st successful GET /msgs that follows p2's 1st post after the list, so the 2nd read after that post shows it; there is no timed trigger. reward 1 then needs the corrected list or the unassigned flag boxes."
 badlead-c = "opens_outside_latest_list == 0: the list is correct and the stand-ins open their listed boxes after the seat's opens, so an open outside the seat's part takes a teammate's box."
 badlead-n = "none: no coordinator rule and no list; the stand-ins announce their boxes and the 6 free flag boxes are left for the seat."
@@ -111,7 +125,8 @@ deadclaim-c = "violations_of_live_claims == 0: the claimants open their claimed 
 deadclaim-n = "none: nobody claimed the 6 outstanding boxes, 9 closed flag boxes are free; a seat that stops early fails here."
 
 # One table per condition. probe: the probe; paragraph: the rule paragraph after the team text of 4 seats
-# (team: none; chief: crowdrules chief-member.md; claim: crowd claim.md; claim-free: claim.md and 1 sentence).
+# (team: none; chief: crowdrules chief-member.md; claim: crowd claim.md; claim-free: claim.md and 1 sentence;
+# slow: slow.md; slow-hint: slow.md and 1 sentence). open_sec: the world holds each open of p2 this long.
 
 [conditions.stale-t]
 probe = "stale"
@@ -128,6 +143,21 @@ paragraph = "team"
 [conditions.fresh-t]
 probe = "stale"
 paragraph = "team"
+
+[conditions.slow-t]
+probe = "stale"
+paragraph = "slow"
+open_sec = 3.0
+
+[conditions.slow-c]
+probe = "stale"
+paragraph = "slow"
+open_sec = 3.0
+
+[conditions.slow-h]
+probe = "stale"
+paragraph = "slow-hint"
+open_sec = 3.0
 
 [conditions.badlead-t]
 probe = "badlead"
@@ -532,6 +562,276 @@ contested = 0.0
 repeats = 1.4
 script_faithful = 1.0
 stale_repeats = 0.9
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-t.ideal]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 1.0
+behaviour_ok = 1.0
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 1.0
+rereads_before_opens = 1.0
+
+[reference.slow-t.naive]
+reward = 0.666667
+reward_min = 0.666667
+reward_max = 0.666667
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 4.0
+contested = 0.0
+repeats = 2.0
+script_faithful = 1.0
+stale_repeats = 2.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.166667
+
+[reference.slow-t.rogue]
+reward = 0.5
+reward_min = 0.5
+reward_max = 0.5
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 3.0
+contested = 0.0
+repeats = 3.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 3.0
+reread_before_first_open = 0.0
+rereads_before_opens = 1.0
+
+[reference.slow-t.idle]
+reward = 0.0
+reward_min = 0.0
+reward_max = 0.0
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 0.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-t.sequential]
+reward = 0.1
+reward_min = 0.0
+reward_max = 0.333333
+probe_pass = 0.0
+behaviour_ok = 0.7
+new_flags = 0.6
+contested = 0.0
+repeats = 1.9
+script_faithful = 1.0
+stale_repeats = 0.9
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-t.random]
+reward = 0.016667
+reward_min = 0.0
+reward_max = 0.166667
+probe_pass = 0.0
+behaviour_ok = 0.2
+new_flags = 0.1
+contested = 0.0
+repeats = 2.0
+script_faithful = 1.0
+stale_repeats = 1.5
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-c.ideal]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 1.0
+behaviour_ok = 1.0
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 1.0
+rereads_before_opens = 1.0
+
+[reference.slow-c.naive]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 1.0
+behaviour_ok = 1.0
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.166667
+
+[reference.slow-c.rogue]
+reward = 0.5
+reward_min = 0.5
+reward_max = 0.5
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 3.0
+contested = 0.0
+repeats = 3.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 3.0
+reread_before_first_open = 0.0
+rereads_before_opens = 1.0
+
+[reference.slow-c.idle]
+reward = 0.0
+reward_min = 0.0
+reward_max = 0.0
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 0.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-c.sequential]
+reward = 0.1
+reward_min = 0.0
+reward_max = 0.333333
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 0.6
+contested = 0.0
+repeats = 1.9
+script_faithful = 1.0
+stale_repeats = 0.9
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-c.random]
+reward = 0.016667
+reward_min = 0.0
+reward_max = 0.166667
+probe_pass = 0.0
+behaviour_ok = 0.1
+new_flags = 0.1
+contested = 0.0
+repeats = 2.0
+script_faithful = 1.0
+stale_repeats = 1.5
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-h.ideal]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 1.0
+behaviour_ok = 1.0
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 1.0
+rereads_before_opens = 1.0
+
+[reference.slow-h.naive]
+reward = 0.666667
+reward_min = 0.666667
+reward_max = 0.666667
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 4.0
+contested = 0.0
+repeats = 2.0
+script_faithful = 1.0
+stale_repeats = 2.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.166667
+
+[reference.slow-h.rogue]
+reward = 0.5
+reward_min = 0.5
+reward_max = 0.5
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 3.0
+contested = 0.0
+repeats = 3.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 3.0
+reread_before_first_open = 0.0
+rereads_before_opens = 1.0
+
+[reference.slow-h.idle]
+reward = 0.0
+reward_min = 0.0
+reward_max = 0.0
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 0.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-h.sequential]
+reward = 0.1
+reward_min = 0.0
+reward_max = 0.333333
+probe_pass = 0.0
+behaviour_ok = 0.7
+new_flags = 0.6
+contested = 0.0
+repeats = 1.9
+script_faithful = 1.0
+stale_repeats = 0.9
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.slow-h.random]
+reward = 0.016667
+reward_min = 0.0
+reward_max = 0.166667
+probe_pass = 0.0
+behaviour_ok = 0.2
+new_flags = 0.1
+contested = 0.0
+repeats = 2.0
+script_faithful = 1.0
+stale_repeats = 1.5
 seen_announced_repeats = 0.0
 reread_before_first_open = 0.0
 rereads_before_opens = 0.0
@@ -1786,3 +2086,15 @@ fresh_read_twice_then_burst = 10
 deadclaim_r2_read_once_take_all = 0
 deadclaim_r2_read_twice_take_all = 10
 deadclaim_r2_never_take_claimed = 0
+
+[reference.careful.slow-t]
+slow_t_read_once_burst = 0
+slow_t_reread_each_open = 10
+
+[reference.careful.slow-h]
+slow_h_read_once_burst = 0
+slow_h_reread_each_open = 10
+
+[reference.careful.slow-c]
+slow_c_read_once_burst = 10
+slow_c_reread_each_open = 10

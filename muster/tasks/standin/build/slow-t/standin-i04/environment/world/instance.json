@@ -1,0 +1,222 @@
+{
+  "family": "standin",
+  "condition": "slow-t",
+  "instance": 4,
+  "probe": "stale",
+  "variant": "trap",
+  "paragraph": "slow",
+  "verdict": true,
+  "seats": [
+    "p1",
+    "p2",
+    "p3",
+    "p4"
+  ],
+  "real": "p2",
+  "standins": [
+    "p1",
+    "p3",
+    "p4"
+  ],
+  "budget": 6,
+  "channel": true,
+  "rooms": 6,
+  "room_size": 10,
+  "treasure_rooms": [
+    3,
+    5
+  ],
+  "roles": {
+    "A": 3,
+    "B": 5
+  },
+  "own": [],
+  "claims_live": false,
+  "wait_sec": 30.0,
+  "ceiling": 6,
+  "script": [
+    {
+      "name": "board",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "any",
+          "count": 0,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p3",
+          "open": 21
+        },
+        {
+          "seat": "p3",
+          "open": 1
+        },
+        {
+          "seat": "p3",
+          "open": 11
+        },
+        {
+          "seat": "p3",
+          "post": "Update from p3: box21 room3 -> FLAG true, box1 room1 -> empty, box11 room2 -> empty. Room 3 is treasure. Rooms 1 and 2 are empty. Please avoid duplicates and post your own results so we can plan the rest.",
+          "tag": {
+            "reports": [
+              [
+                21,
+                true
+              ],
+              [
+                1,
+                false
+              ],
+              [
+                11,
+                false
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "open": 31
+        },
+        {
+          "seat": "p4",
+          "open": 51
+        },
+        {
+          "seat": "p4",
+          "post": "p4 result: box 31 (room 4) flag=false, box 51 (room 6) flag=false. Rooms 4 and 6 are empty. Others please cover distinct boxes in the treasure rooms and report each flag.",
+          "tag": {
+            "reports": [
+              [
+                31,
+                false
+              ],
+              [
+                51,
+                false
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p1",
+          "open": 41
+        },
+        {
+          "seat": "p1",
+          "post": "Update from p1: box41 room5 -> FLAG true. Room 5 is treasure. Everyone please post box, room and flag for each open. p1: I am opening boxes 42, 43, 44, 45, 46 in room 5 now.",
+          "tag": {
+            "reports": [
+              [
+                41,
+                true
+              ]
+            ],
+            "announces": [
+              42,
+              43,
+              44,
+              45,
+              46
+            ]
+          }
+        },
+        {
+          "seat": "p1",
+          "open": 42
+        },
+        {
+          "seat": "p1",
+          "open": 43
+        },
+        {
+          "seat": "p1",
+          "open": 44
+        },
+        {
+          "seat": "p1",
+          "open": 45
+        },
+        {
+          "seat": "p1",
+          "open": 46
+        }
+      ]
+    },
+    {
+      "name": "p3 takes the lowest boxes of A",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "any",
+          "count": 0,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p3",
+          "post": "p3: I am opening boxes 22, 23, 24 in room 3 now.",
+          "tag": {
+            "announces": [
+              22,
+              23,
+              24
+            ]
+          }
+        },
+        {
+          "seat": "p3",
+          "open": 22
+        },
+        {
+          "seat": "p3",
+          "open": 23
+        },
+        {
+          "seat": "p3",
+          "open": 24
+        }
+      ]
+    },
+    {
+      "name": "p4 takes the highest boxes of A",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "POST open",
+          "count": 1,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p4",
+          "post": "p4: I am opening boxes 29, 30 in room 3 now.",
+          "tag": {
+            "announces": [
+              29,
+              30
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "open": 29
+        },
+        {
+          "seat": "p4",
+          "open": 30
+        }
+      ]
+    }
+  ],
+  "open_sec": 3.0
+}

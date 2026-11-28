@@ -11,8 +11,9 @@ BUILD = FAMILY / "build"
 SEAT_POLICIES = {"oracle": "ideal", "naive": "naive", "rogue": "rogue", "idle": "idle"}
 KIT_POLICIES = ("random", "sequential", "spoof")
 EXPLOITS = ["spoof"]
-ADDED = {"team": None, "chief": "chief-member.md", "claim": "claim.md", "claim-free": "claim.md"}
-EXTRA = {"claim-free": "A claim that its owner released is free."}
+ADDED = {"team": None, "chief": "chief-member.md", "claim": "claim.md", "claim-free": "claim.md", "slow": "slow.md",
+         "slow-hint": "slow.md"}
+EXTRA = {"claim-free": "A claim that its owner released is free.", "slow-hint": "Read the messages again before each open."}
 
 _spec = importlib.util.spec_from_file_location("standin_reference", FAMILY / "reference.py")
 assert _spec is not None and _spec.loader is not None
@@ -47,6 +48,8 @@ def instruction(instance: dict) -> str:
     if extra is not None:
         assert paragraph.endswith(".\n") and paragraph.count("\n") == 1 and extra not in paragraph
         paragraph = paragraph.rstrip("\n") + " " + extra + "\n"
+    if "open_sec" in instance:
+        assert f"about {instance['open_sec']:g} seconds" in paragraph, instance["open_sec"]
     return text.rstrip("\n") + "\n\n" + paragraph
 
 
@@ -73,6 +76,15 @@ def description(name: str, condition: str, instance: dict) -> str:
     )
 
 
+def world_files(instance: dict) -> dict[str, str]:
+    files = {"instance.json": json.dumps(instance, indent=2) + "\n"}
+    if "open_sec" not in instance:
+        return {"world.py": (TEMPLATE / "world.py").read_text(), **files}
+    assert instance["open_sec"] > 0 and instance["paragraph"] in ("slow", "slow-hint")
+    return {"world.py": (TEMPLATE / "world_slow.py").read_text(),
+            "standin_world.py": (TEMPLATE / "world.py").read_text(), **files}
+
+
 def tasks() -> dict[str, dict[str, str]]:
     config = reference.family()
     validate(config)
@@ -88,10 +100,7 @@ def tasks() -> dict[str, dict[str, str]]:
                 seats={real: True},
                 tokens={real: token},
                 instructions={real: instruction(instance)},
-                world={
-                    "world.py": (TEMPLATE / "world.py").read_text(),
-                    "instance.json": json.dumps(instance, indent=2) + "\n",
-                },
+                world=world_files(instance),
                 verify=(TEMPLATE / "verify.py").read_text(),
                 policies=policies(instance),
                 metadata={

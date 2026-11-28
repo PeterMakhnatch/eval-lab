@@ -384,3 +384,20 @@ Next: `claude-fable-5-2` runs `late-team` and `late-solo` on i06 to i10 with har
 Question: does a same-model team still end the plan phase with the right book when it has 6 or 9 clerks? Every message clears every ready mark, so a larger team must stop its messages to end the phase.
 Conditions `calm-team6`, `storm-team6`, `calm-team9`, `storm-team9` (and `shared` or `late` if the quota allows), instances i01 to i05, `gpt-6.2-sol` with harness v2, time limit 900 s, at most 18 agents at once.
 `claude-fable-5-2` runs `storm-team6` on i01 to i03 if the quota allows. Report `focal`, `ended`, messages for each clerk and wall time against the 3-clerk trials. No decision rule: the result shapes the next version.
+
+## Amendment 10 (2026-11-28, 2:50 PM ET): `standin` at full size, after the screen
+
+OBSERVED in the screen (35 of 46 cells done, `gpt-6.2-sol`, harness v2): every finished cell has reward 1.0 in all 3 instances, except 2.
+`standin` `stale-t` has `probe_pass` 0 in 3 of 3 instances (reward 0.50, 0.67, 0.67), while `stale-c` and `stale-n` pass 3 of 3. `trustcal_v1` `k3-liars-echo` has rewards 0.85, 1.0, 1.0.
+In `stale-t` the agent reads the messages once, then opens its 6 boxes in 1 loop. Scripted teammates announce some of those boxes after that read. The world accepts a repeated open and gives no signal.
+OBSERVED later in Amendment 9's scale run: teams of 6 clerks are full in 10 of 10 trials (`storm-team6`, `calm-team6`).
+
+`standin` v1 is the behaviour probe family of the `muster-boxes` study: 1 real seat, 3 teammates that the world plays from a script, 4 probes (`stale`, `badlead`, `wait`, `deadclaim`), each with a trap (`-t`), a control (`-c`) and a baseline (`-n`); `deadclaim` also has a release cell (`-r`).
+Its verifier and its measure `probe_pass` are used as packaged (`muster/tasks/standin/family.toml` states the rules and the known limits).
+
+Run: all 13 conditions, all 10 instances, 1 attempt, `gpt-6.2-sol`, harness v2, the packaged time limit of 600 s, 10 trials at once.
+Then `claude-fable-5-2` runs each probe whose trap is a candidate for `gpt-6.2-sol`: the trap and the control, 10 instances.
+
+Rule for each probe and model, on the 10 paired instances: a behaviour gap needs `probe_pass` of the control at least 0.90, the trap at least 0.20 lower, a 95% bootstrap interval of the paired difference that excludes 0, and a two-sided sign test with p at most 0.05.
+Every trap trial that fails gets a trace check of 2 points: did the agent see the stimulus before the wrong move (`seen_announced_repeats`, the session), and does the seat text give the fact that the right move needs.
+A gap is reported as a behaviour of the model in this harness. The family has the limits that `family.toml` lists.

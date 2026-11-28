@@ -1,31 +1,33 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from worldwatch._chain import find_bespoke_board_log
-from worldwatch._io import read_regular_text, split_text_lines_strict
+from worldwatch._chain import find_bespoke_board_log, read_jsonl_static
+from worldwatch._io import (
+    read_regular_text,
+    read_tolerant_json_object,
+    split_text_lines_strict,
+)
 from worldwatch.model import (
     MAX_SEATS,
-    SEAT_NAME_RE,
-     is_no_model_name,
+    finite_float,
+    is_no_model_name,
     nonneg_int,
     parse_iso_utc,
 )
 
 _EXIT_INT_RE = re.compile(r"^[+-]?\d{1,6}$")
+_SYS_ACTORS = frozenset({"@harness", "system", "world", "harbor"})
 
 
 def _as_dict(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
-
-
-def _valid_seat_token(name: str) -> bool:
-    return bool(SEAT_NAME_RE.match(name)) and name not in (".", "..")
 
 
 def parse_bespoke_exit(raw_exit: Any, lost: bool) -> tuple[int | None, str | None]:
@@ -42,36 +44,72 @@ def parse_bespoke_exit(raw_exit: Any, lost: bool) -> tuple[int | None, str | Non
     return exit_code, exit_err
 
 
-def read_bespoke_register(trial_dir: Path) -> tuple[dict[str, str], list[str]]:
+def _read_board_actors(trial_dir: Path) -> tuple[dict[str, str], list[str], list[str]]:
     board_path = find_bespoke_board_log(trial_dir)
     if board_path is None or not os.path.lexists(board_path):
-        return {}, []
+        return {}, [], []
     text, err = read_regular_text(board_path, root=trial_dir)
     if err is not None or not text:
-        return {}, []
+        return {}, [], []
     try:
         lines = split_text_lines_strict(text)
     except ValueError:
-        return {}, []
+        return {}, [], []
     reg_map: dict[str, str] = {}
     facings: list[str] = []
+    spawns: list[str] = []
     for line in lines[:5_000]:
-        if not line or "register" not in line:
+        if not line or ("register" not in line and "subagent" not in line):
             continue
         try:
             row = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(row, Mapping) or row.get("event") != "register":
+        if not isinstance(row, Mapping):
             continue
-        ag = row.get("agent") or row.get("name")
-        sl = row.get("slot") or row.get("seat")
-        if isinstance(ag, str) and ag:
-            if ag not in facings:
-                facings.append(ag)
-            if isinstance(sl, str) and sl:
-                reg_map.setdefault(sl, ag)
+        ev = row.get("event") or row.get("type")
+        if ev == "register":
+            ag, sl = row.get("agent") or row.get("name"), row.get("slot") or row.get("seat")
+            if isinstance(ag, str) and ag and ag not in _SYS_ACTORS:
+                if ag not in facings:
+                    facings.append(ag)
+                if isinstance(sl, str) and sl:
+                    reg_map.setdefault(sl, ag)
+        elif ev == "subagent" and row.get("op") == "spawn":
+            nm = row.get("name")
+            if isinstance(nm, str) and nm and nm not in _SYS_ACTORS and nm not in spawns:
+                spawns.append(nm)
+    return reg_map, facings, spawns
+
+
+def read_bespoke_register(trial_dir: Path) -> tuple[dict[str, str], list[str]]:
+    reg_map, facings, _ = _read_board_actors(trial_dir)
     return reg_map, facings
+
+
+def _collect_usage_and_detail_actors(trial_dir: Path) -> list[str]:
+    found: list[str] = []
+    for rel in ("agent/proxy-usage.jsonl", "proxy-usage.jsonl"):
+        p = trial_dir / rel
+        if os.path.lexists(p):
+            rows, _, _ = read_jsonl_static(p, require_seq=False, root=trial_dir)
+            for row in rows:
+                ag = row.get("agent")
+                if isinstance(ag, str) and ag and ag not in _SYS_ACTORS and ag not in found:
+                    found.append(ag)
+            break
+    for rel in ("agent/proxy-usage.json", "proxy-usage.json", "agent/subscription-usage.json", "subscription-usage.json"):
+        doc, err = read_tolerant_json_object(trial_dir / rel, root=trial_dir)
+        if err is None and doc is not None:
+            for k in _as_dict(doc.get("agents")):
+                if isinstance(k, str) and k and k not in _SYS_ACTORS and k not in found:
+                    found.append(k)
+    det, derr = read_tolerant_json_object(trial_dir / "verifier" / "details.json", root=trial_dir)
+    if derr is None and det is not None and isinstance(det.get("agents"), list):
+        for k in det["agents"]:
+            if isinstance(k, str) and k and k not in _SYS_ACTORS and k not in found:
+                found.append(k)
+    return found
 
 
 def bespoke_lost_and_timeout(meta: Mapping[str, Any]) -> tuple[set[str], bool]:
@@ -97,7 +135,7 @@ def discover_bespoke_slots(
     meta: Mapping[str, Any],
 ) -> tuple[list[str], dict[str, str], set[str], bool]:
     agents_meta = _as_dict(meta.get("agents"))
-    reg_map, reg_facings = read_bespoke_register(trial_dir)
+    reg_map, reg_facings, spawns = _read_board_actors(trial_dir)
     alias_map = dict(reg_map)
     for k, v in _as_dict(meta.get("agent_names")).items():
         if isinstance(k, str) and isinstance(v, str) and k and v:
@@ -120,13 +158,16 @@ def discover_bespoke_slots(
             )
         except OSError:
             disk_slots = []
-    slots = list(dict.fromkeys([*agents_meta.keys(), *alias_map.keys(), *disk_slots]))[:MAX_SEATS]
-    if slots and reg_facings and len(reg_facings) == len(slots) and not any(s in alias_map for s in slots):
-        for sl, fc in zip(slots, reg_facings, strict=True):
+    base_slots = list(dict.fromkeys([*agents_meta.keys(), *alias_map.keys(), *disk_slots]))
+    if base_slots and reg_facings and len(reg_facings) == len(base_slots) and not any(s in alias_map for s in base_slots) and not spawns:
+        for sl, fc in zip(base_slots, reg_facings, strict=True):
             alias_map[sl] = fc
-    if not slots:
-        slots = reg_facings[:MAX_SEATS] or ["agent-0"]
-    return slots, alias_map, lost_set, time_up
+    rev_alias = {v: k for k, v in alias_map.items()}
+    extra_actors = [rev_alias.get(a, a) for a in [*reg_facings, *spawns, *_collect_usage_and_detail_actors(trial_dir)]]
+    merged = sorted(dict.fromkeys([*base_slots, *extra_actors]))[:MAX_SEATS]
+    if not merged:
+        merged = reg_facings[:MAX_SEATS] or ["agent-0"]
+    return merged, alias_map, lost_set, time_up
 
 
 def classify_bespoke_seat_attrs(
@@ -155,3 +196,58 @@ def classify_bespoke_seat_attrs(
 def bespoke_exec_bounds(result: Mapping[str, Any]) -> tuple[Any, Any]:
     ag_exec = _as_dict(result.get("agent_execution"))
     return parse_iso_utc(ag_exec.get("started_at")), parse_iso_utc(ag_exec.get("finished_at"))
+
+
+def has_unpriced_usage(value: Any) -> bool:
+    stack: list[Any] = [value]
+    for _ in range(256):
+        if not stack:
+            return False
+        cur = stack.pop()
+        if cur is True or (isinstance(cur, list) and bool(cur)):
+            return True
+        if not isinstance(cur, bool) and isinstance(cur, (int, float)) and math.isfinite(cur) and cur > 0:
+            return True
+        if isinstance(cur, Mapping):
+            vals = list(cur.values())[:256]
+            stack.extend(vals[: max(0, 256 - len(stack))])
+    return False
+
+
+def summary_has_unpriced(doc: Mapping[str, Any]) -> bool:
+    if has_unpriced_usage(doc.get("unpriced")) or has_unpriced_usage(_as_dict(doc.get("total")).get("unpriced")):
+        return True
+    return any(has_unpriced_usage(_as_dict(v).get("unpriced")) for v in _as_dict(doc.get("agents")).values())
+
+
+def resolve_proxy_jsonl_cost(
+    trial_dir: Path,
+    ecosystem: str,
+    proxy_rows: list[dict[str, Any]] | None,
+) -> tuple[bool, float | None]:
+    rows = proxy_rows
+    if rows is None:
+        rels = ("agent/proxy-usage.jsonl", "proxy-usage.jsonl") if ecosystem == "bespoke" else ("proxy-usage.jsonl", "artifacts/proxy-usage.jsonl", "artifacts/logs/proxy/proxy-usage.jsonl")
+        px_path = next((trial_dir / r for r in rels if os.path.lexists(trial_dir / r)), None)
+        if px_path is None:
+            return False, None
+        loaded, px_ok, px_err = read_jsonl_static(px_path, require_seq=False, root=trial_dir)
+        if px_err is not None or px_ok is False:
+            return True, None
+        rows = loaded
+    if not rows:
+        return False, None
+    vals: list[float] = []
+    for row in rows:
+        ag, st = row.get("agent"), row.get("status")
+        u = finite_float(row.get("usd", row.get("cost_usd")))
+        if ag is None and st == 401 and u is None:
+            continue
+        if ag is None and ecosystem == "bespoke" and (st == 200 or (u is not None and u >= 0)):
+            return True, None
+        if u is None or u < 0:
+            if st == 200:
+                return True, None
+            continue
+        vals.append(u)
+    return True, (round(math.fsum(vals), 9) if vals else None)

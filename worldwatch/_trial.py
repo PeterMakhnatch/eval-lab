@@ -18,6 +18,8 @@ from worldwatch._trial_bespoke import (
     classify_bespoke_seat_attrs,
     discover_bespoke_slots,
     parse_bespoke_exit,
+    resolve_proxy_jsonl_cost,
+    summary_has_unpriced,
 )
 from worldwatch.model import (
     MAX_SEATS,
@@ -446,13 +448,14 @@ def _extract_cost_usd(
     seats: tuple[SeatInfo, ...],
     proxy_rows: list[dict[str, Any]] | None = None,
 ) -> float | None:
-    if proxy_rows:
-        vals = [u for r in proxy_rows if (u := finite_float(r.get("usd", r.get("cost_usd")))) is not None and u >= 0]
-        if vals:
-            return round(sum(vals), 9)
+    has_px, px_cost = resolve_proxy_jsonl_cost(trial_dir, ecosystem, proxy_rows)
+    if has_px:
+        return px_cost
     for rel in ("agent/proxy-usage.json", "proxy-usage.json", "artifacts/proxy-usage.json"):
         pdoc, err = read_tolerant_json_object(trial_dir / rel, root=trial_dir)
         if err is None and pdoc is not None:
+            if summary_has_unpriced(pdoc):
+                return None
             tot = finite_float(_as_dict(pdoc.get("total")).get("usd"))
             if tot is None:
                 tot = finite_float(pdoc.get("total_cost_usd"))
@@ -460,6 +463,8 @@ def _extract_cost_usd(
                 return round(tot, 9)
     sub_doc, serr = read_tolerant_json_object(trial_dir / "agent" / "subscription-usage.json", root=trial_dir)
     if serr is None and sub_doc is not None and sub_doc.get("budget_enforced") is True:
+        if summary_has_unpriced(sub_doc):
+            return None
         stot = finite_float(_as_dict(sub_doc.get("total")).get("usd"))
         if stot is not None and stot >= 0:
             return round(stot, 9)

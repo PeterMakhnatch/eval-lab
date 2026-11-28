@@ -60,7 +60,7 @@ def _lost(seat: Seat, trial: Trial) -> SeatFault | None:
 
 
 def _stalled(seat: Seat, trial: Trial, stall_seconds: float) -> SeatFault | None:
-    if seat.exception != "AgentTimeoutError":
+    if not seat.model or seat.exception != "AgentTimeoutError":
         return None
     silent = silence(seat, trial)
     if silent is None or silent < stall_seconds:

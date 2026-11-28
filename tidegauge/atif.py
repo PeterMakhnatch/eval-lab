@@ -131,6 +131,8 @@ def parse_trajectory(path: Path, data: Mapping[str, Any]) -> Trajectory:
 
 def read_trajectory(trial_dir: Path) -> Trajectory | None:
     path = trial_dir / "agent" / "trajectory.json"
+    if path.is_symlink():
+        return Trajectory(path, problem="unreadable: symlink")
     try:
         with open(path, encoding="utf-8") as handle:
             if handle.read(len(LFS_HEAD)) == LFS_HEAD:

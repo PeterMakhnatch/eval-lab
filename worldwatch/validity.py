@@ -109,7 +109,7 @@ def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
 
 
 def _seat_stalled(seat: SeatInfo, bundle: TrialBundle, stall_seconds: float) -> bool:
-    if seat.exception != "AgentTimeoutError":
+    if not seat.is_model or seat.exception != "AgentTimeoutError":
         return False
     if seat.is_model and (seat.atif is None or seat.atif.problem is not None or seat.atif.last_step_at is None):
         return True
@@ -191,7 +191,9 @@ def classify_trial_validity(
     for seat in bundle.seats:
         if not seat.in_seat_results:
             return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "missing-seat"}
-        if seat.exit_error is not None or (seat.exit_code not in (None, 0) and seat.exception is None):
+        if seat.exit_error is not None or (
+            seat.exit_code not in (None, 0) and not (seat.exception == "AgentTimeoutError" and seat.exit_code == 124)
+        ):
             return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "lost-seat"}
         if _seat_stalled(seat, bundle, stall_seconds):
             return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "stalled-seat"}

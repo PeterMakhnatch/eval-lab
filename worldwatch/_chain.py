@@ -62,8 +62,13 @@ def verify_event_row_chain(
     elif chain_mode != row_hashed:
         return chain_mode, prev_hash, has_hmac, f"line {expected_seq}: mixed hashed and unhashed rows"
     if not chain_mode:
+        if hmac_key is not None:
+            return False, prev_hash, has_hmac, f"line {expected_seq}: missing hash chain for hmac verification"
         return False, prev_hash, has_hmac, None
-    has_hmac = has_hmac or ("hmac" in row)
+    row_hmac = "hmac" in row
+    if expected_seq > 1 and row_hmac != has_hmac:
+        return True, prev_hash, has_hmac or row_hmac, f"line {expected_seq}: mixed hmac and non-hmac rows"
+    has_hmac = has_hmac or row_hmac
     ph, eh = row.get("prev_hash"), row.get("entry_hash")
     if not is_sha256_hex(ph) or not is_sha256_hex(eh):
         return True, prev_hash, has_hmac, f"line {expected_seq}: missing or malformed prev_hash/entry_hash"
@@ -74,7 +79,7 @@ def verify_event_row_chain(
     if matched is None:
         msg = herr if herr == "entry_hash mismatch" else f"canonical hash failure: {herr}"
         return True, prev_hash, has_hmac, f"line {expected_seq}: {msg}"
-    if has_hmac:
+    if has_hmac or hmac_key is not None:
         mac = row.get("hmac")
         if not is_sha256_hex(mac):
             return True, prev_hash, has_hmac, f"line {expected_seq}: missing or malformed hmac"

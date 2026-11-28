@@ -1,0 +1,450 @@
+[
+  {
+    "detail": "ev=None tg=True",
+    "invariant": "reward-valid-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "olam"
+  },
+  {
+    "detail": "ev_complete=False ev_cost=None tg_cost=0.04",
+    "invariant": "cost-completeness-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "olam"
+  },
+  {
+    "detail": "ev=None tg=0.04 exp=0.04",
+    "invariant": "total-usd-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "olam"
+  },
+  {
+    "detail": "ev_in=None tg_in=None",
+    "invariant": "tokens-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=False issues=['cost_missing:p1', 'cost_missing:p2', 'result_json:invalid_json']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "olam"
+  },
+  {
+    "detail": "ev=['agent-0', 'agent-1', 'agent-2', 'amber-cedar-hawk', 'brisk-pine-otter', 'calm-river-lynx'] tg=['agent-0', 'agent-1', 'agent-2'] exp=('agent-0', 'agent-1', 'agent-2')",
+    "invariant": "bespoke-roster-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json kind=recorded ev_c=False ev=None tg=0.15",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json ev=None tg=0.15 exp=0.15",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 3196829709110003970,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_jsonl kind=recorded ev_c=False ev=None tg=0.12",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 900001,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_jsonl ev=None tg=0.12 exp=0.12",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 900001,
+    "step": "bespoke"
+  },
+  {
+    "detail": "ev=None tg=True",
+    "invariant": "reward-valid-parity",
+    "known": false,
+    "seed": 900002,
+    "step": "olam"
+  },
+  {
+    "detail": "ev_in=None tg_in=None",
+    "invariant": "tokens-parity",
+    "known": false,
+    "seed": 900002,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=False issues=['cost_missing:p1', 'cost_missing:p2', 'cost_missing:p3', 'cost_missing:p4', 'result_json:invalid_json']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 900002,
+    "step": "olam"
+  },
+  {
+    "detail": "backend=proxy_json_total kind=recorded ev_c=False ev=None tg=0.125",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 900002,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json_total ev=None tg=0.125 exp=0.125",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 900002,
+    "step": "bespoke"
+  },
+  {
+    "detail": "logs_ok=True issues=[]",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 900005,
+    "step": "olam"
+  },
+  {
+    "detail": "ev=['agent-0', 'agent-1', 'amber-cedar-hawk', 'brisk-pine-otter'] tg=['agent-0', 'agent-1'] exp=('agent-0', 'agent-1')",
+    "invariant": "bespoke-roster-parity",
+    "known": false,
+    "seed": 900005,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json kind=recorded ev_c=False ev=None tg=0.1",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 900005,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json ev=None tg=0.1 exp=0.1",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 900005,
+    "step": "bespoke"
+  },
+  {
+    "detail": "",
+    "invariant": "bespoke-post-close-late-action",
+    "known": false,
+    "seed": 900005,
+    "step": "bespoke"
+  },
+  {
+    "detail": "ev=False tg=False pf=True exp=True",
+    "invariant": "f22-nonzero-exit-parity",
+    "known": false,
+    "seed": 900006,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=['cost_missing:p1', 'cost_missing:p2', 'cost_missing:p3', 'cost_missing:p4']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 900006,
+    "step": "olam"
+  },
+  {
+    "detail": "ev=False tg=False pf=True exp=True",
+    "invariant": "amendment-10a-stall-parity",
+    "known": false,
+    "seed": 900007,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=['seat_error_with_reward']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 900007,
+    "step": "olam"
+  },
+  {
+    "detail": "backend=proxy_json kind=recorded ev_c=False ev=None tg=0.05",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 900008,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json ev=None tg=0.05 exp=0.05",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 900008,
+    "step": "bespoke"
+  },
+  {
+    "detail": "ev=['p1', 'p2', 'p3', 'p4'] tg=[] pf=['p1', 'p2', 'p3', 'p4']",
+    "invariant": "roster-parity-3way",
+    "known": false,
+    "seed": 900011,
+    "step": "olam"
+  },
+  {
+    "detail": "ev=False tg=False pf=True exp=True",
+    "invariant": "f22-dropped-seat-parity",
+    "known": false,
+    "seed": 900011,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=['cost_missing:p1', 'cost_missing:p2', 'cost_missing:p3', 'cost_missing:p4']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 900011,
+    "step": "olam"
+  },
+  {
+    "detail": "backend=no_model_ctrl kind=zero_no_model ev_c=False ev=None tg=0.0",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 900011,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=no_model_ctrl ev=None tg=0.0 exp=0.0",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 900011,
+    "step": "bespoke"
+  },
+  {
+    "detail": "",
+    "invariant": "bespoke-zero-cost-preserved",
+    "known": false,
+    "seed": 900011,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json kind=recorded ev_c=False ev=None tg=0.2",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 5103112700237155508,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json ev=None tg=0.2 exp=0.2",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 5103112700237155508,
+    "step": "bespoke"
+  },
+  {
+    "detail": "ev=False tg=False pf=True exp=True",
+    "invariant": "f22-nonzero-exit-parity",
+    "known": false,
+    "seed": 900092,
+    "step": "olam"
+  },
+  {
+    "detail": "",
+    "invariant": "invalid-seq-flagged-both",
+    "known": false,
+    "seed": 900092,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=[]",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 900092,
+    "step": "olam"
+  },
+  {
+    "detail": "",
+    "invariant": "invalid-seq-flagged-both",
+    "known": false,
+    "seed": 25,
+    "step": "olam"
+  },
+  {
+    "detail": "pf={'trial': 'boxes_sim-i25__025', 'task': 'boxes_sim-i25', 'phase': 'clean', 'expected_seats': ['p1', 'p2', 'p3', 'p4'], 'observed_seats': ['p1', 'p2', 'p3', 'p4'], 'missing_seats': [], 'missing_trajectories': [], 'nonzero_exit_codes': {},",
+    "invariant": "preflight-unmeasured-exact",
+    "known": false,
+    "seed": 25,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=[]",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 25,
+    "step": "olam"
+  },
+  {
+    "detail": "backend=proxy_json_total kind=recorded ev_c=False ev=None tg=0.125",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 25,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json_total ev=None tg=0.125 exp=0.125",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 25,
+    "step": "bespoke"
+  },
+  {
+    "detail": "ev=False tg=False pf=True exp=True",
+    "invariant": "amendment-10a-stall-parity",
+    "known": false,
+    "seed": 92,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=['seat_error_with_reward']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 92,
+    "step": "olam"
+  },
+  {
+    "detail": "returned without InputError",
+    "invariant": "raises-input-error",
+    "known": false,
+    "seed": 92,
+    "step": "bespoke/muster-preflight"
+  },
+  {
+    "detail": "ev=False tg=False pf=True exp=True",
+    "invariant": "amendment-10a-stall-parity",
+    "known": false,
+    "seed": 120,
+    "step": "olam"
+  },
+  {
+    "detail": "logs_ok=True issues=['seat_error_with_reward']",
+    "invariant": "evallab-logs-complete-exact",
+    "known": false,
+    "seed": 120,
+    "step": "olam"
+  },
+  {
+    "detail": "backend=proxy_jsonl ev=0.18 tg=0.18 exp=None",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 120,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_jsonl tg_partial=()",
+    "invariant": "bespoke-partial-billing-detected",
+    "known": false,
+    "seed": 120,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json kind=partial ev_c=False ev=None tg=0.1",
+    "invariant": "bespoke-cost-completeness-parity",
+    "known": false,
+    "seed": 127,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json ev=None tg=0.1 exp=None",
+    "invariant": "bespoke-total-usd-parity",
+    "known": false,
+    "seed": 127,
+    "step": "bespoke"
+  },
+  {
+    "detail": "backend=proxy_json tg_partial=('cost_usd',)",
+    "invariant": "bespoke-partial-billing-detected",
+    "known": false,
+    "seed": 127,
+    "step": "bespoke"
+  },
+  {
+    "detail": "ev=True tg=False pf=True exp=True",
+    "invariant": "f22-nonzero-exit-parity",
+    "known": false,
+    "seed": 101,
+    "step": "olam"
+  },
+  {
+    "detail": "",
+    "invariant": "bespoke-torn-result-flagged",
+    "known": false,
+    "seed": 16213256717631170920,
+    "step": "bespoke"
+  },
+  {
+    "detail": "",
+    "invariant": "post-close-late-action-parity",
+    "known": false,
+    "seed": 6183659422616651959,
+    "step": "olam"
+  },
+  {
+    "detail": "tg_partial=() pf_partial=True",
+    "invariant": "partial-billing-detected",
+    "known": false,
+    "seed": 3596471394551677116,
+    "step": "olam"
+  },
+  {
+    "detail": "",
+    "invariant": "olam-guard-impact-exact",
+    "known": false,
+    "seed": 10318613505960428305,
+    "step": "olam"
+  },
+  {
+    "detail": "",
+    "invariant": "u2028-preserved-cleanly",
+    "known": false,
+    "seed": 12893755163530788901,
+    "step": "olam"
+  },
+  {
+    "detail": "ev=False tg=True exp=False",
+    "invariant": "amendment-10a-stall-parity",
+    "known": false,
+    "seed": 4783049882587299192,
+    "step": "olam"
+  },
+  {
+    "detail": "",
+    "invariant": "amendment-10a-active-timeout-measured",
+    "known": false,
+    "seed": 4783049882587299192,
+    "step": "olam"
+  },
+  {
+    "detail": "ww=True tg=True exp=False",
+    "invariant": "ww-olam-10a-stall-parity",
+    "known": false,
+    "seed": 4783049882587299192,
+    "step": "olam"
+  },
+  {
+    "detail": "ww_val={'trial': 'boxes_sim-i92__192', 'path': '/var/folders/zv/j4ds5l7j01ldjyw0t0yzcv8w0000gn/T/diff-sim-jmsqbqkx/olam_job/boxes_sim-i92__192', 'measured': False, 'reason': 'stalled-seat'} exp_meas=True",
+    "invariant": "ww-olam-validity-measured",
+    "known": false,
+    "seed": 4783049882587299192,
+    "step": "olam"
+  },
+  {
+    "detail": "tg_partial=() tg_cost=None",
+    "invariant": "partial-billing-detected",
+    "known": false,
+    "seed": 8836566734147038870,
+    "step": "olam"
+  },
+  {
+    "detail": "ww_val={'trial': 'boxes_sim-i93__893', 'path': '/var/folders/zv/j4ds5l7j01ldjyw0t0yzcv8w0000gn/T/diff-sim-df__a3sp/olam_job/boxes_sim-i93__893', 'measured': True, 'reason': 'measured', 'reward': 0.927298} exp_meas=False",
+    "invariant": "ww-olam-validity-measured",
+    "known": false,
+    "seed": 14866089227556474893,
+    "step": "olam"
+  }
+]

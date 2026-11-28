@@ -24,16 +24,21 @@ def _row_tokens(row: Mapping[str, Any]) -> int:
     direct = nonneg_int(row.get("total_tokens"))
     if direct is not None and direct > 0:
         return direct
+    tok = as_map(row.get("tokens"))
     inp = nonneg_int(row.get("prompt_tokens"))
     if inp is None:
         inp = nonneg_int(row.get("input_tokens"))
     if inp is None:
         inp = nonneg_int(row.get("n_input_tokens"))
+    if inp is None:
+        inp = nonneg_int(tok.get("input"))
     out = nonneg_int(row.get("completion_tokens"))
     if out is None:
         out = nonneg_int(row.get("output_tokens"))
     if out is None:
         out = nonneg_int(row.get("n_output_tokens"))
+    if out is None:
+        out = nonneg_int(tok.get("output"))
     if inp is None and out is None:
         return 0
     return (inp or 0) + (out or 0)

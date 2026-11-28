@@ -94,7 +94,7 @@ def _rewards(result: Mapping[str, Any]) -> dict[str, float]:
     raw = verifier.get("rewards")
     if not isinstance(raw, Mapping):
         raw = {"reward": verifier.get("reward")}
-    return {str(k): n for k, v in raw.items() if (n := _number(v)) is not None}
+    return {str(k): n for k, v in raw.items() if (n := _number(v)) is not None and n != -1.0}
 
 
 def _primary(rewards: Mapping[str, float], reward_key: str | None) -> float | None:
@@ -117,11 +117,11 @@ def _exceptions(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _valid(result: Mapping[str, Any], rewards: Mapping[str, float]) -> bool:
+    if not rewards:
+        return False
     stored = result.get("reward_valid")
     if isinstance(stored, bool):
         return stored
-    if not rewards:
-        return False
     for exception in _exceptions(result):
         policy = _get(exception, "policy.has_valid_reward")
         if policy is False:
@@ -176,8 +176,11 @@ def _participants(config: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _exit_code(seat_dir: Path) -> int | None:
+    ec_path = _rfile(seat_dir, "agent", "exit-code.txt")
+    if ec_path is None:
+        return None
     try:
-        with open(seat_dir / "agent" / "exit-code.txt", encoding="utf-8") as handle:
+        with open(ec_path, encoding="utf-8") as handle:
             text = handle.read(32).strip()
     except (OSError, ValueError):
         return None
@@ -354,12 +357,12 @@ def _file_rewards(path: Path) -> dict[str, float]:
         with contextlib.suppress(OSError, ValueError, RecursionError):
             doc = _read_json(rjson)
             if isinstance(doc, Mapping):
-                return {str(k): n for k, v in doc.items() if (n := _number(v)) is not None}
-            if (num := _number(doc)) is not None:
+                return {str(k): n for k, v in doc.items() if (n := _number(v)) is not None and n != -1.0}
+            if (num := _number(doc)) is not None and num != -1.0:
                 return {"reward": num}
     if (rtxt := _rfile(path, "verifier", "reward.txt")) and (txt := _read_small_text(rtxt)):
         with contextlib.suppress(ValueError):
-            if (num := _number(float(txt.strip()))) is not None:
+            if (num := _number(float(txt.strip()))) is not None and num != -1.0:
                 return {"reward": num}
     return {}
 
@@ -467,7 +470,7 @@ def _job(here: Path, result: Any) -> Job | None:
         return None
     version = None
     with contextlib.suppress(OSError, ValueError):
-        version = _get(_read_json(here / "lock.json"), "harbor.version")
+        version = _get(_read_regular_json(here, "lock.json"), "harbor.version")
     v_str = version if isinstance(version, str) else None
     return Job(here, v_str, _count(result.get("n_total_trials")), _count(_get(result, "stats.n_retries")))
 
@@ -481,6 +484,13 @@ def _safe_parse_trial(
         return Problem(err_path, f"unexpected shape: {error}")
 
 
+def _read_regular_json(here: Path, name: str) -> Any:
+    path = _rfile(here, name)
+    if path is None:
+        raise OSError("symlink")
+    return _read_json(path)
+
+
 def walk(root: Path, reward_key: str | None = None) -> Iterator[Trial | Problem | Job]:
     versions: dict[Path, str | None] = {}
     for directory, subdirs, files in os.walk(root):
@@ -488,7 +498,7 @@ def walk(root: Path, reward_key: str | None = None) -> Iterator[Trial | Problem 
         here = Path(directory)
         if "result.json" in files:
             try:
-                data = _read_json(here / "result.json")
+                data = _read_regular_json(here, "result.json")
             except (OSError, ValueError, RecursionError) as error:
                 if {"agent", "seats", "verifier", "marks"} & set(subdirs) or is_bespoke_trial_dir(here, _BESPOKE_IO):
                     subdirs[:] = []
@@ -500,22 +510,17 @@ def walk(root: Path, reward_key: str | None = None) -> Iterator[Trial | Problem 
             elif (job := _job(here, data)) is not None:
                 versions[here] = job.harbor_version
                 yield job
-        elif "config.json" in files:
+        elif "config.json" in files or is_bespoke_trial_dir(here, _BESPOKE_IO):
             data = None
-            with contextlib.suppress(OSError, ValueError, RecursionError):
-                data = _read_json(here / "config.json")
+            if "config.json" in files:
+                with contextlib.suppress(OSError, ValueError, RecursionError):
+                    data = _read_regular_json(here, "config.json")
             cfg = _mapping(data)
             if is_bespoke_trial_dir(here, _BESPOKE_IO, config=cfg) and _file_rewards(here):
                 subdirs[:] = []
                 yield _safe_parse_trial(here, {"config": cfg} if cfg else {}, reward_key, versions.get(here.parent), here)
-            elif _is_trial_config(data):
+            elif _is_trial_config(data) or is_bespoke_trial_dir(here, _BESPOKE_IO, config=cfg):
                 subdirs[:] = []
-                yield Problem(here, "trial has no result.json: it did not finish")
-        elif is_bespoke_trial_dir(here, _BESPOKE_IO):
-            subdirs[:] = []
-            if _file_rewards(here):
-                yield _safe_parse_trial(here, {}, reward_key, versions.get(here.parent), here)
-            else:
                 yield Problem(here, "trial has no result.json: it did not finish")
 
 
@@ -523,17 +528,13 @@ def load_arm(path: str | os.PathLike[str], name: str | None = None, reward_key: 
     root = Path(path)
     if not root.is_dir():
         raise FileNotFoundError(f"not a directory: {root}")
-    trials: list[Trial] = []
-    problems: list[Problem] = []
-    jobs: list[Job] = []
-    for item in walk(root, reward_key):
-        if isinstance(item, Trial):
-            trials.append(item)
-        elif isinstance(item, Job):
-            jobs.append(item)
-        else:
-            problems.append(item)
-    return Arm(name or root.resolve().name, tuple(trials), tuple(problems), tuple(jobs))
+    items = list(walk(root, reward_key))
+    return Arm(
+        name or root.resolve().name,
+        tuple(x for x in items if isinstance(x, Trial)),
+        tuple(x for x in items if isinstance(x, Problem)),
+        tuple(x for x in items if isinstance(x, Job)),
+    )
 
 
 def parse_arm_spec(spec: str) -> tuple[str | None, str]:

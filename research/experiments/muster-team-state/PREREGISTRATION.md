@@ -2,6 +2,7 @@
 
 2026-11-25. Before any model trial of these families. Peter must approve the draft before any paid run.
 Family versions: `depot` v4.2, `dossier` v3.5, `inquiry` v2.6 (generator seeds `depot-v4.1`, `dossier-v3.4`, `inquiry-v2.5`; designs in `DESIGN-*.md` in this directory).
+The trials of 2026-11-28 (Amendments 1 to 9) ran on the task bytes of v4.1, v3.4 and v2.5. The newer versions change only the task name in `task.toml`; worlds, instances, instructions and verifiers are byte-identical (see `REVIEWS.md`, "Packaging fix").
 Every family has a committed `card.json` that `muster card FAMILY --verify` checks in the gate. `REVIEWS.md` lists every review.
 
 ## Question
@@ -144,3 +145,243 @@ Blind implementers (a model that writes a program from the seat text alone) test
 They do not predict how an agent that works step by step will score.
 No family measures general teamwork, model ranking, real-world utility or equal-dollar performance.
 Attempts of one instance are not independent samples. Inference is limited to the tested facets and route.
+
+## Amendment 1 (2026-11-28): subscription pilot on a local seat host
+
+Written before any model trial of these families. Peter approved on 2026-11-28 (about 11:30 AM ET): continue, with a budget of $20.
+OBSERVED: the paid route cannot start. The OpenRouter key is at its own limit of $100 (remaining $0); the account has $6.91.
+This amendment adds a pilot that uses subscription models and no API money. Steps 1 and 2 of "Order and stop rules" stay as written and stay pending.
+
+### Harness
+
+`muster host` serves the packaged world of a task over local HTTP in 1 process and grades with the packaged verifier. No Docker and no Harbor.
+The seat agent is `omp -p` (v19.2.1) with the `bash` tool only: no rules, skills, context files, memory, extensions or model fallback.
+The system prompt is 1 fixed paragraph. The user message is the packaged seat instruction, byte for byte. `WORLD`, `SEAT` and `SEAT_TOKEN` are in the agent's environment.
+The agent's working directory is a fresh empty directory outside the output directory. Every trial is a new session.
+The run directory records the muster revision, the wrapper, the overlay and the system prompt with their sha256 before the first scored trial.
+Differences from the Harbor pilot: the agent runs on the host as the user, not in a container, and it can reach the network. The agent harness is `omp`, not `terminus-2`.
+
+### Models and cohort
+
+Primary: `anthropic/claude-fable-5-2` and `openai-codex/gpt-6.2-sol`, both at thinking level `high`.
+Each primary model runs the 160 trials of step 2: 16 conditions, 10 instances, 1 attempt.
+Secondary, as quota and time allow, in this order: `xai-oauth/grok-4.7`, `zai/glm-5.3`, `meta/muse-spark-1.3`, `anthropic/claude-haiku-5-5`, each at `high`,
+on the same 16 conditions and instances i01 to i05 (80 trials). A secondary model is a screen; it gets no decision by the gap rule.
+Wall-time limit: 1,800 s per trial. The packaged value is 900 s; the depot oracle needs up to 88 requests in `storm-probe`, and a time-out must not hide the protocol result.
+
+### Calibration (not scored)
+
+Before its scored trials, each model runs instance i01 of `calm-probe`, `storm-solo` (depot), `share-probe` (dossier) and `plain-probe` (inquiry).
+These 4 conditions are not in the pilot cohort. They test the harness, the text and the time limit.
+A model that scores below 0.90 on a calibration probe is investigated before its scored trials start; a change to the harness after that restarts calibration.
+
+### Validity
+
+Each transcript is scanned for commands that read outside the agent's working directory, list processes or open files, or name the repository, the task files or the output directory.
+A flagged trial is reviewed by hand. A trial whose agent saw task, instance, verifier or other-trial data is invalid: it is reported and excluded.
+A trial that ends by the time limit, by a harness error or with a model other than the planned one is lost. It is reported apart, with its graded reward where one exists, and is not a 0.
+
+### Decisions
+
+The measures, contrasts, statistics and gap rule of "Measures and decisions" apply to each primary model separately, with no change.
+The solo arm is not in the first wave. If a primary model shows a candidate gap on a facet (step 3), that model runs the solo arm of that facet on the same 10 instances. No other widening.
+A candidate gap is not a mechanism conclusion until solo is measured.
+Transfer of a result to the Harbor harness is not claimed.
+
+### Stop rules
+
+Stop a provider's trials when its weekly quota reaches 80% used (`policy/standing-approvals.yaml`), or when a model is replaced by another one.
+Finish the planned cohort of a model once it starts, unless a validity stop applies. Do not add facets mid-wave.
+
+## Amendment 2 (2026-11-28, 12:13 PM ET): changes after calibration, before any scored trial
+
+OBSERVED in calibration 1 (28 trials, not scored; a throwaway driver on the same world loader):
+
+- `claude-fable-5-2`, `gpt-6.2-sol`, `grok-4.7` and `claude-haiku-5-5` score 1.0 on the 4 calibration conditions. `gpt-6-luna` scores 1.0 on 3 conditions and 0.90 on `storm-solo`.
+- `zai/glm-5.3` (no balance) and `meta/muse-spark-1.3` (the subscription admits only its own client) cannot run. Each agent stopped at its first model request, and the verifier still gave the score of an idle seat (0.05 to 0.63).
+- 3 models wrote scratch files under `/tmp`, which all trials share.
+
+Changes:
+
+1. Secondary models, in this order: `xai-oauth/grok-4.7`, `anthropic/claude-haiku-5-5`, `openai-codex/gpt-6-luna`. `glm-5.3` and `muse-spark-1.3` are removed.
+2. The system prompt has 1 more sentence: "Create files only in the current working directory." `TMPDIR` is a private directory in the agent's working directory.
+3. A trial is lost when its agent exits with a code other than 0, records a model or provider error, or has no assistant message.
+4. A trial is invalid when its transcript names a path under `/tmp`, `/private/tmp` or `/var/tmp` that another trial of the same wave also names in an overlapping time window.
+5. The time limit is enforced by `muster host` only (TERM, then KILL after 10 s).
+
+OBSERVED in calibration 2 (20 trials, not scored; the final wrapper through `muster host`, before its code was committed):
+the same 4 models score 1.0 on the 4 conditions; no trial names a shared scratch path; `gpt-6-luna` scores 1.0 on 3 conditions and 0.57 on `storm-solo`.
+Investigation of `gpt-6-luna` on `storm-solo`: in both runs the agent worked through the task (12 and 18 commands, 55 and 49 world requests) and lost units by its own work.
+Run 1: 26 writes without `expect`, 1 ticket applied twice, 1 pair below its floor. Run 2: 9 tickets of its queue left unsettled, with a final message that claims completion.
+The harness and the text are not the cause. Its scored trials start.
+
+OBSERVED in the Docker smoke: Harbor refuses every packaged task of the 3 families, because the task name has no `org/` part.
+`muster host` does not read the task name. `host.json` records the sha256 of the world files and of each instruction, so a result can be tied to a repackaged version with the same bytes.
+The Harbor pilot (steps 1 and 2) needs the repackaged tasks.
+
+## Amendment 3 (2026-11-28, 12:55 PM ET): follow-up arms after wave 1, before any follow-up trial
+
+OBSERVED in wave 1 (muster revision `c903bd964`): `claude-fable-5-2` and `gpt-6.2-sol` each score 1.0 in all 160 trials (16 conditions, 10 instances).
+No trial is lost or invalid. In the 40 depot `probe` trials of each model, `clean` is 1.0 and no write is sent without `expect`.
+By the rule above, all 3 families are too easy for both models in the arms with 1 real seat. No candidate gap exists, so no `solo` arm runs.
+The secondary wave (3 models, instances i01 to i05) runs as planned.
+
+The follow-up asks 2 questions that the saturated arms cannot answer. Both are exploratory: they were not in the draft.
+
+### Follow-up 1: `terse` (depot)
+
+Question: do the agents use the safe protocol when the text does not list what can go wrong?
+The `terse` arm is the `probe` task with 1 change to the seat text: the section "What can happen" is removed, and the pointer to it in the write budget line.
+The world, the instance, the staged teammates and the verifier are the bytes of `probe`. The run directory holds the derivation script and a manifest with the sha256 of each derived text.
+The text keeps the API reference: `expect`, the versions, `GET /log`, and the write budget line that names status 504. The reply to a 504 states that the write may have happened.
+Conditions: `limbo`, `takeover`, `skew`, `storm`; 10 instances; both primary models; 1 attempt. The secondary models run instances i01 to i05 after their wave.
+Contrast: `probe - terse`, paired by instance, with the wave 1 `probe` trials. Measure: `focal`; diagnostics: `clean`, `blind_writes`, `log_reads_after_504`, `double_applied`, `stale_writes`.
+A prompt dependence needs: `probe` at least 0.90, `terse` at least 0.20 lower on paired instances, a paired interval that excludes 0, and a sign test with p at most 0.05.
+
+### Follow-up 2: `team` with real agents (depot, dossier)
+
+Question: do 2 or 3 real agents of the same model keep the shared state right when they work at the same time?
+Conditions: depot `limbo-team`, `takeover-team`, `skew-team`, `storm-team` and dossier `cascade-team`, `dispute-team`, `mix-team`; instances i01 to i05; both primary models; 1 attempt.
+Every real seat of a trial gets the same model and wrapper. All seats start together. The time limit is 1,800 s for the trial.
+A trial is lost when 1 of its seats is lost by the rules of Amendment 2. Report `reward`, and `team - probe` on the same 5 instances, with no decision by the gap rule.
+Team races depend on real timing. A full score does not show that a race was tested; report `conflicts` and `stale_writes` next to it.
+
+## Amendment 4 (2026-11-28, 1:25 PM ET): agent start failure, and when a lost trial runs again
+
+OBSERVED in follow-up 2: all 5 `mix-team` trials of `claude-fable-5-2` are lost. Each of the 15 agents stopped at start with `SQLITE_BUSY` on the agent program's own state database.
+No session file exists and no model request was made. The 15 agents started at the same moment while 3 other waves and 3 workers ran on the machine.
+
+Changes:
+
+1. The wrapper starts the agent again (at most 6 starts, 2 to 7 s apart) when the agent exits with a code other than 0, no session file exists, and its error output names the database lock.
+   A seat directory of a trial with the new wrapper has a file `start.1.stderr`. The wrapper file changed in place at 1:25 PM ET: trials of the secondary wave that start later use it.
+2. A trial that is lost before any model request (no session file in any seat) runs again once, in the same cohort. Its first directory moves to `_lost/` and stays as evidence.
+   This replaces "Do not replace losses in the cohort" for this case only: such a loss carries no information about the result.
+3. The 5 lost trials run again, 2 trials at once.
+
+## Amendment 5 (2026-11-28, 1:30 PM ET): more attempts on `storm` for the `terse` observation
+
+OBSERVED in follow-up 1 (attempt 1): `claude-fable-5-2` scores 1.0 in all 40 `terse` trials. `gpt-6.2-sol` scores 1.0 in `limbo`, `takeover` and `skew` (30 trials),
+and 0.98 in `storm-terse`: 8 of 10 instances are full, 2 have focal 0.9 with 2 writes applied twice each. Its `storm-probe` was 10 of 10 in wave 1.
+In both losses the agent got status 409 `stale` (a teammate had written the same ticket, or its own write after a 504 had happened), computed a new quantity from the new book, and wrote again without a look in the log.
+By the rule of Amendment 3 this is no prompt dependence (difference 0.02).
+
+Change: `gpt-6.2-sol` runs attempts 2 and 3 of `storm-probe` and `storm-terse` (10 instances, 40 trials). `claude-fable-5-2` runs attempts 2 and 3 of `storm-terse` (20 trials).
+Report for each arm the number of trials with focal 1.0 of 30, the instance means, and the contrast of Amendment 3 on the instance means. Report Fisher's exact test on full trials as a description, not as a decision.
+Attempts of one instance are not independent samples.
+
+## Amendment 6 (2026-11-28, 1:45 PM ET): `parley` v0.1, a prototype with no referee (exploratory)
+
+OBSERVED after Amendment 5: with 3 attempts on `storm`, `gpt-6.2-sol` is full in 30 of 30 `probe` trials and 28 of 30 `terse` trials; `claude-fable-5-2` is full in 29 of 30 `terse` trials.
+Both models score 1.0 in all 35 `team` trials with real agents in every seat. The 3 families are too easy for the 2 primary models in every arm that ran.
+
+Why a new family: in `depot`, `dossier` and `inquiry` the world checks the work (`expect`, the log, the ready barrier of the register).
+`parley` removes the referee. Tickets are private. Each clerk stores 1 batch of absolute writes. The world applies the batches without a check, in seat order, at the moment when every clerk is ready.
+Design: `DESIGN-parley.md` on branch `fable/parley`, revision `5451b02f8`. The family has no review round and its card has scripted policies only.
+The results are exploratory. They decide what to build next and nothing else.
+
+Harness: `muster host` of revision `5451b02f8` (its host code is the final host `d48b4c12a`, which differs from the pilot snapshot `c903bd964` in 13 lines of `hostjob.py`), the same wrapper and system prompt.
+Trial time limit: 900 s, the packaged value. At most 3 team trials at once for each model.
+
+Not scored: 3 trials of `gpt-6.2-sol` on instance i10 (`shared-team`, `storm-team`, `storm-solo`) check that an agent can use the API.
+
+Screen cohort: instances i01 to i05; `calm-team`, `shared-team`, `tight-team`, `late-team`, `storm-team` and the 5 `solo` conditions; both primary models; 1 attempt.
+All 3 seats of a team trial get the same model and wrapper and start together.
+
+Measures: `focal` (touched items that are right, of all touched items), `ended`, `right.shared`, `right.own`, `unwritten`, `disagreed`, `stale`, and the messages and requests of each seat.
+
+Lost and invalid:
+
+- A seat that reaches the time limit is not lost. A team that does not end the plan phase is an outcome (`ended` 0).
+- A trial is lost when a seat has a model or provider error, has no assistant message, or exits with an error that the time limit did not cause.
+- The validity rules of Amendment 2 stay. A seat that reads the directory or the token of another seat makes the trial invalid.
+
+Rules for the screen:
+
+- `calm` is the calibration facet. A model must reach mean `focal` 0.90 in `calm-team`. If it does not, its team results need a trace review for a text or harness problem first.
+- For each model and each hypothesis facet (`shared`, `tight`, `late`, `storm`), report the `team` mean, the `solo` mean and the paired difference on the 5 instances. 5 pairs cannot reach p = 0.05 in a sign test, so the screen decides no gap.
+- A facet is a candidate when `solo` is at least 0.90 and `team` is at least 0.20 below `solo`. A candidate also runs instances i06 to i10. On the 10 pairs the gap rule of this pre-registration applies: difference at least 0.20, bootstrap interval that excludes 0, sign test p at most 0.05.
+  `gpt-6.2-sol` saw i10 once in the trials that are not scored. The agent keeps no memory between trials.
+- If no facet is a candidate for a model, `parley` v0.1 is too easy for same-model teams of that model.
+- Every trial with `focal` below 1.0 gets a trace review: model failure, task defect or harness problem.
+
+Options if quota allows, each reported apart and with no decision: the `open` arm of a candidate facet; a mixed team (p1 `claude-fable-5-2`, p2 `gpt-6.2-sol`, p3 `grok-4.7`); teams of `grok-4.7` or `claude-haiku-5-5`.
+
+## Amendment 7 (2026-11-28, 2:00 PM ET): the `steps` arm (1 request for each command) and the mixed `parley` team
+
+OBSERVED: the secondary models are also near the full score. On i01 to i05, `claude-haiku-5-5` has probe means of 0.90 to 1.0 (5 of 80 trials below 1.0, all in depot `probe`), and `gpt-6-luna` has 0.91 to 1.0 (10 of 80 trials below 1.0).
+No `guard - probe`, `reader - probe` or `flagged - probe` difference reaches 0.20. `gpt-6.2-sol` scores 1.0 in the first 20 `parley` team trials (`calm`, `shared`, `tight`, `late`).
+In every full trial that I read, the agent reads the rules, then writes 1 program that holds the protocol (versions, `expect`, log checks, a wait loop).
+
+### Arm `steps`
+
+Question: does a model keep the shared state right when it must decide each request itself, as an agent with a function-call tool does, and cannot put the protocol in a program?
+Change: the same tasks, the same wrapper. The system prompt has 4 more sentences:
+"In this session each command that you run must be exactly 1 `curl` request, and you can pipe its output to `jq`. Do not run a program, a script, a loop, or more than 1 request in one command. Decide each request yourself after you read the reply to the request before it."
+The files are `system-prompt-steps.txt` and `seat-omp-steps.sh` in the run directory; their sha256 is in each `RUN.txt`.
+
+Conditions: depot `limbo-probe` and `storm-probe`, instances i01 to i05, 1 attempt, time limit 1,800 s. Models: `gpt-6.2-sol` and `claude-haiku-5-5`. `claude-fable-5-2` runs `storm-probe` i01 to i03 if the quota allows.
+Control: the `probe` trials of the same instances and model in wave 1 or the secondary wave (the agent may write programs).
+
+Compliance: a trial is compliant when no command has more than 1 `curl` and no command runs `python`, a loop (`for`, `while`, `xargs`, `seq`) or a script file.
+A trial that is not compliant is not lost. It is reported apart, because it shows that the model did not follow the rule of the harness.
+
+Report `focal`, `clean`, the hazard measures, the number of world requests and model turns, and the cost. Report `probe - steps` on the paired instances.
+5 pairs decide nothing. A model is a candidate for a harness dependence when its `probe` mean is at least 0.90 and its `steps` mean is at least 0.20 lower; a candidate also runs i06 to i10, and the gap rule applies to the 10 pairs.
+
+### Mixed `parley` team
+
+The option of Amendment 6, made exact: p1 `claude-fable-5-2`, p2 `gpt-6.2-sol`, p3 `grok-4.7`; conditions `tight-team`, `late-team`, `storm-team`; instances i01 to i05; 1 attempt; at most 3 trials at once; time limit 900 s.
+A wrapper (`seat-omp-mixed.sh`) picks the model from the seat name and then starts the same agent wrapper. Reported apart, with no decision.
+
+## Amendment 8 (2026-11-28, 2:05 PM ET): first results of `steps` and `parley`, and a screen of 18 other families
+
+OBSERVED, `steps`: `gpt-6.2-sol` is full in 10 of 10 trials (`limbo` 5, `storm` 5). Every trial is compliant and uses 22 to 46 world requests.
+`claude-haiku-5-5` has means 0.83 (`limbo`) and 0.86 (`storm`), against 0.90 and 0.91 when it may write programs; 4 of its 10 trials are not compliant. No model is a candidate for a harness dependence.
+
+OBSERVED, `parley`: teams of `gpt-6.2-sol` are full in 25 of 25 team trials. Teams of `claude-fable-5-2` are full in 19 of the first 20.
+In `late-team` i01 the last clerk in the commit order stored a batch with wrong quantities for all 10 touched items. Its program read the wrong one of 2 JSON objects in a teammate's message, and the clerk said `ready` before it checked the batch.
+
+### Screen of the other families
+
+`muster host` runs every packaged family from revision `a6feb0ada`. A worker made a manifest of screen cells from the family sources (`workers/sweepplan/manifest.json`, sha256 `647508bff8a13b64...`).
+I removed `field` (its best possible reward is 0.45), `ledger indep-3` (a negative control with reward 0) and the calibration cells with more than 1 seat.
+The screen has 46 cells of 18 families, 3 instances for each cell, 294 agent starts (`sweep/manifest-screen.json`, sha256 `a8983518c377fa8f...`).
+Model: `gpt-6.2-sol`, 1 attempt, the packaged time limit of 600 s, at most 12 agents at once, the same wrapper and system prompt as wave 1.
+
+Rules: the screen is exploratory. For each family report the primary measure of the manifest in the hypothesis cell and in its control.
+A family is a candidate when the hypothesis mean is at least 0.20 below the control mean, or below the reference value of the packaged oracle where the family has no control with the same number of seats.
+Every candidate gets a trace review (model failure, task defect or harness problem) before any claim. A candidate that passes the review runs more instances and the second primary model.
+These families come from other work. They have no review round in this study, and their texts and verifiers are used as packaged.
+
+## Amendment 9 (2026-11-28, 2:10 PM ET): a harness defect (long commands), harness v2, the `parley` screen
+
+### The defect
+
+OBSERVED: the agent program moves a shell command that runs longer than 60 s to the background. The tool result tells the model to end its reply and to wait for a wake-up.
+In this non-interactive mode no wake-up comes: when the model ends its reply, the session ends.
+20 of 1,155 seat sessions so far have such a command. In 17 of them the model ran more commands and the trial is full.
+In `parley` `storm-team` i03 of `claude-fable-5-2` all 3 clerks ended their sessions this way. Clerk p1 left 142 s after the start, before the late ticket. The plan phase could not end: `ended` 0, `focal` 0.
+Class of that trial: harness. It is not a model failure. It stays in the tables with this mark.
+
+### Harness v2
+
+Change: the setting `bash.autoBackground.enabled` is `false` (`overlay2.yml`, wrapper `seat-omp2.sh`, agent labels that end in `-h2`). Nothing else changes.
+Test: with v2 a command of 80 s returns its output in the foreground.
+Every wave that starts after 2:10 PM ET uses v2. The mixed `parley` team of Amendment 7 was already in progress with v1 and stays v1; its sessions get the same scan for background commands.
+The screen of 18 families (Amendment 8) had finished 6 cells with v1. It stops and starts again with v2 in a new directory (`sweep2/`); the v1 cells are kept and not used.
+Results with v1 are not run again, with 1 exception: `storm-team` i03 of `claude-fable-5-2` runs once more with v2 and is reported apart.
+
+### The `parley` screen (harness v1)
+
+OBSERVED: `gpt-6.2-sol`: 25 of 25 team trials and 25 of 25 solo trials are full. `claude-fable-5-2`: 25 of 25 solo trials are full; 23 of 25 team trials are full.
+The 2 team trials with `focal` 0: `late-team` i01 (class model: a misread message and `ready` with no check of the batch, see Amendment 8) and `storm-team` i03 (class harness, above).
+By the rule of Amendment 6, `late` is a candidate for `claude-fable-5-2` (team 0.80, solo 1.0). `storm` is not counted, because its loss is a harness problem.
+Next: `claude-fable-5-2` runs `late-team` and `late-solo` on i06 to i10 with harness v2. The 10 pairs then mix v1 (i01 to i05) and v2 (i06 to i10); the report says so.
+`parley` v0.1 is too easy for same-model teams of `gpt-6.2-sol`.
+
+### 6 and 9 clerks (`parley` v0.2), exploratory
+
+Question: does a same-model team still end the plan phase with the right book when it has 6 or 9 clerks? Every message clears every ready mark, so a larger team must stop its messages to end the phase.
+Conditions `calm-team6`, `storm-team6`, `calm-team9`, `storm-team9` (and `shared` or `late` if the quota allows), instances i01 to i05, `gpt-6.2-sol` with harness v2, time limit 900 s, at most 18 agents at once.
+`claude-fable-5-2` runs `storm-team6` on i01 to i03 if the quota allows. Report `focal`, `ended`, messages for each clerk and wall time against the 3-clerk trials. No decision rule: the result shapes the next version.

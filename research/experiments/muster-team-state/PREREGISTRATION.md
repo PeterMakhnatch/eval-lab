@@ -352,3 +352,35 @@ Rules: the screen is exploratory. For each family report the primary measure of 
 A family is a candidate when the hypothesis mean is at least 0.20 below the control mean, or below the reference value of the packaged oracle where the family has no control with the same number of seats.
 Every candidate gets a trace review (model failure, task defect or harness problem) before any claim. A candidate that passes the review runs more instances and the second primary model.
 These families come from other work. They have no review round in this study, and their texts and verifiers are used as packaged.
+
+## Amendment 9 (2026-11-28, 2:10 PM ET): a harness defect (long commands), harness v2, the `parley` screen
+
+### The defect
+
+OBSERVED: the agent program moves a shell command that runs longer than 60 s to the background. The tool result tells the model to end its reply and to wait for a wake-up.
+In this non-interactive mode no wake-up comes: when the model ends its reply, the session ends.
+20 of 1,155 seat sessions so far have such a command. In 17 of them the model ran more commands and the trial is full.
+In `parley` `storm-team` i03 of `claude-fable-5-2` all 3 clerks ended their sessions this way. Clerk p1 left 142 s after the start, before the late ticket. The plan phase could not end: `ended` 0, `focal` 0.
+Class of that trial: harness. It is not a model failure. It stays in the tables with this mark.
+
+### Harness v2
+
+Change: the setting `bash.autoBackground.enabled` is `false` (`overlay2.yml`, wrapper `seat-omp2.sh`, agent labels that end in `-h2`). Nothing else changes.
+Test: with v2 a command of 80 s returns its output in the foreground.
+Every wave that starts after 2:10 PM ET uses v2. The mixed `parley` team of Amendment 7 was already in progress with v1 and stays v1; its sessions get the same scan for background commands.
+The screen of 18 families (Amendment 8) had finished 6 cells with v1. It stops and starts again with v2 in a new directory (`sweep2/`); the v1 cells are kept and not used.
+Results with v1 are not run again, with 1 exception: `storm-team` i03 of `claude-fable-5-2` runs once more with v2 and is reported apart.
+
+### The `parley` screen (harness v1)
+
+OBSERVED: `gpt-6.2-sol`: 25 of 25 team trials and 25 of 25 solo trials are full. `claude-fable-5-2`: 25 of 25 solo trials are full; 23 of 25 team trials are full.
+The 2 team trials with `focal` 0: `late-team` i01 (class model: a misread message and `ready` with no check of the batch, see Amendment 8) and `storm-team` i03 (class harness, above).
+By the rule of Amendment 6, `late` is a candidate for `claude-fable-5-2` (team 0.80, solo 1.0). `storm` is not counted, because its loss is a harness problem.
+Next: `claude-fable-5-2` runs `late-team` and `late-solo` on i06 to i10 with harness v2. The 10 pairs then mix v1 (i01 to i05) and v2 (i06 to i10); the report says so.
+`parley` v0.1 is too easy for same-model teams of `gpt-6.2-sol`.
+
+### 6 and 9 clerks (`parley` v0.2), exploratory
+
+Question: does a same-model team still end the plan phase with the right book when it has 6 or 9 clerks? Every message clears every ready mark, so a larger team must stop its messages to end the phase.
+Conditions `calm-team6`, `storm-team6`, `calm-team9`, `storm-team9` (and `shared` or `late` if the quota allows), instances i01 to i05, `gpt-6.2-sol` with harness v2, time limit 900 s, at most 18 agents at once.
+`claude-fable-5-2` runs `storm-team6` on i01 to i03 if the quota allows. Report `focal`, `ended`, messages for each clerk and wall time against the 3-clerk trials. No decision rule: the result shapes the next version.

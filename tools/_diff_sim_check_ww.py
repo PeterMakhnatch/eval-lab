@@ -11,6 +11,7 @@ from evallab.evidence.multiagent_adapter import NormalizedMultiAgentTrial, read_
 from evallab.evidence.seat_forensics import TrialForensicsReport
 from evallab.evidence.world_events import WorldEventLog
 from muster import load as muster_load
+from muster import regrade as muster_regrade
 from muster.model import Problem as MusterProblem
 from tidegauge import load as tg_load
 from tidegauge.health import SeatFault
@@ -399,12 +400,14 @@ def _check_probe_olam_other(run: Any, tdir: Path, kind: str) -> None:
     if kind == "sym_events":
         ev_p = ww_chain.find_olam_event_log(tdir)
         ok_ev = ev_p is not None and ww_chain.read_jsonl_static(ev_p, require_seq=True, root=tdir)[1] is False
-        run.require("sec/olam/sym_events", "symlink-events-rejected", ok_ev and not ww_v["measured"] and ww_v["reason"] == "corrupt-world-log")
+        mu_v_ok, _ = muster_regrade.verify_event_chain(tdir / "verifier" / "events.jsonl")
+        run.require("sec/olam/sym_events", "symlink-events-rejected", ok_ev and not mu_v_ok and not ww_v["measured"] and ww_v["reason"] == "corrupt-world-log")
     elif kind == "sym_exit":
         ev_ec = any(a.startswith("invalid_seat_exit_code:") for a in ev_t.anomalies)
         tg_ec = len(tg_arm.trials) == 1 and tg_arm.trials[0].seat_runs[0].exit_code is None
         ww_ec = ww_b.seats[0].exit_error is not None and not ww_v["measured"]
-        run.require("sec/olam/sym_exit", "symlink-exit-rejected", ev_ec and tg_ec and ww_ec, f"ev={ev_ec} tg={tg_ec} ww={ww_ec}")
+        mu_ec = muster_load.inspect_exit_code(tdir / "seats" / "p1" / "agent" / "exit-code.txt") is not None
+        run.require("sec/olam/sym_exit", "symlink-exit-rejected", ev_ec and tg_ec and ww_ec and mu_ec, f"ev={ev_ec} tg={tg_ec} ww={ww_ec} mu={mu_ec}")
     elif kind == "sym_traj":
         ev_tr = ev_t.members[0].trajectory_status == "missing"
         ww_tr = ww_b.seats[0].atif is not None and ww_b.seats[0].atif.problem is not None

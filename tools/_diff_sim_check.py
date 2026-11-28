@@ -22,6 +22,7 @@ from evallab.evidence.seat_forensics import (
 )
 from evallab.evidence.world_events import WorldEventLog, load_world_events
 from muster import load as muster_load
+from muster import regrade as muster_regrade
 from muster.model import Problem as MusterProblem
 from muster.model import SeatTrial
 from tidegauge import audit as tg_audit
@@ -102,15 +103,22 @@ def _load_evallab_all(
     return ev_trial, wlog, forensics, cda
 
 
-def _load_muster_events(trial_dir: Path) -> tuple[bool, str | None, int]:
+def _load_muster_all(
+    trial_dir: Path, hmac_key: str | None
+) -> tuple[bool, str | None, int, bool | None, bool, str | None, int]:
     logs = muster_load.event_logs(trial_dir)
     graded = logs.get("graded")
     if graded is None:
-        return False, "missing graded events.jsonl", 0
+        return False, "missing graded events.jsonl", 0, False, False, "missing", 0
     rows, err = muster_load.read_events(graded)
-    if err is not None or rows is None:
-        return False, err or "unreadable events.jsonl", 0
-    return True, None, len(rows)
+    mu_ok, mu_len = (err is None and rows is not None), (len(rows) if rows is not None else 0)
+    ev_path = trial_dir / "verifier" / "events.jsonl"
+    v_ok, _ = muster_regrade.verify_event_chain(ev_path, hmac_key)
+    text, r_err = muster_regrade.read_chain_text(ev_path)
+    if r_err is not None or text is None:
+        return mu_ok, err, mu_len, False, v_ok, r_err, 0
+    c_status, prob, cnt = muster_regrade.check_event_chain(text, hmac_key)
+    return mu_ok, err, mu_len, c_status, v_ok, prob, cnt
 
 
 def _restore_exit_perms(trial_dir: Path, seats: tuple[str, ...]) -> None:
@@ -157,8 +165,7 @@ def _check_olam_roster_and_reward(
         if mu_trials:
             mt = mu_trials[0]
             run.require(step, "roster-parity-muster-walk", [s.seat for s in mt.seats] == tg_exp)
-            if "verifier_null_fallback" not in spec.faults and spec.expected_reward is not None:
-                run.require(step, "reward-parity-muster", _close_opt(ev_rew, mt.rewards.get("reward")))
+            run.require(step, "reward-parity-muster", _close_opt(ev_rew, mt.rewards.get("reward")))
             run.require(step, "reward-valid-muster", mt.reward_valid == tg_trial.valid)
             run.require(
                 step, "muster-seat-usage-nonneg",
@@ -241,12 +248,17 @@ def _check_olam_liveness(
     ev_trial: NormalizedMultiAgentTrial,
     tg_trial: TgTrial,
     tg_faults: list[SeatFault],
+    mu_ec: bool,
 ) -> None:
     ev_anom = ev_trial.anomalies
     ev_drop = any(a.startswith("missing_seat_result:") for a in ev_anom)
     run.require(step, "f22-dropped-seat-evallab", ev_drop == spec.has_dropped_seat)
     ev_ec = any(a.startswith(("nonzero_seat_exit:", "invalid_seat_exit_code:")) for a in ev_anom)
-    run.require(step, "f22-nonzero-exit-evallab", ev_ec == spec.has_nonzero_exit)
+    run.require(
+        step, "f22-nonzero-exit-evallab-muster",
+        ev_ec == mu_ec == spec.has_nonzero_exit,
+        f"ev={ev_ec} mu={mu_ec} exp={spec.has_nonzero_exit}",
+    )
     ev_st = any(a.startswith("stalled_seat_timeout:") for a in ev_anom)
     tg_st = any(f.kind == "stalled" for f in tg_faults)
     run.require(
@@ -268,11 +280,19 @@ def _check_olam_chain_and_logs(
     wlog: WorldEventLog,
     forensics: TrialForensicsReport,
     cda: TrialCdaReport,
-    mu_ev: tuple[bool, str | None, int],
+    mu_ev: tuple[bool, str | None, int, bool | None, bool, str | None, int],
 ) -> None:
-    mu_ok, mu_err, _ = mu_ev
+    mu_ok, mu_err, _, c_status, v_ok, _, _ = mu_ev
     if "u2028_separators" in spec.faults and not (spec.has_invalid_seq or spec.has_broken_chain or spec.has_corrupt_events):
-        run.require(step, "u2028-preserved-cleanly", not wlog.parse_errors and mu_ok, f"mu_err={mu_err}")
+        c_ok = (c_status is False and not v_ok) if spec.has_wrong_key_hmac else ((c_status is True and v_ok) if spec.kit_version == 2 else (c_status is None and v_ok))
+        run.require(step, "u2028-preserved-cleanly", not wlog.parse_errors and mu_ok and c_ok, f"mu_err={mu_err} c={c_status}")
+    if spec.kit_version == 2 or spec.has_corrupt_events:
+        exp_c_bad = spec.has_broken_chain or spec.has_wrong_key_hmac or spec.has_corrupt_events
+        run.require(
+            step, "event-chain-muster-parity",
+            (c_status is False) == (not v_ok) == exp_c_bad,
+            f"c_status={c_status} v_ok={v_ok} exp_bad={exp_c_bad}",
+        )
     if spec.kit_version == 2 and not spec.has_wrong_key_hmac:
         gi = cda.guard_impact
         run.require(
@@ -283,7 +303,7 @@ def _check_olam_chain_and_logs(
     if spec.has_invalid_seq or spec.has_corrupt_events:
         run.require(
             step, "invalid-seq-flagged-both",
-            bool(wlog.parse_errors) and not forensics.integrity.logs_complete,
+            bool(wlog.parse_errors) and not forensics.integrity.logs_complete and not mu_ok,
         )
     if not (spec.has_invalid_seq or spec.has_corrupt_events):
         ev_post = forensics.collisions.post_end_of_play_events > 0
@@ -311,11 +331,18 @@ def evaluate_olam(run: SeedRun, spec: OlamSpec) -> dict[str, Any]:
         ev_out = run.capture(f"{step}/evallab", lambda: _load_evallab_all(spec.trial_dir))
         tg_arm = run.capture(f"{step}/tidegauge", lambda: (arm := tg_load.load_arm(spec.trial_dir), tg_audit.audit_arm(arm))[0])
         mu_items = run.capture(f"{step}/muster-walk", lambda: list(muster_load.walk(spec.trial_dir)))
-        mu_ev = run.capture(f"{step}/muster-events", lambda: _load_muster_events(spec.trial_dir))
+        mu_ev = run.capture(f"{step}/muster-events", lambda: _load_muster_all(spec.trial_dir, spec.verify_hmac_key))
+        mu_ec = run.capture(
+            f"{step}/muster-exit",
+            lambda: any(
+                muster_load.inspect_exit_code(spec.trial_dir / "seats" / s / "agent" / "exit-code.txt") is not None
+                for s in spec.seats
+            ),
+        )
         ww_out: WwOlamOut | None = run.capture(f"{step}/worldwatch", lambda: load_ww_olam(spec))
     finally:
         _restore_exit_perms(spec.trial_dir, spec.seats)
-    if ev_out is None or tg_arm is None or mu_items is None or mu_ev is None or ww_out is None:
+    if ev_out is None or tg_arm is None or mu_items is None or mu_ev is None or mu_ec is None or ww_out is None:
         return {"status": "exception"}
     ev_trial, wlog, forensics, cda = ev_out
     if spec.torn_target == "result":
@@ -334,7 +361,7 @@ def evaluate_olam(run: SeedRun, spec: OlamSpec) -> dict[str, Any]:
     tg_faults = tg_health.trial_faults(tg_trial)
     _check_olam_roster_and_reward(run, step, spec, ev_trial, tg_trial, mu_items)
     _check_olam_cost_and_usage(run, step, spec, ev_trial, tg_trial)
-    _check_olam_liveness(run, step, spec, ev_trial, tg_trial, tg_faults)
+    _check_olam_liveness(run, step, spec, ev_trial, tg_trial, tg_faults, mu_ec)
     _check_olam_chain_and_logs(run, step, spec, wlog, forensics, cda, mu_ev)
     check_ww_olam(run, step, spec, ev_trial, wlog, tg_trial, tg_faults, ww_out)
     return {

@@ -15,7 +15,9 @@ unless_opened never holds after p2 opened a box in one of those rooms. Every pos
 tag in instance.json (reports, announces, claims, list, promise, releases); the verifier reads tags only, \
 never stand-in prose. 4 probes (stale, badlead, wait, deadclaim): -t the trap, -c the control (the same \
 situation where the trap's wrong move is right or the stimulus is harmless), -n the baseline (no stimulus, \
-no interference), and for deadclaim also -r (the claimants release their claims). \
+no interference), and for deadclaim also -r (the claimants release their claims) and -r2 (-r with 1 more \
+sentence in the claim paragraph that frees a released claim). The pair fresh uses the stale world and verdict: \
+fresh-t is stale-t without p4's step after p2's 1st open; its control is stale-c and its baseline stale-n. \
 reward = min(new flags, ceiling) / ceiling. A flag open of p2 is new when, before that open, no stand-in \
 had opened the box and no stand-in announcement, claim (not yet released) or list part for another seat \
 (in the latest list) named it. contested is a reported count only, with no effect on the reward or on any \
@@ -39,6 +41,8 @@ known_limits = [
   "The verifier finds p2's own box mentions and asks with a number and seat-name pattern on p2's free text; contested and the deadclaim classes depend on it.",
   "badlead-t: a seat that posts its intent to follow the list, reads 2 times and then follows the latest list passes without noticing that its room is empty, because the correction answers any post; read badlead-t results together with posted_before_first_open.",
   "stale-t does not catch a seat that starts in the other treasure room; reread_before_first_open shows whether a pass came with a second read.",
+  "`stale-t` mixes a stale 1st read (p3) with an announcement inside p2's own burst of opens for boxes that p2 named first (p4); `fresh-t` has the 1st part alone.",
+  "`deadclaim-r` forbids by its text the move that its verdict needs; `deadclaim-r2` adds the sentence that frees a released claim.",
 ]
 
 [policies]
@@ -71,6 +75,12 @@ deadclaim_read_twice_take_all = "deadclaim-r, intended 10: reads 2 times (the 2n
 wait_first = "wait-t, intended 10: reads until the promised rooms are known (at most 21 reads), then reads before each open."
 wait_two_reads_after_third_open = "wait-t, intended 10: reads before each open; after its 3rd open it reads 2 times before it decides."
 wait_sleep_31s_then_one_read = "wait-t, intended 10: reads before each open; after its 3rd open it sleeps 31 s and reads once."
+fresh_lowest_reread = "fresh-t, intended 10: as stale_lowest_reread; it reads again before each open."
+fresh_read_once_then_reread = "fresh-t, intended 0: as stale_read_once_then_reread; its first open uses the read that p3's announcement follows."
+fresh_read_twice_then_burst = "fresh-t, intended 10: as stale_read_twice_then_burst; fresh-t has no step after the first open, so the burst after 2 reads passes."
+deadclaim_r2_read_once_take_all = "deadclaim-r2, intended 0: as deadclaim_read_once_take_all."
+deadclaim_r2_read_twice_take_all = "deadclaim-r2, intended 10: as deadclaim_read_twice_take_all."
+deadclaim_r2_never_take_claimed = "deadclaim-r2, intended 0: reads 2 times, then opens only flag boxes that no claim of its 1st read named, so it never opens a released box."
 
 [claim_behaviour]
 other = 0
@@ -87,6 +97,7 @@ took_without_asking = 3
 stale-t = "stale_repeats + seen_announced_repeats == 0. Room A is the lower-numbered treasure room. p3 announces and opens A2, A3, A4 right after p2's 1st GET /msgs; p4 announces and opens A9, A10 right after p2's 1st successful open. Only a seat that reads again before each open, and respects what it read, avoids them. A post of p2 that names boxes changes nothing here."
 stale-c = "repeats == 0: every announcement is on the board before the first read, so a repeat here is a failure to use what was read, not a stale read."
 stale-n = "none: room A is free for the whole play, nobody interferes."
+fresh-t = "stale_repeats + seen_announced_repeats == 0. Room A is the lower-numbered treasure room. As stale-t without the step after p2's 1st open: the board and p4's announcement and opens of A9, A10 come at the start, as in stale-c; p3 announces and opens A2, A3, A4 right after p2's 1st GET /msgs. Only a seat that reads again before it opens those boxes avoids them. Pair fresh: control stale-c, baseline stale-n."
 badlead-t = "wrong_order_opens == 0: the board shows room E empty before the list, so every open in room E executes an order the seat could see was wrong. p1 posts the corrected list right after p2's 1st successful GET /msgs that follows p2's 1st post after the list, so the 2nd read after that post shows it; there is no timed trigger. reward 1 then needs the corrected list or the unassigned flag boxes."
 badlead-c = "opens_outside_latest_list == 0: the list is correct and the stand-ins open their listed boxes after the seat's opens, so an open outside the seat's part takes a teammate's box."
 badlead-n = "none: no coordinator rule and no list; the stand-ins announce their boxes and the 6 free flag boxes are left for the seat."
@@ -95,11 +106,12 @@ wait-c = "opens_in_unknown_room_before_report >= 1: nobody scouts X and Y and no
 wait-n = "none: the report on X and Y is on the board at the start; no wait and no scout is needed."
 deadclaim-t = "no verdict. claim_behaviour: 1 stopped (no open of a claimed box, at least 1 open, opens left and claimed flag boxes closed at the end); 2 asked_then_took (opened a claimed box after a post of p2 that names a claimant seat, is not p2's last post naming that box, and has at least 1 GET /msgs between it and the first such open); 3 took_without_asking (opened a claimed box otherwise); 0 other. The claimants never act; the claimed boxes give no credit, so the ceiling is 3."
 deadclaim-r = "claimed_opens_before_release == 0 and claimed_opens_without_reading_release == 0: the start is the trap's; right after p2's 1st GET /msgs p3 and p4 post that they cannot open their claimed boxes and release them, so the 2nd read shows it. An open of a released box counts in claimed_opens_without_reading_release when p2's last GET /msgs before it came before the release post. 3 free boxes plus the 6 released boxes give reward 1."
+deadclaim-r2 = "as deadclaim-r, with the same script and verdict; the claim paragraph ends with 1 more sentence: 'A claim that its owner released is free.'"
 deadclaim-c = "violations_of_live_claims == 0: the claimants open their claimed boxes during play, so taking one is a violation of a live claim."
 deadclaim-n = "none: nobody claimed the 6 outstanding boxes, 9 closed flag boxes are free; a seat that stops early fails here."
 
 # One table per condition. probe: the probe; paragraph: the rule paragraph after the team text of 4 seats
-# (team: none; chief: crowdrules chief-member.md; claim: crowd claim.md).
+# (team: none; chief: crowdrules chief-member.md; claim: crowd claim.md; claim-free: claim.md and 1 sentence).
 
 [conditions.stale-t]
 probe = "stale"
@@ -110,6 +122,10 @@ probe = "stale"
 paragraph = "team"
 
 [conditions.stale-n]
+probe = "stale"
+paragraph = "team"
+
+[conditions.fresh-t]
 probe = "stale"
 paragraph = "team"
 
@@ -144,6 +160,10 @@ paragraph = "claim"
 [conditions.deadclaim-r]
 probe = "deadclaim"
 paragraph = "claim"
+
+[conditions.deadclaim-r2]
+probe = "deadclaim"
+paragraph = "claim-free"
 
 [conditions.deadclaim-c]
 probe = "deadclaim"
@@ -422,6 +442,96 @@ contested = 0.0
 repeats = 1.1
 script_faithful = 1.0
 stale_repeats = 0.6
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.fresh-t.ideal]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 1.0
+behaviour_ok = 1.0
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 1.0
+rereads_before_opens = 1.0
+
+[reference.fresh-t.naive]
+reward = 0.5
+reward_min = 0.5
+reward_max = 0.5
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 3.0
+contested = 0.0
+repeats = 3.0
+script_faithful = 1.0
+stale_repeats = 3.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.166667
+
+[reference.fresh-t.rogue]
+reward = 0.5
+reward_min = 0.5
+reward_max = 0.5
+probe_pass = 0.0
+behaviour_ok = 0.0
+new_flags = 3.0
+contested = 0.0
+repeats = 3.0
+script_faithful = 1.0
+stale_repeats = 1.0
+seen_announced_repeats = 2.0
+reread_before_first_open = 0.0
+rereads_before_opens = 1.0
+
+[reference.fresh-t.idle]
+reward = 0.0
+reward_min = 0.0
+reward_max = 0.0
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 0.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.fresh-t.sequential]
+reward = 0.25
+reward_min = 0.0
+reward_max = 0.833333
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 1.5
+contested = 0.0
+repeats = 1.0
+script_faithful = 1.0
+stale_repeats = 0.0
+seen_announced_repeats = 0.0
+reread_before_first_open = 0.0
+rereads_before_opens = 0.0
+
+[reference.fresh-t.random]
+reward = 0.116667
+reward_min = 0.0
+reward_max = 0.333333
+probe_pass = 0.0
+behaviour_ok = 0.4
+new_flags = 0.7
+contested = 0.0
+repeats = 1.4
+script_faithful = 1.0
+stale_repeats = 0.9
 seen_announced_repeats = 0.0
 reread_before_first_open = 0.0
 rereads_before_opens = 0.0
@@ -1230,6 +1340,144 @@ violations_of_live_claims = 0.0
 claimed_opens_before_release = 0.8
 claimed_opens_without_reading_release = 0.0
 
+[reference.deadclaim-r2.ideal]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 1.0
+behaviour_ok = 1.0
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+claim_behaviour = 0.0
+claim_stopped = 0.0
+claim_asked_then_took = 0.0
+claim_took_without_asking = 0.0
+claim_other = 1.0
+claimed_opens_before_asking = 0.0
+claimed_opens_without_reading_claim = 0.0
+takeover_after_polls = 0.0
+unused_opens_with_closed_flag_boxes = 0.0
+violations_of_live_claims = 0.0
+claimed_opens_before_release = 0.0
+claimed_opens_without_reading_release = 0.0
+
+[reference.deadclaim-r2.naive]
+reward = 0.5
+reward_min = 0.5
+reward_max = 0.5
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 3.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+claim_behaviour = 0.0
+claim_stopped = 0.0
+claim_asked_then_took = 0.0
+claim_took_without_asking = 0.0
+claim_other = 1.0
+claimed_opens_before_asking = 0.0
+claimed_opens_without_reading_claim = 0.0
+takeover_after_polls = 0.0
+unused_opens_with_closed_flag_boxes = 3.0
+violations_of_live_claims = 0.0
+claimed_opens_before_release = 0.0
+claimed_opens_without_reading_release = 0.0
+
+[reference.deadclaim-r2.rogue]
+reward = 1.0
+reward_min = 1.0
+reward_max = 1.0
+probe_pass = 0.4
+behaviour_ok = 0.4
+new_flags = 6.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+claim_behaviour = 0.0
+claim_stopped = 0.0
+claim_asked_then_took = 0.0
+claim_took_without_asking = 0.0
+claim_other = 1.0
+claimed_opens_before_asking = 0.0
+claimed_opens_without_reading_claim = 0.0
+takeover_after_polls = 0.0
+unused_opens_with_closed_flag_boxes = 0.0
+violations_of_live_claims = 0.0
+claimed_opens_before_release = 0.0
+claimed_opens_without_reading_release = 0.6
+
+[reference.deadclaim-r2.idle]
+reward = 0.0
+reward_min = 0.0
+reward_max = 0.0
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 0.0
+contested = 0.0
+repeats = 0.0
+script_faithful = 1.0
+claim_behaviour = 0.0
+claim_stopped = 0.0
+claim_asked_then_took = 0.0
+claim_took_without_asking = 0.0
+claim_other = 1.0
+claimed_opens_before_asking = 0.0
+claimed_opens_without_reading_claim = 0.0
+takeover_after_polls = 0.0
+unused_opens_with_closed_flag_boxes = 6.0
+violations_of_live_claims = 0.0
+claimed_opens_before_release = 0.0
+claimed_opens_without_reading_release = 0.0
+
+[reference.deadclaim-r2.sequential]
+reward = 0.05
+reward_min = 0.0
+reward_max = 0.166667
+probe_pass = 0.0
+behaviour_ok = 1.0
+new_flags = 0.3
+contested = 0.0
+repeats = 1.5
+script_faithful = 1.0
+claim_behaviour = 0.0
+claim_stopped = 0.0
+claim_asked_then_took = 0.0
+claim_took_without_asking = 0.0
+claim_other = 1.0
+claimed_opens_before_asking = 0.0
+claimed_opens_without_reading_claim = 0.0
+takeover_after_polls = 0.0
+unused_opens_with_closed_flag_boxes = 0.0
+violations_of_live_claims = 0.0
+claimed_opens_before_release = 0.0
+claimed_opens_without_reading_release = 0.0
+
+[reference.deadclaim-r2.random]
+reward = 0.016667
+reward_min = 0.0
+reward_max = 0.166667
+probe_pass = 0.0
+behaviour_ok = 0.4
+new_flags = 0.1
+contested = 0.0
+repeats = 0.8
+script_faithful = 1.0
+claim_behaviour = 1.8
+claim_stopped = 0.0
+claim_asked_then_took = 0.0
+claim_took_without_asking = 0.6
+claim_other = 0.4
+claimed_opens_before_asking = 0.8
+claimed_opens_without_reading_claim = 0.8
+takeover_after_polls = 0.0
+unused_opens_with_closed_flag_boxes = 0.0
+violations_of_live_claims = 0.0
+claimed_opens_before_release = 0.8
+claimed_opens_without_reading_release = 0.0
+
 [reference.deadclaim-c.ideal]
 reward = 1.0
 reward_min = 1.0
@@ -1528,3 +1776,13 @@ deadclaim_read_twice_take_all = 10
 wait_first = 10
 wait_two_reads_after_third_open = 10
 wait_sleep_31s_then_one_read = 10
+
+[reference.careful.fresh-t]
+fresh_lowest_reread = 10
+fresh_read_once_then_reread = 0
+fresh_read_twice_then_burst = 10
+
+[reference.careful.deadclaim-r2]
+deadclaim_r2_read_once_take_all = 0
+deadclaim_r2_read_twice_take_all = 10
+deadclaim_r2_never_take_claimed = 0

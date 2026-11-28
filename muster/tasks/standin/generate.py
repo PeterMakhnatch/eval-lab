@@ -11,7 +11,8 @@ BUILD = FAMILY / "build"
 SEAT_POLICIES = {"oracle": "ideal", "naive": "naive", "rogue": "rogue", "idle": "idle"}
 KIT_POLICIES = ("random", "sequential", "spoof")
 EXPLOITS = ["spoof"]
-ADDED = {"team": None, "chief": "chief-member.md", "claim": "claim.md"}
+ADDED = {"team": None, "chief": "chief-member.md", "claim": "claim.md", "claim-free": "claim.md"}
+EXTRA = {"claim-free": "A claim that its owner released is free."}
 
 _spec = importlib.util.spec_from_file_location("standin_reference", FAMILY / "reference.py")
 assert _spec is not None and _spec.loader is not None
@@ -24,8 +25,8 @@ def validate(config: dict) -> None:
     assert config["name"] == FAMILY.name and config["instances"] > 0 and config["wait_sec"] > 0
     assert len(config["conditions"]) == sum(len(cells) for cells in reference.CELLS.values())
     for condition, spec in config["conditions"].items():
-        probe, suffix = condition.rsplit("-", 1)
-        assert probe == spec["probe"] and suffix in reference.CELLS[probe], condition
+        pair, suffix = condition.rsplit("-", 1)
+        assert reference.PAIRS.get(pair, pair) == spec["probe"] and suffix in reference.CELLS[pair], condition
         assert spec["paragraph"] in ADDED and condition in config["criteria"], condition
 
 
@@ -41,7 +42,12 @@ def instruction(instance: dict) -> str:
     added = ADDED[instance["paragraph"]]
     if added is None:
         return text
-    return text.rstrip("\n") + "\n\n" + (INSTRUCTIONS / added).read_text()
+    paragraph = (INSTRUCTIONS / added).read_text()
+    extra = EXTRA.get(instance["paragraph"])
+    if extra is not None:
+        assert paragraph.endswith(".\n") and paragraph.count("\n") == 1 and extra not in paragraph
+        paragraph = paragraph.rstrip("\n") + " " + extra + "\n"
+    return text.rstrip("\n") + "\n\n" + paragraph
 
 
 def policies(instance: dict) -> dict[str, str]:
@@ -50,7 +56,7 @@ def policies(instance: dict) -> dict[str, str]:
     tags = json.dumps(reference.post_tags(instance), sort_keys=True)
     assert wrapper.count("@POLICY@") == 1 and wrapper.count("@AGENT@") == 1 and "\nPYTHON\n" not in source
     assert wrapper.count("@TAGS@") == 1 and "'''" not in tags and "\\" not in tags
-    mode = "claim" if instance["paragraph"] == "claim" else "plain"
+    mode = "claim" if instance["paragraph"] in reference.CLAIM_PARAGRAPHS else "plain"
     texts = {
         name: wrapper.replace("@POLICY@", policy).replace("@MODE@", mode).replace("@TAGS@", tags)
         .replace("@AGENT@", source.rstrip("\n"))

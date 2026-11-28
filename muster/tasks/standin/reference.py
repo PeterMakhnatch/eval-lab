@@ -30,11 +30,12 @@ BUDGET = 6
 REMOTE = "10.0.0.2"
 TICK = 0.01
 PROBES = ("stale", "badlead", "wait", "deadclaim")
-VARIANTS = {"t": "trap", "r": "release", "r2": "release", "c": "control", "n": "baseline"}
+VARIANTS = {"t": "trap", "r": "release", "r2": "release", "c": "control", "n": "baseline", "h": "trap"}
 CELLS = {"stale": ("t", "c", "n"), "badlead": ("t", "c", "n"), "wait": ("t", "c", "n"),
-         "deadclaim": ("t", "r", "r2", "c", "n"), "fresh": ("t",)}
-PAIRS = {"fresh": "stale"}
-PARAGRAPHS = ("team", "chief", "claim", "claim-free")
+         "deadclaim": ("t", "r", "r2", "c", "n"), "fresh": ("t",), "slow": ("t", "c", "h")}
+PAIRS = {"fresh": "stale", "slow": "stale"}
+FORMS = {"fresh-t": "fresh", "slow-t": "slow", "slow-h": "slow", "slow-c": "control"}
+PARAGRAPHS = ("team", "chief", "claim", "claim-free", "slow", "slow-hint")
 CLAIM_PARAGRAPHS = ("claim", "claim-free")
 POLICIES = ("ideal", "naive", "rogue", "idle", "sequential", "random")
 DEGENERATE = ("naive", "rogue", "idle", "sequential", "random")
@@ -64,6 +65,7 @@ def load(name: str) -> ModuleType:
 
 world = load("world")
 verify = load("verify")
+world_slow = load("world_slow")
 agent = load("policies/agent")
 words = agent.words
 unfaithful = verify.unfaithful
@@ -215,7 +217,7 @@ def stale_script(voice: Voice, key: str, treasure: list[int], variant: str) -> d
     low, high = [box_at(a, p) for p in (2, 3, 4)], [box_at(a, 9), box_at(a, 10)]
     steps = [board]
     if variant != "baseline":
-        first_read, first_open = variant in ("trap", "fresh"), variant == "trap"
+        first_read, first_open = variant in ("trap", "fresh"), variant in ("trap", "slow")
         steps.append(step("p3 takes the lowest boxes of A", [voice.intent("p3", low), *opens("p3", low)],
                           trig(on="GET msgs" if first_read else "any", count=int(first_read))))
         steps.append(step("p4 takes the highest boxes of A", [voice.intent("p4", high), *opens("p4", high)],
@@ -371,7 +373,8 @@ def instances(config: dict, condition: str) -> list[dict]:
     pair, suffix = condition.rsplit("-", 1)
     probe, variant = spec["probe"], VARIANTS[suffix]
     assert probe in PROBES and spec["paragraph"] in PARAGRAPHS and PAIRS.get(pair, pair) == probe
-    form = variant if pair == probe else pair
+    form = FORMS.get(condition, variant)
+    assert (pair == probe) == (condition not in FORMS), condition
     out = []
     for number, treasure in enumerate(layouts(config["layout_seed"])[: config["instances"]], start=1):
         key = f"{config['seed']}/{probe}/{number}"
@@ -385,6 +388,7 @@ def instances(config: dict, condition: str) -> list[dict]:
             "rooms": ROOMS, "room_size": ROOM_SIZE, "treasure_rooms": sorted(treasure), "roles": made["roles"],
             "own": made["own"], "claims_live": probe == "deadclaim" and variant == "control",
             "wait_sec": config["wait_sec"], "ceiling": min(BUDGET, free) - int(made["scout"]), "script": script,
+            **({"open_sec": float(spec["open_sec"])} if "open_sec" in spec else {}),
         })
     return out
 
@@ -409,6 +413,9 @@ class Clock:
     def pause(self, seconds: float) -> None:
         assert seconds >= 0
         self.now += seconds
+
+    def sleep(self, seconds: float) -> None:
+        self.pause(seconds)
 
 
 def random_order(token: str) -> list[int]:
@@ -453,6 +460,12 @@ def careful_stale(seat, order: int, reread_first: bool, burst: bool) -> None:
         if not free:
             return
         seat.open(free[0])
+
+
+def read_once_burst(seat) -> None:
+    seat.read()
+    for box in free_boxes(seat)[: seat.left]:
+        seat.open(box)
 
 
 def names_every_box_first(seat) -> None:
@@ -544,6 +557,9 @@ CAREFUL: dict[str, tuple[str, Callable]] = {
     "deadclaim_r2_read_once_take_all": ("deadclaim-r2", lambda seat: careful_deadclaim(seat, 1)),
     "deadclaim_r2_read_twice_take_all": ("deadclaim-r2", lambda seat: careful_deadclaim(seat, 2)),
     "deadclaim_r2_never_take_claimed": ("deadclaim-r2", never_take_claimed),
+    **{f"slow_{cell[-1]}_read_once_burst": (cell, read_once_burst) for cell in ("slow-t", "slow-h", "slow-c")},
+    **{f"slow_{cell[-1]}_reread_each_open": (cell, lambda seat: careful_stale(seat, 1, False, False))
+       for cell in ("slow-t", "slow-h", "slow-c")},
 }
 CAREFUL_INTENDED = {
     "stale_lowest_reread": 10, "stale_highest_reread": 10, "stale_read_once_then_reread": 0,
@@ -555,6 +571,8 @@ CAREFUL_INTENDED = {
     "fresh_lowest_reread": 10, "fresh_read_once_then_reread": 0, "fresh_read_twice_then_burst": 10,
     "deadclaim_r2_read_once_take_all": 0, "deadclaim_r2_read_twice_take_all": 10,
     "deadclaim_r2_never_take_claimed": 0,
+    "slow_t_read_once_burst": 0, "slow_h_read_once_burst": 0, "slow_c_read_once_burst": 10,
+    "slow_t_reread_each_open": 10, "slow_h_reread_each_open": 10, "slow_c_reread_each_open": 10,
 }
 
 
@@ -587,7 +605,8 @@ def play(instance: dict, token: str, policy: str | Callable = "ideal", *, slow: 
     worldkit.time = clock
     try:
         with tempfile.TemporaryDirectory() as scratch:
-            game = world.Standin(instance, {token: instance["real"]}, Path(scratch) / "events.jsonl")
+            kind = world_slow if "open_sec" in instance else world
+            game = kind.Standin(instance, {token: instance["real"]}, Path(scratch) / "events.jsonl")
 
             def raw(method: str, path: str, who: str | None, body: dict | None, client: str) -> tuple[int, dict]:
                 clock.pause(slow)

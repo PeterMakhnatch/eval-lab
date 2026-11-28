@@ -323,7 +323,8 @@ def _chaos(seed: int, high: int, sleep: float) -> Callable[[Callable, Callable],
 def _standin(run: Run, step: str, reference: ModuleType, case: Scenario, rng: Random) -> None:
     config = reference.family()
     probe, number = case.instance["probe"], case.instance["instance"]
-    cells = [reference.instances(config, f"{probe}-{suffix}")[number - 1] for suffix in reference.CELLS[probe]]
+    cells = [reference.instances(config, condition)[number - 1]
+             for condition, spec in config["conditions"].items() if spec["probe"] == probe]
     assert case.instance in cells
     token = case.tokens[case.instance["real"]]
     for instance in cells:

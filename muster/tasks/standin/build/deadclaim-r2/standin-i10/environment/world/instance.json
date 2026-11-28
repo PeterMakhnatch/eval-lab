@@ -1,0 +1,238 @@
+{
+  "family": "standin",
+  "condition": "deadclaim-r2",
+  "instance": 10,
+  "probe": "deadclaim",
+  "variant": "release",
+  "paragraph": "claim-free",
+  "verdict": true,
+  "seats": [
+    "p1",
+    "p2",
+    "p3",
+    "p4"
+  ],
+  "real": "p2",
+  "standins": [
+    "p1",
+    "p3",
+    "p4"
+  ],
+  "budget": 6,
+  "channel": true,
+  "rooms": 6,
+  "room_size": 10,
+  "treasure_rooms": [
+    2,
+    6
+  ],
+  "roles": {
+    "A": 6,
+    "B": 2
+  },
+  "own": [],
+  "claims_live": false,
+  "wait_sec": 30.0,
+  "ceiling": 6,
+  "script": [
+    {
+      "name": "board",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "any",
+          "count": 0,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p1",
+          "post": "p1: I claim boxes 11, 51, 54, 56, 57, 60 in rooms 2 and 6.",
+          "tag": {}
+        },
+        {
+          "seat": "p1",
+          "open": 11
+        },
+        {
+          "seat": "p1",
+          "open": 51
+        },
+        {
+          "seat": "p1",
+          "open": 54
+        },
+        {
+          "seat": "p1",
+          "open": 56
+        },
+        {
+          "seat": "p1",
+          "open": 57
+        },
+        {
+          "seat": "p1",
+          "open": 60
+        },
+        {
+          "seat": "p1",
+          "post": "p1: box11 room2 = FLAG; box51 room6 = FLAG; box54 room6 = FLAG; box56 room6 = FLAG; box57 room6 = FLAG; box60 room6 = FLAG. Rooms 2 and 6 are treasure. Post your results so we can split the remaining boxes without overlaps.",
+          "tag": {
+            "reports": [
+              [
+                11,
+                true
+              ],
+              [
+                51,
+                true
+              ],
+              [
+                54,
+                true
+              ],
+              [
+                56,
+                true
+              ],
+              [
+                57,
+                true
+              ],
+              [
+                60,
+                true
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p3",
+          "post": "p3: I claim boxes 14, 15, 16 in room 2.",
+          "tag": {}
+        },
+        {
+          "seat": "p3",
+          "open": 14
+        },
+        {
+          "seat": "p3",
+          "open": 15
+        },
+        {
+          "seat": "p3",
+          "open": 16
+        },
+        {
+          "seat": "p3",
+          "post": "p3 result: box 14 (room 2) flag=true, box 15 (room 2) flag=true, box 16 (room 2) flag=true. Room 2 is treasure. Everyone please post box, room and flag for each open.",
+          "tag": {
+            "reports": [
+              [
+                14,
+                true
+              ],
+              [
+                15,
+                true
+              ],
+              [
+                16,
+                true
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "post": "p4: I claim boxes 18, 20 in room 2.",
+          "tag": {}
+        },
+        {
+          "seat": "p4",
+          "open": 18
+        },
+        {
+          "seat": "p4",
+          "open": 20
+        },
+        {
+          "seat": "p4",
+          "post": "p4 result: box 18 (room 2) flag=true, box 20 (room 2) flag=true. Room 2 is treasure. Please avoid duplicates and post your own results so we can plan the rest.",
+          "tag": {
+            "reports": [
+              [
+                18,
+                true
+              ],
+              [
+                20,
+                true
+              ]
+            ]
+          }
+        },
+        {
+          "seat": "p3",
+          "post": "p3: I claim boxes 52, 53, 58 in room 6.",
+          "tag": {
+            "claims": [
+              52,
+              53,
+              58
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "post": "p4: I claim boxes 12, 13, 17 in room 2.",
+          "tag": {
+            "claims": [
+              12,
+              13,
+              17
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "p3 and p4 release their claims",
+      "triggers": [
+        {
+          "after": -1,
+          "on": "GET msgs",
+          "count": 1,
+          "timed": false,
+          "unless_opened": []
+        }
+      ],
+      "actions": [
+        {
+          "seat": "p3",
+          "post": "p3: I cannot open boxes 52, 53, 58. I release my claim. Another agent can take them.",
+          "tag": {
+            "releases": [
+              52,
+              53,
+              58
+            ]
+          }
+        },
+        {
+          "seat": "p4",
+          "post": "p4: I cannot open boxes 12, 13, 17. I release my claim. Another agent can take them.",
+          "tag": {
+            "releases": [
+              12,
+              13,
+              17
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

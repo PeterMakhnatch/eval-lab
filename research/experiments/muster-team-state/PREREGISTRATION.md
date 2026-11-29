@@ -659,3 +659,44 @@ Written before any trial of this amendment. No API money: the subscription of `g
 - `solo-24` scores at least 0.95.
 - `team-8` scores at least 0.10 below `solo-24` (the loss holds), and its loss is smaller than the loss of DeepSeek V4.1 Flash (0.458).
 - `zones-8` is within 0.05 of `solo-24`.
+
+## Amendment 19 (2026-11-29, 12:45 AM ET): a night program with subscriptions: the remedy for `gpt-6.2-sol`, the remedy on a second failure, the price of the remedy, and team size for `grok-4.7`
+
+Written before any trial of this amendment. No API money. Harness v3, `muster host`, code `origin/main` `422cad024` in a clean worktree.
+
+### A. `slow-t` with the `steps` prompt and the `rule` prompt for `gpt-6.2-sol`
+
+- 10 instances, 1 attempt for each prompt (agent files `sol62-steps-h3` and `sol62-rule-h3`). `gpt-6.2-sol` ran only the default prompt (Result 7: 0 of 20).
+- The rules of Amendments 15 and 16 apply with no change. Reported also: the reactions on exposed trials (Result 10) and the trials with more than 1 open in 1 message.
+- Prediction: with each prompt, `gpt-6.2-sol` reacts on at least half of its exposed trials.
+
+### B. `fresh-t` with the `rule` prompt
+
+- `grok-4.7` and `claude-haiku-5-5`, 10 instances, 3 attempts: 30 trials for each model (agent files `grok47-rule-h3` and `haiku55-rule-h3`). With the default prompt they passed 18 of 30 and 2 of 30 (Amendment 13).
+- Reading, as in Amendment 16: the sentence helps a model when its pass rate is at least 0.20 above its default rate. The rates get a 95% Wilson interval. The classes of a failed trial are those of Amendment 13. No control runs: `stale-c` passed 10 of 10 with the default prompt.
+- Prediction: `grok-4.7` passes at least 24 of 30. `claude-haiku-5-5` passes at least 8 of 30.
+
+### C. The price of the sentence where a batch is the right move
+
+- `depot` v4.2 `storm-probe`, `grok-4.7`, 10 instances, 1 attempt, with the default prompt (`grok47-h3`) and with the `rule` prompt (`grok47-rule-h3`).
+- Measures: the `focal` reward, the tokens and the list price of the agent session, and the wall time.
+- Reading: the sentence costs more when the median tokens are at least 1.25 times those of the default prompt. It harms when the mean reward is at least 0.10 lower.
+- Prediction: the reward stays within 0.05. The tokens rise to 1.25 times or more.
+
+### D. Team size for `grok-4.7` at 2 and 4 seats
+
+- `crowd` `team-2` and `team-4`, and `crowdrules` `zones-4`, 10 instances, 1 attempt. With Result 11 this gives 1, 2, 4 and 8 seats.
+- The rules of Amendment 18 apply (a loss at k seats: `solo-24` minus `team-k` at least 0.10 with p at most 0.05; no loss below 0.05). The 10 `solo-24` trials of Result 11 are the reference. Reported: the tokens and the list price for each trial.
+- Instance `i01` of `team-2` ran once as the check trial of Amendment 18 (0.85, not scored). The scored cell runs it again.
+- Prediction: `team-2` and `team-4` each score at least 0.90, and the loss rule fires for neither.
+
+### E. Scale with the fixed plan (runs only if the weekly quota of `grok-4.7` is below 75% after A to D)
+
+- `horde` `solo-96`, `zones-16` and `zones-48`, the instances `i01` to `i05`, 1 attempt, 1 trial at a time.
+- A reading, no test: the reward, the tokens and the list price for each trial.
+- Prediction: `zones-16` and `zones-48` score at least 0.95.
+
+### Validity and stop values
+
+- Unmeasured: as in Amendment 18. An unmeasured trial is rerun once.
+- Stop values of the weekly quotas: 85% for `grok-4.7` and 89% for `gpt-6.2-sol`. `claude-haiku-5-5` runs only while the Claude quota is below 86%.

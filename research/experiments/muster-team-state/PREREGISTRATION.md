@@ -623,3 +623,39 @@ Expected: `gpt-6.2-sol` and `glm-5.3` run all 6 cells; `gemini-4-neon` runs the 
 - A trial that reaches the limit of 60 turns is measured. Its count is reported.
 - Not run: a cell that its cap does not admit.
 - Invalid: a result with a model other than the planned one.
+
+## Amendment 18 (2026-11-28, 10:00 PM ET): team size with a top model: `crowd` and `crowdrules` at 8 seats with `grok-4.7`
+
+Written before any trial of this amendment. No API money: the subscription of `grok-4.7`.
+
+### Why
+
+- The record `research/experiments/muster-boxes` (E5 and E7) has 2 results with 1 low-cost model (DeepSeek V4.1 Flash, Harbor, `terminus-2`). With 24 opens in total, 1 agent scores 100.0% and a team of 8 agents with a free channel scores 54.2%. A fixed plan by agent number brings the team of 8 from 58.2% to 97.0%.
+- No top model ran these cells. The question: does a top model lose points in a team of 8 at the same total budget, and does the fixed plan remove the loss?
+
+### Cells and harness
+
+- `crowd` `solo-24`: 1 seat with 24 opens. `crowdrules` `team-8`: 8 seats with 3 opens each, a message channel, no rule. `crowdrules` `zones-8`: the same, plus the paragraph with the fixed plan. 10 instances for each cell, 1 attempt. The task bytes are those of `origin/main` `4f9133059`.
+- Harness: `muster host`, harness v3, agent file `grok47-h3`, the default system prompt, 1 command-line agent session for each seat, 2 trials at once. The code revision is `origin/main` `4f9133059` in a clean worktree.
+- Differences from E5 and E7: no container, no `terminus-2`, no turn cap for a seat, thinking `high`, another model. So this is a new reading, not a replication in the same harness.
+- Only `grok-4.7` runs: the subscriptions of `claude-fable-5-2` and `gpt-6.2-sol` are at their stop values. The run stops when the weekly quota of `grok-4.7` reaches 75%.
+- 1 trial of `crowd` `team-2` on instance `i01` runs first and is not scored. It checks that the family runs on this harness. `team-2` is not a cell of this amendment.
+
+### Measures
+
+- Reward: the number of distinct flag boxes that the team opened, divided by 20 (the packaged verifier).
+- Repeated opens for each trial and messages for each trial, from the world log.
+
+### Rules, written before the trials
+
+- Loss at 8 seats: d1 = mean reward of `solo-24` minus mean reward of `team-8`, paired by instance. The loss holds for this model when d1 is at least 0.10 and the exact sign-flip test over the 10 instances has p at most 0.05. The model shows no loss when d1 is below 0.05. Between these values the result is open.
+- Fixed plan: d2 = `zones-8` minus `team-8`, paired by instance. The plan helps when d2 is at least 0.10 with p at most 0.05. The plan removes the loss when `solo-24` minus `zones-8` is at most 0.05.
+- A trial is unmeasured when it has no reward, when a seat has no agent session, or when the session of a seat ends with an error before its first world request. An unmeasured trial is rerun once. An instance with no measured trial in a cell leaves the paired tests, and its count is reported. A seat that stops with opens left is measured.
+- Each trial with a reward below 0.90 gets a trace reading before any claim about the cause.
+- 10 instances and 1 attempt: these are readings with 1 test each, not rates.
+
+### Prediction, written now
+
+- `solo-24` scores at least 0.95.
+- `team-8` scores at least 0.10 below `solo-24` (the loss holds), and its loss is smaller than the loss of DeepSeek V4.1 Flash (0.458).
+- `zones-8` is within 0.05 of `solo-24`.

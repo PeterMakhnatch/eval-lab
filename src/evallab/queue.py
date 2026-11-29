@@ -2428,6 +2428,8 @@ class Executor:
         """Bound locked containers by observed host resources, without resizing."""
         if not any(_is_locked_docker_spec(spec) for _, spec in specs):
             return specs
+        if os.environ.get("EVALLAB_DOCKER_SHARED_DAEMON") == "1":
+            return specs
         try:
             cpus, memory_mb = self._docker_observe_fn()
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):

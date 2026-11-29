@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import subprocess
 import tomllib
 from pathlib import Path
@@ -188,8 +187,6 @@ def docker_available_resources() -> tuple[float, int]:
                 cpu_nanos = quota * 1_000_000_000 / period if period > 0 and quota > 0 else 0
             memory_limit = host.get("Memory") or 0
             if cpu_nanos <= 0 or memory_limit <= 0:
-                if os.environ.get("EVALLAB_DOCKER_SHARED_DAEMON") == "1":
-                    continue
                 raise ValueError("an existing Docker container has unbounded CPU or memory")
             available_cpus -= cpu_nanos / 1_000_000_000
             available_memory_mb -= math.ceil(memory_limit / (1024 * 1024))

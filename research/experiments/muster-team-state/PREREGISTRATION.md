@@ -700,3 +700,32 @@ Written before any trial of this amendment. No API money. Harness v3, `muster ho
 
 - Unmeasured: as in Amendment 18. An unmeasured trial is rerun once.
 - Stop values of the weekly quotas: 85% for `grok-4.7` and 89% for `gpt-6.2-sol`. `claude-haiku-5-5` runs only while the Claude quota is below 86%.
+
+## Amendment 20 (2026-11-29, 12:32 AM ET): changes to the paid Harbor pilot of Amendment 17 before any trial
+
+Written before any trial of Amendment 17. No trial of Amendment 17 has run. No money is spent.
+
+### Key and money
+
+- The shared OpenRouter key `OPENROUTER_API_KEY` replaces the lane key `OPENROUTER_KEY_MUSTER`. Peter decided this. The lane key does not exist.
+- The key limit is $200. The plan caps and the 1 spend ledger hold the cap of this pilot. Each plan reads 2 values before each start: the account credits and the remaining key limit. The smaller value gates the start.
+- The 3 plans use 1 ledger and 1 STOP file, as in Amendment 17.
+
+### Cells
+
+- The 3 saturated families do not run: `depot` `storm-probe`, `dossier` `cascade-probe` and `inquiry` `mixed-probe`.
+- `gpt-6.2-sol` runs `standin` `slow-t` (10 instances, 2 attempts: 20 trials), `slow-c` (10) and `fresh-t` (10). 40 trials at most.
+- `glm-5.3` and `gemini-4-neon` run `slow-t` (20 trials) and `slow-c` (10). 30 trials for each model at most.
+- `fresh-t` runs for `gpt-6.2-sol` only.
+
+### Caps
+
+- `gpt-6.2-sol` $4.60, `glm-5.3` $2.00, `gemini-4-neon` $5.20. The sum is $11.80.
+- The reserves do not change. Each reserve is 1.5 times the expected cost of Amendment 17. The reserves of each plan fit under its cap: $4.55, $1.90 and $5.10.
+- The expected costs are $3.00, $1.23 and $3.36. The sum is $7.59.
+- $8.20 of the $20 stay unassigned. A second paid step needs its own amendment.
+
+### What stays
+
+- For the cells that run, the rules, the predictions, the stop rules and the rules for unmeasured trials of Amendment 17 stay with no change.
+- The predictions for `depot`, `dossier` and `inquiry` have no test in this pilot.

@@ -701,7 +701,7 @@ Written before any trial of this amendment. No API money. Harness v3, `muster ho
 - Unmeasured: as in Amendment 18. An unmeasured trial is rerun once.
 - Stop values of the weekly quotas: 85% for `grok-4.7` and 89% for `gpt-6.2-sol`. `claude-haiku-5-5` runs only while the Claude quota is below 86%.
 
-### Notes to Amendment 19 (2026-11-29, 12:40 AM ET)
+### Notes to Amendment 19 (2026-11-29, 12:35 AM ET, the time of the push)
 
 - The time in the title was 12:45 AM ET, an estimate. The commit `d13fcf715` was pushed at 12:28 AM ET, before the first trial. The title now has that time.
 - Part A also runs `slow-c` with the `steps` prompt for `gpt-6.2-sol` (10 instances, 1 attempt). The rule of Amendment 15 needs the control of the same arm. This note was written while the `rule` cell of part A ran. No trial of part A was read before it.

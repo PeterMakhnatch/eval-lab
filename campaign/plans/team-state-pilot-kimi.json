@@ -1,0 +1,39 @@
+{
+  "about": "terminus-2 with Kimi K3.1 Pro through OpenRouter, pinned to the DeepInfra bf16 endpoint at list price, reasoning effort high, in every real seat",
+  "each": {
+    "kwargs": {
+      "llm_call_kwargs": {
+        "extra_body": {
+          "provider": {
+            "allow_fallbacks": false,
+            "only": [
+              "deepinfra/bf16"
+            ],
+            "max_price": {
+              "prompt": 1.9,
+              "completion": 9.5
+            }
+          },
+          "reasoning": {
+            "effort": "high"
+          }
+        }
+      },
+      "max_turns": 60,
+      "model_info": {
+        "cache_read_input_token_cost": 1.9e-07,
+        "input_cost_per_token": 1.9e-06,
+        "litellm_provider": "openrouter",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 943718,
+        "mode": "chat",
+        "output_cost_per_token": 9.5e-06
+      },
+      "record_terminal_session": false,
+      "suppress_max_turns_warning": true
+    },
+    "model_api_key_name": "OPENROUTER_API_KEY",
+    "model_name": "openrouter/moonshotai/kimi-k3.1-pro",
+    "name": "terminus-2"
+  }
+}

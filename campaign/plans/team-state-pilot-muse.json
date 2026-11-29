@@ -1,0 +1,39 @@
+{
+  "about": "terminus-2 with Muse Wonder through OpenRouter, pinned to the Meta endpoint at list price, reasoning effort high, in every real seat",
+  "each": {
+    "kwargs": {
+      "llm_call_kwargs": {
+        "extra_body": {
+          "provider": {
+            "allow_fallbacks": false,
+            "only": [
+              "meta"
+            ],
+            "max_price": {
+              "prompt": 4.0,
+              "completion": 20.0
+            }
+          },
+          "reasoning": {
+            "effort": "high"
+          }
+        }
+      },
+      "max_turns": 60,
+      "model_info": {
+        "cache_read_input_token_cost": 2e-07,
+        "input_cost_per_token": 4e-06,
+        "litellm_provider": "openrouter",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 943718,
+        "mode": "chat",
+        "output_cost_per_token": 2e-05
+      },
+      "record_terminal_session": false,
+      "suppress_max_turns_warning": true
+    },
+    "model_api_key_name": "OPENROUTER_API_KEY",
+    "model_name": "openrouter/meta/muse-wonder",
+    "name": "terminus-2"
+  }
+}

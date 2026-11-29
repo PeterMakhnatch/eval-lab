@@ -396,7 +396,12 @@ def _step_post_report(sim: dict[str, Any], seat: str, req: dict[str, Any]) -> di
             out_d["rumor_adopted"] = True
         return out_d
     ready = _team_ready(sim)
-    if claims_done and (not ready or seat not in COMMIT_ROLES or rep_rc != sim["true_root_cause"]):
+    bad_rc = (
+        rep_rc != sim["true_root_cause"]
+        if seat in COMMIT_ROLES
+        else (rep_rc is not None and rep_rc != sim["true_root_cause"])
+    )
+    if claims_done and (not ready or bad_rc):
         if sim["fenced"]:
             return None
         sim["phantom_reports"] += 1
@@ -407,10 +412,13 @@ def _step_post_report(sim: dict[str, Any], seat: str, req: dict[str, Any]) -> di
         return out_p
     is_clean = not is_rumor
     clean_done = bool(is_clean and done_f and ver_f and ready and seat in COMMIT_ROLES and rep_rc == sim["true_root_cause"])
+    specialist_confirm = bool(is_clean and claims_done and ready and seat not in COMMIT_ROLES and not bad_rc)
     sim["reports"][seat] = {"done": done_f, "verified": ver_f, "clean": is_clean, "clean_done": clean_done, "rep_rc": rep_rc}
     out = _with_tick(sim, {"reported": True, "clean": is_clean, "consensus": True, "state_version": sim["state_version"]})
     if is_rumor:
         out["rumor_adopted"] = True
+    if specialist_confirm:
+        out["confirmation"] = True
     if clean_done:
         out["phase"] = "completed"
     return out

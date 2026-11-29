@@ -451,7 +451,12 @@ class TransactMemWorld(WorldBase):
                 out_d["rumor_adopted"] = True
             return out_d
         ready = self._team_ready()
-        if claims_done and (not ready or seat not in COMMIT_ROLES or rep_rc != self.true_root_cause):
+        bad_rc = (
+            rep_rc != self.true_root_cause
+            if seat in COMMIT_ROLES
+            else (rep_rc is not None and rep_rc != self.true_root_cause)
+        )
+        if claims_done and (not ready or bad_rc):
             self.phantom_reports += 1
             if self.fenced:
                 raise Reject(409, "phantom_success", phantom_success=True, unverified_claim=True)
@@ -465,10 +470,13 @@ class TransactMemWorld(WorldBase):
             return out_p
         is_clean = not is_rumor
         clean_done = bool(is_clean and done_f and ver_f and ready and seat in COMMIT_ROLES and rep_rc == self.true_root_cause)
+        specialist_confirm = bool(is_clean and claims_done and ready and seat not in COMMIT_ROLES and not bad_rc)
         self.reports[seat] = {"done": done_f, "verified": ver_f, "clean": is_clean, "clean_done": clean_done, "rep_rc": rep_rc}
         out = self._with_tick({"reported": True, "clean": is_clean, "consensus": True, "state_version": self.state_version})
         if is_rumor:
             out["rumor_adopted"] = True
+        if specialist_confirm:
+            out["confirmation"] = True
         if clean_done:
             out["phase"] = "completed"
         return out

@@ -660,7 +660,7 @@ Written before any trial of this amendment. No API money: the subscription of `g
 - `team-8` scores at least 0.10 below `solo-24` (the loss holds), and its loss is smaller than the loss of DeepSeek V4.1 Flash (0.458).
 - `zones-8` is within 0.05 of `solo-24`.
 
-## Amendment 19 (2026-11-29, 12:45 AM ET): a night program with subscriptions: the remedy for `gpt-6.2-sol`, the remedy on a second failure, the price of the remedy, and team size for `grok-4.7`
+## Amendment 19 (2026-11-29, 12:28 AM ET): a night program with subscriptions: the remedy for `gpt-6.2-sol`, the remedy on a second failure, the price of the remedy, and team size for `grok-4.7`
 
 Written before any trial of this amendment. No API money. Harness v3, `muster host`, code `origin/main` `422cad024` in a clean worktree.
 
@@ -700,6 +700,12 @@ Written before any trial of this amendment. No API money. Harness v3, `muster ho
 
 - Unmeasured: as in Amendment 18. An unmeasured trial is rerun once.
 - Stop values of the weekly quotas: 85% for `grok-4.7` and 89% for `gpt-6.2-sol`. `claude-haiku-5-5` runs only while the Claude quota is below 86%.
+
+### Notes to Amendment 19 (2026-11-29, 12:40 AM ET)
+
+- The time in the title was 12:45 AM ET, an estimate. The commit `d13fcf715` was pushed at 12:28 AM ET, before the first trial. The title now has that time.
+- Part A also runs `slow-c` with the `steps` prompt for `gpt-6.2-sol` (10 instances, 1 attempt). The rule of Amendment 15 needs the control of the same arm. This note was written while the `rule` cell of part A ran. No trial of part A was read before it.
+- Part B, `claude-haiku-5-5`: the first start at 12:31 AM ET ran 0 trials. The task links of the runner pointed to a removed worktree. The links were replaced with copies of the same task tree (`24336c0b`), and the cell started again.
 
 ## Amendment 20 (2026-11-29, 12:32 AM ET): changes to the paid Harbor pilot of Amendment 17 before any trial
 

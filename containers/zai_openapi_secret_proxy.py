@@ -141,19 +141,16 @@ OPENROUTER_ROUTES = {
         "cached": None,
         "context_input_tokens": 131_072,
     },
-    # verified 2026-10-12: first-party DeepSeek endpoint, $0.15 / $0.003
-    # cache / $0.60 per 1M, status 0, 100% 30-minute uptime,
-    # supports_implicit_caching=true. Table pins off-peak list rates;
-    # DeepSeek peak (Mon-Fri 01:00-04:00, 06:00-10:00 UTC) doubles them and
-    # OpenRouter's per-call reported usage.cost reflects the billed schedule.
-    # Reasoning effort pinned medium (thinking is DeepSeek's default mode
-    # for deepseek-flash).
+    # verified 2026-11-29: DeepInfra fp8 endpoint (the first-party DeepSeek
+    # endpoint is removed by the account's ZDR guardrail), $0.14 / $0.0042
+    # cache / $0.42 per 1M, status 0, 100% 30-minute uptime,
+    # supports_implicit_caching=true. Reasoning effort pinned medium.
     "deepseek/deepseek-v4.1-flash": {
-        "endpoint": "deepseek",
-        "provider": {"order": ["deepseek"], "allow_fallbacks": False},
+        "endpoint": "deepinfra/fp8",
+        "provider": {"order": ["deepinfra/fp8"], "allow_fallbacks": False},
         "reasoning": {"effort": "medium"},
-        "prices": (150_000, 600_000),
-        "cached": 3_000,
+        "prices": (140_000, 420_000),
+        "cached": 4_200,
         "context_input_tokens": 1_048_576,
     },
     # verified 2026-10-12: first-party Z.ai endpoint, $0.15 / $0.03 cache /

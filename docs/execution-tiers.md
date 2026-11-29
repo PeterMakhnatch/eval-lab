@@ -1227,21 +1227,15 @@ implementations. Metered routes, all host-side through the same loopback proxy:
   131 072 tokens with at most 117 964 completion tokens.
 
 - `openrouter-metered/deepseek/deepseek-v4.1-flash` — DeepSeek-V4.1-Flash
-  through the same OpenRouter route, pinned to the first-party `deepseek`
-  endpoint (`provider {"order": ["deepseek"], "allow_fallbacks": false}`)
+  through the same OpenRouter route, pinned to the DeepInfra `deepinfra/fp8`
+  endpoint (`provider {"order": ["deepinfra/fp8"], "allow_fallbacks": false}`)
   with `reasoning {"effort": "medium"}` (thinking is DeepSeek's documented
-  default mode for deepseek-flash). Prices: $0.15 per 1M input, $0.003 per
-  1M cache read, $0.60 per 1M output off-peak (verified 2026-10-12; status
-  0, 100% 30-minute uptime, `supports_implicit_caching=true`). DeepSeek
-  peak hours (Mon-Fri 01:00-04:00 and 06:00-10:00 UTC) double all rates;
-  the table pins off-peak and the reported `usage.cost` settlement basis
-  reflects the actual billed schedule. Context is 1 048 576 tokens with at
-  most 393 216 completion tokens. Operational note 2026-10-12: the
-  first-party `deepseek` endpoint refused this account's key at routing
-  (`No endpoints found ... Guardrails removed deepseek (Paid model training
-  violation (account settings))`) while `allow_fallbacks: false` removed
-  every other endpoint — the pin is kept, but the route serves nothing
-  until the account's OpenRouter training/privacy setting is reconciled.
+  default mode for deepseek-flash). Prices: $0.14 per 1M input, $0.0042 per
+  1M cache read, $0.42 per 1M output (verified 2026-11-29; status 0, 100%
+  30-minute uptime, `supports_implicit_caching=true`). Context is 1 048 576
+  tokens with at most 393 216 completion tokens. The first-party `deepseek`
+  endpoint is removed by the account's ZDR guardrail at routing, so the
+  route pins the ZDR-admitted DeepInfra endpoint.
 
 - `openrouter-metered/z-ai/glm-5.3-flash` — GLM-5.3-Flash through the same
   OpenRouter route, pinned to the first-party `z-ai/fp8` endpoint

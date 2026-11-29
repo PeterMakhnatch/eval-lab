@@ -26,10 +26,10 @@ Existing repo rate conventions this table relates to (not duplicated here):
   $0.60, plus a separate cache-hit rate), so no DeepSeek entry is pinned
   against the vendor page: a single static rate cannot represent that
   schedule honestly. The ``deepseek/deepseek-v4.1-flash`` entry below IS
-  pinned, but against OpenRouter's first-party endpoint list price
-  (off-peak $0.15 / $0.003 / $0.60); peak hours (Mon-Fri 01:00-04:00 and
-  06:00-10:00 UTC) double all three rates, so estimates are off-peak and
-  the metered ledger's reported ``usage.cost`` remains the billed truth.
+  pinned, but against OpenRouter's DeepInfra fp8 endpoint list price
+  ($0.14 / $0.0042 / $0.42); the first-party endpoint is removed by the
+  account's ZDR guardrail, and the metered ledger's reported ``usage.cost``
+  remains the billed truth.
 """
 
 from __future__ import annotations
@@ -128,15 +128,14 @@ PRICE_TABLE: tuple[ModelPrice, ...] = (
         source_url=_OPENROUTER_GPT_OSS_URL,
         retrieved_on="2026-10-12",
     ),
-    # Off-peak list rates; peak hours (Mon-Fri 01:00-04:00, 06:00-10:00 UTC)
-    # double all three — see the module docstring.
+    # DeepInfra fp8 list rates; see the module docstring.
     ModelPrice(
         key="deepseek/deepseek-v4.1-flash",
-        input_usd_per_mtok=0.15,
-        cached_input_usd_per_mtok=0.003,
-        output_usd_per_mtok=0.60,
+        input_usd_per_mtok=0.14,
+        cached_input_usd_per_mtok=0.0042,
+        output_usd_per_mtok=0.42,
         source_url=_OPENROUTER_DEEPSEEK_URL,
-        retrieved_on="2026-10-12",
+        retrieved_on="2026-11-29",
     ),
     ModelPrice(
         key="z-ai/glm-5.3-flash",

@@ -332,9 +332,9 @@ def _post(
         ),
         (
             DEEPSEEK,
-            {"order": ["deepseek"], "allow_fallbacks": False},
+            {"order": ["deepinfra/fp8"], "allow_fallbacks": False},
             {"effort": "medium"},
-            (150_000, 600_000),
+            (140_000, 420_000),
         ),
         (
             GLM,
@@ -595,7 +595,7 @@ def openrouter_transport(monkeypatch: pytest.MonkeyPatch, terminus_module: Any) 
     [
         (MIMO, 1_048_576, 131_072, 0.14e-6, 0.28e-6),
         (GPT_OSS, 131_072, 117_964, 0.037e-6, 0.17e-6),
-        (DEEPSEEK, 1_048_576, 393_216, 0.15e-6, 0.60e-6),
+        (DEEPSEEK, 1_048_576, 393_216, 0.14e-6, 0.42e-6),
         (GLM, 1_048_576, 131_072, 0.15e-6, 0.50e-6),
         (QWEN36, 262_144, 65_536, 0.10e-6, 0.95e-6),
         (QWEN35, 262_144, 81_920, 0.10e-6, 0.15e-6),
@@ -809,9 +809,9 @@ def test_openrouter_table_settlement_credits_cached_tokens(
         openrouter_upstream,
         {"prompt_tokens_details": {"cached_tokens": 20}},
     )
-    # (30-20) * 150000 + 20 * 3000 + 7 * 600000 = 5_760_000 -> 6 micros
-    # (uncached table settlement would be 9).
-    assert call["cost_micros"] == 6
+    # (30-20) * 140000 + 20 * 4200 + 7 * 420000 = 4_424_000 -> 5 micros
+    # (uncached table settlement would be 8).
+    assert call["cost_micros"] == 5
     assert call["cost_basis"] == "table"
     assert call["cached_tokens"] == 20
 
@@ -824,8 +824,8 @@ def test_openrouter_invalid_reported_cost_falls_back_to_table(
     call = _settled_call(
         tmp_path, monkeypatch, openrouter_upstream, {"cost": bad_cost}
     )
-    # Uncached table settlement: 30 * 150000 + 7 * 600000 = 8_700_000 -> 9.
-    assert call["cost_micros"] == 9
+    # Uncached table settlement: 30 * 140000 + 7 * 420000 = 7_140_000 -> 8.
+    assert call["cost_micros"] == 8
     assert call["cost_basis"] == "table"
 
 
@@ -839,7 +839,7 @@ def test_openrouter_impossible_cached_count_settles_uncached(
         openrouter_upstream,
         {"prompt_tokens_details": {"cached_tokens": 31}},
     )
-    assert call["cost_micros"] == 9
+    assert call["cost_micros"] == 8
     assert call["cost_basis"] == "table"
     assert "cached_tokens" not in call
 
@@ -858,6 +858,6 @@ def test_reported_cost_and_cached_helpers_reject_garbage() -> None:
     assert module._cached_input_tokens({"prompt_tokens_details": {"cached_tokens": 31}}, 30) is None
     assert module._cached_input_tokens({"prompt_tokens_details": {"cached_tokens": -1}}, 30) is None
     assert module._cached_input_tokens({"prompt_tokens_details": {"cached_tokens": "3"}}, 30) is None
-    assert module._openrouter_cached_rate("deepseek/deepseek-v4.1-flash") == 3_000
+    assert module._openrouter_cached_rate("deepseek/deepseek-v4.1-flash") == 4_200
     assert module._openrouter_cached_rate("openai/gpt-oss-120b") is None
     assert module._openrouter_cached_rate("nope") is None

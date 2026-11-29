@@ -295,7 +295,6 @@ def test_route_entries_carry_october_verification_date() -> None:
     for raw, cached in (
         ("openrouter-metered/xiaomi/mimo-v2.6-flash", 0.0028),
         ("openrouter-metered/openai/gpt-oss-120b", 0.037),
-        ("openrouter-metered/deepseek/deepseek-v4.1-flash", 0.003),
         ("openrouter-metered/z-ai/glm-5.3-flash", 0.03),
         ("openrouter-metered/qwen/qwen3.6-35b-a3b", 0.10),
         ("openrouter-metered/qwen/qwen3.5-9b", 0.10),
@@ -310,6 +309,10 @@ def test_route_entries_carry_october_verification_date() -> None:
     # Untouched entries keep the original retrieval date.
     assert lookup_price("glm-5.3-flash") is not None
     assert lookup_price("glm-5.3-flash").retrieved_on == "2026-09-26"  # type: ignore[union-attr]
+    deepseek = lookup_price("openrouter-metered/deepseek/deepseek-v4.1-flash")
+    assert deepseek is not None
+    assert deepseek.retrieved_on == "2026-11-29"
+    assert deepseek.cached_input_usd_per_mtok == 0.0042
 
 
 def test_estimate_refuses_inconsistent_counts() -> None:

@@ -1064,28 +1064,23 @@ OPENROUTER_ROUTES: Mapping[str, OpenRouterRoute] = MappingProxyType(
             max_completion_tokens=117_964,
             returned_models=frozenset({"openai/gpt-oss-120b"}),
         ),
-        # DeepSeek-V4.1-Flash on DeepSeek's first-party endpoint (verified
-        # 2026-10-12): $0.15 in / $0.003 cache read / $0.60 out per 1M,
+        # DeepSeek-V4.1-Flash on DeepInfra's fp8 endpoint (verified
+        # 2026-11-29): $0.14 in / $0.0042 cache read / $0.42 out per 1M,
         # 1,048,576-token context, 393,216-token completions, status 0 with
-        # 100% 30-minute uptime. The endpoint reports
-        # supports_implicit_caching=true, so repeat prompts bill the cached
-        # rate. DeepSeek bills peak rates (double: $0.30/$0.006/$1.20)
-        # Mon-Fri 01:00-04:00 and 06:00-10:00 UTC, off-peak otherwise
-        # (api-docs.deepseek.com/quick_start/pricing; OpenRouter's endpoint
-        # overrides match that schedule exactly). The table pins the off-peak
-        # list rates; OpenRouter's per-call reported usage.cost — the
-        # settlement basis whenever present — reflects the actual billed
-        # schedule. DeepSeek documents thinking as the default mode for
-        # deepseek-flash, so reasoning effort pins medium, the OpenRouter
+        # 100% 30-minute uptime, supports_implicit_caching=true. The
+        # first-party `deepseek` endpoint is removed by this account's ZDR
+        # guardrail, so the route pins the ZDR-admitted DeepInfra endpoint.
+        # OpenRouter's per-call reported usage.cost is the settlement basis
+        # whenever present. Reasoning effort pins medium, the OpenRouter
         # unified default shared with the gpt-oss-120b route.
         "deepseek/deepseek-v4.1-flash": OpenRouterRoute(
             native_model="deepseek/deepseek-v4.1-flash",
-            endpoint="deepseek",
-            provider_pin=MappingProxyType({"order": ("deepseek",), "allow_fallbacks": False}),
+            endpoint="deepinfra/fp8",
+            provider_pin=MappingProxyType({"order": ("deepinfra/fp8",), "allow_fallbacks": False}),
             reasoning_pin=MappingProxyType({"effort": "medium"}),
-            input_cost_micros_per_million=150_000,
-            output_cost_micros_per_million=600_000,
-            cached_input_cost_micros_per_million=3_000,
+            input_cost_micros_per_million=140_000,
+            output_cost_micros_per_million=420_000,
+            cached_input_cost_micros_per_million=4_200,
             context_input_tokens=1_048_576,
             max_completion_tokens=393_216,
             returned_models=frozenset({"deepseek/deepseek-v4.1-flash"}),

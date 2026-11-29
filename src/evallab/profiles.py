@@ -1117,10 +1117,10 @@ def builtin_profiles() -> dict[str, AgentProfile]:
                     max_concurrency=1,
                 ),
                 verified_facts=(
-                    "2026-10-12: OpenRouter deepseek/deepseek-v4.1-flash on "
-                    "first-party endpoint deepseek: $0.15 in / $0.003 cache "
-                    "read / $0.60 out per 1M tokens off-peak (peak Mon-Fri "
-                    "01:00-04:00 and 06:00-10:00 UTC doubles all rates), "
+                    "2026-11-29: OpenRouter deepseek/deepseek-v4.1-flash on "
+                    "endpoint deepinfra/fp8 (first-party endpoint removed by "
+                    "the account ZDR guardrail): $0.14 in / $0.0042 cache "
+                    "read / $0.42 out per 1M tokens, "
                     "supports_implicit_caching=true, reasoning effort pinned "
                     "medium; 1,048,576-token context, 393,216-token max "
                     "completion",

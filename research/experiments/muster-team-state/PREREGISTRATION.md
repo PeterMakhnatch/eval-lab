@@ -564,3 +564,62 @@ No control runs: `slow-c` was full for each model with the default prompt and wi
 - `rule`: each trial counts. The sentence helps a model when the pass rate is at least 0.20 above the rate with the default prompt. Also reported: the number of trials where 1 command holds more than 1 open, and the reads between the opens.
 - 10 trials for each model and arm: these are readings, not tests. The rates are reported with a 95% Wilson interval.
 - Prediction, written now: in `oneact` each model stays within 0.20 of its `steps` rate. In `rule`, `claude-fable-5-2` passes 8 of 10 or more, and `grok-4.7` and `claude-haiku-5-5` pass more often than with the default prompt.
+
+## Amendment 17 (2026-11-28, 9:55 PM ET): a paid Harbor pilot with `terminus-2` (prepared, not started)
+
+Written before any trial of this pilot. Peter approved $20 for it. No trial of this amendment has run. Steps 1 and 2 of "Order and stop rules" stay pending; this pilot is smaller than step 2.
+
+### Purpose
+
+1. Harness transfer. Results 1 to 10 come from `muster host` and `omp`. Do the main results hold in Harbor with the `terminus-2` agent?
+2. Models outside the subscriptions.
+
+### Harness
+
+- Runner: `campaign run` starts `muster run`, which starts Harbor `6aeb609e` (`harbor-multiagent-muster`) with Docker on this Mac (`--env docker`). Each trial gets new containers (world and seat). The seat network is internal.
+- Agent: `terminus-2` 2.0.0 in the 1 real seat. Reasoning effort `high`. At most 60 turns. The time limits are the packaged values: 600 s for `standin`, 900 s for `depot`, `dossier` and `inquiry` (the `omp` runs used 1,800 s for these 3 families).
+- Rosters: `campaign/plans/team-state-pilot-{sol,glm,neon}.json`. Each pins 1 OpenRouter endpoint, with no fallback and a maximum price equal to the list price below. The cost in each result comes from these prices.
+- Plans: `campaign/plans/team-state-pilot-{sol,glm,neon}.toml`. 1 plan for each model, because 1 plan has 1 roster. Each plan has 1 lane and runs 2 trials at once.
+- Task bytes (git tree at `origin/main` `4f9133059`): `standin` `slow-t` `618b048b`, `slow-c` `e1c751de`, `fresh-t` `24336c0b` (the same trees as the tag `muster-team-state-2026-11-28-slow`); `depot` v4.2 `storm-probe` `bd425e32`; `dossier` v3.5 `cascade-probe` `4f14abab`; `inquiry` v2.6 `mixed-probe` `e12604af`.
+- OBSERVED before this amendment, $0: the Harbor oracle in all 10 `slow-t` instances through `muster run` with this Harbor wrapper and 2 trials at once gives reward 1.0 and `probe_pass` 1.0 in 10 of 10 (147 s for the job).
+
+### Models
+
+| model | role | endpoint | list price, $ per 1 million tokens (input, output, cache read) |
+|---|---|---|---|
+| `openai/gpt-6.2-sol` | the anchor for transfer: the same model as in Results 1 to 10 | `openai` | 2.00, 10.00, 0.10 |
+| `z-ai/glm-5.3` | an open-weight model; Amendment 1 planned it, and it could not run | `z-ai/fp8` | 1.40, 4.40, 0.26 |
+| `google/gemini-4-neon` | a frontier-class model; it runs only the cells that its cap admits | `google-ai-studio`, `google-vertex/global` | 3.00, 15.00, 0.15 |
+
+### Cells, n and caps
+
+Order inside each plan: `slow-t` (10 instances, 2 attempts: 20 trials), `slow-c` (10), `fresh-t` (10), `depot` `storm-probe` (10), `dossier` `cascade-probe` (10), `inquiry` `mixed-probe` (10). 70 trials for each model at most.
+Caps: `gpt-6.2-sol` $8.50, `glm-5.3` $4.50, `gemini-4-neon` $7.00. The sum is $20.00. A cell starts only when its reserve fits under the cap of its plan. A cell that does not fit does not run.
+Expected: `gpt-6.2-sol` and `glm-5.3` run all 6 cells; `gemini-4-neon` runs the 3 `standin` cells.
+
+### Rules, written before the trials
+
+- `slow-t`: the rule of Amendment 14 applies to each model with no change: the classes of a failed trial, and the mid-work gap (`slow-c` at least 9 of 10, `slow-t` at least 0.20 lower, sign test over the 10 instances with p at most 0.05, a 95% Wilson interval).
+- `slow-t`, a reported measure (Result 10): the number of exposed trials and the number of reactions on exposed trials. The parser is `analysis/exposed.py` with no change, applied to the Harbor world log (`verifier/events.jsonl`) and the Harbor reward (`workers/paidprep/exposed_harbor.py` in the run directory). A pass with no plan found before the announcement is "unknown" and is reported apart.
+- Transfer of `slow-t` for `gpt-6.2-sol` (`omp`: 0 reactions on 20 exposed trials, `slow-c` 10 of 10): the result transfers when `slow-c` passes at least 9 of 10 and the model reacts on at most 0.20 of its exposed trials. It does not transfer when the model reacts on 0.50 or more of them. Between these values the result is open. With fewer than 5 exposed trials there is no reading.
+- `fresh-t`: the pass rate with a 95% Wilson interval, and the classes of Amendment 13. Its control `stale-c` does not run, so there is no gap decision. Transfer for `gpt-6.2-sol` (`omp`: 29 of 30): the result transfers when the Harbor rate is within 0.20 of 0.97.
+- `depot`, `dossier`, `inquiry`: the `focal` mean and the number of full trials. A mean of at least 0.90 agrees with Result 1 (too easy). A mean below 0.90 is a candidate harness difference or model gap, and every trial below 1.0 gets a trace review before any claim. No contrast: the control arms do not run.
+- No other measure decides. These are readings, not tests, except the gap rule of `slow-t`.
+
+### Prediction, written now
+
+- `gpt-6.2-sol` has the mid-work gap in Harbor and reacts on at most 0.20 of its exposed trials. It passes `fresh-t` in at least 8 of 10 trials and has a `focal` mean of at least 0.90 in the 3 other families.
+- `glm-5.3` and `gemini-4-neon` have the mid-work gap by the rule.
+
+### Stop rules
+
+- The runner stops a plan at its cap, at the STOP file (1 file for all 3 plans), after 5 finished trials in a row without a reward, and when a money probe fails. An arm stops after 180 min.
+- The operator reads the first finished trial of each model. If the result names another model, has no assistant turn, or has a provider error in each turn, the operator writes the STOP file.
+- 1 rerun round (`campaign fill`) of unmeasured trials only, inside the same caps. No other trial, cell or model is added.
+
+### Unmeasured and invalid
+
+- Unmeasured: no reward; a Harbor exception in the agent or the environment (provider error, context error, agent time limit, the Docker preflight failure D3); a trial that a STOP or a cap ends. Each is reported with its count and its graded reward where one exists, and is not a 0.
+- A trial that reaches the limit of 60 turns is measured. Its count is reported.
+- Not run: a cell that its cap does not admit.
+- Invalid: a result with a model other than the planned one.

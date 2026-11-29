@@ -1,0 +1,40 @@
+{
+  "about": "terminus-2 with Gemini 4 Neon through OpenRouter, pinned to the standard Google endpoints, reasoning effort high, in every real seat",
+  "each": {
+    "kwargs": {
+      "llm_call_kwargs": {
+        "extra_body": {
+          "provider": {
+            "allow_fallbacks": false,
+            "only": [
+              "google-ai-studio",
+              "google-vertex/global"
+            ],
+            "max_price": {
+              "prompt": 3.0,
+              "completion": 15.0
+            }
+          },
+          "reasoning": {
+            "effort": "high"
+          }
+        }
+      },
+      "max_turns": 60,
+      "model_info": {
+        "cache_read_input_token_cost": 1.5e-07,
+        "input_cost_per_token": 3e-06,
+        "litellm_provider": "openrouter",
+        "max_input_tokens": 1048576,
+        "max_output_tokens": 65536,
+        "mode": "chat",
+        "output_cost_per_token": 1.5e-05
+      },
+      "record_terminal_session": false,
+      "suppress_max_turns_warning": true
+    },
+    "model_api_key_name": "OPENROUTER_API_KEY",
+    "model_name": "openrouter/google/gemini-4-neon",
+    "name": "terminus-2"
+  }
+}

@@ -735,3 +735,72 @@ Written before any trial of Amendment 17. No trial of Amendment 17 has run. No m
 
 - For the cells that run, the rules, the predictions, the stop rules and the rules for unmeasured trials of Amendment 17 stay with no change.
 - The predictions for `depot`, `dossier` and `inquiry` have no test in this pilot.
+
+## Amendment 21 (2026-11-29, 12:52 AM ET): the first start of the paid pilot, and its changes before the next trials
+
+Written before any trial of the new plans of this amendment. The 4 measured trials of `gpt-6.2-sol` are known by their counts, their `probe_pass` values, their cost and their token counts. This amendment changes no rule for them.
+
+### The first start (OBSERVED)
+
+- 12:36 AM ET: the 3 runners of Amendment 20 started (`campaign/plans/team-state-pilot-{sol,glm,neon}.toml`, branch `fable/team-state-paid-pilot`, head `51dd25720`).
+- `google/gemini-4-neon`: each request failed with HTTP 402. OpenRouter used Peter's own Google AI Studio key (`is_byok: true`), and its prepaid credit is used up. A ping with the endpoint `google-vertex/global` fails with HTTP 404 "All providers have been ignored" (the privacy settings of the account). This model cannot run on this account.
+- `z-ai/glm-5.3` with the endpoint `z-ai/fp8`: each request failed with HTTP 404 "ZDR violation (account settings)". The account admits only endpoints with zero data retention.
+- 12:39 AM ET: the Neon runner stopped on its streak rule (5 of 6 ended trials with no reward) and wrote the shared STOP file. The 2 other runners stopped at that file.
+- `gpt-6.2-sol`: 4 measured `slow-t` trials (`probe_pass` 0, 1, 0, 1) and 2 cancelled trials. The recorded cost is $0.1363.
+- The counter of the key rose from $100.01 to $100.15. So the trials of `glm-5.3` and `gemini-4-neon` cost $0.
+- Endpoint pings (1 short request each, `pings.jsonl` in the pilot folder): 22 pings, $0.0041 in total.
+
+### The Sol plan
+
+- 12:44 AM ET: the STOP file moved to `STOP.2026-11-29T0539Z-streak-neon.txt`. The Sol plan started again with no change (`campaign run`, then `campaign fill`).
+- Its 4 measured trials count. The 2 cancelled trials and the trials that did not start are unmeasured. They run in the 1 rerun round of the plan.
+
+### Models and endpoints
+
+- `gemini-4-neon` does not run. 3 models take its place: `meta/muse-wonder`, `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash`.
+- `glm-5.3` runs with the endpoint `together`.
+- Rule for an endpoint: the endpoint of the model maker if the account admits it. If not, an endpoint that returns reasoning tokens and has full or fp8 precision. Each roster pins 1 endpoint, with no fallback and a maximum price equal to the list price.
+
+| model | endpoint | list price, $ per 1 million tokens (input, output, cache read) | ping (OBSERVED, UTC) |
+|---|---|---|---|
+| `z-ai/glm-5.3` | `together` | 1.40, 4.40, 0.26 | 05:42:39Z: Together served, 12 reasoning tokens |
+| `meta/muse-wonder` | `meta` (not admitted now) | 4.00, 20.00, 0.20 | 05:46:06Z (no pin) and 05:46:08Z (`meta`): HTTP 404, ZDR violation; 05:46:13Z (`google-vertex/global`): HTTP 404, all providers ignored |
+| `moonshotai/kimi-k3.1-pro` | `deepinfra/bf16` | 1.90, 9.50, 0.19 | 05:46:14Z: DeepInfra served, 22 reasoning tokens; the maker endpoint `moonshotai/mxfp4` gives HTTP 404, ZDR violation |
+| `deepseek/deepseek-v4.1-flash` | `inference-net/fp8` | 0.103, 0.60, 0.008 | 05:46:20Z: InferenceNet served, 59 reasoning tokens; OpenRouter lists no endpoint of the model maker |
+
+- `muse-wonder`: the account admits no endpoint of this model now. OpenRouter lists 2 endpoints, `meta` and `google-vertex/global`, and both fail. Its plan is ready with the endpoint `meta`. It starts only after a ping with the tag `meta` returns a reply. Only a change of the privacy settings of the account can make this possible. Until then this model does not run, and its cap is not spent.
+
+### New cell `slow-h`
+
+- `standin` `slow-h` (git tree `70b06011`, commit `c3b25007f`): the task text of `slow-t` with 1 more sentence: "Read the messages again before each open."
+- Reading, as in Amendment 14: the hint helps a model when its pass rate in `slow-h` is at least 0.20 above its rate in `slow-t`. The rates get a 95% Wilson interval. 10 instances and 1 attempt give a reading, not a test.
+
+### Plans
+
+- `campaign/plans/team-state-pilot-{glm-b,muse,kimi,deepseek}.toml`: `slow-t` (10 instances, 2 attempts: 20 trials), `slow-c` (10) and `slow-h` (10), in this order. 40 trials for each model at most.
+- `campaign/plans/team-state-pilot-sol-h.toml`: `slow-h` (10) for `gpt-6.2-sol`, with the roster of the Sol plan.
+- Each new plan has its own output folder and cap root (`glm-b/`, `muse/`, `kimi/`, `deepseek/`, `sol-h/`), the same ledger, and a second STOP file `STOP-b`. Each plan runs 2 trials at once.
+- The streak rule of a new plan writes `STOP-b`, so it stops the 5 new plans. The file `STOP` stops only the Sol plan.
+- Commit `4925c2766` on `fable/team-state-paid-pilot`.
+
+### Caps and reserves
+
+- Caps: `glm-5.3` $2.00, `muse-wonder` $3.40, `kimi-k3.1-pro` $2.40, `deepseek-v4.1-flash` $0.60, `gpt-6.2-sol` `slow-h` $0.80. With the Sol plan ($4.60) the sum is $13.80. $6.20 of the $20 stay unassigned.
+- Token profile: the mean of the 4 measured `slow-t` trials of `gpt-6.2-sol` (`seat_results[].agent_result` in `result.json`): 5,185 input tokens not from the cache, 20,153 cache-read tokens and 1,911 output tokens. At the list prices, 1 trial costs $0.0209 (`glm-5.3`), $0.0630 (`muse-wonder`), $0.0318 (`kimi-k3.1-pro`), $0.0018 (`deepseek-v4.1-flash`) and $0.0315 (`gpt-6.2-sol`; its recorded mean is $0.0341).
+- Expected cost of an arm = trials x the cost of 1 trial. Reserve = 2 times the expected cost, rounded up to $0.05. The unknown seat counts 2 times the cost of 1 trial.
+- Expected cost for each plan: $0.84, $2.52, $1.28, $0.08 and $0.32. Sum of reserves: $1.75, $5.15, $2.60, $0.20 and $0.65.
+- Each reserve fits under its cap. For `muse-wonder` and `kimi-k3.1-pro` the sum of reserves is above the cap. An arm starts only when the charged cost plus its reserve fits under the cap. If a model costs 2 times the expected cost, `slow-c` and `slow-h` of `muse-wonder` and `slow-h` of `kimi-k3.1-pro` do not start. A cell that does not fit does not run, as in Amendment 17.
+
+### What stays
+
+- `slow-t` and `slow-c`: the rules of Amendment 17 stay with no change. These are the gap rule of Amendment 14 for each model, the exposed trials as a reported measure, the transfer rule for `gpt-6.2-sol`, the stop rules and the rules for unmeasured trials. Each plan has 1 rerun round.
+- The operator reads the first finished trial of each model, as in Amendment 17.
+
+### Prediction, written now
+
+- Each of the 4 models `glm-5.3`, `muse-wonder`, `kimi-k3.1-pro` and `deepseek-v4.1-flash` has the gap by the rule.
+- With the hint each of the 5 models passes `slow-h` in at least 6 of 10 trials.
+
+### The record of the first start
+
+- The old plans of `glm-5.3` and `gemini-4-neon` and their arm folders (`glm/`, `neon/`) stay as the record of the first start. They are not under the cap roots of the new plans. Their real cost is $0.

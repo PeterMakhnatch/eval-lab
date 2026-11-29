@@ -861,3 +861,14 @@ Written before any trial of this amendment.
 
 - `solo-24` scores at least 0.95. `team-8` scores at least 0.85, and the loss rule does not fire. `zones-8` is within 0.05 of `solo-24`.
 - A `team-8` trial costs at least 8 times a `solo-24` trial. A `zones-8` trial costs less than a `team-8` trial.
+
+## Amendment 24 (2026-11-29, about 2:10 AM ET; the push time is the record): 1 more run of the 3 `team-8` trials that ended at the agent time limit
+
+Written after the trials of Amendment 23 and before the trials of this amendment.
+
+- OBSERVED in the trials of Amendment 23: in 3 of the 10 `team-8` trials (i01, i02 and i06), 1 to 5 seats stop after 3 to 5 turns, 8 seats in total. The last command of each of these seats ran, and its output is in the record of the seat. No model response follows before the agent time limit of 600 s. The model client of `terminus-2` in this Harbor (`lite_llm.py`) has 3 attempts for an error and no time limit for a request. The Harbor logs show no retry and no rate limit error.
+- By the rule of Amendment 23 these 3 trials are unmeasured. Their graded rewards are 0.80, 0.40 and 0.95. The 7 measured `team-8` trials, the 10 `solo-24` trials and the 10 `zones-8` trials have no such seat.
+- The rerun round of the tool (`campaign fill`) selects no trial that ends at the agent time limit, so the rerun round of Amendment 23 ran no trial.
+- Change: the 3 instances run 1 more time in `team-8`, with the same roster and the same task bytes, 1 trial at a time. Plan `campaign/plans/team-state-pilot-sol-crowd-r.toml`. Its cap is $1.50, inside the $9.00 of Amendment 23 (recorded so far: $4.61).
+- Rule: a rerun trial with no Harbor exception replaces the unmeasured trial of its instance. A rerun trial with a Harbor exception stays unmeasured, and no other run follows. Both sets of trials are reported.
+- No new prediction. The rules and the predictions of Amendment 23 stay.

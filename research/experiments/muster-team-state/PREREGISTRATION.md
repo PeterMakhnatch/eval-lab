@@ -831,3 +831,33 @@ Written before any trial of this amendment. This is a check of a path, not a tes
 - For each trial: the reward, the feature tests that pass, the merge result, the number of messages, the turns, the tokens and the recorded cost.
 - No rule and no prediction. 1 trial for each arm shows if the path works with models. It gives no rate and no comparison of the arms.
 - Unmeasured: a trial with a Harbor exception or with no reward. No rerun.
+
+## Amendment 23 (2026-11-29, about 1:25 AM ET; the push time is the record): team size and its price for `gpt-6.2-sol` in Harbor, and the money that moves to it
+
+Written before any trial of this amendment.
+
+### Why
+
+- Results 11 and 12 give the score and the tokens of teams of `grok-4.7` on `muster host`, at list prices. No second top model ran these cells. No team of a top model ran them in Harbor with a recorded cost in dollars.
+
+### Cells and harness
+
+- `crowd` `solo-24`, `crowdrules` `team-8` and `crowdrules` `zones-8`, 10 instances, 1 attempt. The task bytes are those of `origin/main` `422cad024`, as in Amendment 18.
+- Harbor `6aeb609e` with local Docker, `terminus-2`, `openai/gpt-6.2-sol` through OpenRouter in each seat, with the roster of the Sol plan (endpoint `openai`, reasoning effort `high`, at most 60 turns for each seat). 2 trials at once.
+- Order of the arms: `solo-24` (10 instances); `team-8` and then `zones-8` on the instances i01 to i05; `team-8` and then `zones-8` on i06 to i10. If the cap stops the plan, the 2 team cells have the same instances.
+
+### Money
+
+- The first paid steps cost less than their caps. The Sol plan ended at $1.21 of $4.60. The CooperBench run ended at $1.30 of $6.00. `muse-wonder` ($3.40) cannot run. These 3 caps close at their recorded cost, and $11.49 are free again.
+- Cap of this plan: $9.00. The caps are now $1.21 and $1.30 (closed), $2.00, $2.40, $0.60, $0.80 and $9.00. The sum is $17.31 of the $20.
+
+### Rules, written before the trials
+
+- The rules of Amendment 18, with no change. A loss at 8 seats holds when `solo-24` minus `team-8` is at least 0.10 with an exact sign-flip p of at most 0.05. There is no loss below 0.05. The plan removes a loss when `solo-24` minus `zones-8` is at most 0.05.
+- Reported: the recorded cost of each trial in dollars, the tokens, the time, the messages and the repeated opens; the cost of a `team-8` trial and of a `zones-8` trial divided by the cost of a `solo-24` trial.
+- Unmeasured trials and the rerun round: as in Amendment 17. A trial where 1 seat has a Harbor exception is unmeasured.
+
+### Prediction, written now
+
+- `solo-24` scores at least 0.95. `team-8` scores at least 0.85, and the loss rule does not fire. `zones-8` is within 0.05 of `solo-24`.
+- A `team-8` trial costs at least 8 times a `solo-24` trial. A `zones-8` trial costs less than a `team-8` trial.

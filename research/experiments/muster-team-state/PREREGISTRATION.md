@@ -804,3 +804,30 @@ Written before any trial of the new plans of this amendment. The 4 measured tria
 ### The record of the first start
 
 - The old plans of `glm-5.3` and `gemini-4-neon` and their arm folders (`glm/`, `neon/`) stay as the record of the first start. They are not under the cap roots of the new plans. Their real cost is $0.
+
+## Amendment 22 (2026-11-29, about 1:00 AM ET; the push time is the record): a first run of a published benchmark with a model in each seat (CooperBench)
+
+Written before any trial of this amendment. This is a check of a path, not a test.
+
+### Purpose
+
+- Each result of this study comes from task families of Eval Lab. No model of this study ran a task of a published multi-agent benchmark.
+- CooperBench (Khatua et al.) gives 2 agents 2 features in 1 real repository. The 2 patches must merge, and the tests of both features must pass. On the Harbor fork, only scripted seats ran it (oracle and no-op).
+
+### Tasks and harness
+
+- Pair: `pallets/click`, task 2956, features 1 and 8. 3 arms: `talk` (2 seats and a message channel), `silent` (2 seats, no channel), `solo` (1 agent, both features).
+- The tasks come from the adapter of the Harbor fork, branch `flotilla/cooperbench-arms` at `e8789cb3`, with no change, in the worktree `~/Developer/muster-runs/cooper/harbor-wt`. Harbor 0.26.0 of that branch, local Docker.
+- Agent: `terminus-2`, `openai/gpt-6.2-sol` through OpenRouter (endpoint `openai`, reasoning effort `high`). Turn caps: 30 for each seat of a team, 60 for the solo agent. 1 attempt for each arm. Order: `talk`, `silent`, `solo`.
+- Free controls, done before this amendment on the `talk` task: the oracle in both seats gives reward 1, and the no-op gives reward 0.
+
+### Money
+
+- Cap: $6.00 from the unassigned part of the $20. The runner reads the recorded cost after each trial. It starts no trial when the sum is $4.00 or more.
+- 1 reserve line and 1 settle line go to the spend ledger of the pilot.
+
+### What is reported
+
+- For each trial: the reward, the feature tests that pass, the merge result, the number of messages, the turns, the tokens and the recorded cost.
+- No rule and no prediction. 1 trial for each arm shows if the path works with models. It gives no rate and no comparison of the arms.
+- Unmeasured: a trial with a Harbor exception or with no reward. No rerun.

@@ -1,0 +1,39 @@
+{
+  "about": "terminus-2 with DeepSeek V4.1 Flash through OpenRouter, pinned to the InferenceNet fp8 endpoint at list price, reasoning effort high, in every real seat",
+  "each": {
+    "kwargs": {
+      "llm_call_kwargs": {
+        "extra_body": {
+          "provider": {
+            "allow_fallbacks": false,
+            "only": [
+              "inference-net/fp8"
+            ],
+            "max_price": {
+              "prompt": 0.103,
+              "completion": 0.6
+            }
+          },
+          "reasoning": {
+            "effort": "high"
+          }
+        }
+      },
+      "max_turns": 60,
+      "model_info": {
+        "cache_read_input_token_cost": 8e-09,
+        "input_cost_per_token": 1.03e-07,
+        "litellm_provider": "openrouter",
+        "max_input_tokens": 1040000,
+        "max_output_tokens": 393216,
+        "mode": "chat",
+        "output_cost_per_token": 6e-07
+      },
+      "record_terminal_session": false,
+      "suppress_max_turns_warning": true
+    },
+    "model_api_key_name": "OPENROUTER_API_KEY",
+    "model_name": "openrouter/deepseek/deepseek-v4.1-flash",
+    "name": "terminus-2"
+  }
+}

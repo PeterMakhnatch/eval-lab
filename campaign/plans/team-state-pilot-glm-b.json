@@ -1,0 +1,39 @@
+{
+  "about": "terminus-2 with GLM 5.3 through OpenRouter, pinned to the Together endpoint at list price, reasoning effort high, in every real seat",
+  "each": {
+    "kwargs": {
+      "llm_call_kwargs": {
+        "extra_body": {
+          "provider": {
+            "allow_fallbacks": false,
+            "only": [
+              "together"
+            ],
+            "max_price": {
+              "prompt": 1.4,
+              "completion": 4.4
+            }
+          },
+          "reasoning": {
+            "effort": "high"
+          }
+        }
+      },
+      "max_turns": 60,
+      "model_info": {
+        "cache_read_input_token_cost": 2.6e-07,
+        "input_cost_per_token": 1.4e-06,
+        "litellm_provider": "openrouter",
+        "max_input_tokens": 1048575,
+        "max_output_tokens": 943717,
+        "mode": "chat",
+        "output_cost_per_token": 4.4e-06
+      },
+      "record_terminal_session": false,
+      "suppress_max_turns_warning": true
+    },
+    "model_api_key_name": "OPENROUTER_API_KEY",
+    "model_name": "openrouter/z-ai/glm-5.3",
+    "name": "terminus-2"
+  }
+}

@@ -872,3 +872,35 @@ Written after the trials of Amendment 23 and before the trials of this amendment
 - Change: the 3 instances run 1 more time in `team-8`, with the same roster and the same task bytes, 1 trial at a time. Plan `campaign/plans/team-state-pilot-sol-crowd-r.toml`. Its cap is $1.50, inside the $9.00 of Amendment 23 (recorded so far: $4.61).
 - Rule: a rerun trial with no Harbor exception replaces the unmeasured trial of its instance. A rerun trial with a Harbor exception stays unmeasured, and no other run follows. Both sets of trials are reported.
 - No new prediction. The rules and the predictions of Amendment 23 stay.
+
+## Amendment 25 (2026-11-29, about 3:25 AM ET; the push time is the record): the general sentence in Harbor for the 4 models (`slow-r`)
+
+Written before any trial of this amendment.
+
+### Why
+
+- Result 12 shows on `muster host` that 1 general sentence in the system prompt removes the mid-work failure for 3 models. Result 13 shows the failure in Harbor with `terminus-2` for 4 models. Only the hint, which is specific to the task, ran there.
+
+### Cell
+
+- `slow-r`: the 10 instances of `slow-t` with the task bytes of `origin/main`, and 1 change. The sentence of the arm `rule` (Amendment 16) is the last paragraph of the instruction of the tested seat (`instructions/p2.md`), with no change in its words: "When other agents can change the shared state while you work, run 1 state-changing action in each command, and read the shared state again before the next action."
+- `terminus-2` has no option for a system prompt. So the sentence is in the instruction, and not in the system prompt as in Result 12.
+- The world, the script of the stand-in seats and the verifier are those of `slow-t`. Only `p2.md` differs. The derived tasks are in the pilot folder (`subsets/slow-r`), not in the repository. The sha256 of `p2.md` of i01 starts with `ad25710095c5ddc7`.
+- Models, endpoints and rosters: those of Result 13 with no change (`gpt-6.2-sol`, `glm-5.3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash`). 10 trials for each model (1 attempt), 2 trials at once for each model.
+- Plans: `campaign/plans/team-state-pilot-{sol-r,glm-r,kimi-r,deepseek-r}.toml`.
+
+### Money
+
+- Caps: $1.20, $1.20, $1.50 and $0.30 (sum $4.20). Expected cost: $1.81. Recorded so far: $11.91 of the $20.
+
+### Rules, written before the trials
+
+- Measured and unmeasured trials, and the rerun round of the tool: as in Amendment 17.
+- The reference of each model is its `slow-t` result in Harbor (Result 13): 12 of 20, 4 of 20, 0 of 20 and 0 of 20.
+- The sentence helps a model when its pass rate in `slow-r` is at least 0.20 above its `slow-t` rate.
+- Reported: the reactions on exposed trials (the measure of Result 10), the reads between the opens, and the recorded cost of a `slow-r` result against a `slow-t` result.
+- No control runs in this arm.
+
+### Prediction, written now
+
+- The sentence helps each of the 4 models, and each model passes at least 7 of 10 trials.

@@ -736,7 +736,7 @@ Written before any trial of Amendment 17. No trial of Amendment 17 has run. No m
 - For the cells that run, the rules, the predictions, the stop rules and the rules for unmeasured trials of Amendment 17 stay with no change.
 - The predictions for `depot`, `dossier` and `inquiry` have no test in this pilot.
 
-## Amendment 21 (2026-11-29, 12:52 AM ET): the first start of the paid pilot, and its changes before the next trials
+## Amendment 21 (2026-11-29, 12:50 AM ET): the first start of the paid pilot, and its changes before the next trials
 
 Written before any trial of the new plans of this amendment. The 4 measured trials of `gpt-6.2-sol` are known by their counts, their `probe_pass` values, their cost and their token counts. This amendment changes no rule for them.
 

@@ -19,11 +19,11 @@ run_args = ["--env", "docker"]
 
 [money]
 provider = "openrouter"
-key_env = "OPENROUTER_KEY_MUSTER"
 probe = ["keys", "run", "--", "sh", "-c", "printf 'header = \"Authorization: Bearer %s\"\\n' \"$OPENROUTER_API_KEY\" | curl -q -s -m 30 -K - https://openrouter.ai/api/v1/credits | python3 -c 'import json,sys; d=json.load(sys.stdin)[\"data\"]; print(round(d[\"total_credits\"]-d[\"total_usage\"],2))'"]
+key_limit_probe = ["keys", "run", "--", "sh", "-c", "printf 'header = \"Authorization: Bearer %s\"\\n' \"$OPENROUTER_API_KEY\" | curl -q -s -m 30 -K - https://openrouter.ai/api/v1/key | python3 -c 'import json,sys; d=json.load(sys.stdin)[\"data\"]; lim=d[\"limit\"]; eff=(d.get(\"effective_budget\") or {}).get(\"remaining_usd\"); vals=([d[\"limit_remaining\"]] if lim is not None else [])+([eff] if eff is not None else []); ok=all(type(v) in (int,float) and v==v for v in vals); ok or sys.exit(1); print(max(0.0, round(min(vals), 4)) if vals else \"none\")'"]
 probe_timeout_seconds = 60
 floor_usd = 1.00
-cap_usd = 8.50
+cap_usd = 4.60
 cap_roots = ["~/Developer/eval-lab-results/team-state-paid-pilot-2026-11-28/sol/scored"]
 unknown_seat_usd = 0.36
 expected_seats = 1
@@ -61,31 +61,7 @@ reserve_usd = 1.15
 rerun_reserve_usd = 0.40
 expected_usd = 0.75
 
-[[arms]]
-name = "sol-depot-storm-probe"
-tasks = "~/Developer/eval-lab/.worktrees/fable-paidpilot/muster/tasks/depot/build/storm-probe"
-attempts = 1
-reserve_usd = 2.85
-rerun_reserve_usd = 0.95
-expected_usd = 1.90
-
-[[arms]]
-name = "sol-dossier-cascade-probe"
-tasks = "~/Developer/eval-lab/.worktrees/fable-paidpilot/muster/tasks/dossier/build/cascade-probe"
-attempts = 1
-reserve_usd = 2.05
-rerun_reserve_usd = 0.70
-expected_usd = 1.35
-
-[[arms]]
-name = "sol-inquiry-mixed-probe"
-tasks = "~/Developer/eval-lab/.worktrees/fable-paidpilot/muster/tasks/inquiry/build/mixed-probe"
-attempts = 1
-reserve_usd = 1.80
-rerun_reserve_usd = 0.60
-expected_usd = 1.20
-
 [[lanes]]
 name = "sol"
 concurrency = 2
-arms = ["sol-slow-t", "sol-slow-c", "sol-fresh-t", "sol-depot-storm-probe", "sol-dossier-cascade-probe", "sol-inquiry-mixed-probe"]
+arms = ["sol-slow-t", "sol-slow-c", "sol-fresh-t"]

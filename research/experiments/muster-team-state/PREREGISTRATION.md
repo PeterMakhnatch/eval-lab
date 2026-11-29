@@ -904,3 +904,33 @@ Written before any trial of this amendment.
 ### Prediction, written now
 
 - The sentence helps each of the 4 models, and each model passes at least 7 of 10 trials.
+
+## Amendment 26 (2026-11-29, about 4:20 AM ET; the push time is the record): a control for the general sentence in Harbor (`slow-cr`)
+
+Written before any trial of this amendment.
+
+### Why
+
+- Result 16 has no control. It does not show if the sentence harms the work when no teammate takes the boxes of the agent, and it does not show the cost of the sentence in that case.
+
+### Cell
+
+- `slow-cr`: the 10 instances of the control `slow-c` with the task bytes of `origin/main`, and the same 1 change as in `slow-r`: the sentence is the last paragraph of `instructions/p2.md`. The instruction of `slow-c` is the same text as the instruction of `slow-t`, so `p2.md` of `slow-cr` is the same file as in `slow-r` (its sha256 starts with `ad25710095c5ddc7`). The world and the script of the stand-in seats are those of `slow-c`. The derived tasks are in the pilot folder (`subsets/slow-cr`).
+- Models, endpoints, rosters and harness: those of Results 13 and 16. 10 trials for each model (1 attempt), 2 trials at once for each model.
+- Plans: `campaign/plans/team-state-pilot-{sol,glm,kimi,deepseek}-cr.toml`.
+
+### Money
+
+- Caps: $0.90, $1.20, $1.50 and $0.40 (sum $4.00). Expected cost: $1.77. Recorded so far: $13.99 of the $20.
+- A second study uses the same key since 1:44 AM ET (its ledger is `overnight-multiagent-study-2026-11-29/spend-ledger.jsonl`). So the counter of the key is not the cost of this study.
+
+### Rules, written before the trials
+
+- Measured and unmeasured trials, and the rerun round of the tool: as in Amendment 17.
+- The reference of each model is its `slow-c` result in Harbor (Result 13): 10 of 10, 10 of 10, 9 of 10 and 10 of 10.
+- The sentence does not harm the control of a model when the model passes `slow-cr` in at least 9 of 10 trials (the control condition of Amendment 14). It harms the control when the model passes 7 of 10 or fewer. 8 of 10 is open.
+- Reported: the mean reward, the reads between the opens, and the recorded cost of a `slow-cr` result against a `slow-c` result.
+
+### Prediction, written now
+
+- The sentence does not harm the control of any of the 4 models. A `slow-cr` result costs 1.5 to 3 times a `slow-c` result.

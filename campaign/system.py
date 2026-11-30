@@ -8,11 +8,12 @@ import subprocess
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
-from http.client import HTTPException, HTTPSConnection
+from http.client import HTTPSConnection
 from pathlib import Path
 from typing import IO, Protocol
 
 from campaign.keyenv import scrub_environment
+from seatcore.openrouter import fetch_https_bytes
 
 MAX_CAPTURE_BYTES = 4_000_000
 MAX_PROCESSES = 100_000
@@ -101,15 +102,14 @@ class RealSystem:
         return os.environ.get(name)
 
     def openrouter_key(self, key: str, timeout: float, size: int) -> bytes | None:
-        connection = HTTPSConnection("openrouter.ai", timeout=timeout)
-        try:
-            connection.request("GET", "/api/v1/key", headers={"Authorization": f"Bearer {key}"})
-            with connection.getresponse() as response:
-                return response.read(size) if response.status == 200 else None
-        except (OSError, HTTPException, ValueError):
-            return None
-        finally:
-            connection.close()
+        return fetch_https_bytes(
+            "openrouter.ai",
+            "/api/v1/key",
+            key,
+            timeout=timeout,
+            max_bytes=size,
+            connection_cls=HTTPSConnection,
+        )
 
     def spawn(self, argv: list[str], cwd: Path, env: dict[str, str], log: Path, owner: int, *,
               scrub_keys: bool = False) -> int:

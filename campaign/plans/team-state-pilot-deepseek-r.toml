@@ -7,10 +7,10 @@ max_trials_at_once = 2
 [command]
 argv = [
   "keys", "run", "--", "uv", "run", "--no-sync", "python", "-m", "muster", "run", "{tasks}",
-  "--roster", "~/Developer/eval-lab/.worktrees/fable-paidpilot/campaign/plans/team-state-pilot-deepseek.json",
+  "--roster", "~/Developer/eval-lab/campaign/plans/team-state-pilot-deepseek.json",
   "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}",
 ]
-cwd = "~/Developer/eval-lab/.worktrees/fable-paidpilot"
+cwd = "~/Developer/eval-lab"
 env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }
 
 [harbor]

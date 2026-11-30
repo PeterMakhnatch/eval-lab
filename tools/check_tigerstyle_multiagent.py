@@ -17,7 +17,7 @@ MAX_FN_LINES = 70
 MAX_FILES = 20_000
 MAX_AST_NODES = 500_000
 MAX_TOKENS = 500_000
-TARGET_ROOTS = frozenset({"src", "muster", "tidegauge", "tools"})
+TARGET_ROOTS = frozenset({"src", "seatcore", "muster", "tidegauge", "tools"})
 ALLOWED_COMMENT_RE = re.compile(
     r"^#\s*(?:"
     r"noqa(?::\s*[A-Z]{1,8}[0-9]{1,5}(?:\s*,\s*[A-Z]{1,8}[0-9]{1,5})*)?"

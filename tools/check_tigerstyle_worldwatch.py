@@ -21,7 +21,8 @@ FAMILIES = (
     "compactshift_v1", "skewledger_v1", "protofit_v1", "transact_mem_v1", "replan_v1", "audit_v1", "gridlock_v1",
 )
 PURE_STDLIB = sys.stdlib_module_names | {"__future__"}
-WORLDWATCH_ALLOWED = PURE_STDLIB | {"worldwatch"}
+SEATCORE_ALLOWED = PURE_STDLIB | {"seatcore"}
+WORLDWATCH_ALLOWED = PURE_STDLIB | {"worldwatch", "seatcore"}
 TASK_TEMPLATE_ALLOWED = PURE_STDLIB | {"worldkit", "codec"}
 TASK_HOST_ALLOWED = PURE_STDLIB | {"worldkit", "codec", "build", "world", "verify", "muster", "worldwatch"}
 KIT_V2_ALLOWED = PURE_STDLIB | {"codec"}
@@ -44,6 +45,8 @@ class _Fn:
 
 def _collect_targets(root: Path) -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = []
+    for path in sorted((root / "seatcore").glob("*.py")):
+        files.append((path, "seatcore"))
     for path in sorted((root / "worldwatch").glob("*.py")):
         files.append((path, "worldwatch"))
     for fam in FAMILIES:
@@ -69,6 +72,8 @@ def _collect_targets(root: Path) -> list[tuple[Path, str]]:
 
 
 def _allowed_for_mode(mode: str) -> frozenset[str]:
+    if mode == "seatcore":
+        return SEATCORE_ALLOWED
     if mode == "worldwatch":
         return WORLDWATCH_ALLOWED
     if mode == "task_template":
@@ -88,14 +93,14 @@ def _check_import_node(rel: str, node: ast.AST, mode: str, allowed: frozenset[st
             if top not in allowed:
                 errs.append(f"{rel}:{node.lineno} disallowed import {top!r} for mode {mode}")
     elif isinstance(node, ast.ImportFrom):
-        max_rel = 1 if mode == "worldwatch" else 0
+        max_rel = 1 if mode in ("worldwatch", "seatcore") else 0
         if node.level > max_rel:
             errs.append(f"{rel}:{node.lineno} disallowed relative import level {node.level}")
         elif node.level == 0 and node.module:
             top = node.module.split(".")[0]
             if top not in allowed:
                 errs.append(f"{rel}:{node.lineno} disallowed import {top!r} for mode {mode}")
-        if mode in ("worldwatch", "task_template", "checker"):
+        if mode in ("seatcore", "worldwatch", "task_template", "checker"):
             for alias in node.names:
                 if alias.name in BANNED_DYNAMIC_IMPORTS:
                     errs.append(f"{rel}:{node.lineno} disallowed dynamic import {alias.name!r}")

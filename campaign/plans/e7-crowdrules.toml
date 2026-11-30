@@ -10,7 +10,7 @@ argv = [
   "--roster", "~/Developer/muster-runs/e5/rosters/t2-or-flash-deepinfra.json",
   "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}",
 ]
-cwd = "~/Developer/eval-lab/.worktrees/fable-e5-run"
+cwd = "~/Developer/eval-lab"
 env = { MUSTER_HARBOR = "{harbor}" }
 
 [harbor]

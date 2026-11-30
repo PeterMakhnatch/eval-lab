@@ -38,6 +38,10 @@ Outputs:
   reference bytes, original-source SHA256s, original fix commits and the exact
   recovery applied. The historical index and frozen experiment inputs remain
   unchanged.
+- `references/THIRD-PARTY-NOTICE.md`, `references/THIRD-PARTY.csv`: third-party
+  licence notices and resumable upstream SPDX inventory (`scripts/audit_mimo_licences.py --resume`);
+  the extracted `.patch` and witness files derive from upstream repos and are
+  not Apache-2.0 licensed.
 - `release-ledger.csv`: the fleet's Python roots; the ntfy root points to a real
   `mimo-v6-environment-repair@1` record rather than pretending an environment
   repair is part of the upstream reference patch.

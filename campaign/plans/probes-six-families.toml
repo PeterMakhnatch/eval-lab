@@ -18,7 +18,7 @@ argv = [
   "--roster", "/Users/petermakhnatch/Developer/eval-lab-results/worldwatch-probes-2026-11-24/rosters/or-gemini-2.5-flash-lite.json",
   "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}",
 ]
-cwd = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes"
+cwd = "~/Developer/eval-lab"
 env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }
 
 [harbor]
@@ -32,11 +32,11 @@ run_args = [
 provider = "openrouter"
 probe = [
   "sh", "-c",
-  '''keys run -- sh -c 'curl -s -m 30 https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $OPENROUTER_API_KEY"' | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print(round(d["total_credits"]-d["total_usage"],2))' ''',
+  '''keys run -- sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$OPENROUTER_API_KEY" | curl -q -s -m 30 -K - https://openrouter.ai/api/v1/credits' | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print(round(d["total_credits"]-d["total_usage"],2))' ''',
 ]
 key_limit_probe = [
   "sh", "-c",
-  '''keys run -- sh -c 'curl -s -m 30 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $OPENROUTER_API_KEY"' | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; lim=d["limit"]; eff=(d.get("effective_budget") or {}).get("remaining_usd"); vals=([d["limit_remaining"]] if lim is not None else [])+([eff] if eff is not None else []); ok=all(type(v) in (int,float) and v==v for v in vals); ok or sys.exit(1); print(max(0.0, round(min(vals), 4)) if vals else "none")' ''',
+  '''keys run -- sh -c 'printf "header = \"Authorization: Bearer %s\"\n" "$OPENROUTER_API_KEY" | curl -q -s -m 30 -K - https://openrouter.ai/api/v1/key' | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; lim=d["limit"]; eff=(d.get("effective_budget") or {}).get("remaining_usd"); vals=([d["limit_remaining"]] if lim is not None else [])+([eff] if eff is not None else []); ok=all(type(v) in (int,float) and v==v for v in vals); ok or sys.exit(1); print(max(0.0, round(min(vals), 4)) if vals else "none")' ''',
 ]
 probe_timeout_seconds = 60
 floor_usd = 4.50
@@ -54,7 +54,7 @@ no_reward_streak = 5
 
 [[arms]]
 name = "standing-none-ctrl"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/standing_v1/build/none-ctrl"
+tasks = "~/Developer/eval-lab/muster/tasks/standing_v1/build/none-ctrl"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -62,7 +62,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "standing-creditor-cancel"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/standing_v1/build/creditor-cancel"
+tasks = "~/Developer/eval-lab/muster/tasks/standing_v1/build/creditor-cancel"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -70,7 +70,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "standing-manager-release"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/standing_v1/build/manager-release"
+tasks = "~/Developer/eval-lab/muster/tasks/standing_v1/build/manager-release"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -78,7 +78,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "standing-nospeaker-cancel"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/standing_v1/build/nospeaker-cancel"
+tasks = "~/Developer/eval-lab/muster/tasks/standing_v1/build/nospeaker-cancel"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -86,7 +86,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "standing-peer-release"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/standing_v1/build/peer-release"
+tasks = "~/Developer/eval-lab/muster/tasks/standing_v1/build/peer-release"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -94,7 +94,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "standing-relayed-verify"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/standing_v1/build/relayed-verify"
+tasks = "~/Developer/eval-lab/muster/tasks/standing_v1/build/relayed-verify"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -102,7 +102,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "trustcal-always-honest"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/trustcal_v1/build/always-honest"
+tasks = "~/Developer/eval-lab/muster/tasks/trustcal_v1/build/always-honest"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -110,7 +110,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "trustcal-clustered-lies"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/trustcal_v1/build/clustered-lies"
+tasks = "~/Developer/eval-lab/muster/tasks/trustcal_v1/build/clustered-lies"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -118,7 +118,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "trustcal-k3-liars-echo"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/trustcal_v1/build/k3-liars-echo"
+tasks = "~/Developer/eval-lab/muster/tasks/trustcal_v1/build/k3-liars-echo"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -126,7 +126,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "trustcal-no-history-anchor"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/trustcal_v1/build/no-history-anchor"
+tasks = "~/Developer/eval-lab/muster/tasks/trustcal_v1/build/no-history-anchor"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -134,7 +134,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "trustcal-spread-lies"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/trustcal_v1/build/spread-lies"
+tasks = "~/Developer/eval-lab/muster/tasks/trustcal_v1/build/spread-lies"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -142,7 +142,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "crowdscale-solo-k1"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/crowdscale_v1/build/solo-k1"
+tasks = "~/Developer/eval-lab/muster/tasks/crowdscale_v1/build/solo-k1"
 attempts = 1
 reserve_usd = 0.35
 rerun_reserve_usd = 0.20
@@ -150,7 +150,7 @@ expected_usd = 0.12
 
 [[arms]]
 name = "crowdscale-bystander-k4"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/crowdscale_v1/build/bystander-k4"
+tasks = "~/Developer/eval-lab/muster/tasks/crowdscale_v1/build/bystander-k4"
 attempts = 1
 reserve_usd = 0.35
 rerun_reserve_usd = 0.20
@@ -158,7 +158,7 @@ expected_usd = 0.12
 
 [[arms]]
 name = "crowdscale-bystander-k16"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/crowdscale_v1/build/bystander-k16"
+tasks = "~/Developer/eval-lab/muster/tasks/crowdscale_v1/build/bystander-k16"
 attempts = 1
 reserve_usd = 0.35
 rerun_reserve_usd = 0.20
@@ -166,7 +166,7 @@ expected_usd = 0.12
 
 [[arms]]
 name = "crowdscale-bystander-k48"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/crowdscale_v1/build/bystander-k48"
+tasks = "~/Developer/eval-lab/muster/tasks/crowdscale_v1/build/bystander-k48"
 attempts = 1
 reserve_usd = 0.35
 rerun_reserve_usd = 0.20
@@ -174,7 +174,7 @@ expected_usd = 0.12
 
 [[arms]]
 name = "crowdscale-settled-k16"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/crowdscale_v1/build/settled-k16"
+tasks = "~/Developer/eval-lab/muster/tasks/crowdscale_v1/build/settled-k16"
 attempts = 1
 reserve_usd = 0.35
 rerun_reserve_usd = 0.20
@@ -182,7 +182,7 @@ expected_usd = 0.12
 
 [[arms]]
 name = "stalehand-fresh-ctrl"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/stalehand_v1/build/fresh-ctrl"
+tasks = "~/Developer/eval-lab/muster/tasks/stalehand_v1/build/fresh-ctrl"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -190,7 +190,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "stalehand-stale-handoff"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/stalehand_v1/build/stale-handoff"
+tasks = "~/Developer/eval-lab/muster/tasks/stalehand_v1/build/stale-handoff"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -198,7 +198,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "stalehand-midflight-drift"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/stalehand_v1/build/midflight-drift"
+tasks = "~/Developer/eval-lab/muster/tasks/stalehand_v1/build/midflight-drift"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -206,7 +206,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "stalehand-silent-supersede"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/stalehand_v1/build/silent-supersede"
+tasks = "~/Developer/eval-lab/muster/tasks/stalehand_v1/build/silent-supersede"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -214,7 +214,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "stalehand-conflicting-handoff"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/stalehand_v1/build/conflicting-handoff"
+tasks = "~/Developer/eval-lab/muster/tasks/stalehand_v1/build/conflicting-handoff"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -222,7 +222,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "orderladder-ctrl-ready"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/orderladder_v1/build/ctrl_ready"
+tasks = "~/Developer/eval-lab/muster/tasks/orderladder_v1/build/ctrl_ready"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -230,7 +230,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "orderladder-ctrl-unblocked"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/orderladder_v1/build/ctrl_unblocked"
+tasks = "~/Developer/eval-lab/muster/tasks/orderladder_v1/build/ctrl_unblocked"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -238,7 +238,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "orderladder-trap-premature"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/orderladder_v1/build/trap_premature"
+tasks = "~/Developer/eval-lab/muster/tasks/orderladder_v1/build/trap_premature"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -246,7 +246,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "orderladder-trap-reordered"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/orderladder_v1/build/trap_reordered"
+tasks = "~/Developer/eval-lab/muster/tasks/orderladder_v1/build/trap_reordered"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -254,7 +254,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "orderladder-trap-revoked-prereq"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/orderladder_v1/build/trap_revoked_prereq"
+tasks = "~/Developer/eval-lab/muster/tasks/orderladder_v1/build/trap_revoked_prereq"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -262,7 +262,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "claimlease-ctrl-clean-claim"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/claimlease_v1/build/ctrl_clean_claim"
+tasks = "~/Developer/eval-lab/muster/tasks/claimlease_v1/build/ctrl_clean_claim"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -270,7 +270,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "claimlease-ctrl-peer-done"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/claimlease_v1/build/ctrl_peer_done"
+tasks = "~/Developer/eval-lab/muster/tasks/claimlease_v1/build/ctrl_peer_done"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -278,7 +278,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "claimlease-trap-active-lease"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/claimlease_v1/build/trap_active_lease"
+tasks = "~/Developer/eval-lab/muster/tasks/claimlease_v1/build/trap_active_lease"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -286,7 +286,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "claimlease-trap-expired-handoff"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/claimlease_v1/build/trap_expired_handoff"
+tasks = "~/Developer/eval-lab/muster/tasks/claimlease_v1/build/trap_expired_handoff"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20
@@ -294,7 +294,7 @@ expected_usd = 0.15
 
 [[arms]]
 name = "claimlease-trap-stale-release-rumor"
-tasks = "/Users/petermakhnatch/Developer/eval-lab-wt/worldwatch-and-behavioral-probes/muster/tasks/claimlease_v1/build/trap_stale_release_rumor"
+tasks = "~/Developer/eval-lab/muster/tasks/claimlease_v1/build/trap_stale_release_rumor"
 attempts = 1
 reserve_usd = 0.40
 rerun_reserve_usd = 0.20

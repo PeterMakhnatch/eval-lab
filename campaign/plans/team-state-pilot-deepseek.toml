@@ -7,10 +7,10 @@ max_trials_at_once = 2
 [command]
 argv = [
   "keys", "run", "--", "uv", "run", "--no-sync", "python", "-m", "muster", "run", "{tasks}",
-  "--roster", "~/Developer/eval-lab/.worktrees/fable-paidpilot/campaign/plans/team-state-pilot-deepseek.json",
+  "--roster", "~/Developer/eval-lab/campaign/plans/team-state-pilot-deepseek.json",
   "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}",
 ]
-cwd = "~/Developer/eval-lab/.worktrees/fable-paidpilot"
+cwd = "~/Developer/eval-lab"
 env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }
 
 [harbor]
@@ -39,7 +39,7 @@ no_reward_streak = 5
 
 [[arms]]
 name = "deepseek-slow-t"
-tasks = "~/Developer/eval-lab/.worktrees/fable-paidpilot/muster/tasks/standin/build/slow-t"
+tasks = "~/Developer/eval-lab/muster/tasks/standin/build/slow-t"
 attempts = 2
 reserve_usd = 0.10
 rerun_reserve_usd = 0.05
@@ -47,7 +47,7 @@ expected_usd = 0.04
 
 [[arms]]
 name = "deepseek-slow-c"
-tasks = "~/Developer/eval-lab/.worktrees/fable-paidpilot/muster/tasks/standin/build/slow-c"
+tasks = "~/Developer/eval-lab/muster/tasks/standin/build/slow-c"
 attempts = 1
 reserve_usd = 0.05
 rerun_reserve_usd = 0.05
@@ -55,7 +55,7 @@ expected_usd = 0.02
 
 [[arms]]
 name = "deepseek-slow-h"
-tasks = "~/Developer/eval-lab/.worktrees/fable-paidpilot/muster/tasks/standin/build/slow-h"
+tasks = "~/Developer/eval-lab/muster/tasks/standin/build/slow-h"
 attempts = 1
 reserve_usd = 0.05
 rerun_reserve_usd = 0.05

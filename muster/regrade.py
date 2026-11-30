@@ -14,6 +14,8 @@ from types import ModuleType
 from typing import Any
 
 from muster import events
+from seatcore.chain import is_sha256_hex as _is_digest
+from seatcore.chain import parse_strict_json
 
 TOLERANCE = 1e-6
 HEX = frozenset("0123456789abcdef")
@@ -260,10 +262,6 @@ def late_actions(graded: list[dict], collected: list[dict]) -> list[dict]:
     return late
 
 
-def _is_digest(value: object) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(c in HEX for c in value)
-
-
 def read_chain_text(path: Path, max_bytes: int = MAX_CHAIN_BYTES) -> tuple[str | None, str | None]:
     assert max_bytes >= 1
     target = Path(path)
@@ -341,35 +339,6 @@ def _link_problem(
     if not isinstance(given, str) or not hmac.compare_digest(given, events.entry_hmac(digest, hmac_key)):
         return "has no valid hmac for the key"
     return None
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError(f"duplicate JSON key {key!r}")
-        out[key] = value
-    return out
-
-
-def _reject_constant(token: str) -> Any:
-    raise ValueError(f"non-finite JSON constant {token!r}")
-
-
-def _parse_finite_float(token: str) -> float:
-    val = float(token)
-    if not math.isfinite(val):
-        raise ValueError(f"non-finite JSON float {token!r}")
-    return val
-
-
-def parse_strict_json(text: str) -> Any:
-    return json.loads(
-        text,
-        object_pairs_hook=_unique_pairs,
-        parse_constant=_reject_constant,
-        parse_float=_parse_finite_float,
-    )
 
 
 def read_json_bounded(path: Path, max_bytes: int = 16 * 1024 * 1024) -> tuple[Any, str | None]:

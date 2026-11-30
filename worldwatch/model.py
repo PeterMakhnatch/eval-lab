@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
-import json
 import math
 import re
 from collections.abc import Mapping
@@ -11,14 +9,46 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-GENESIS_HASH = "0" * 64
-HEX_CHARS = frozenset("0123456789abcdef")
-UNHASHED_KEYS = frozenset({"entry_hash", "hmac"})
+from seatcore.chain import (
+    GENESIS_HASH as GENESIS_HASH,
+)
+from seatcore.chain import (
+    HEX_CHARS as HEX_CHARS,
+)
+from seatcore.chain import (
+    MAX_JSON_DEPTH as MAX_JSON_DEPTH,
+)
+from seatcore.chain import (
+    MAX_JSON_NODES as MAX_JSON_NODES,
+)
+from seatcore.chain import (
+    UNHASHED_KEYS as UNHASHED_KEYS,
+)
+from seatcore.chain import (
+    canonical_json as canonical_json,
+)
+from seatcore.chain import (
+    compute_entry_hash as compute_entry_hash,
+)
+from seatcore.chain import (
+    compute_entry_hmac as compute_entry_hmac,
+)
+from seatcore.chain import (
+    is_sha256_hex as is_sha256_hex,
+)
+from seatcore.chain import (
+    parse_strict_json as parse_strict_json,
+)
+from seatcore.chain import (
+    strict_int as strict_int,
+)
+from seatcore.chain import (
+    validate_json_tree as validate_json_tree,
+)
+
 SEAT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
-MAX_JSON_DEPTH = 64
-MAX_JSON_NODES = 100_000
 MAX_REPORT_JSON_NODES = 2_000_000
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_SMALL_JSON_BYTES = 16 * 1024 * 1024
@@ -199,10 +229,6 @@ class DetectorHit:
         }
 
 
-def is_sha256_hex(value: object) -> bool:
-    return isinstance(value, str) and len(value) == 64 and all(ch in HEX_CHARS for ch in value)
-
-
 def is_no_model_name(name: str | None) -> bool:
     if not name:
         return False
@@ -242,12 +268,6 @@ def clamped_nonneg_int(value: Any, max_val: int = 1_000_000_000) -> int | None:
     return None if val is None else min(val, max_val)
 
 
-def strict_int(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value
-
-
 def as_map(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
@@ -285,103 +305,6 @@ def stamp_utc(moment: datetime | None) -> str | None:
     except OverflowError:
         return None
     return utc_val.isoformat().replace("+00:00", "Z")
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON key {key!r}")
-        result[key] = value
-    return result
-
-
-def _reject_constant(token: str) -> Any:
-    raise ValueError(f"non-finite JSON constant {token!r}")
-
-
-def validate_json_tree(
-    root: Any,
-    max_depth: int = MAX_JSON_DEPTH,
-    max_nodes: int = MAX_JSON_NODES,
-) -> None:
-    assert max_depth >= 1 and max_nodes >= 1
-    stack: list[tuple[Any, int]] = [(root, 0)]
-    visited = 0
-    while stack:
-        visited += 1
-        if visited > max_nodes:
-            raise ValueError(f"JSON exceeds {max_nodes} nodes")
-        node, depth = stack.pop()
-        if depth > max_depth:
-            raise ValueError(f"JSON exceeds max depth {max_depth}")
-        if isinstance(node, float):
-            if not math.isfinite(node):
-                raise ValueError("non-finite float in JSON")
-        elif isinstance(node, Mapping):
-            if len(node) + visited > max_nodes + 1:
-                raise ValueError(f"JSON exceeds {max_nodes} nodes")
-            for key, val in node.items():
-                if not isinstance(key, str):
-                    raise ValueError("non-string JSON key")
-                stack.append((val, depth + 1))
-        elif isinstance(node, (list, tuple)):
-            if len(node) + visited > max_nodes + 1:
-                raise ValueError(f"JSON exceeds {max_nodes} nodes")
-            for item in node:
-                stack.append((item, depth + 1))
-
-
-def parse_strict_json(
-    text: str,
-    max_depth: int = MAX_JSON_DEPTH,
-    max_nodes: int = MAX_JSON_NODES,
-) -> Any:
-    assert isinstance(text, str)
-    try:
-        parsed = json.loads(
-            text,
-            object_pairs_hook=_unique_pairs,
-            parse_constant=_reject_constant,
-        )
-    except RecursionError as exc:
-        raise ValueError("JSON nesting exceeded parser limit") from exc
-    validate_json_tree(parsed, max_depth=max_depth, max_nodes=max_nodes)
-    return parsed
-
-
-def canonical_json(
-    value: Any,
-    *,
-    ensure_ascii: bool = False,
-    max_nodes: int = MAX_JSON_NODES,
-) -> str:
-    validate_json_tree(value, max_nodes=max_nodes)
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=ensure_ascii,
-        allow_nan=False,
-    )
-
-
-def compute_entry_hash(event: Mapping[str, Any], *, ensure_ascii: bool = False) -> str:
-    body = {key: val for key, val in event.items() if key not in UNHASHED_KEYS}
-    try:
-        encoded = canonical_json(body, ensure_ascii=ensure_ascii).encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"UTF-8 encode failed: {exc}") from exc
-    digest = hashlib.sha256(encoded).hexdigest()
-    assert len(digest) == 64
-    return digest
-
-
-def compute_entry_hmac(digest: str, key: str) -> str:
-    assert is_sha256_hex(digest) and bool(key)
-    mac = hmac.new(key.encode("utf-8"), digest.encode("ascii"), "sha256").hexdigest()
-    assert len(mac) == 64
-    return mac
 
 
 def make_alert_id(code: str, trial: str | None, seat: str | None, discriminator: str = "") -> str:

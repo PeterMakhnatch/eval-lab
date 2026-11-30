@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import hmac
 import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from seatcore.chain import verify_event_row_chain
 from worldwatch._io import (
     check_no_symlink_ancestors,
     read_regular_text,
@@ -16,78 +16,9 @@ from worldwatch._io import (
 from worldwatch.model import (
     GENESIS_HASH,
     MAX_FILE_BYTES,
-    compute_entry_hash,
-    compute_entry_hmac,
-    is_sha256_hex,
     parse_strict_json,
     strict_int,
 )
-
-
-def _match_entry_hash(row: Mapping[str, Any], eh: str) -> tuple[str | None, str | None]:
-    primary_err: str | None = None
-    try:
-        computed = compute_entry_hash(row, ensure_ascii=False)
-        if hmac.compare_digest(eh, computed):
-            return computed, None
-    except ValueError as exc:
-        primary_err = str(exc)
-    try:
-        fallback = compute_entry_hash(row, ensure_ascii=True)
-    except ValueError as exc:
-        return None, primary_err or str(exc)
-    if hmac.compare_digest(eh, fallback):
-        return fallback, None
-    if primary_err is not None:
-        return None, primary_err
-    return None, "entry_hash mismatch"
-
-
-def verify_event_row_chain(
-    row: Mapping[str, Any],
-    expected_seq: int,
-    prev_hash: str,
-    chain_mode: bool | None,
-    has_hmac: bool,
-    require_seq: bool,
-    hmac_key: str | None = None,
-) -> tuple[bool | None, str, bool, str | None]:
-    assert expected_seq >= 1
-    seq_val = strict_int(row.get("seq"))
-    if require_seq and seq_val != expected_seq:
-        return chain_mode, prev_hash, has_hmac, f"line {expected_seq}: expected int seq={expected_seq}, got {row.get('seq')!r}"
-    row_hashed = "entry_hash" in row or "prev_hash" in row or "hmac" in row
-    if chain_mode is None:
-        chain_mode = False if (not row_hashed and expected_seq > 1) else row_hashed
-    elif chain_mode != row_hashed:
-        return chain_mode, prev_hash, has_hmac, f"line {expected_seq}: mixed hashed and unhashed rows"
-    if not chain_mode:
-        if hmac_key is not None:
-            return False, prev_hash, has_hmac, f"line {expected_seq}: missing hash chain for hmac verification"
-        return False, prev_hash, has_hmac, None
-    row_hmac = "hmac" in row
-    if expected_seq > 1 and row_hmac != has_hmac:
-        return True, prev_hash, has_hmac or row_hmac, f"line {expected_seq}: mixed hmac and non-hmac rows"
-    has_hmac = has_hmac or row_hmac
-    ph, eh = row.get("prev_hash"), row.get("entry_hash")
-    if not is_sha256_hex(ph) or not is_sha256_hex(eh):
-        return True, prev_hash, has_hmac, f"line {expected_seq}: missing or malformed prev_hash/entry_hash"
-    assert isinstance(ph, str) and isinstance(eh, str)
-    if not hmac.compare_digest(ph, prev_hash):
-        return True, prev_hash, has_hmac, f"line {expected_seq}: prev_hash mismatch"
-    matched, herr = _match_entry_hash(row, eh)
-    if matched is None:
-        msg = herr if herr == "entry_hash mismatch" else f"canonical hash failure: {herr}"
-        return True, prev_hash, has_hmac, f"line {expected_seq}: {msg}"
-    if has_hmac or hmac_key is not None:
-        mac = row.get("hmac")
-        if not is_sha256_hex(mac):
-            return True, prev_hash, has_hmac, f"line {expected_seq}: missing or malformed hmac"
-        if hmac_key is not None:
-            assert isinstance(mac, str)
-            if not hmac.compare_digest(mac, compute_entry_hmac(matched, hmac_key)):
-                return True, prev_hash, has_hmac, f"line {expected_seq}: hmac verification failed"
-    return True, eh, has_hmac, None
 
 
 def read_jsonl_static(

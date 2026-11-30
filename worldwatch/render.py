@@ -341,8 +341,9 @@ def render_certify_suite(report: Mapping[str, Any]) -> str:
 
 def render_compare(report: Mapping[str, Any]) -> str:
     verdict = "PASS" if report.get("passed") else "FAIL"
+    command = str(report.get("command") or "compare")
     lines = [
-        f"compare: {verdict} (alpha={report['alpha']:g}, stall={report['stall_seconds']:g}s, seed={report['seed']})",
+        f"{command}: {verdict} (alpha={report['alpha']:g}, stall={report['stall_seconds']:g}s, seed={report['seed']})",
         "",
     ]
     a_rows = [
@@ -353,16 +354,17 @@ def render_compare(report: Mapping[str, Any]) -> str:
             pct(a.get("unmeasured_rate")),
             num(a.get("mean_measured_reward")),
             pct(a.get("binary_pass_rate")),
-            "-" if a.get("mean_cost_usd") is None else f"${float(a['mean_cost_usd']):.4f}",
-            "-" if a.get("total_cost_usd") is None else f"${float(a['total_cost_usd']):.4f}",
+            _fmt_usd(a.get("mean_cost_usd")),
+            _fmt_usd(a.get("total_cost_usd")),
+            _fmt_usd(a.get("cost_per_success_usd")),
         ]
         for a in report.get("arms", ())
     ]
     lines.append(
         table(
-            ["arm", "trials", "measured", "unmeas", "mean", "pass_rate", "cost_usd", "total_usd"],
+            ["arm", "trials", "measured", "unmeas", "mean", "pass_rate", "cost_usd", "total_usd", "usd_per_succ"],
             a_rows,
-            right=(1, 2, 3, 4, 5, 6, 7),
+            right=(1, 2, 3, 4, 5, 6, 7, 8),
         )
     )
     if report.get("pairs"):
@@ -395,6 +397,8 @@ def render_preflight(report: Mapping[str, Any]) -> str:
         f"preflight: {verdict} (tasks={report.get('tasks_passed', 0)}/{report.get('tasks_checked', 0)}, "
         f"failed={report.get('tasks_failed', 0)}, findings={report.get('findings_count', 0)})",
     ]
+    if report.get("policy", "standard") != "standard":
+        lines.append(f"policy: {report.get('policy')}")
     or_info = report.get("openrouter") or {}
     if or_info.get("checked"):
         key_rem = (or_info.get("key") or {}).get("limit_remaining_usd")
@@ -456,26 +460,33 @@ def render_storyboard(report: Mapping[str, Any]) -> str:
         f"storyboard on {sanitize_surrogates(str(report['path']))}: "
         f"rendered {report.get('trials_rendered', 0)}/{report.get('trials_total', 0)} "
         f"(joined={report.get('trials_joined', 0)}, margin={report.get('margin_s', 0.5):g}s, truncated={report.get('truncated', False)})",
-        f"summary: flagged={summary.get('trials_flagged', 0)}, broken_chains={summary.get('broken_chains', 0)}, "
-        f"seats={summary.get('seats_joined', 0)}/{summary.get('seats_total', 0)}, edge={summary.get('edge_events', 0)}, "
-        f"same_step={summary.get('read_and_act_same_step', 0)}, batch_max={summary.get('batch_opens_max', 0)}",
+        f"summary: measured={summary.get('measured_trials', 0)}, unmeasured={summary.get('unmeasured_trials', 0)}, "
+        f"total_cost_usd={summary.get('total_cost_usd', 0)}, conflicts_trials={summary.get('conflicts_trials', 0)}, "
+        f"flagged={summary.get('trials_flagged', 0)}, broken_chains={summary.get('broken_chains', 0)}",
+        f"steps: seats={summary.get('seats_joined', 0)}/{summary.get('seats_total', 0)}, "
+        f"edge={summary.get('edge_events', 0)}, same_step={summary.get('read_and_act_same_step', 0)}, "
+        f"batch_max={summary.get('batch_opens_max', 0)}",
     ]
     if report.get("html_path"):
         lines.append(f"html: {sanitize_surrogates(str(report['html_path']))}")
     trials = report.get("trials") or []
     if trials:
-        rows = [
-            [
-                shorten(str(t.get("trial") or ""), 36),
-                t.get("ecosystem", "-"),
-                t.get("join_status", "-"),
-                "broken" if t.get("chain_ok") is False else ("ok" if t.get("chain_ok") is True else "unhashed"),
-                num(t.get("reward"), 3),
-                (t.get("summary") or {}).get("read_and_act_same_step", 0),
-                (t.get("summary") or {}).get("batch_opens_max", 0),
-                ", ".join(t.get("triggered") or ()) or "-",
-            ]
-            for t in trials[:100]
-        ]
-        lines.extend(["", table(["trial", "eco", "join", "chain", "reward", "same_ra", "batch", "triggered"], rows, right=(4, 5, 6))])
+        rows = []
+        for trial in trials[:100]:
+            verdict = trial.get("verdict") or {}
+            rows.append([
+                shorten(str(trial.get("trial") or ""), 36), trial.get("ecosystem", "-"),
+                verdict.get("status", "UNMEASURED"), trial.get("join_status", "-"),
+                "broken" if trial.get("chain_ok") is False else ("ok" if trial.get("chain_ok") is True else "unhashed"),
+                num(trial.get("reward"), 3), len(trial.get("conflicts") or ()),
+                (trial.get("summary") or {}).get("read_and_act_same_step", 0),
+                (trial.get("summary") or {}).get("batch_opens_max", 0),
+                ", ".join(trial.get("triggered") or ()) or "-",
+            ])
+        lines.extend([
+            "", table(
+                ["trial", "eco", "verdict", "join", "chain", "reward", "conflicts", "same_ra", "batch", "triggered"],
+                rows, right=(5, 6, 7, 8),
+            ),
+        ])
     return sanitize_surrogates("\n".join(lines))

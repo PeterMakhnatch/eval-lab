@@ -1,31 +1,34 @@
 from __future__ import annotations
 
 import math
-import os
-import re
-import tomllib
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from random import Random
 from typing import Any
 
+from worldwatch._compare_arms import (
+    _extract_pairing_key,
+    _parse_arm_spec,
+    resolve_arm_groups,
+)
+from worldwatch._compare_arms import (
+    _key_from_task_path as _key_from_task_path,
+)
+from worldwatch._compare_arms import (
+    _key_from_trial_name as _key_from_trial_name,
+)
 from worldwatch._compare_html import write_compare_html
 from worldwatch._compare_triad import compute_triad_decomposition, extract_trial_tokens
-from worldwatch._io import (
-    check_no_symlink_ancestors,
-    discover_trials,
-    read_regular_text,
-    read_tolerant_json_object,
-)
-from worldwatch._trial import TrialBundle, load_trial_bundle
+from worldwatch._io import discover_trials
+from worldwatch._trial import load_trial_bundle
 from worldwatch.detectors import analyze_trial_detectors
 from worldwatch.model import (
     DEFAULT_STALL_SECONDS,
     DETECTOR_NAMES,
     MAX_TRIALS,
     InputError,
-    as_map,
     finite_float,
 )
 from worldwatch.validity import classify_trial_validity, fisher_exact_two_sided
@@ -36,10 +39,6 @@ _MAX_SEED = 2**64 - 1
 _MAX_METRIC_ABS = 1e9
 _EXACT_FLIP_LIMIT = 16
 _MC_FLIPS = 10_000
-_FAM_INST_RE = re.compile(r"^([A-Za-z0-9_.-]+?)-(i\d+)$")
-_HARBOR_TAIL_RE = re.compile(r"^[A-Za-z0-9]{6,12}$")
-_HARBOR_HASH7_RE = re.compile(r"^[A-Za-z0-9]{7}$")
-_INST_TOKEN_RE = re.compile(r"^i\d+$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +53,7 @@ class _TrialEntry:
     cost_usd: float | None
     triggered: frozenset[str]
     tokens: int | None = None
+    comms_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,165 +63,27 @@ class _ArmEval:
     by_exact_key: dict[tuple[str, str, str], tuple[_TrialEntry, ...]]
 
 
-def _parse_arm_spec(spec: str) -> tuple[str | None, Path]:
-    if "=" in spec and not os.path.exists(spec):
-        label, _, raw_path = spec.partition("=")
-        if label.strip() and raw_path.strip():
-            return label.strip(), Path(raw_path.strip())
-    return None, Path(spec)
-
-
-def _normalize_instance_token(family: str, raw_inst: Any) -> str:
-    if isinstance(raw_inst, int) and not isinstance(raw_inst, bool):
-        return f"i{raw_inst:02d}"
-    txt = str(raw_inst or "").strip()
-    if family and txt.startswith(f"{family}-") and len(txt) > len(family) + 1:
-        txt = txt[len(family) + 1 :]
-    if txt.isdigit():
-        return f"i{int(txt):02d}"
-    if len(txt) == 2 and txt[0] == "i" and txt[1].isdigit():
-        return f"i{int(txt[1]):02d}"
-    return txt or "default"
-
-
-def _key_from_task_toml(toml_path: Path, *, root: Path | None = None) -> tuple[str, str, str] | None:
-    text, err = read_regular_text(toml_path, max_bytes=262_144, root=root)
-    if err is not None or text is None:
-        return None
-    try:
-        doc = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        return None
-    meta = as_map(doc.get("metadata"))
-    fam, cond, inst = meta.get("family"), meta.get("condition"), meta.get("instance")
-    if isinstance(fam, str) and fam.strip() and isinstance(cond, str) and cond.strip() and inst is not None:
-        fam_clean = fam.strip()
-        return (fam_clean, cond.strip(), _normalize_instance_token(fam_clean, inst))
-    return None
-
-
-def _key_from_task_path(raw_path: str) -> tuple[str, str, str] | None:
-    clean = raw_path.strip().rstrip("/")
-    if not clean or clean in ("sim-task", "bespoke-sim"):
-        return None
-    tp = Path(clean)
-    parts3 = tp.name.split("__")
-    if len(parts3) == 3 and all(parts3):
-        return (parts3[0], parts3[1], _normalize_instance_token(parts3[0], parts3[2]))
-    toml_cand = tp / "task.toml"
-    if check_no_symlink_ancestors(toml_cand) is None and not os.path.islink(tp) and os.path.isfile(toml_cand):
-        meta_key = _key_from_task_toml(toml_cand, root=tp)
-        if meta_key is not None:
-            return meta_key
-    segs = [s for s in tp.parts if s not in ("", "/", ".")]
-    if len(segs) >= 3 and segs[-3] == "build":
-        base, cond = segs[-1], segs[-2]
-        m = _FAM_INST_RE.match(base)
-        fam = segs[-4] if len(segs) >= 4 else (m.group(1) if m else cond)
-        return (fam, cond, _normalize_instance_token(fam, base))
-    return None
-
-
-def _is_harbor_hash7(tok: str) -> bool:
-    return (
-        bool(_HARBOR_HASH7_RE.fullmatch(tok))
-        and not _INST_TOKEN_RE.fullmatch(tok)
-        and any(c.isdigit() or c.isupper() for c in tok)
-    )
-
-
-def _extract_task_name_hint(t_clean: str) -> tuple[str, str | None]:
-    m = _FAM_INST_RE.match(t_clean)
-    if m:
-        return m.group(1), _normalize_instance_token(m.group(1), m.group(2))
-    if _INST_TOKEN_RE.fullmatch(t_clean):
-        return "", _normalize_instance_token("", t_clean)
-    return "", None
-
-
-def _key_from_trial_name(trial_name: str, task_name: str) -> tuple[str, str, str]:
-    t_clean = task_name.strip().rsplit("/", 1)[-1]
-    t_parts = t_clean.split("__")
-    if len(t_parts) == 3 and all(t_parts):
-        return (t_parts[0], t_parts[1], _normalize_instance_token(t_parts[0], t_parts[2]))
-    fam_hint, inst_hint = _extract_task_name_hint(t_clean)
-    parts = [p for p in trial_name.strip().split("__") if p]
-    if len(parts) >= 4 and _HARBOR_TAIL_RE.fullmatch(parts[-1]) and not _INST_TOKEN_RE.fullmatch(parts[-1]):
-        parts = parts[:-1]
-    elif (
-        len(parts) == 3
-        and _HARBOR_HASH7_RE.fullmatch(parts[2])
-        and not _INST_TOKEN_RE.fullmatch(parts[2])
-        and parts[2] != "default"
-        and (any(c.isdigit() or c.isupper() for c in parts[2]) or len(f"{parts[0]}__{parts[1]}") >= 30)
-    ):
-        inst_resolved = inst_hint if (inst_hint and (not fam_hint or fam_hint == parts[0])) else "default"
-        return (parts[0], parts[1], inst_resolved)
-    elif len(parts) == 2 and _is_harbor_hash7(parts[1]):
-        parts = [parts[0]]
-    if len(parts) >= 3:
-        fam, cond, raw_inst = parts[0], parts[1], "__".join(parts[2:])
-        if inst_hint and (not fam_hint or fam_hint == fam) and inst_hint.startswith(raw_inst):
-            return (fam, cond, inst_hint)
-        return (fam, cond, _normalize_instance_token(fam, raw_inst))
-    if len(parts) == 2:
-        p0, p1 = parts
-        if _INST_TOKEN_RE.fullmatch(p1) or p1.isdigit() or p1.startswith(f"{p0}-") or p1 == "default":
-            return (p0, "default", _normalize_instance_token(p0, p1))
-        inst_resolved = inst_hint if (inst_hint and (not fam_hint or fam_hint == p0)) else "default"
-        return (p0, p1, inst_resolved)
-    stem = parts[0] if parts else (t_clean or "trial")
-    m = _FAM_INST_RE.match(stem)
-    if m:
-        return (m.group(1), "default", _normalize_instance_token(m.group(1), m.group(2)))
-    if inst_hint and fam_hint:
-        return (fam_hint, "default", inst_hint)
-    return ("default", "default", stem)
-
-
-def _extract_pairing_key(trial_dir: Path, bundle: TrialBundle) -> tuple[str, str, str]:
-    cfg_doc, _ = read_tolerant_json_object(trial_dir / "config.json", root=trial_dir)
-    res_doc, _ = read_tolerant_json_object(trial_dir / "result.json", root=trial_dir)
-    cfg_map, res_map = as_map(cfg_doc), as_map(res_doc)
-    candidates = (
-        as_map(cfg_map.get("task")).get("path"),
-        as_map(as_map(res_map.get("config")).get("task")).get("path"),
-        as_map(res_map.get("task_id")).get("path"),
-    )
-    for cand in candidates:
-        if isinstance(cand, str) and cand.strip():
-            key = _key_from_task_path(cand)
-            if key is not None:
-                return key
-    if os.path.lexists(trial_dir / "task.toml"):
-        meta_key = _key_from_task_toml(trial_dir / "task.toml", root=trial_dir)
-        if meta_key is not None:
-            return meta_key
-    tname = str(
-        res_map.get("task_name")
-        or as_map(cfg_map.get("task")).get("name")
-        or as_map(as_map(res_map.get("config")).get("task")).get("name")
-        or bundle.task_name
-    )
-    return _key_from_trial_name(bundle.trial_name, tname)
-
-
-def _evaluate_compare_arm(name: str, path: Path, stall_seconds: float) -> _ArmEval:
+def _evaluate_compare_arm(
+    name: str,
+    path: Path,
+    stall_seconds: float,
+    trials: Sequence[tuple[Path, str]] | None = None,
+) -> _ArmEval:
     if not path.exists():
         raise InputError(f"arm path does not exist: {path}")
     if not path.is_dir():
         raise InputError(f"arm path is not a directory: {path}")
-    discovered = discover_trials(path)
+    discovered = tuple(trials) if trials is not None else discover_trials(path)
     if not discovered:
         raise InputError(f"arm {name!r} ({path}) contains no trials")
     assert len(discovered) <= MAX_TRIALS
     entries: list[_TrialEntry] = []
-    for tdir, eco in discovered:
-        val_row = classify_trial_validity(tdir, eco, stall_seconds)
-        det_row = analyze_trial_detectors(tdir, eco)
-        bundle = load_trial_bundle(tdir, eco)
-        key = _extract_pairing_key(tdir, bundle)
-        toks = extract_trial_tokens(tdir, eco, bundle)
+    for trial_dir, ecosystem in discovered:
+        val_row = classify_trial_validity(trial_dir, ecosystem, stall_seconds)
+        det_row = analyze_trial_detectors(trial_dir, ecosystem)
+        bundle = load_trial_bundle(trial_dir, ecosystem)
+        key = _extract_pairing_key(trial_dir, bundle)
+        toks = extract_trial_tokens(trial_dir, ecosystem, bundle)
         rew = bundle.reward
         rew_valid = bundle.reward_valid
         meas = bool(val_row["measured"])
@@ -231,15 +93,25 @@ def _evaluate_compare_arm(name: str, path: Path, stall_seconds: float) -> _ArmEv
         cost_v = bundle.cost_usd
         if cost_v is not None and (not math.isfinite(cost_v) or cost_v < 0.0 or cost_v > _MAX_METRIC_ABS):
             cost_v = None
+        raw_mode = bundle.extra_meta.get("comms_mode")
+        comms_mode = raw_mode.strip().lower() if isinstance(raw_mode, str) and raw_mode.strip() else None
         entries.append(
             _TrialEntry(
-                trial=bundle.trial_name, path=str(tdir), key=key, measured=meas,
+                trial=bundle.trial_name, path=str(trial_dir), key=key, measured=meas,
                 unmeasured_reason=reason, reward=rew, reward_valid=rew_valid,
-                cost_usd=cost_v, triggered=frozenset(str(x) for x in det_row["triggered"]), tokens=toks,
+                cost_usd=cost_v, triggered=frozenset(str(x) for x in det_row["triggered"]),
+                tokens=toks, comms_mode=comms_mode,
             )
         )
     entries.sort(key=lambda item: (item.key, item.trial, item.path))
     return _summarize_arm(name, path, tuple(entries))
+
+
+def _safe_ratio(numerator: float | None, denominator: float | None, digits: int = 6) -> float | None:
+    if numerator is None or denominator is None or denominator <= 1e-12:
+        return None
+    value = numerator / denominator
+    return round(value, digits) if math.isfinite(value) else None
 
 
 def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _ArmEval:
@@ -255,6 +127,10 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
     toks = [int(e.tokens) for e in entries if e.tokens is not None and e.tokens > 0]
     meas_toks = [int(e.tokens) for e in entries if e.measured and e.tokens is not None and e.tokens > 0]
     pass_n = sum(1 for r in measured_rews if r >= _PASS_THRESHOLD)
+    mean_reward = math.fsum(measured_rews) / measured_n if measured_rews else None
+    mean_cost = math.fsum(meas_costs) / len(meas_costs) if meas_costs else None
+    mean_tokens = sum(meas_toks) / len(meas_toks) if meas_toks else None
+    pass_rate = pass_n / measured_n if measured_rews else None
     det_counts = {d: sum(1 for e in entries if d in e.triggered) for d in DETECTOR_NAMES}
     det_rates = {d: round(det_counts[d] / total, 6) for d in DETECTOR_NAMES}
     grouped: dict[tuple[str, str, str], list[_TrialEntry]] = {}
@@ -271,14 +147,19 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
         "unmeasured_rate": round(unmeasured_n / total, 6),
         "attrition_by_reason": dict(sorted(by_reason.items())),
         "mean_reward": round(math.fsum(all_valid_rews) / len(all_valid_rews), 6) if all_valid_rews else None,
-        "mean_measured_reward": round(math.fsum(measured_rews) / measured_n, 6) if measured_rews else None,
-        "binary_pass_rate": round(pass_n / measured_n, 6) if measured_rews else None,
+        "mean_measured_reward": round(mean_reward, 6) if mean_reward is not None else None,
+        "binary_pass_rate": round(pass_rate, 6) if pass_rate is not None else None,
         "mean_cost_usd": round(math.fsum(costs) / len(costs), 6) if costs else None,
-        "mean_measured_cost_usd": round(math.fsum(meas_costs) / len(meas_costs), 6) if meas_costs else None,
+        "mean_measured_cost_usd": round(mean_cost, 6) if mean_cost is not None else None,
         "total_cost_usd": round(math.fsum(costs), 6) if costs else None,
+        "cost_per_success_usd": _safe_ratio(mean_cost, pass_rate),
+        "cost_per_reward_usd": _safe_ratio(mean_cost, mean_reward),
+        "reward_per_usd": _safe_ratio(mean_reward, mean_cost),
+        "success_per_100_usd": _safe_ratio(100.0 * pass_rate if pass_rate is not None else None, mean_cost),
         "mean_tokens": round(sum(toks) / len(toks), 3) if toks else None,
-        "mean_measured_tokens": round(sum(meas_toks) / len(meas_toks), 3) if meas_toks else None,
+        "mean_measured_tokens": round(mean_tokens, 3) if mean_tokens is not None else None,
         "total_tokens": int(sum(toks)) if toks else None,
+        "tokens_per_success": _safe_ratio(mean_tokens, pass_rate, 3),
         "detector_rates": det_rates,
         "detector_counts": det_counts,
         "unique_keys": len(exact_groups),
@@ -382,6 +263,13 @@ def _pair_key_groups(
     return mode, matched, only_a, only_b
 
 
+def _delta(left: Any, right: Any, digits: int = 6) -> float | None:
+    left_value, right_value = finite_float(left), finite_float(right)
+    if left_value is None or right_value is None:
+        return None
+    return round(left_value - right_value, digits)
+
+
 def _compare_pair(left: _ArmEval, right: _ArmEval, *, alpha: float, seed: int) -> dict[str, Any]:
     mode, matched, only_a, only_b = _pair_key_groups(left, right)
     paired_a: list[float] = []
@@ -440,8 +328,62 @@ def _compare_pair(left: _ArmEval, right: _ArmEval, *, alpha: float, seed: int) -
         "differential_attrition": fisher_p < alpha,
         "cost_delta_usd": round(mc_a - mc_b, 6) if (mc_a is not None and mc_b is not None) else None,
         "total_cost_delta_usd": round(tc_a - tc_b, 6) if (tc_a is not None and tc_b is not None) else None,
+        "cost_ratio": _safe_ratio(mc_a, mc_b),
+        "cost_per_success_delta_usd": _delta(ls["cost_per_success_usd"], rs["cost_per_success_usd"]),
+        "cost_per_success_ratio": _safe_ratio(finite_float(ls["cost_per_success_usd"]), finite_float(rs["cost_per_success_usd"])),
+        "reward_per_usd_delta": _delta(ls["reward_per_usd"], rs["reward_per_usd"]),
+        "token_delta": _delta(ls["mean_tokens"], rs["mean_tokens"], 3),
         "detector_deltas": det_deltas,
     }
+
+
+def _validate_options(alpha: float, stall_seconds: float, seed: int) -> tuple[float, float]:
+    alpha_f = finite_float(alpha)
+    stall_f = finite_float(stall_seconds)
+    if alpha_f is None or not (0.0 < alpha_f < 1.0):
+        raise InputError("--alpha must be in (0.0, 1.0)")
+    if stall_f is None or stall_f <= 0.0:
+        raise InputError("--stall-seconds must be positive")
+    if isinstance(seed, bool) or not isinstance(seed, int) or not (0 <= seed <= _MAX_SEED):
+        raise InputError("--seed must be in [0, 2**64 - 1]")
+    return alpha_f, stall_f
+
+
+def _condition_hints(evaluated: Sequence[_ArmEval]) -> dict[str, set[str]]:
+    hints: dict[str, set[str]] = {}
+    for evaluation in evaluated:
+        values = {key[1] for key in evaluation.by_exact_key if key[1] != "default"}
+        values.update(entry.comms_mode for entry in evaluation.entries if entry.comms_mode is not None)
+        hints[str(evaluation.summary["arm"])] = values
+    return hints
+
+
+def _build_comparison(
+    evaluated: list[_ArmEval], *, command: str, html_path: Path | None,
+    alpha: float, stall_seconds: float, seed: int, require_triad: bool,
+) -> tuple[dict[str, Any], int]:
+    pairs: list[dict[str, Any]] = []
+    for idx_a in range(len(evaluated)):
+        for idx_b in range(idx_a + 1, len(evaluated)):
+            pairs.append(_compare_pair(evaluated[idx_a], evaluated[idx_b], alpha=alpha, seed=seed))
+    arm_summaries = [evaluation.summary for evaluation in evaluated]
+    triad_summary = compute_triad_decomposition(
+        arm_summaries, pairs=pairs, condition_hints=_condition_hints(evaluated), require_triad=require_triad
+    )
+    diff_pairs = [f"{p['arm_a']} vs {p['arm_b']}" for p in pairs if p["differential_attrition"]]
+    zero_pairs = [f"{p['arm_a']} vs {p['arm_b']}" for p in pairs if p["zero_paired_keys"]]
+    rc = 1 if (diff_pairs or zero_pairs) else 0
+    report: dict[str, Any] = {
+        "command": command, "alpha": alpha, "stall_seconds": stall_seconds, "seed": seed,
+        "passed": rc == 0, "differential_pairs": diff_pairs, "zero_paired_pairs": zero_pairs,
+        "arms": arm_summaries, "pairs": pairs, "triad": triad_summary,
+    }
+    if html_path is not None:
+        try:
+            write_compare_html(Path(html_path), report)
+        except (OSError, ValueError) as exc:
+            raise InputError(f"cannot write --html {html_path}: {exc}") from None
+    return report, rc
 
 
 def run_compare(
@@ -457,40 +399,57 @@ def run_compare(
         raise InputError("at least two arm paths are required")
     if len(arm_specs) > _MAX_ARMS:
         raise InputError(f"at most {_MAX_ARMS} arms may be compared at once")
-    alpha_f = finite_float(alpha)
-    stall_f = finite_float(stall_seconds)
-    if alpha_f is None or not (0.0 < alpha_f < 1.0):
-        raise InputError("--alpha must be in (0.0, 1.0)")
-    if stall_f is None or stall_f <= 0.0:
-        raise InputError("--stall-seconds must be positive")
-    if isinstance(seed, bool) or not isinstance(seed, int) or not (0 <= seed <= _MAX_SEED):
-        raise InputError("--seed must be in [0, 2**64 - 1]")
-    parsed = [_parse_arm_spec(s) for s in arm_specs]
-    raw_names = [lbl or p.resolve().name for lbl, p in parsed]
-    names = raw_names if len(set(raw_names)) == len(raw_names) else [lbl or str(p) for lbl, p in parsed]
+    alpha_f, stall_f = _validate_options(alpha, stall_seconds, seed)
+    parsed = [_parse_arm_spec(spec) for spec in arm_specs]
+    raw_names = [label or path.resolve().name for label, path in parsed]
+    names = raw_names if len(set(raw_names)) == len(raw_names) else [label or str(path) for label, path in parsed]
     if len(set(names)) != len(names):
         raise InputError("arm labels must be distinct")
-    evaluated = [_evaluate_compare_arm(nm, p, stall_f) for nm, (_, p) in zip(names, parsed, strict=True)]
-    pairs: list[dict[str, Any]] = []
-    for idx_a in range(len(evaluated)):
-        for idx_b in range(idx_a + 1, len(evaluated)):
-            pairs.append(_compare_pair(evaluated[idx_a], evaluated[idx_b], alpha=alpha_f, seed=seed))
-    arm_summaries = [ev.summary for ev in evaluated]
-    cond_hints = {ev.summary["arm"]: {k[1] for k in ev.by_exact_key if k[1] != "default"} for ev in evaluated}
-    triad_summary = compute_triad_decomposition(
-        arm_summaries, pairs=pairs, condition_hints=cond_hints, require_triad=bool(triad)
+    evaluated = [_evaluate_compare_arm(name, path, stall_f) for name, (_, path) in zip(names, parsed, strict=True)]
+    return _build_comparison(
+        evaluated, command="compare", html_path=html_path, alpha=alpha_f,
+        stall_seconds=stall_f, seed=seed, require_triad=bool(triad),
     )
-    diff_pairs = [f"{p['arm_a']} vs {p['arm_b']}" for p in pairs if p["differential_attrition"]]
-    zero_pairs = [f"{p['arm_a']} vs {p['arm_b']}" for p in pairs if p["zero_paired_keys"]]
-    rc = 1 if (diff_pairs or zero_pairs) else 0
-    report: dict[str, Any] = {
-        "command": "compare", "alpha": alpha_f, "stall_seconds": stall_f, "seed": seed,
-        "passed": rc == 0, "differential_pairs": diff_pairs, "zero_paired_pairs": zero_pairs,
-        "arms": arm_summaries, "pairs": pairs, "triad": triad_summary,
-    }
-    if html_path is not None:
-        try:
-            write_compare_html(Path(html_path), report)
-        except (OSError, ValueError) as exc:
-            raise InputError(f"cannot write --html {html_path}: {exc}") from None
-    return report, rc
+
+
+def _run_targets(
+    targets: list[str], *, split: bool, min_arms: int, command: str, require_triad: bool,
+    html_path: Path | None, alpha: float, stall_seconds: float, seed: int,
+) -> tuple[dict[str, Any], int]:
+    if not isinstance(targets, list) or not targets:
+        raise InputError("at least one target is required")
+    if len(targets) > _MAX_ARMS:
+        raise InputError(f"at most {_MAX_ARMS} arms may be compared at once")
+    alpha_f, stall_f = _validate_options(alpha, stall_seconds, seed)
+    groups = resolve_arm_groups(targets, split=split, min_arms=min_arms)
+    if len(groups) > _MAX_ARMS:
+        raise InputError(f"at most {_MAX_ARMS} arms may be compared at once")
+    evaluated = [
+        _evaluate_compare_arm(spec.label, spec.path, stall_f, spec.trials)
+        for spec in groups
+    ]
+    return _build_comparison(
+        evaluated, command=command, html_path=html_path, alpha=alpha_f,
+        stall_seconds=stall_f, seed=seed, require_triad=require_triad,
+    )
+
+
+def run_diff(
+    targets: list[str], *, split: bool = False, html_path: Path | None = None,
+    alpha: float = 0.05, stall_seconds: float = DEFAULT_STALL_SECONDS, seed: int = 0,
+    triad: bool = False,
+) -> tuple[dict[str, Any], int]:
+    return _run_targets(
+        targets, split=split, min_arms=2, command="diff", require_triad=triad,
+        html_path=html_path, alpha=alpha, stall_seconds=stall_seconds, seed=seed,
+    )
+
+
+def run_pace(
+    targets: list[str], *, split: bool = False, html_path: Path | None = None,
+    alpha: float = 0.05, stall_seconds: float = DEFAULT_STALL_SECONDS, seed: int = 0,
+) -> tuple[dict[str, Any], int]:
+    return _run_targets(
+        targets, split=split, min_arms=3, command="pace", require_triad=True,
+        html_path=html_path, alpha=alpha, stall_seconds=stall_seconds, seed=seed,
+    )

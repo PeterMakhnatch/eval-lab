@@ -196,7 +196,7 @@ _JS = """
 _JS_SHA256 = base64.b64encode(hashlib.sha256(_JS.encode("utf-8")).digest()).decode("ascii")
 _CSP = (
     "default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; "
-    "frame-ancestors 'none'; style-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; "
     f"script-src 'sha256-{_JS_SHA256}'; img-src data:;"
 )
 

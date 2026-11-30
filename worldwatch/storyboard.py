@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from worldwatch._io import discover_trials
+from worldwatch._step_join_events import load_event_source, normalize_event_stream
+from worldwatch._storyboard_conflicts import build_conflicts
 from worldwatch._storyboard_html import write_storyboard_html
+from worldwatch._trial import TrialBundle, load_trial_bundle, with_olam_seat_alias
 from worldwatch.detectors import analyze_trial_detectors
 from worldwatch.model import (
     DETECTOR_NAMES,
@@ -20,6 +23,7 @@ from worldwatch.model import (
     sanitize_surrogates,
 )
 from worldwatch.step_join import join_trial_steps
+from worldwatch.validity import classify_trial_validity
 
 DEFAULT_MAX_STORYBOARD_TRIALS = 64
 
@@ -28,6 +32,8 @@ _MAX_STEPS_PER_TRIAL = 1_000
 _MAX_TOTAL_RENDERED_STEPS = 7_680
 _MAX_EVENTS_BRIEF = 12
 _MAX_SEQS_PER_STEP = 32
+_MAX_ORPHAN_EVENTS = 32
+_FAIL_CONFLICTS = frozenset({"apply_failed", "merge_failed", "semantic_regression"})
 _CANONICAL_JOIN_STATUSES = ("joined", "skew_joined", "partial", "no_trajectory", "unjoined")
 _CRIT_DETECTORS = frozenset({
     "dup_unseen",
@@ -106,51 +112,127 @@ def _compute_severity_score(
     return score
 
 
-def _build_trial_entry(trial_dir: Path, ecosystem: str, margin_s: float) -> dict[str, Any]:
-    join_row = join_trial_steps(trial_dir, ecosystem, margin_s=margin_s)
-    det_row = analyze_trial_detectors(trial_dir, ecosystem, step_join=join_row)
+def _storyboard_events(trial_dir: Path, ecosystem: str, bundle: TrialBundle) -> list[dict[str, Any]]:
+    raw, _ = load_event_source(trial_dir, ecosystem, bundle, None)
+    aliased = with_olam_seat_alias(bundle, raw)
+    events = normalize_event_stream(raw, ecosystem, aliased.facing_to_seat)
+    if ecosystem != "cooperbench":
+        return events
+    messages = as_map(as_map(bundle.extra_meta).get("cooperbench")).get("messages")
+    by_id = {
+        str(as_map(message).get("id")): sanitize_surrogates(str(as_map(message).get("content")))[:240]
+        for message in as_list(messages)[:200]
+        if as_map(message).get("id") is not None and as_map(message).get("content") is not None
+    }
+    for event in events:
+        target = str(event.get("target") or "")
+        if target.startswith("id=") and target[3:] in by_id:
+            event["text"] = by_id[target[3:]]
+    return events
+
+
+def _prepare_seats(join_row: Mapping[str, Any]) -> tuple[list[dict[str, Any]], int]:
     all_seats = [s for s in as_list(join_row.get("seats"))[:MAX_SEATS] if isinstance(s, Mapping)]
     seats_total = nonneg_int(join_row.get("seats_total")) or len(all_seats)
     kept_seats = all_seats[:_MAX_STORYBOARD_SEATS]
     per_seat_cap = max(1, min(400, _MAX_STEPS_PER_TRIAL // max(1, len(kept_seats))))
-    seats = [_bound_seat_row(s, per_seat_cap) for s in kept_seats]
+    return [_bound_seat_row(s, per_seat_cap) for s in kept_seats], seats_total
+
+
+def _attach_orphan_events(events: list[dict[str, Any]], seats: list[dict[str, Any]]) -> None:
+    wanted = {
+        str(seat.get("seat")): seat
+        for seat in seats
+        if seat.get("joined") is not True or seat.get("join_reason") == "scripted_no_trajectory"
+    }
+    for event in events:
+        seat = wanted.get(str(event.get("seat")))
+        if seat is None:
+            continue
+        brief = {key: event.get(key) for key in ("seq", "kind", "method", "ok", "t", "role", "target", "text")}
+        brief["edge"] = False
+        seat.setdefault("orphan_events_total", 0)
+        seat["orphan_events_total"] += 1
+        orphans = seat.setdefault("orphan_events", [])
+        if len(orphans) < _MAX_ORPHAN_EVENTS:
+            orphans.append(brief)
+    for seat in wanted.values():
+        orphans = as_list(seat.get("orphan_events"))
+        seat["orphan_events"] = list(orphans[:_MAX_ORPHAN_EVENTS])
+        seat["orphan_events_truncated"] = (nonneg_int(seat.get("orphan_events_total")) or 0) > len(orphans)
+
+
+def _make_verdict(
+    validity: Mapping[str, Any], *, chain_ok: bool | None, reward: float | None,
+    cost_usd: float | None, triggered: list[str], join_status: str,
+    conflicts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    measured = validity.get("measured") is True
+    critical = [name for name in triggered if name in _CRIT_DETECTORS]
+    failed = any(str(row.get("kind")) in _FAIL_CONFLICTS for row in conflicts)
+    if not measured:
+        status = "UNMEASURED"
+    elif chain_ok is False or critical or failed:
+        status = "FAIL"
+    elif triggered or conflicts or join_status != "joined":
+        status = "WARN"
+    else:
+        status = "PASS"
+    reason = str(validity.get("reason") or "measured")
+    if measured and chain_ok is False:
+        reason = "broken-chain"
+    elif measured and (critical or failed):
+        reason = "critical-findings"
+    issues = [dict(as_map(issue)) for issue in as_list(validity.get("seat_issues"))[:MAX_SEATS]]
+    return {
+        "status": status, "measured": measured, "reason": reason,
+        "reward": reward, "cost_usd": cost_usd, "chain_ok": chain_ok, "seat_issues": issues,
+    }
+
+
+def _build_trial_entry(trial_dir: Path, ecosystem: str, margin_s: float) -> dict[str, Any]:
+    bundle = load_trial_bundle(trial_dir, ecosystem)
+    validity = classify_trial_validity(trial_dir, ecosystem)
+    join_row = join_trial_steps(trial_dir, ecosystem, margin_s=margin_s, bundle=bundle)
+    det_row = analyze_trial_detectors(trial_dir, ecosystem, step_join=join_row)
+    events = _storyboard_events(trial_dir, ecosystem, bundle)
+    conflicts, cooperbench, bespoke = build_conflicts(bundle, det_row, events)
+    seats, seats_total = _prepare_seats(join_row)
+    _attach_orphan_events(events, seats)
     chain_raw = det_row.get("chain_ok")
     chain_ok = chain_raw if isinstance(chain_raw, bool) else None
-    chain_err = str(det_row["chain_error"]) if det_row.get("chain_error") is not None else None
     reward = finite_float(det_row.get("reward"))
+    cost_usd = finite_float(bundle.cost_usd)
     joined = bool(join_row.get("joined"))
     join_status = str(join_row.get("join_status") or ("joined" if joined else "unjoined"))
     triggered = [str(x) for x in as_list(det_row.get("triggered"))[:64]]
     det_map = {str(k): dict(as_map(v)) for k, v in as_map(det_row.get("detectors")).items()}
     join_sum = dict(as_map(join_row.get("summary")))
     sev = _compute_severity_score(
-        chain_ok=chain_ok,
-        join_status=join_status,
-        triggered=triggered,
-        det_map=det_map,
-        join_sum=join_sum,
-        reward=reward,
+        chain_ok=chain_ok, join_status=join_status, triggered=triggered,
+        det_map=det_map, join_sum=join_sum, reward=reward,
     )
-    return {
+    verdict = _make_verdict(
+        validity, chain_ok=chain_ok, reward=reward, cost_usd=cost_usd,
+        triggered=triggered, join_status=join_status, conflicts=conflicts,
+    )
+    entry = {
         "trial": str(join_row.get("trial") or det_row.get("trial") or trial_dir.name),
-        "path": str(join_row.get("path") or trial_dir),
-        "ecosystem": ecosystem,
+        "path": str(join_row.get("path") or trial_dir), "ecosystem": ecosystem,
         "events_count": nonneg_int(join_row.get("events_count")) or nonneg_int(det_row.get("events_count")) or 0,
-        "reward": reward,
-        "chain_ok": chain_ok,
-        "chain_error": chain_err,
-        "joined": joined,
-        "join_status": join_status,
+        "reward": reward, "chain_ok": chain_ok,
+        "chain_error": str(det_row["chain_error"]) if det_row.get("chain_error") is not None else None,
+        "joined": joined, "join_status": join_status,
         "seats_joined": nonneg_int(join_row.get("seats_joined")) or 0,
-        "seats_total": seats_total,
-        "seats_rendered": len(seats),
-        "seats_truncated": seats_total > len(seats),
-        "triggered": triggered,
-        "detectors": det_map,
-        "summary": join_sum,
-        "severity_score": sev,
-        "seats": seats,
+        "seats_total": seats_total, "seats_rendered": len(seats), "seats_truncated": seats_total > len(seats),
+        "triggered": triggered, "detectors": det_map, "summary": join_sum,
+        "severity_score": sev, "seats": seats, "verdict": verdict, "conflicts": conflicts,
     }
+    if cooperbench is not None:
+        entry["cooperbench"] = cooperbench
+    if bespoke is not None:
+        entry["bespoke"] = bespoke
+    return entry
 
 
 def _trial_sort_key(trial: Mapping[str, Any]) -> tuple[int, int, int, float, str, str]:
@@ -193,7 +275,14 @@ def _summarize_trials(all_trials: list[dict[str, Any]]) -> dict[str, Any]:
     same_total = same_trials = edge_total = batch_max = batch_ge2 = 0
     matched_total = unmatched_total = events_total = seats_total = seats_joined = 0
     flagged_trials = broken_chains = 0
+    measured_trials = unmeasured_trials = conflicts_trials = 0
+    total_cost_usd = 0.0
     for tr in all_trials:
+        verdict = as_map(tr.get("verdict"))
+        measured_trials += int(verdict.get("measured") is True)
+        unmeasured_trials += int(verdict.get("measured") is not True)
+        conflicts_trials += int(bool(as_list(tr.get("conflicts"))))
+        total_cost_usd += finite_float(verdict.get("cost_usd")) or 0.0
         st = str(tr["join_status"])
         status_counts[st] = status_counts.get(st, 0) + 1
         tsum = as_map(tr.get("summary"))
@@ -217,8 +306,14 @@ def _summarize_trials(all_trials: list[dict[str, Any]]) -> dict[str, Any]:
                 det_counts[dname] = det_counts.get(dname, 0) + 1
             det_hits[dname] = det_hits.get(dname, 0) + (nonneg_int(info.get("count")) or 0)
     assert sum(status_counts.values()) == n_total
+    assert measured_trials + unmeasured_trials == n_total
+    assert 0 <= conflicts_trials <= n_total
     return {
         "ecosystems": dict(sorted(eco_counts.items())),
+        "measured_trials": measured_trials,
+        "unmeasured_trials": unmeasured_trials,
+        "total_cost_usd": round(total_cost_usd, 6),
+        "conflicts_trials": conflicts_trials,
         "join_status_counts": status_counts,
         "trials_flagged": flagged_trials,
         "broken_chains": broken_chains,

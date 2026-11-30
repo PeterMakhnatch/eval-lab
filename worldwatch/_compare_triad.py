@@ -16,8 +16,8 @@ _GUARD_TOKENS = frozenset({
     "sk_guard", "skguard", "claimlock", "guard", "guarded", "fenced", "fence", "barrier", "interlock", "lockguard", "verified",
 })
 _S0K_TOKENS = frozenset({"indep", "independent", "silent", "uncoordinated", "nochannel"})
-_SK_STRONG_TOKENS = frozenset({"team", "coord", "coordinated"})
-_SK_TOKENS = frozenset({"team", "coord", "coordinated", "channel", "shared", "swarm", "chief", "zones"})
+_SK_STRONG_TOKENS = frozenset({"team", "coord", "coordinated", "talk"})
+_SK_TOKENS = frozenset({"team", "coord", "coordinated", "talk", "channel", "shared", "swarm", "chief", "zones"})
 
 
 def _row_tokens(row: Mapping[str, Any]) -> int:

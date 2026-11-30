@@ -321,8 +321,8 @@ def _seat_audit_command(
     args: argparse.Namespace, root: Path, *, harbor: HarborBackend | None = None
 ) -> int:
     from worldwatch._audit_html import write_audit_html
+    from worldwatch._cli_audit import _audit_exit_code
     from worldwatch.audit import audit_json, render_audit, run_audit
-    from worldwatch.cli import _audit_exit_code
     from worldwatch.model import InputError
 
     targets = []

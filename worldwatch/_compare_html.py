@@ -248,13 +248,14 @@ def _render_arms_table(arms: list[Mapping[str, Any]]) -> str:
             f'<td class="num">{esc(_fmt_pct(arm.get("binary_pass_rate")))}</td>'
             f'<td class="num">{esc(_fmt_usd(arm.get("mean_cost_usd")))}</td>'
             f'<td class="num">{esc(_fmt_usd(arm.get("total_cost_usd")))}</td>'
+            f'<td class="num">{esc(_fmt_usd(arm.get("cost_per_success_usd")))}</td>'
             f"<td>{det_txt}</td></tr>"
         )
     return (
         "<table><thead><tr><th>Arm</th>"
         '<th class="num">Trials</th><th class="num">Measured</th><th class="num">Unmeasured</th>'
         '<th class="num">Mean (All)</th><th class="num">Mean (Meas)</th><th class="num">Pass %</th>'
-        '<th class="num">Mean Cost</th><th class="num">Total Cost</th><th>Triggered Detectors</th>'
+        '<th class="num">Mean Cost</th><th class="num">Total Cost</th><th class="num">$/Success</th><th>Triggered Detectors</th>'
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
 
@@ -323,17 +324,20 @@ def render_compare_html(report: Mapping[str, Any]) -> str:
     pairs = [p for p in as_list(report.get("pairs")) if isinstance(p, Mapping)]
     arm_names = ", ".join(esc(a.get("arm")) for a in arms[:64])
     triad_html = _render_triad_section(report.get("triad"))
+    command = str(report.get("command") or "compare")
+    title = "Harbor PACE Analysis" if command == "pace" else ("Harbor Diff" if command == "diff" else "Worldwatch Compare")
+    heading = title if command in ("pace", "diff") else "Worldwatch Multi-Arm Comparison"
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n<head>\n'
         '<meta charset="utf-8">\n'
         f'<meta http-equiv="Content-Security-Policy" content="{_CSP}">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>Worldwatch Compare — {arm_names}</title>\n"
+        f"<title>{title} — {arm_names}</title>\n"
         f"<style>{_CSS}</style>\n"
         "</head>\n<body>\n"
         "<header>"
-        f'<div><h1>Worldwatch Multi-Arm Comparison</h1><div class="meta">Arms: {arm_names}</div></div>'
+        f'<div><h1>{heading}</h1><div class="meta">Arms: {arm_names}</div></div>'
         f'<div class="meta">Seed: {esc(report.get("seed", 0))} | Stall: {esc(report.get("stall_seconds"))}s</div>'
         "</header>\n"
         f"{_render_kpis(report)}\n"

@@ -492,12 +492,13 @@ def _check_authority_and_triad_regress(run: SimRun, root: Path) -> None:
 
 def exercise_wave4b_regressions(run: SimRun, root: Path, t0: float) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    codec, worldkit, build = _load_kit_v2_modules()
-    _check_kit_v2_world_and_build(run, root / "kv2", codec, worldkit, build)
-    _check_live_http_headers(run, root / "http", worldkit)
+    if _KIT_V2_DIR.is_dir():
+        codec, worldkit, build = _load_kit_v2_modules()
+        _check_kit_v2_world_and_build(run, root / "kv2", codec, worldkit, build)
+        _check_live_http_headers(run, root / "http", worldkit)
+        _check_shallow_load_dep(run)
     _check_preflight_regress(run, root / "pf")
     _check_detector_regress(run, root / "det", t0)
     _check_certify_and_compare_regress(run, root / "cc", t0)
-    _check_shallow_load_dep(run)
     _check_authority_and_triad_regress(run, root / "auth_triad")
     exercise_wave3_detector_regressions(run, root / "w3_det", t0)

@@ -32,6 +32,7 @@ from worldwatch._preflight_rules import (
     inspect_compose_topology,
     make_finding,
 )
+from worldwatch._preflight_strict import check_strict_isolation
 from worldwatch.model import (
     SEAT_NAME_RE,
     InputError,
@@ -433,7 +434,7 @@ def _dedup_findings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _evaluate_one_task(tdir: Path, label: str) -> dict[str, Any]:
+def _evaluate_one_task(tdir: Path, label: str, policy: str) -> dict[str, Any]:
     t_findings: list[dict[str, Any]] = []
     _, st_err = stat_regular_file(tdir / "task.toml", root=tdir)
     if st_err is not None:
@@ -442,6 +443,8 @@ def _evaluate_one_task(tdir: Path, label: str) -> dict[str, Any]:
     toml_seats, compose_bake = _check_task_toml(tdir, label, t_findings)
     build_rels = _check_compose(tdir, label, toml_seats, compose_bake, t_findings)
     check_dockerignores(tdir, label, t_findings, extra_build_rels=build_rels)
+    if policy == "strict-isolation":
+        check_strict_isolation(tdir, label, t_findings)
     deduped = _dedup_findings(t_findings)
     return {"task": label, "path": str(tdir), "passed": len(deduped) == 0, "findings": deduped}
 
@@ -454,7 +457,10 @@ def run_preflight(
     min_account_usd: float = 4.50,
     key_snapshot: Mapping[str, Any] | None = None,
     credits_snapshot: Mapping[str, Any] | None = None,
+    policy: str = "standard",
 ) -> tuple[dict[str, Any], int]:
+    if policy not in ("standard", "strict-isolation"):
+        raise InputError("policy must be 'standard' or 'strict-isolation'")
     if not isinstance(targets, list):
         raise InputError("targets must be a list of paths")
     min_k, min_a = finite_float(min_key_usd), finite_float(min_account_usd)
@@ -477,7 +483,7 @@ def run_preflight(
     task_dirs.sort(key=lambda p: (labels[p], str(p)))
     if targets and not task_dirs and not all_findings:
         raise InputError("no task.toml directories found under preflight targets")
-    task_reports = [_evaluate_one_task(tdir, labels[tdir]) for tdir in task_dirs]
+    task_reports = [_evaluate_one_task(tdir, labels[tdir], policy) for tdir in task_dirs]
     for tr in task_reports:
         all_findings.extend(tr["findings"])
     or_report: dict[str, Any] = {"checked": False, "passed": True}
@@ -495,6 +501,7 @@ def run_preflight(
     passed = len(all_findings) == 0
     report: dict[str, Any] = {
         "command": "preflight",
+        "policy": policy,
         "targets": [str(t) for t in targets],
         "passed": passed,
         "tasks_checked": len(task_reports),

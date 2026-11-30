@@ -60,9 +60,10 @@ def _collect_targets(root: Path) -> list[tuple[Path, str]]:
     if kit_v2.is_dir():
         for py in sorted(kit_v2.glob("*.py")):
             files.append((py, "kit_v2"))
-    checker = root / "tools" / "check_tigerstyle_worldwatch.py"
-    if checker.is_file():
-        files.append((checker, "checker"))
+    for tool_name in ("check_tigerstyle_worldwatch.py", "verify_harbor_audit_standalone.py"):
+        checker = root / "tools" / tool_name
+        if checker.is_file():
+            files.append((checker, "checker"))
     for exp_name in ("analyze.py", "offline_corpus_audit.py"):
         exp_py = root / "research" / "experiments" / "worldwatch-probes" / exp_name
         if exp_py.is_file():

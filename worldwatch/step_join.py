@@ -15,7 +15,13 @@ from worldwatch._step_join_events import (
     load_event_source,
     normalize_event_stream,
 )
-from worldwatch._trial import SeatInfo, TrialBundle, load_trial_bundle, with_olam_seat_alias
+from worldwatch._trial import (
+    SeatInfo,
+    TrialBundle,
+    _is_step_result_error,
+    load_trial_bundle,
+    with_olam_seat_alias,
+)
 from worldwatch.model import (
     SEAT_NAME_RE,
     InputError,
@@ -32,6 +38,8 @@ _MAX_SKEW_S = 86_400.0
 _MAX_SLEEP_S = 1e12
 _NUDGE_S = 1e-6
 _PREVIEW_LIMIT = 160
+_MAX_STEP_TOOL_CALLS = 16
+_MAX_OBSERVATION_RESULTS = 1_000
 
 _SCRIPTED_RE = re.compile(r"\b(?:for|while|until|do|xargs|seq|python3?|node|bash|sh)\b|\$\(")
 _SLEEP_RE = re.compile(r"\bsleep\s+([0-9]+(?:\.[0-9]+)?)\b")
@@ -76,6 +84,35 @@ def _candidate_traj_paths(
         if fallback not in cands:
             cands.append(fallback)
     return cands
+
+
+def _extract_tool_calls(step: Mapping[str, Any]) -> list[dict[str, Any]]:
+    calls = [as_map(call) for call in as_list(step.get("tool_calls"))[:_MAX_STEP_TOOL_CALLS]]
+    results = [as_map(result) for result in as_list(as_map(step.get("observation")).get("results"))[:_MAX_OBSERVATION_RESULTS]]
+    by_id = {
+        str(result.get("source_call_id")): result
+        for result in results
+        if result.get("source_call_id") is not None
+    }
+    rows: list[dict[str, Any]] = []
+    for index, call in enumerate(calls):
+        call_id = call.get("tool_call_id")
+        result = by_id.get(str(call_id)) if call_id is not None else None
+        if result is None and call_id is None and index < len(results):
+            result = results[index]
+        args = as_map(call.get("arguments"))
+        target = next(
+            (args[key] for key in ("target", "path", "file_path", "cmd", "command", "keystrokes") if isinstance(args.get(key), str)),
+            "",
+        )
+        name = call.get("function_name") or call.get("name") or "unknown"
+        rows.append({
+            "name": sanitize_surrogates(str(name)),
+            "target": sanitize_surrogates(str(target))[:_PREVIEW_LIMIT],
+            "is_error": _is_step_result_error(result) if result is not None else False,
+        })
+    assert len(rows) <= _MAX_STEP_TOOL_CALLS
+    return rows
 
 
 def _extract_step_cmd(step: Mapping[str, Any]) -> str:
@@ -144,6 +181,7 @@ def _load_seat_steps(
             "timestamp": sanitize_surrogates(str(ts_raw)),
             "t_epoch": round(ep, 6),
             "keystrokes_preview": _make_preview(cmd),
+            "tool_calls": _extract_tool_calls(item),
             "sleep_s": round(sleep_s, 6),
             "scripted": bool(_SCRIPTED_RE.search(cmd)),
             "_text_reqs": _TEXT_REQ_RE.findall(cmd),
@@ -276,10 +314,13 @@ def _populate_step_events(
         st = steps[pos]
         seq = int(ev["seq"])
         st["event_seqs"].append(seq)
-        st["events_brief"].append({
+        brief = {
             "seq": seq, "kind": ev["kind"], "method": ev["method"], "ok": ev["ok"],
             "t": round(float(ev["t"]), 6), "edge": is_edge, "target": ev["target"],
-        })
+        }
+        if ev.get("text") is not None:
+            brief["text"] = ev["text"]
+        st["events_brief"].append(brief)
         if ev["role"] in ("read", "act", "msg"):
             st[f"{ev['role']}_count"] += 1
         if is_edge:

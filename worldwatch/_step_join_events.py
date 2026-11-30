@@ -33,6 +33,31 @@ _BESPOKE_READ_KINDS = frozenset({"inbox", "read"})
 _BESPOKE_MSG_KINDS = frozenset({"send", "post"})
 _BESPOKE_ACT_KINDS = frozenset({"guard_claim_granted", "edit", "write"})
 _COOPER_KINDS = frozenset({"send", "recv", "peek", "denied", "bad_token"})
+_MAX_EVENT_TEXT = 240
+
+
+def _event_text(row: Mapping[str, Any]) -> str | None:
+    data = as_map(row.get("data"))
+    request = as_map(row.get("request"))
+    value = next(
+        (
+            container.get(key)
+            for container, key in ((row, "text"), (row, "content"), (data, "content"), (request, "text"))
+            if container.get(key) is not None
+        ),
+        None,
+    )
+    if not isinstance(value, str) or not value:
+        return None
+    clean = sanitize_surrogates(value)
+    return clean if len(clean) <= _MAX_EVENT_TEXT else clean[: _MAX_EVENT_TEXT - 3] + "..."
+
+
+def _with_text(event: dict[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
+    text = _event_text(row)
+    if text is not None:
+        event["text"] = text
+    return event
 
 
 def _event_epoch(row: Mapping[str, Any], ecosystem: str) -> float | None:
@@ -127,7 +152,7 @@ def _normalize_olam(events: list[dict[str, Any]], facing_map: Mapping[str, str])
         has_body = row.get("request") is not None or row.get("req") is not None
         method = _olam_method(raw_m, pref_m, kind, has_body)
         role = _classify_olam_role(method, kind, ok_val)
-        out.append(_neutral_event(seq, mapped_s, kind, method, ok_val, _event_epoch(row, "olam"), role, _olam_target_label(row)))
+        out.append(_with_text(_neutral_event(seq, mapped_s, kind, method, ok_val, _event_epoch(row, "olam"), role, _olam_target_label(row)), row))
     return out
 
 
@@ -149,7 +174,7 @@ def _normalize_bespoke(events: list[dict[str, Any]], facing_map: Mapping[str, st
         tgt_raw = row.get("prefix") or row.get("path") or row.get("channel")
         target = sanitize_surrogates(str(tgt_raw)) if isinstance(tgt_raw, str) and tgt_raw else None
         method = "GET" if ev_kind in _BESPOKE_READ_KINDS else "POST"
-        out.append(_neutral_event(idx, mapped, ev_kind, method, ok_val, _event_epoch(row, "bespoke"), role, target))
+        out.append(_with_text(_neutral_event(idx, mapped, ev_kind, method, ok_val, _event_epoch(row, "bespoke"), role, target), row))
     return out
 
 
@@ -174,7 +199,7 @@ def _normalize_cooperbench(events: list[dict[str, Any]], facing_map: Mapping[str
         role = "msg" if kind == "send" else ("read" if kind in ("recv", "peek") else "other")
         ok_val = kind not in ("denied", "bad_token")
         seq = strict_int(row.get("seq")) or idx
-        out.append(_neutral_event(seq, seat, kind, method, ok_val, _event_epoch(row, "cooperbench"), role, _cooper_target(row)))
+        out.append(_with_text(_neutral_event(seq, seat, kind, method, ok_val, _event_epoch(row, "cooperbench"), role, _cooper_target(row)), row))
     return out
 
 

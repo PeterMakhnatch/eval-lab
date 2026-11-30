@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from seatcore.cooperbench import has_cooperbench_markers
+from seatcore.io import check_no_symlink_ancestors
 from worldwatch.model import (
     MAX_FILE_BYTES,
     MAX_LINES_PER_FILE,
@@ -35,46 +37,6 @@ class FileStatBytes:
     size: int
     mtime: float
     data: bytes
-
-
-def check_no_symlink_ancestors(path: Path, root: Path | None = None) -> str | None:
-    target = Path(path)
-    if ".." in target.parts:
-        return f"{target.name or str(target)} contains '..'"
-    if root is not None:
-        base = Path(root)
-        if ".." in base.parts:
-            return f"{base.name or str(base)} contains '..'"
-        try:
-            rel_parts = target.relative_to(base).parts
-        except ValueError:
-            return f"{target.name} escapes root"
-        if ".." in rel_parts:
-            return f"{target.name} escapes root"
-        cur = base
-        for part in rel_parts[:-1]:
-            cur = cur / part
-            try:
-                st = os.lstat(cur)
-            except FileNotFoundError:
-                return None
-            except OSError as exc:
-                return f"cannot stat {part}: {exc.strerror or exc}"
-            if stat.S_ISLNK(st.st_mode):
-                return f"{part} is a symlink"
-            if not stat.S_ISDIR(st.st_mode):
-                return f"{part} is not a directory"
-        return None
-    anc = target.parent
-    for _ in range(64):
-        if anc.parent == anc or str(anc) in ("", "."):
-            break
-        if anc.is_absolute() and len(anc.parts) <= 2:
-            break
-        if os.path.islink(anc):
-            return f"{anc.name or str(anc)} is a symlink"
-        anc = anc.parent
-    return None
 
 
 def stat_regular_file(
@@ -407,23 +369,30 @@ def classify_trial_dir(directory: Path) -> str | None:
     res_path = directory / "result.json"
     cfg_path = directory / "config.json"
     cfg_doc, _ = read_tolerant_json_object(cfg_path, root=directory) if os.path.lexists(cfg_path) else (None, None)
+    lock_path = directory / "lock.json"
+    lock_doc, _ = read_tolerant_json_object(lock_path, root=directory) if os.path.lexists(lock_path) else (None, None)
     is_job_cfg = isinstance(cfg_doc, dict) and isinstance(cfg_doc.get("tasks"), list)
+    res_doc: dict[str, Any] | None = None
+    res_err: str | None = None
     if os.path.lexists(res_path):
         res_doc, res_err = read_tolerant_json_object(res_path, root=directory)
-        if res_err is not None:
-            if is_job_cfg:
-                return None
-            return "bespoke" if _has_bespoke_markers(directory) else "olam"
-        if isinstance(res_doc, dict):
-            if "n_total_trials" in res_doc and "trial_name" not in res_doc:
-                return None
-            if "trial_name" in res_doc or "seat_results" in res_doc:
-                if _has_bespoke_markers(directory) and "seat_results" not in res_doc:
-                    return "bespoke"
-                env_imp = str(((res_doc.get("config") or {}).get("environment") or {}).get("import_path") or "")
-                if ("TeamEnvironment" in env_imp or "HardenedTeamEnvironment" in env_imp) and "seat_results" not in res_doc:
-                    return "bespoke"
-                return "olam"
+    if res_err is not None:
+        if is_job_cfg:
+            return None
+        if has_cooperbench_markers(directory, result_doc=None, config_doc=cfg_doc, lock_doc=lock_doc):
+            return "cooperbench"
+        return "bespoke" if _has_bespoke_markers(directory) else "olam"
+    if isinstance(res_doc, dict) and "n_total_trials" in res_doc and "trial_name" not in res_doc:
+        return None
+    if has_cooperbench_markers(directory, result_doc=res_doc, config_doc=cfg_doc, lock_doc=lock_doc):
+        return "cooperbench"
+    if isinstance(res_doc, dict) and ("trial_name" in res_doc or "seat_results" in res_doc):
+        if _has_bespoke_markers(directory) and "seat_results" not in res_doc:
+            return "bespoke"
+        env_imp = str(((res_doc.get("config") or {}).get("environment") or {}).get("import_path") or "")
+        if ("TeamEnvironment" in env_imp or "HardenedTeamEnvironment" in env_imp) and "seat_results" not in res_doc:
+            return "bespoke"
+        return "olam"
     if isinstance(cfg_doc, dict) and not is_job_cfg and ("trial_name" in cfg_doc or "participants" in cfg_doc):
         return "bespoke" if _has_bespoke_markers(directory) else "olam"
     if _has_bespoke_markers(directory):

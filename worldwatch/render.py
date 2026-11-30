@@ -103,10 +103,16 @@ def render_detectors(report: Mapping[str, Any]) -> str:
     ]
     summary = report["summary"]
     s_rows = [
-        [name, summary[name]["trials_flagged"], summary[name]["total_hits"], pct(summary[name]["rate"])]
+        [
+            name,
+            summary[name]["trials_flagged"],
+            summary[name]["total_hits"],
+            summary[name].get("applicable_trials", report["trials_scanned"]),
+            pct(summary[name]["rate"]),
+        ]
         for name in report["detector_names"]
     ]
-    lines.append(table(["detector", "trials_flagged", "total_hits", "rate"], s_rows, right=(1, 2, 3)))
+    lines.append(table(["detector", "trials_flagged", "total_hits", "applicable_trials", "rate"], s_rows, right=(1, 2, 3, 4)))
     flagged_trials = [t for t in report["trials"] if t["triggered"]]
     if flagged_trials:
         t_rows = [

@@ -22,6 +22,7 @@ from worldwatch._sim_cases import (
     exercise_tripwires_xss_and_stop,
     exercise_validity_and_baselines,
 )
+from worldwatch._sim_cooper_audit import exercise_cooper_audit
 from worldwatch._sim_f1_f12 import exercise_redteam_regressions
 from worldwatch._sim_frontier import exercise_frontier_v2
 from worldwatch._sim_step_join import exercise_step_join
@@ -73,6 +74,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
         exercise_compare_and_preflight(run, root / "s7", Random(f"{seed}:workflow"), _capture_cli)
         exercise_step_join(run, root / "s8", Random(f"{seed}:stepjoin"), _capture_cli)
         exercise_frontier_v2(run, root / "s9", Random(f"{seed}:frontier"), _capture_cli)
+        exercise_cooper_audit(run, root / "s10", Random(f"{seed}:cooperaudit"), _capture_cli)
     digest = hashlib.sha256(canonical_json(run.digest_items).encode("utf-8")).hexdigest()
     return run, digest
 

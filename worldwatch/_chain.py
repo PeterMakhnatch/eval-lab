@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from seatcore.chain import verify_event_row_chain
+from seatcore.cooperbench import COOPERBENCH_EVENT_PATHS, find_cooperbench_log
 from worldwatch._io import (
     check_no_symlink_ancestors,
     read_regular_text,
@@ -107,6 +108,10 @@ def _looks_like_world_event_file(cand: Path, trial_dir: Path) -> bool:
         and isinstance(obj.get("kind"), str)
         and ("ok" in obj or "status" in obj)
     )
+
+
+def find_cooperbench_event_log(trial_dir: Path) -> Path | None:
+    return find_cooperbench_log(trial_dir, COOPERBENCH_EVENT_PATHS)
 
 
 def find_bespoke_board_log(trial_dir: Path) -> Path | None:

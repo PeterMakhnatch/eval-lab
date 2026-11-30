@@ -60,6 +60,8 @@ MAX_ALERTS = 50_000
 DEFAULT_STALL_SECONDS = 300.0
 DEFAULT_MAX_REJECT_RATIO = 0.5
 
+ECOSYSTEMS = ("olam", "bespoke", "cooperbench")
+
 CRITICAL_TRIPWIRES = frozenset({
     "broken-hash-chain",
     "all-seats-silent",
@@ -187,7 +189,7 @@ class TrialLive:
     seats: tuple[SeatLive, ...]
 
     def as_dict(self) -> dict[str, Any]:
-        assert self.ecosystem in ("olam", "bespoke")
+        assert self.ecosystem in ECOSYSTEMS
         assert 0.0 <= self.reject_ratio <= 1.0
         return {
             "trial": self.trial,

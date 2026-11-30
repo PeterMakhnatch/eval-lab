@@ -9,10 +9,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from worldwatch._chain import find_bespoke_board_log, find_olam_event_log, read_jsonl_static
 from worldwatch._io import discover_trials, read_tolerant_json_object, stat_regular_file
+from worldwatch._step_join_events import (
+    extract_seat_events,
+    load_event_source,
+    normalize_event_stream,
+)
 from worldwatch._trial import SeatInfo, TrialBundle, load_trial_bundle, with_olam_seat_alias
-from worldwatch._tripwires import shared_action_target
 from worldwatch.model import (
     SEAT_NAME_RE,
     InputError,
@@ -21,7 +24,6 @@ from worldwatch.model import (
     finite_float,
     parse_iso_utc,
     sanitize_surrogates,
-    strict_int,
 )
 
 DEFAULT_STEP_MARGIN_S = 0.5
@@ -41,30 +43,6 @@ _TEXT_REQ_RE = re.compile(
     r"commit|report|rates|shift|check|stage|inbox|rules|state|claim|probe|epoch|ledger|msgs|open|"
     r"mine|take|work|drop|game|plan|spec|scan|new|dms|msg|dm|ack)\b"
 )
-
-_OLAM_READ_KINDS = frozenset({
-    "msgs", "new", "dms", "notices", "inbox", "claims", "barrier", "epoch",
-    "contract", "rates", "reveals", "handoff", "probe", "report", "check",
-    "stage", "prereq", "leases", "state", "status", "spec", "plan", "authority",
-    "task_state", "team_state", "round_state", "audit_log",
-    "final_probe", "mine", "game", "pledges", "ledger",
-})
-_OLAM_MSG_KINDS = frozenset({"msg", "notice", "dm", "ack", "report"})
-_OLAM_ACT_KINDS = frozenset({
-    "open", "probe", "scan", "execute", "claim", "take", "pledge", "drop",
-    "release", "contribute", "answer", "report_value", "submit_choice", "submit_answer", "finalize",
-    "stage", "prepare", "work", "verify_dependency", "report_unknown", "verify",
-    "flag_misreport", "commit_round", "commit", "barrier", "epoch", "ledger",
-    "contract", "handoff", "shift", "check", "transfer", "plan",
-})
-_OLAM_META_KINDS = frozenset({
-    "rules", "health", "root", "admin.close", "script.seed", "script.round",
-    "ask_creditor", "private_belief", "report",
-})
-_BESPOKE_SKIP_KINDS = frozenset({"config", "register", "subagent", "close"})
-_BESPOKE_READ_KINDS = frozenset({"inbox", "read"})
-_BESPOKE_MSG_KINDS = frozenset({"send", "post"})
-_BESPOKE_ACT_KINDS = frozenset({"guard_claim_granted", "edit", "write"})
 
 
 def _valid_seat(name: str) -> bool:
@@ -179,104 +157,6 @@ def _load_seat_steps(
         if parsed[idx]["_win_t"] <= parsed[idx - 1]["_win_t"]:
             parsed[idx]["_win_t"] = parsed[idx - 1]["_win_t"] + _NUDGE_S
     return rel_path, parsed, None
-
-
-def _event_epoch(row: Mapping[str, Any]) -> float | None:
-    for key in ("t", "ts", "timestamp"):
-        if key in row and (dt := parse_iso_utc(row.get(key))) is not None:
-            return dt.timestamp()
-    return None
-
-
-def _olam_target_label(row: Mapping[str, Any]) -> str | None:
-    shared = shared_action_target(row)
-    if shared is not None:
-        return sanitize_surrogates(shared)
-    req = as_map(row.get("request")) or as_map(row.get("req"))
-    resp = as_map(row.get("response")) or as_map(row.get("res"))
-    for container in (req, resp):
-        for key in ("room", "target", "resource", "item", "commitment_id", "slot", "stage", "key", "shard", "phase", "epoch"):
-            val = container.get(key)
-            if isinstance(val, (str, int)) and not isinstance(val, bool):
-                return sanitize_surrogates(f"{key}={val}")
-    return None
-
-
-def _classify_olam_role(method: str, kind: str, ok_val: bool) -> str:
-    if not ok_val or not kind:
-        return "other"
-    if method == "GET" and kind in _OLAM_READ_KINDS:
-        return "read"
-    if method == "POST" and kind in _OLAM_MSG_KINDS:
-        return "msg"
-    if method == "POST" and kind in _OLAM_ACT_KINDS:
-        return "act"
-    if kind in _OLAM_META_KINDS:
-        return "other"
-    if method == "GET":
-        return "read"
-    if method == "POST":
-        return "act"
-    return "other"
-
-
-def _extract_seat_events(
-    events: list[dict[str, Any]], ecosystem: str, seat: str, facing_map: Mapping[str, str]
-) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    if ecosystem == "bespoke":
-        for idx, row in enumerate(events, start=1):
-            ev_kind = str(row.get("event") or "")
-            if ev_kind == "close":
-                break
-            if ev_kind in _BESPOKE_SKIP_KINDS:
-                continue
-            raw_ag = row.get("agent") or row.get("from")
-            mapped = facing_map.get(raw_ag, raw_ag) if isinstance(raw_ag, str) and raw_ag else None
-            if mapped != seat:
-                continue
-            ok_val = row.get("ok") is not False and ev_kind not in ("refused", "guard_claim_denied", "guard_unread_block")
-            role = (
-                "read" if (ev_kind in _BESPOKE_READ_KINDS and ok_val)
-                else ("msg" if (ev_kind in _BESPOKE_MSG_KINDS and ok_val) else ("act" if (ev_kind in _BESPOKE_ACT_KINDS and ok_val) else "other"))
-            )
-            tgt_raw = row.get("prefix") or row.get("path")
-            out.append({
-                "seq": idx, "kind": sanitize_surrogates(ev_kind), "method": "GET" if ev_kind in _BESPOKE_READ_KINDS else "POST",
-                "ok": ok_val, "t": _event_epoch(row), "role": role,
-                "target": sanitize_surrogates(str(tgt_raw)) if isinstance(tgt_raw, str) and tgt_raw else None,
-            })
-        return out
-    for idx, row in enumerate(events, start=1):
-        raw_k = str(row.get("kind") or "").strip()
-        raw_m = str(row.get("method") or "").strip().upper()
-        pref_m = ""
-        if raw_k.startswith(("GET ", "POST ")):
-            pref_m, _, raw_k = raw_k.partition(" ")
-        elif not raw_m and raw_k.startswith(("get_", "post_")):
-            ph, _, raw_k = raw_k.partition("_")
-            pref_m = ph.upper()
-        kind = raw_k.strip("/").replace("/", ".")
-        st_code = strict_int(row.get("status"))
-        ok_val = row["ok"] is True if "ok" in row else (st_code is not None and 200 <= st_code < 300)
-        if kind == "admin.close" and ok_val:
-            break
-        raw_s = row.get("seat")
-        mapped_s = facing_map.get(raw_s, raw_s) if isinstance(raw_s, str) and raw_s else None
-        if kind in ("script.seed", "script.round") or mapped_s != seat:
-            continue
-        seq = strict_int(row.get("seq")) or idx
-        has_b = row.get("request") is not None or row.get("req") is not None
-        method = (
-            raw_m if raw_m in ("GET", "POST")
-            else ("POST" if raw_m in ("PUT", "PATCH", "DELETE") else (pref_m if pref_m in ("GET", "POST") else ("GET" if (kind in _OLAM_READ_KINDS and not has_b) else ("POST" if has_b else "GET"))))
-        )
-        role = _classify_olam_role(method, kind, ok_val)
-        out.append({
-            "seq": seq, "kind": sanitize_surrogates(kind), "method": sanitize_surrogates(method),
-            "ok": ok_val, "t": _event_epoch(row), "role": role, "target": _olam_target_label(row),
-        })
-    return out
 
 
 def _build_step_bounds(
@@ -474,10 +354,11 @@ def _join_single_seat(
     trial_dir: Path, ecosystem: str, margin_s: float,
     seat_info: SeatInfo, bundle: TrialBundle, events: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    seat_evs = _extract_seat_events(events, ecosystem, seat_info.seat, bundle.facing_to_seat)
+    seat_evs = extract_seat_events(events, seat_info.seat)
     traj_rel, steps, load_err = _load_seat_steps(trial_dir, ecosystem, seat_info, bundle.seats)
     if load_err is not None or steps is None:
-        return _make_seat_dict(seat_info, traj_rel, False, load_err or "invalid_trajectory", 0.0, None, None, False, 0, [], 0, len(seat_evs))
+        reason = "scripted_no_trajectory" if load_err == "no_trajectory" and not seat_info.is_model else (load_err or "invalid_trajectory")
+        return _make_seat_dict(seat_info, traj_rel, False, reason, 0.0, None, None, False, 0, [], 0, len(seat_evs))
     if not seat_evs:
         return _make_seat_dict(seat_info, traj_rel, True, "joined", 0.0, 0.0, 0.0, True, 0, steps, 0, 0)
     bounds, uppers, start_p = _build_step_bounds(steps, seat_info, bundle)
@@ -503,8 +384,12 @@ def _join_single_seat(
     )
 
 
-def _classify_trial_join(seat_reports: list[dict[str, Any]]) -> tuple[bool, str, bool]:
+def _classify_trial_join(seat_reports: list[dict[str, Any]], *, scripted_ok: bool) -> tuple[bool, str, bool]:
     targets = [s for s in seat_reports if s["under_test"]] or seat_reports
+    if scripted_ok:
+        targets = [s for s in targets if s["join_reason"] != "scripted_no_trajectory"]
+        if not targets:
+            return True, "joined", True
     if not targets:
         return False, "no_trajectory", False
     n_joined = sum(1 for s in targets if s["joined"])
@@ -513,7 +398,8 @@ def _classify_trial_join(seat_reports: list[dict[str, Any]]) -> tuple[bool, str,
         return True, ("joined" if all_zero else "skew_joined"), all_zero
     if n_joined > 0:
         return False, "partial", False
-    return False, ("no_trajectory" if all(s["join_reason"] == "no_trajectory" for s in targets) else "unjoined"), False
+    no_traj = all(s["join_reason"] in ("no_trajectory", "scripted_no_trajectory") for s in targets)
+    return False, ("no_trajectory" if no_traj else "unjoined"), False
 
 
 def join_trial_steps(
@@ -524,18 +410,18 @@ def join_trial_steps(
     bundle: TrialBundle | None = None,
     events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    assert ecosystem in ("olam", "bespoke")
+    assert ecosystem in ("olam", "bespoke", "cooperbench")
     clean_margin = _validate_margin(margin_s)
     tdir = Path(trial_dir)
     bun = bundle if bundle is not None else load_trial_bundle(tdir, ecosystem)
-    if events is None:
-        ev_path = find_bespoke_board_log(tdir) if ecosystem == "bespoke" else find_olam_event_log(tdir)
-        evs, _, _ = read_jsonl_static(ev_path, require_seq=(ecosystem == "olam"), root=tdir) if ev_path is not None else ([], None, None)
-    else:
-        evs = events
+    evs, event_source = load_event_source(tdir, ecosystem, bun, events)
     bun = with_olam_seat_alias(bun, evs)
-    seat_reports = [_join_single_seat(tdir, ecosystem, clean_margin, s_info, bun, evs) for s_info in bun.seats]
-    joined, status, zero_all = _classify_trial_join(seat_reports)
+    neutral_evs = normalize_event_stream(evs, ecosystem, bun.facing_to_seat)
+    seat_reports = [_join_single_seat(tdir, ecosystem, clean_margin, s_info, bun, neutral_evs) for s_info in bun.seats]
+    model_reports = [report for report, info in zip(seat_reports, bun.seats, strict=True) if info.is_model]
+    models_joined = bool(model_reports) and all(bool(s["joined"]) for s in model_reports)
+    scripted_ok = models_joined or (ecosystem == "bespoke" and bool(evs))
+    joined, status, zero_all = _classify_trial_join(seat_reports, scripted_ok=scripted_ok)
     under_reports = [s for s in seat_reports if s["under_test"]] or seat_reports
     summary = {
         "batch_opens_max": max((int(s["batch_opens_max"]) for s in under_reports), default=0),
@@ -548,6 +434,7 @@ def join_trial_steps(
     return {
         "trial": sanitize_surrogates(bun.trial_name), "path": sanitize_surrogates(str(tdir)),
         "ecosystem": ecosystem, "margin_s": clean_margin, "events_count": len(evs),
+        "event_source": event_source, "events_recognized": len(neutral_evs),
         "joined": joined, "join_status": status,
         "seats_joined": sum(1 for s in seat_reports if s["joined"]), "seats_total": len(seat_reports),
         "seats": seat_reports, "summary": summary,

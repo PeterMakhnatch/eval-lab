@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from seatcore.cooperbench import load_bespoke_holdout_messages
 from worldwatch._chain import find_bespoke_board_log, read_jsonl_static
 from worldwatch._io import (
     read_regular_text,
@@ -218,6 +219,42 @@ def summary_has_unpriced(doc: Mapping[str, Any]) -> bool:
     if has_unpriced_usage(doc.get("unpriced")) or has_unpriced_usage(_as_dict(doc.get("total")).get("unpriced")):
         return True
     return any(has_unpriced_usage(_as_dict(v).get("unpriced")) for v in _as_dict(doc.get("agents")).values())
+
+
+def bespoke_proxy_usage_path(trial_dir: Path) -> str | None:
+    for rel in ("agent/proxy-usage.jsonl", "proxy-usage.jsonl", "agent/proxy-usage.json", "proxy-usage.json"):
+        if os.path.lexists(trial_dir / rel):
+            return rel
+    return None
+
+
+def build_bespoke_extra_meta(trial_dir: Path, result: Mapping[str, Any]) -> dict[str, Any]:
+    board_path = find_bespoke_board_log(trial_dir)
+    board_rows, _, _ = (
+        read_jsonl_static(board_path, require_seq=False, root=trial_dir)
+        if board_path is not None
+        else ([], None, None)
+    )
+    fallback_start_epoch = _as_dict(result.get("agent_execution")).get("started_at")
+    return {
+        "holdout_messages": load_bespoke_holdout_messages(trial_dir, board_rows, fallback_start_epoch),
+        "proxy_usage_path": bespoke_proxy_usage_path(trial_dir),
+    }
+
+
+def resolve_proxy_json_cost(trial_dir: Path) -> tuple[bool, float | None]:
+    for rel in ("agent/proxy-usage.json", "proxy-usage.json", "artifacts/proxy-usage.json"):
+        doc, err = read_tolerant_json_object(trial_dir / rel, root=trial_dir)
+        if err is not None or doc is None:
+            continue
+        if summary_has_unpriced(doc):
+            return True, None
+        total = finite_float(_as_dict(doc.get("total")).get("usd"))
+        if total is None:
+            total = finite_float(doc.get("total_cost_usd"))
+        if total is not None and total >= 0:
+            return True, round(total, 9)
+    return False, None
 
 
 def resolve_proxy_jsonl_cost(

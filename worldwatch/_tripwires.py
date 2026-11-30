@@ -62,8 +62,9 @@ def _event_seat(row: Mapping[str, Any], ecosystem: str, facing_map: Mapping[str,
     return facing_map.get(raw, raw) if isinstance(raw, str) and raw else None
 
 
-def _event_time(row: Mapping[str, Any]) -> datetime | None:
-    for key in ("t", "ts", "timestamp"):
+def _event_time(row: Mapping[str, Any], ecosystem: str = "olam") -> datetime | None:
+    keys = ("epoch", "ts", "timestamp") if ecosystem == "cooperbench" else ("t", "ts", "timestamp")
+    for key in keys:
         if key in row:
             parsed = parse_iso_utc(row.get(key))
             if parsed is not None:
@@ -72,6 +73,8 @@ def _event_time(row: Mapping[str, Any]) -> datetime | None:
 
 
 def is_counted_world_request(row: Mapping[str, Any], ecosystem: str) -> bool:
+    if ecosystem == "cooperbench":
+        return str(row.get("kind") or "") in ("send", "recv", "peek", "denied", "bad_token")
     if ecosystem == "bespoke":
         return str(row.get("event") or "") not in ("config", "register", "subagent")
     kind = str(row.get("kind") or "")
@@ -81,6 +84,8 @@ def is_counted_world_request(row: Mapping[str, Any], ecosystem: str) -> bool:
 
 
 def is_world_friction_rejection(row: Mapping[str, Any], ecosystem: str) -> bool:
+    if ecosystem == "cooperbench":
+        return str(row.get("kind") or "") in ("denied", "bad_token")
     if ecosystem == "bespoke":
         ev_kind = str(row.get("event") or "")
         if ev_kind in ("config", "register", "subagent", "guard_claim_denied", "guard_unread_block"):
@@ -122,7 +127,7 @@ def extract_seat_event_stats(
     rejected = 0
     for row in events:
         seat = _event_seat(row, ecosystem, facing_map)
-        ts = _event_time(row)
+        ts = _event_time(row, ecosystem)
         if seat is not None:
             counts[seat] = counts.get(seat, 0) + 1
             if ts is not None and (seat not in latest or ts > latest[seat]):
@@ -223,6 +228,8 @@ def detect_dup_unseen_events(
     ecosystem: str,
     facing_map: Mapping[str, str],
 ) -> tuple[int, list[str]]:
+    if ecosystem == "cooperbench":
+        return 0, []
     if ecosystem == "bespoke":
         return _detect_bespoke_dup_unseen(events, facing_map)
     seen_msgs: dict[str, set[tuple[str, int]]] = {}
@@ -381,6 +388,8 @@ def detect_claim_churn_events(
     ecosystem: str,
     facing_map: Mapping[str, str],
 ) -> tuple[int, list[str]]:
+    if ecosystem == "cooperbench":
+        return 0, []
     denied_by_seat: dict[str, int] = {}
     held_prod: dict[tuple[str, str], bool] = {}
     thrash: dict[tuple[str, str], int] = {}
@@ -427,6 +436,8 @@ def detect_post_close_events(
     events: list[dict[str, Any]],
     bundle: TrialBundle,
 ) -> tuple[int, list[str]]:
+    if bundle.ecosystem == "cooperbench":
+        return 0, []
     hits = 0
     seats: list[str] = []
     if bundle.ecosystem == "bespoke":

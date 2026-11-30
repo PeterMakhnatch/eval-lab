@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -264,6 +264,59 @@ def _cmd_sim(args: argparse.Namespace) -> int:
     return sim.dispatch_parsed(args)
 
 
+def _add_audit_options(sub: argparse.ArgumentParser) -> None:
+    sub.add_argument("arms", nargs="+", metavar="TARGET", help="trial, job, job directory, or LABEL=DIR")
+    sub.add_argument("--split", action="store_true", help="make each sub-job an independently labeled arm")
+    sub.add_argument("--fail-on", choices=("error", "warn", "none"), default="error")
+    sub.add_argument("--strict", action="store_true", help="exit 1 for warnings unless --fail-on none")
+    sub.add_argument("--notes", action="store_true", help="expand note-level findings in terminal output")
+    sub.add_argument("--stall-seconds", type=_pos_float, default=DEFAULT_STALL_SECONDS)
+    sub.add_argument("--max-unmeasured-rate", type=_ratio_float, default=0.10)
+    sub.add_argument("--alpha", type=_open_unit_float, default=0.05)
+    sub.add_argument("--margin-s", type=_nonneg_float, default=DEFAULT_STEP_MARGIN_S)
+    sub.add_argument("--skip-detectors", action="store_true")
+    sub.add_argument("--skip-step-join", action="store_true")
+    sub.add_argument("--pack", choices=("all", "core", "muster"), default="all")
+    sub.add_argument("--json", action="store_true", help="emit deterministic harbor-audit/v1 JSON")
+    sub.add_argument("--html", type=Path, default=None, help="write an atomic CSP-strict offline HTML report")
+
+
+def _audit_exit_code(report: Mapping[str, Any], fail_on: str, strict: bool) -> int:
+    worst = report.get("worst")
+    if fail_on == "none":
+        return 0
+    if worst == "error":
+        return 1
+    return int(worst == "warn" and (strict or fail_on == "warn"))
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    from worldwatch._audit_html import write_audit_html
+    from worldwatch.audit import audit_json, render_audit, run_audit
+
+    report = run_audit(
+        list(args.arms),
+        split=args.split,
+        stall_seconds=args.stall_seconds,
+        max_unmeasured_rate=args.max_unmeasured_rate,
+        alpha=args.alpha,
+        margin_s=args.margin_s,
+        skip_detectors=args.skip_detectors,
+        skip_step_join=args.skip_step_join,
+        pack=args.pack,
+    )
+    if args.html is not None:
+        write_audit_html(args.html, report)
+    print(audit_json(report) if args.json else render_audit(report, notes=args.notes))
+    return _audit_exit_code(report, args.fail_on, args.strict)
+
+
+def _configure_audit(subs: Any) -> None:
+    sub = subs.add_parser("audit", help="audit integrity, comparability, health, and behavior")
+    _add_audit_options(sub)
+    sub.set_defaults(handler=_cmd_audit)
+
+
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
         prog="worldwatch",
@@ -302,6 +355,7 @@ def parser() -> argparse.ArgumentParser:
     p_suite.add_argument("--json", action="store_true", help="emit JSON report")
     p_suite.set_defaults(handler=_cmd_certify_suite)
 
+    _configure_audit(subs)
     _configure_compare_and_preflight(subs)
     _configure_step_join_and_storyboard(subs)
 
@@ -316,6 +370,27 @@ def parser() -> argparse.ArgumentParser:
     p_sim.set_defaults(handler=_cmd_sim)
 
     return root
+
+
+def main_audit(argv: Sequence[str] | None = None) -> int:
+    root = argparse.ArgumentParser(
+        prog="harbor-audit",
+        description="Audit Harbor, Muster, Bespoke, and CooperBench trial directories.",
+    )
+    _add_audit_options(root)
+    try:
+        args = root.parse_args(argv)
+        return _cmd_audit(args)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+    except (InputError, FileNotFoundError, OSError) as exc:
+        print(f"harbor-audit: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 3
+    except BrokenPipeError:
+        return 0
+    except KeyboardInterrupt:
+        print("harbor-audit: interrupted", file=sys.stderr)
+        return 130
 
 
 def main(argv: Sequence[str] | None = None) -> int:

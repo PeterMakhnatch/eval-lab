@@ -36,6 +36,7 @@ tidegauge = "tidegauge.cli:main"
 muster = "muster.cli:main"
 campaign = "campaign.cli:main"
 worldwatch = "worldwatch.cli:main"
+harbor-audit = "worldwatch.cli:main_audit"
 
 [dependency-groups]
 benchmarks = [

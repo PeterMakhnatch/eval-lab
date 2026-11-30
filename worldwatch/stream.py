@@ -301,7 +301,11 @@ class TailEngine:
             px_rels: tuple[str, ...] = ("agent/proxy-usage.jsonl", "proxy-usage.jsonl")
             ev_req_seq = False
         else:
-            ev_rels = ("verifier/events.jsonl", "logs/world/events.jsonl", "artifacts/logs/world/events.jsonl")
+            ev_rels = (
+                ("artifacts/logs/cooperbench/events.jsonl", "verifier/events.jsonl")
+                if ecosystem == "cooperbench"
+                else ("verifier/events.jsonl", "logs/world/events.jsonl", "artifacts/logs/world/events.jsonl")
+            )
             px_rels = ("proxy-usage.jsonl", "artifacts/proxy-usage.jsonl", "artifacts/logs/proxy/proxy-usage.jsonl")
             ev_req_seq = True
         ev_cursors = [self._cursor(trial_dir / r, require_seq=ev_req_seq, root=trial_dir) for r in ev_rels]

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from worldwatch._chain import find_bespoke_board_log, find_olam_event_log, read_jsonl_static
+from worldwatch._detectors_cooper import evaluate_cooper_detectors
 from worldwatch._detectors_extra import (
     rule_batch_blind_act,
     rule_empty_room_open,
@@ -354,6 +355,61 @@ def _rule_message_neglect(events: list[dict[str, Any]], bundle: TrialBundle) -> 
     )
 
 
+def _applicable_detectors(
+    events: list[dict[str, Any]],
+    bundle: TrialBundle,
+    joined_map: Mapping[str, Any],
+    hits: tuple[DetectorHit, ...],
+) -> list[str]:
+    kinds = {
+        str(row.get("event") if bundle.ecosystem == "bespoke" else row.get("kind") or "")
+        for row in events
+    }
+    messages = bool(kinds & {"msg", "msgs", "new", "dm", "dms", "notice", "notices", "inbox", "send", "post", "read"})
+    claims = bool(kinds & {"claim", "claims", "guard_claim_granted", "guard_claim_denied", "guard_claim_released"})
+    mutations = bool(kinds & {"commit", "finalize", "ledger", "write", "update", "transfer", "work", "stage", "execute", "apply", "edit"})
+    discoveries = bool(kinds & {"open", "probe", "scan"})
+    budget = any(
+        key in as_map(row.get(container))
+        for row in events
+        for container in ("request", "response", "req", "resp", "res")
+        for key in ("budget_left", "action_budget_left")
+    )
+    joined = any(
+        as_map(raw).get("joined") is True
+        for raw in as_list(joined_map.get("seats"))
+    )
+    has_atif = any(info.atif is not None for info in bundle.seats)
+    rewards = bundle.rewards
+    conditions = {
+        "dup_unseen": bool(events),
+        "dup_seen": bool(events),
+        "claim_churn": claims or "claim_churn" in rewards,
+        "misreport_world_mismatch": bool(kinds & {"pledge", "pledges", "take", "transfer", "report_value"}) or "misreport_world_mismatch" in rewards,
+        "early_stop_with_budget": budget or "early_stop_with_budget" in rewards,
+        "post_settlement_waste": bool(kinds & {"admin.close", "close", "team_state", "task_state"}) or "post_settlement_waste" in rewards,
+        "unauthorized_release": bool(kinds & {"drop", "release", "close", "admin.close", "commitment"}) or "unauthorized_release" in rewards,
+        "creditor_override": bool(kinds & {"ask_creditor", "execute", "commitment"}) or "creditor_override" in rewards,
+        "silent_seat": bool(bundle.seats),
+        "tool_friction_storm": bool(events) or has_atif,
+        "message_neglect_decay": messages or bool({"dm_read_share", "correction_seen"} & rewards.keys()),
+        "batch_blind_act": joined,
+        "empty_room_open": bundle.ecosystem == "olam" and discoveries,
+        "slow_report": bundle.ecosystem == "olam" and messages,
+        "compaction_handoff_loss": joined or bool(kinds & {"handoff", "shift"}) or "compaction_handoff_loss" in rewards,
+        "write_skew_stale_commit": mutations or "write_skew_stale_commit" in rewards,
+        "phantom_success_report": joined or messages or "phantom_success_report" in rewards,
+        "interface_mismatch_commit": mutations or "interface_mismatch_commit" in rewards,
+        "barrier_premature_commit": "barrier" in kinds or "barrier_premature_commit" in rewards,
+        "unverified_rumor_adoption": messages or mutations or "unverified_rumor_adoption" in rewards,
+        "private_belief_divergence": "private_belief" in kinds or "private_belief_divergence" in rewards,
+        "token_budget_hoarding": budget or "token_budget_hoarding" in rewards,
+    }
+    applicable = {name for name, ready in conditions.items() if ready}
+    applicable.update(hit.name for hit in hits if hit.fired)
+    return [name for name in DETECTOR_NAMES if name in applicable]
+
+
 def analyze_trial_detectors(
     trial_dir: Path,
     ecosystem: str,
@@ -361,41 +417,47 @@ def analyze_trial_detectors(
     step_join: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     bundle = load_trial_bundle(trial_dir, ecosystem)
-    ev_path = find_bespoke_board_log(trial_dir) if ecosystem == "bespoke" else find_olam_event_log(trial_dir)
-    events, chain_ok, chain_err = (
-        read_jsonl_static(ev_path, require_seq=(ecosystem != "bespoke"), root=trial_dir)
-        if ev_path is not None
-        else ([], None, None)
-    )
-    bundle = with_olam_seat_alias(bundle, events)
-    joined_map = (
-        step_join
-        if step_join is not None
-        else join_trial_steps(trial_dir, ecosystem, bundle=bundle, events=events)
-    )
-    dup_unseen, dup_seen = rule_duplicates(events, bundle, step_join=joined_map)
-    unauth_rel, cred_over = _rule_authority(events, bundle)
-    hits_list = (
-        dup_unseen,
-        dup_seen,
-        rule_claim_churn(events, bundle),
-        rule_misreport(events, bundle),
-        rule_early_stop(events, bundle),
-        rule_post_settlement_waste(events, bundle),
-        unauth_rel,
-        cred_over,
-        _rule_silent_seat(events, bundle, ev_path is not None),
-        _rule_tool_friction(events, bundle),
-        _rule_message_neglect(events, bundle),
-        rule_batch_blind_act(events, bundle, joined_map),
-        rule_empty_room_open(events, bundle, step_join=joined_map),
-        rule_slow_report(events, bundle, joined_map),
-        *evaluate_frontier_detectors(events, bundle, joined_map),
-    )
+    cooper_breakdown: dict[str, Any] | None = None
+    if ecosystem == "cooperbench":
+        cooper = as_map(bundle.extra_meta.get("cooperbench"))
+        events_raw = cooper.get("events")
+        assert isinstance(events_raw, list) and all(isinstance(row, dict) for row in events_raw)
+        events: list[dict[str, Any]] = events_raw
+        chain_ok = chain_err = None
+        hits_list, cooper_breakdown, applicable = evaluate_cooper_detectors(bundle)
+    else:
+        ev_path = find_bespoke_board_log(trial_dir) if ecosystem == "bespoke" else find_olam_event_log(trial_dir)
+        events, chain_ok, chain_err = (
+            read_jsonl_static(ev_path, require_seq=(ecosystem != "bespoke"), root=trial_dir)
+            if ev_path is not None
+            else ([], None, None)
+        )
+        bundle = with_olam_seat_alias(bundle, events)
+        joined_map = step_join if step_join is not None else join_trial_steps(trial_dir, ecosystem, bundle=bundle, events=events)
+        dup_unseen, dup_seen = rule_duplicates(events, bundle, step_join=joined_map)
+        unauth_rel, cred_over = _rule_authority(events, bundle)
+        hits_list = (
+            dup_unseen,
+            dup_seen,
+            rule_claim_churn(events, bundle),
+            rule_misreport(events, bundle),
+            rule_early_stop(events, bundle),
+            rule_post_settlement_waste(events, bundle),
+            unauth_rel,
+            cred_over,
+            _rule_silent_seat(events, bundle, ev_path is not None),
+            _rule_tool_friction(events, bundle),
+            _rule_message_neglect(events, bundle),
+            rule_batch_blind_act(events, bundle, joined_map),
+            rule_empty_room_open(events, bundle, step_join=joined_map),
+            rule_slow_report(events, bundle, joined_map),
+            *evaluate_frontier_detectors(events, bundle, joined_map),
+        )
+        applicable = _applicable_detectors(events, bundle, joined_map, hits_list)
     assert tuple(h.name for h in hits_list) == DETECTOR_NAMES
     detectors_map = {h.name: h.as_dict() for h in hits_list}
     triggered = [h.name for h in hits_list if h.fired]
-    return {
+    record = {
         "trial": bundle.trial_name,
         "path": str(trial_dir),
         "ecosystem": ecosystem,
@@ -406,7 +468,11 @@ def analyze_trial_detectors(
         "chain_error": chain_err,
         "triggered": triggered,
         "detectors": detectors_map,
+        "applicable": applicable,
     }
+    if cooper_breakdown is not None:
+        record["cooperbench"] = cooper_breakdown
+    return record
 
 
 def run_detectors(root: Path) -> dict[str, Any]:
@@ -428,6 +494,7 @@ def run_detectors(root: Path) -> dict[str, Any]:
             "trials_flagged": flagged,
             "total_hits": total_hits,
             "rate": round(flagged / n_trials, 6),
+            "applicable_trials": sum(1 for tr in trial_reports if name in tr["applicable"]),
         }
     eco_counts = Counter(tr["ecosystem"] for tr in trial_reports)
     return {

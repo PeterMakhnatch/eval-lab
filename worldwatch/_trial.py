@@ -15,13 +15,17 @@ from worldwatch._io import (
 )
 from worldwatch._trial_bespoke import (
     bespoke_exec_bounds,
+    build_bespoke_extra_meta,
     classify_bespoke_seat_attrs,
     discover_bespoke_slots,
     parse_bespoke_exit,
+    resolve_proxy_json_cost,
     resolve_proxy_jsonl_cost,
     summary_has_unpriced,
 )
+from worldwatch._trial_cooper import build_cooper_extra_meta
 from worldwatch.model import (
+    ECOSYSTEMS,
     MAX_SEATS,
     SEAT_NAME_RE,
     clamped_nonneg_int,
@@ -60,6 +64,7 @@ class AtifSummary:
     tool_errors: int = 0
     cost_usd: float | None = None
     model_name: str | None = None
+    llm_calls_known: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +104,7 @@ class TrialBundle:
     cost_usd: float | None
     seats: tuple[SeatInfo, ...]
     facing_to_seat: dict[str, str] = field(default_factory=dict)
+    extra_meta: dict[str, Any] = field(default_factory=dict)
 
 
 def _as_dict(value: Any) -> Mapping[str, Any]:
@@ -175,6 +181,7 @@ def read_atif_summary(traj_path: Path, root: Path | None = None) -> AtifSummary 
     last_complete = False
     step_cost = 0.0
     has_step_cost = False
+    llm_calls_known = False
     for step in steps[:100_000]:
         if step.get("is_copied_context") is True:
             continue
@@ -187,8 +194,10 @@ def read_atif_summary(traj_path: Path, root: Path | None = None) -> AtifSummary 
             declared = clamped_nonneg_int(step.get("llm_call_count"), 1_000_000)
             if declared is not None:
                 llm_calls += declared
+                llm_calls_known = True
             elif nonneg_int(metrics.get("prompt_tokens")) is not None:
                 llm_calls += 1
+                llm_calls_known = True
             sc = finite_float(metrics.get("cost_usd"))
             if sc is not None and sc >= 0:
                 step_cost += sc
@@ -210,6 +219,7 @@ def read_atif_summary(traj_path: Path, root: Path | None = None) -> AtifSummary 
         path=traj_path,
         agent_steps=agent_steps,
         llm_calls=llm_calls,
+        llm_calls_known=llm_calls_known,
         last_step_at=latest,
         marked_complete=last_complete,
         tool_calls=tool_calls,
@@ -451,16 +461,9 @@ def _extract_cost_usd(
     has_px, px_cost = resolve_proxy_jsonl_cost(trial_dir, ecosystem, proxy_rows)
     if has_px:
         return px_cost
-    for rel in ("agent/proxy-usage.json", "proxy-usage.json", "artifacts/proxy-usage.json"):
-        pdoc, err = read_tolerant_json_object(trial_dir / rel, root=trial_dir)
-        if err is None and pdoc is not None:
-            if summary_has_unpriced(pdoc):
-                return None
-            tot = finite_float(_as_dict(pdoc.get("total")).get("usd"))
-            if tot is None:
-                tot = finite_float(pdoc.get("total_cost_usd"))
-            if tot is not None and tot >= 0:
-                return round(tot, 9)
+    has_json, json_cost = resolve_proxy_json_cost(trial_dir)
+    if has_json:
+        return json_cost
     sub_doc, serr = read_tolerant_json_object(trial_dir / "agent" / "subscription-usage.json", root=trial_dir)
     if serr is None and sub_doc is not None and sub_doc.get("budget_enforced") is True:
         if summary_has_unpriced(sub_doc):
@@ -512,7 +515,7 @@ def load_trial_bundle(
     ecosystem: str,
     proxy_rows: list[dict[str, Any]] | None = None,
 ) -> TrialBundle:
-    assert ecosystem in ("olam", "bespoke")
+    assert ecosystem in ECOSYSTEMS
     cfg_doc, _ = read_tolerant_json_object(trial_dir / "config.json", root=trial_dir)
     cfg_map: Mapping[str, Any] = cfg_doc or {}
     res_path = trial_dir / "result.json"
@@ -529,9 +532,11 @@ def load_trial_bundle(
             res_map = parsed_res
     if ecosystem == "bespoke":
         seats, facing_map = _build_bespoke_seats(trial_dir, res_map)
+        extra_meta = build_bespoke_extra_meta(trial_dir, res_map)
     else:
         seats = _build_olam_seats(trial_dir, res_map, cfg_map)
         facing_map = {s.seat: s.seat for s in seats}
+        extra_meta = build_cooper_extra_meta(trial_dir, res_map, seats) if ecosystem == "cooperbench" else {}
     rewards, primary, valid = _extract_rewards(trial_dir, res_map) if result_state == "ready" else ({}, None, False)
     exc_raw = _as_dict(res_map.get("exception_info")).get("exception_type")
     ag_exec = _as_dict(res_map.get("agent_execution"))
@@ -560,6 +565,7 @@ def load_trial_bundle(
         cost_usd=cost,
         seats=seats,
         facing_to_seat=facing_map,
+        extra_meta=extra_meta,
     )
 
 

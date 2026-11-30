@@ -8,17 +8,18 @@ from typing import Any
 
 from worldwatch._chain import (
     find_bespoke_board_log,
+    find_cooperbench_event_log,
     find_olam_event_log,
     find_olam_proxy_log,
     read_jsonl_static,
 )
-from worldwatch._io import discover_trials
+from worldwatch._io import discover_trials, read_strict_json_file, read_tolerant_json_object
 from worldwatch._trial import (
     SeatInfo,
     TrialBundle,
     load_trial_bundle,
 )
-from worldwatch.model import DEFAULT_STALL_SECONDS, InputError
+from worldwatch.model import DEFAULT_STALL_SECONDS, ECOSYSTEMS, InputError, stamp_utc
 
 _EXACT_COMB_LIMIT = 25_000
 _MAX_SUPPORT = 1_000_000
@@ -108,16 +109,69 @@ def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
     return p
 
 
+def classify_seat_timeout(seat: SeatInfo, bundle: TrialBundle, stall_seconds: float) -> str | None:
+    assert stall_seconds > 0 and math.isfinite(stall_seconds)
+    if not seat.is_model or seat.exception != "AgentTimeoutError":
+        return None
+    atif = seat.atif
+    if atif is None or atif.problem is not None or atif.last_step_at is None:
+        return "agent-stalled"
+    end = seat.finished_at or bundle.agent_finished_at or bundle.finished_at
+    last = atif.last_step_at or seat.started_at or bundle.agent_started_at
+    if end is None or last is None:
+        return "agent-stalled"
+    if atif.agent_steps == 0 or (atif.llm_calls_known and atif.agent_steps > atif.llm_calls):
+        return "agent-stalled"
+    if max(0.0, (end - last).total_seconds()) >= stall_seconds:
+        return "agent-stalled"
+    return "budget-exhausted"
+
+
 def _seat_stalled(seat: SeatInfo, bundle: TrialBundle, stall_seconds: float) -> bool:
     if not seat.is_model or seat.exception != "AgentTimeoutError":
         return False
-    if seat.is_model and (seat.atif is None or seat.atif.problem is not None or seat.atif.last_step_at is None):
+    if seat.atif is None or seat.atif.problem is not None or seat.atif.last_step_at is None:
         return True
     end = seat.finished_at or bundle.agent_finished_at or bundle.finished_at
-    last = (seat.atif.last_step_at if seat.atif and seat.atif.problem is None else None) or seat.started_at or bundle.agent_started_at
+    last = seat.atif.last_step_at or seat.started_at or bundle.agent_started_at
     if end is None or last is None:
-        return seat.is_model
+        return True
     return max(0.0, (end - last).total_seconds()) >= stall_seconds
+
+
+def _timeout_detail(seat: SeatInfo, bundle: TrialBundle, stall_seconds: float) -> dict[str, Any]:
+    atif = seat.atif
+    end = seat.finished_at or bundle.agent_finished_at or bundle.finished_at
+    last = atif.last_step_at if atif is not None and atif.problem is None else None
+    return {
+        "agent_steps": atif.agent_steps if atif is not None else 0,
+        "llm_calls": atif.llm_calls if atif is not None else 0,
+        "last_step_at": stamp_utc(last),
+        "deadline_at": stamp_utc(end),
+        "stall_seconds": stall_seconds,
+    }
+
+
+def _validity_row(
+    bundle: TrialBundle,
+    *,
+    measured: bool,
+    reason: str,
+    seat_issues: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    comms_mode = bundle.extra_meta.get("comms_mode") if bundle.ecosystem == "cooperbench" else None
+    row = {
+        "trial": bundle.trial_name,
+        "path": str(bundle.path),
+        "measured": measured,
+        "reason": reason,
+        "ecosystem": bundle.ecosystem,
+        "seat_issues": seat_issues or [],
+        "comms_mode": comms_mode,
+    }
+    if measured:
+        row["reward"] = bundle.reward
+    return row
 
 
 def _world_seat_counts(events: list[dict[str, Any]], bundle: TrialBundle) -> Counter[str]:
@@ -132,6 +186,34 @@ def _world_seat_counts(events: list[dict[str, Any]], bundle: TrialBundle) -> Cou
             if isinstance(raw, str) and raw:
                 counts[raw] += 1
     return counts
+
+
+def _has_muster_world_markers(trial_dir: Path, bundle: TrialBundle) -> bool:
+    if bundle.task_name.startswith("muster/"):
+        return True
+    for rel in ("host.json", "artifacts/host.json"):
+        if os.path.lexists(trial_dir / rel):
+            return True
+    for rel in ("result.json", "config.json"):
+        doc, err = read_tolerant_json_object(trial_dir / rel, root=trial_dir)
+        if err is not None or doc is None:
+            continue
+        config = doc.get("config") if isinstance(doc.get("config"), dict) else doc
+        task = config.get("task") if isinstance(config, dict) else None
+        task_path = task.get("path") if isinstance(task, dict) else None
+        if isinstance(task_path, str) and "/muster/tasks/" in task_path.replace("\\", "/"):
+            return True
+    for rel in ("logs/world", "artifacts/logs/world"):
+        path = trial_dir / rel
+        if os.path.lexists(path) and os.path.isdir(path) and not os.path.islink(path):
+            return True
+    manifest, manifest_err = read_strict_json_file(trial_dir / "artifacts/manifest.json", root=trial_dir)
+    if manifest_err is None and isinstance(manifest, list):
+        for entry in manifest[:10_000]:
+            source = entry.get("source") if isinstance(entry, dict) else None
+            if isinstance(source, str) and source.startswith("/logs/world"):
+                return True
+    return False
 
 
 def _load_validity_logs(
@@ -151,6 +233,17 @@ def _load_validity_logs(
             px_path = trial_dir / "proxy-usage.jsonl"
         _, px_ok, _ = read_jsonl_static(px_path, require_seq=False, root=trial_dir)
         return events, (chain_ok is False or px_ok is False), (b_path is None)
+    if ecosystem == "cooperbench":
+        ev_path = find_cooperbench_event_log(trial_dir)
+        events, chain_ok, _ = (
+            read_jsonl_static(ev_path, require_seq=True, root=trial_dir)
+            if ev_path is not None
+            else ([], None, None)
+        )
+        cooper = bundle.extra_meta.get("cooperbench")
+        details = cooper.get("details") if isinstance(cooper, dict) else None
+        missing = (ev_path is None or not events) and details is None
+        return events, chain_ok is False, missing
     ev_path = find_olam_event_log(trial_dir)
     events, chain_ok, _ = (
         read_jsonl_static(ev_path, require_seq=True, root=trial_dir)
@@ -164,7 +257,64 @@ def _load_validity_logs(
         else ([], None, None)
     )
     has_multi = os.path.isdir(trial_dir / "seats") or len(bundle.seats) > 1
-    return events, (chain_ok is False or px_ok is False), (has_multi and ev_path is None)
+    needs_world = has_multi and _has_muster_world_markers(trial_dir, bundle)
+    return events, (chain_ok is False or px_ok is False), (needs_world and ev_path is None)
+
+
+def _collect_seat_issues(
+    bundle: TrialBundle,
+    events: list[dict[str, Any]],
+    stall_seconds: float,
+) -> list[dict[str, Any]]:
+    ev_counts = _world_seat_counts(events, bundle)
+    issues: list[dict[str, Any]] = []
+    for seat in bundle.seats:
+        if not seat.in_seat_results:
+            issues.append({"seat": seat.seat, "kind": "missing-seat", "detail": {"in_seat_results": False}})
+            continue
+        if seat.exit_error is not None or (
+            seat.exit_code not in (None, 0)
+            and not (seat.exception == "AgentTimeoutError" and seat.exit_code == 124)
+        ):
+            issues.append({
+                "seat": seat.seat,
+                "kind": "lost-seat",
+                "detail": {"exit_code": seat.exit_code, "exit_error": seat.exit_error},
+            })
+            continue
+        timeout_kind = classify_seat_timeout(seat, bundle, stall_seconds)
+        if timeout_kind is not None:
+            issues.append({
+                "seat": seat.seat,
+                "kind": timeout_kind,
+                "detail": _timeout_detail(seat, bundle, stall_seconds),
+            })
+            if timeout_kind == "agent-stalled":
+                continue
+        if seat.under_test and seat.is_model:
+            steps = seat.atif.agent_steps if seat.atif and seat.atif.problem is None else 0
+            calls = seat.atif.llm_calls if seat.atif and seat.atif.problem is None else 0
+            if steps == 0 and calls == 0 and ev_counts[seat.seat] == 0:
+                issues.append({
+                    "seat": seat.seat,
+                    "kind": "zero-activity",
+                    "detail": {"agent_steps": steps, "llm_calls": calls, "world_events": ev_counts[seat.seat]},
+                })
+    return issues
+
+
+def _blocking_reason(issues: list[dict[str, Any]]) -> str | None:
+    reasons = {
+        "missing-seat": "missing-seat",
+        "lost-seat": "lost-seat",
+        "agent-stalled": "stalled-seat",
+        "zero-activity": "zero-activity-model-seat",
+    }
+    for issue in issues:
+        reason = reasons.get(issue["kind"])
+        if reason is not None:
+            return reason
+    return None
 
 
 def classify_trial_validity(
@@ -172,50 +322,29 @@ def classify_trial_validity(
     ecosystem: str,
     stall_seconds: float = DEFAULT_STALL_SECONDS,
 ) -> dict[str, Any]:
-    assert stall_seconds > 0
+    assert ecosystem in ECOSYSTEMS
+    assert stall_seconds > 0 and math.isfinite(stall_seconds)
     bundle = load_trial_bundle(trial_dir, ecosystem)
     if bundle.result_state == "missing":
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "unfinished-trial"}
+        return _validity_row(bundle, measured=False, reason="unfinished-trial")
     if bundle.result_state == "unreadable":
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "unreadable-result"}
+        return _validity_row(bundle, measured=False, reason="unreadable-result")
     if bundle.not_started is not None:
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "not-started"}
+        return _validity_row(bundle, measured=False, reason="not-started")
     events, log_bad, log_missing = _load_validity_logs(trial_dir, ecosystem, bundle)
     if log_bad:
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "corrupt-world-log"}
+        return _validity_row(bundle, measured=False, reason="corrupt-world-log")
     if log_missing:
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "missing-world-log"}
+        return _validity_row(bundle, measured=False, reason="missing-world-log")
     if bundle.rewards.get("script_faithful") == 0.0:
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "void-trial"}
-    ev_counts = _world_seat_counts(events, bundle)
-    for seat in bundle.seats:
-        if not seat.in_seat_results:
-            return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "missing-seat"}
-        if seat.exit_error is not None or (
-            seat.exit_code not in (None, 0) and not (seat.exception == "AgentTimeoutError" and seat.exit_code == 124)
-        ):
-            return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "lost-seat"}
-        if _seat_stalled(seat, bundle, stall_seconds):
-            return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "stalled-seat"}
-        if seat.under_test and seat.is_model:
-            steps = seat.atif.agent_steps if seat.atif and seat.atif.problem is None else 0
-            calls = seat.atif.llm_calls if seat.atif and seat.atif.problem is None else 0
-            if steps == 0 and calls == 0 and ev_counts[seat.seat] == 0:
-                return {
-                    "trial": bundle.trial_name,
-                    "path": str(trial_dir),
-                    "measured": False,
-                    "reason": "zero-activity-model-seat",
-                }
+        return _validity_row(bundle, measured=False, reason="void-trial")
+    seat_issues = _collect_seat_issues(bundle, events, stall_seconds)
+    blocking = _blocking_reason(seat_issues)
+    if blocking is not None:
+        return _validity_row(bundle, measured=False, reason=blocking, seat_issues=seat_issues)
     if not bundle.reward_valid or bundle.reward is None:
-        return {"trial": bundle.trial_name, "path": str(trial_dir), "measured": False, "reason": "invalid-reward"}
-    return {
-        "trial": bundle.trial_name,
-        "path": str(trial_dir),
-        "measured": True,
-        "reason": "measured",
-        "reward": bundle.reward,
-    }
+        return _validity_row(bundle, measured=False, reason="invalid-reward", seat_issues=seat_issues)
+    return _validity_row(bundle, measured=True, reason="measured", seat_issues=seat_issues)
 
 
 def _parse_arm_spec(spec: str) -> tuple[str | None, Path]:

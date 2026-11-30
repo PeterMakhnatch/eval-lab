@@ -6,8 +6,12 @@ import hashlib
 import json
 import math
 import re
+import subprocess
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from evallab.evidence._seat_bridge_html import extract_bridge_inline_js
 from evallab.evidence.seat_unified_bridge import (
@@ -158,3 +162,77 @@ def check_unified_bridge_invariants(
     _check_bridge_report_invariants(sim, r1, j1, canary_secret, expect_decomp=True)
     _check_bridge_html_invariants(sim, r1, scratch, canary_secret)
     _check_bridge_cli_parser(sim, tdir, scratch)
+
+
+def check_direct_audit_invariants(sim: Simulation, target: Path) -> None:
+    sim.begin("bridge_direct_worldwatch_audit")
+    original_run = subprocess.run
+    audit_calls: list[list[str]] = []
+
+    def reject_subprocess_audit(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "tidegauge" in cmd[:4] and "audit" in cmd[1:6]:
+            audit_calls.append(list(cmd))
+            raise AssertionError("subprocess audit is forbidden")
+        return original_run(cmd, *args, **kwargs)
+
+    with patch("subprocess.run", new=reject_subprocess_audit):
+        normal = analyze_unified_bridge(target, include_regrade=False)
+        split = analyze_unified_bridge(target, include_regrade=False, split_arms=True)
+    sim.require(not audit_calls, "bridge_zero_subprocess_audit_calls")
+    sim.require(normal.tidegauge_audit.available, "bridge_normal_worldwatch_audit_available")
+    sim.require(normal.tidegauge_split is None, "bridge_normal_split_absent")
+    sim.require(split.tidegauge_audit.available, "bridge_split_worldwatch_audit_available")
+    sim.require(
+        split.tidegauge_split is not None and split.tidegauge_split.available,
+        "bridge_split_second_worldwatch_audit_available",
+    )
+
+
+def _invoke_seat_audit(args: argparse.Namespace, root: Path) -> tuple[int, str]:
+    output = StringIO()
+    with redirect_stdout(output):
+        status = args.func(args, root)
+    return int(status), output.getvalue()
+
+
+def check_seat_audit_cli_invariants(sim: Simulation, target: Path, scratch: Path) -> None:
+    sim.begin("seat_audit_cli")
+    parser = argparse.ArgumentParser(prog="evallab")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    register_parser(sub)
+    html_path = scratch / "seat-audit.html"
+    ns = parser.parse_args(
+        [
+            "seat",
+            "audit",
+            str(target),
+            "--json",
+            "--html",
+            str(html_path),
+            "--fail-on",
+            "none",
+            "--stall-seconds",
+            "120",
+        ]
+    )
+    sim.require(
+        ns.seat_command == "audit" and ns.fail_on == "none" and ns.html == html_path,
+        "seat_audit_parser_args",
+    )
+    status, output = _invoke_seat_audit(ns, target)
+    sim.require(status == 0, "seat_audit_fail_on_none_exit")
+    report = json.loads(output, parse_constant=_reject_nonfinite)
+    sim.require(report.get("schema_version") == "harbor-audit/v1", "seat_audit_json_schema")
+    sim.require(set(report.get("ecosystems") or {}) == {"cooperbench"}, "seat_audit_ecosystem")
+    codes = {item.get("code") for item in report.get("findings") or []}
+    sim.require("cooperbench-semantic-regression" in codes, "seat_audit_semantic_finding")
+    html = html_path.read_text(encoding="utf-8")
+    sim.require(
+        "harbor-audit-data" in html and "Content-Security-Policy" in html,
+        "seat_audit_html_written",
+    )
+    ns_fail = parser.parse_args(["seat", "audit", str(target), "--json", "--fail-on", "error"])
+    fail_status, fail_output = _invoke_seat_audit(ns_fail, target)
+    sim.require(fail_status == 1, "seat_audit_fail_on_error_exit")
+    fail_report = json.loads(fail_output, parse_constant=_reject_nonfinite)
+    sim.require(fail_report.get("worst") == "error", "seat_audit_fail_on_error_report")

@@ -285,6 +285,20 @@ def _classify_board_event(
             target=target,
             fetched=fetched,
         )
+    if ev_name == "guard_unread_unblock":
+        if via := as_str(rec.get("via")):
+            detail["via"] = via
+        unblock = dict(rec)
+        unblock["seqs"] = (
+            rec.get("drained_seqs") if isinstance(rec.get("drained_seqs"), list) else []
+        )
+        return _BoardRowKind(
+            actor=actor,
+            authenticated=authenticated,
+            kind="message_fetch",
+            target="inbox",
+            fetched=_handle_board_inbox(unblock, actor, detail, state),
+        )
     if ev_name in ("refused", "rate_limited", "guard_unread_block", "guard_claim_denied"):
         if reason := as_str(rec.get("reason")):
             detail["reason"] = reason
@@ -303,7 +317,7 @@ def _classify_board_event(
             target=target,
             accepted=False,
         )
-    if ev_name in ("config", "plugins", "register", "subagent", "guard_unread_unblock") or (
+    if ev_name in ("config", "plugins", "register", "subagent") or (
         ev_name == "guard_claim_released" and as_str(rec.get("reason")) == "expired"
     ):
         return _handle_board_lifecycle(ev_name, rec, actor, authenticated, detail, alias_map)
@@ -324,15 +338,24 @@ def parse_bespoke_board_event_dicts(
     state = _BoardInboxState()
     alias_map = member_aliases or {}
     for idx, rec in enumerate(rows, start=1):
-        ev_name = as_str(rec.get("event")) or as_str(rec.get("type")) or ""
+        is_holdout = (
+            rec.get("source") == "holdout_messages" or rec.get("_source") == "holdout_messages"
+        )
+        ev_name = (
+            "send"
+            if is_holdout
+            else (as_str(rec.get("event")) or as_str(rec.get("type")) or "")
+        )
         src_fmt = "bespoke_board_legacy" if ev_name in ("post", "read") else "bespoke_board_v2"
         raw_ts = rec.get("ts") if rec.get("ts") is not None else rec.get("timestamp")
         ts_iso, ts_epoch = epoch_to_iso_utc(raw_ts)
-        raw_actor = as_str(rec.get("agent"))
-        if raw_actor is None and src_fmt == "bespoke_board_legacy":
+        raw_actor = as_str(rec.get("sender_seat")) if is_holdout else as_str(rec.get("agent"))
+        if raw_actor is None and (src_fmt == "bespoke_board_legacy" or is_holdout):
             raw_actor = as_str(rec.get("from"))
         actor = _canon(raw_actor, alias_map)
         detail: dict[str, Any] = {}
+        if is_holdout:
+            detail["source"] = "holdout_messages"
         if raw_actor and actor and raw_actor != actor:
             detail["facing_actor"] = raw_actor
         rk = _classify_board_event(

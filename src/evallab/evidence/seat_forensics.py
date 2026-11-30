@@ -60,6 +60,7 @@ def analyze_trial_forensics(trial_dir: Path) -> TrialForensicsReport:
         roster=roster,
         member_aliases=trial.member_aliases,
         agent_execution_finished_at=trial.agent_execution_finished_at,
+        steps_by_seat=trial.member_steps,
     )
     return analyze_normalized_trial(trial, world_log)
 

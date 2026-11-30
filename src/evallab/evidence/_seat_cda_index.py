@@ -28,6 +28,10 @@ _ZONE_RE = re.compile(r"\bzone\s*[:=#]?\s*([A-Za-z0-9_-]{1,16})\b", re.I)
 _CHOICE_RE = re.compile(r"\b(alpha|beta|gamma|delta)\b", re.I)
 _KV_INT_RE = re.compile(r"\b([a-z][a-z0-9_]{2,23})\s*(?:=|:|\s+)\s*([0-9]{1,6})\b", re.I)
 _PATH_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]*)")
+_BARE_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?![A-Za-z0-9_/-])"
+)
+_GIT_SOURCE_FORMATS = frozenset({"bespoke_git_bundle", "cooperbench_patch"})
 _SEAT_PFX_RE = re.compile(r"^(?:http|p[1-9]\d?/)", re.I)
 _NEG_PAT = r"\b(?:do\s+not|don't|dont|avoid|skip|already\s+(?:opened|answered|claimed))\b"
 _NEG_RE = re.compile(_NEG_PAT, re.I)
@@ -111,10 +115,30 @@ def event_targets(ev: we.NormalizedWorldEvent) -> tuple[set[str], set[str]]:
     return excl, shared
 
 
+def extract_msg_targets(text: str, has_files: bool = True) -> set[str]:
+    if not has_files:
+        return set()
+    paths = (
+        m[1].strip(".,;:()[]{}\"'").rstrip("/")
+        for m in _PATH_RE.finditer(text)
+    )
+    targets = {
+        f"file:{fr.normalize_repo_path(path)}"
+        for path in paths
+        if path and not _SEAT_PFX_RE.match(path)
+    }
+    targets.update(
+        f"file:{fr.normalize_repo_path(match[1])}"
+        for match in _BARE_FILE_RE.finditer(text)
+    )
+    return targets
+
+
 def message_targets(
     post: Any, s_excl: set[str], s_claims: set[str], peers: set[str], has_files: bool = True
 ) -> tuple[set[str], set[str], set[int]]:
     text, sender = (post.text or "")[:_MAX_TEXT], (post.actor or "").lower()
+    file_aware = has_files or getattr(post, "source_format", None) == "cooperbench"
     msg_excl, msg_intro, empty_r, rel_tgts = set[str](), set[str](), set[int](), set[str]()
     ans_cues = ("already answered", "submitted the final", "submitted answer")
     for clause in (rc.strip() for rc in _CLAUSE_RE.split(text)[:_MAX_CLAUSES] if rc.strip()):
@@ -122,11 +146,7 @@ def message_targets(
         c_excl = {b for m in _BOX_RE.finditer(clause) for b in expand_boxes(m[1])}
         c_excl |= {b for m in _SLIST_RE.finditer(clause) for b in expand_boxes(m[1])}
         secs = {f"sector:{m[1].lower()}" for m in _SECTOR_RE.finditer(clause)}
-        p_ms = _PATH_RE.finditer(clause) if has_files else ()
-        qs = (m[1].strip(".,;:()[]{}\"'").rstrip("/") for m in p_ms)
-        p_tags = {
-            f"file:{fr.normalize_repo_path(q)}" for q in qs if q and not _SEAT_PFX_RE.match(q)
-        }
+        p_tags = extract_msg_targets(clause, file_aware)
         c_excl |= secs | p_tags | ({"action:answer"} if any(p in low for p in ans_cues) else set())
         c_sh = secs | p_tags | {f"room:{int(m[1])}" for m in _ROOM_RE.finditer(clause)}
         c_sh |= {f"zone:{m[1].lower()}" for m in _ZONE_RE.finditer(clause)}
@@ -155,10 +175,18 @@ def message_targets(
 def hit_target(cand: str, tset: set[str]) -> bool:
     if cand in tset or not cand.startswith("file:"):
         return cand in tset
-    return any(
-        t.startswith("file:") and (t.startswith(cand + "/") or cand.startswith(t + "/"))
-        for t in tset
-    )
+    cand_path = cand.removeprefix("file:")
+    for target in tset:
+        if not target.startswith("file:"):
+            continue
+        if target.startswith(cand + "/") or cand.startswith(target + "/"):
+            return True
+        target_path = target.removeprefix("file:")
+        if "." in cand_path and "/" not in cand_path and target_path.endswith("/" + cand_path):
+            return True
+        if "." in target_path and "/" not in target_path and cand_path.endswith("/" + target_path):
+            return True
+    return False
 
 
 @dataclass(slots=True)
@@ -174,7 +202,7 @@ class EventBucket:
     _sealed: bool = False
 
     def add(self, ev: we.NormalizedWorldEvent) -> None:
-        if ev.source_format == "bespoke_git_bundle":
+        if ev.source_format in _GIT_SOURCE_FORMATS:
             if ev.ts_epoch is not None:
                 self.git_evs.append(ev)
             else:
@@ -202,7 +230,7 @@ class EventBucket:
 def bucket_after(b: EventBucket, ref: we.NormalizedWorldEvent, *, inclusive: bool) -> list[we.NormalizedWorldEvent]:
     b.seal()
     out: list[we.NormalizedWorldEvent] = []
-    if ref.source_format != "bespoke_git_bundle":
+    if ref.source_format not in _GIT_SOURCE_FORMATS:
         if b.world_seqs:
             idx = bisect_left(b.world_seqs, ref.seq) if inclusive else bisect_right(b.world_seqs, ref.seq)
             out.extend(b.world_evs[idx:])
@@ -232,7 +260,7 @@ def bucket_has_prior(
     b: EventBucket, ref: we.NormalizedWorldEvent
 ) -> bool:
     b.seal()
-    if ref.source_format != "bespoke_git_bundle":
+    if ref.source_format not in _GIT_SOURCE_FORMATS:
         if b.world_seqs and bisect_left(b.world_seqs, ref.seq) > 0:
             return True
         if b.git_notime:
@@ -266,7 +294,7 @@ def bucket_has_prior(
 
 def bucket_has_after(b: EventBucket, ref: we.NormalizedWorldEvent, *, inclusive: bool) -> bool:
     b.seal()
-    if ref.source_format != "bespoke_git_bundle":
+    if ref.source_format not in _GIT_SOURCE_FORMATS:
         if b.world_seqs:
             idx = bisect_left(b.world_seqs, ref.seq) if inclusive else bisect_right(b.world_seqs, ref.seq)
             if idx < len(b.world_seqs):
@@ -284,7 +312,7 @@ def bucket_last_before(
     b: EventBucket, ref: we.NormalizedWorldEvent, *, inclusive: bool
 ) -> we.NormalizedWorldEvent | None:
     b.seal()
-    if ref.source_format != "bespoke_git_bundle":
+    if ref.source_format not in _GIT_SOURCE_FORMATS:
         best: we.NormalizedWorldEvent | None = None
         if b.world_seqs:
             idx = bisect_right(b.world_seqs, ref.seq) if inclusive else bisect_left(b.world_seqs, ref.seq)
@@ -305,7 +333,7 @@ def bucket_has_between(
     b: EventBucket, lo: we.NormalizedWorldEvent, hi: we.NormalizedWorldEvent
 ) -> bool:
     b.seal()
-    if lo.source_format != "bespoke_git_bundle" and hi.source_format != "bespoke_git_bundle":
+    if lo.source_format not in _GIT_SOURCE_FORMATS and hi.source_format not in _GIT_SOURCE_FORMATS:
         if b.world_seqs:
             p = bisect_right(b.world_seqs, lo.seq)
             if p < len(b.world_seqs) and b.world_seqs[p] < hi.seq:
@@ -448,7 +476,7 @@ def has_file_read_between(
     if (rb := fr_b.get((recip, fpath))) is not None and bucket_has_between(rb, sw, ev):
         return True
     if sw.ts_epoch is not None and ev.ts_epoch is not None and (rts := ar_s.get((recip, fpath))):
-        hi = ev.ts_epoch + (1.0 if ev.source_format == "bespoke_git_bundle" else 0.0)
+        hi = ev.ts_epoch + (1.0 if ev.source_format in _GIT_SOURCE_FORMATS else 0.0)
         p = bisect_right(rts, sw.ts_epoch)
         if p < len(rts) and rts[p] <= hi:
             return True

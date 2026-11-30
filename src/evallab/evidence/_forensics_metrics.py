@@ -73,7 +73,7 @@ def actor_read_file_after(
         if happened_before(prev, r_ev) and happened_before(r_ev, act, inclusive=True):
             return True
     if prev.ts_epoch is not None and act.ts_epoch is not None:
-        hi = act.ts_epoch + (1.0 if act.source_format == "bespoke_git_bundle" else 0.0)
+        hi = act.ts_epoch + (1.0 if log_group(act.source_format) == "bespoke_git_bundle" else 0.0)
         for r_ts in atif_reads_by_actor.get((actor, fpath), []):
             if prev.ts_epoch < r_ts <= hi:
                 return True

@@ -216,7 +216,7 @@ def extract_seat_rewards(trial: Any) -> dict[str, float | None]:
         if val is None:
             missing = True
         out[m.member_id] = val
-    if missing and trial.ecosystem == "olam_seats" and trial.trial_dir:
+    if missing and trial.ecosystem in ("olam_seats", "cooperbench") and trial.trial_dir:
         res_doc, err = read_json_object(safe_regular_file(Path(trial.trial_dir), "result.json"))
         raw_sr = res_doc.get("seat_results") if err is None and res_doc is not None else None
         if isinstance(raw_sr, list):

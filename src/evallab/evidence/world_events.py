@@ -9,8 +9,12 @@ from ._bespoke_adapter import BESPOKE_BOARD_PATHS, BESPOKE_BUNDLE_PATHS
 from ._bespoke_board_parser import parse_bespoke_board_event_dicts
 from ._git_bundle import GitCommitRecord, is_seed_author, read_git_bundle
 from ._multiagent_io import (
+    NormalizedAtifStep,
+    as_dict,
     as_str,
     epoch_to_iso_utc,
+    parse_timestamp_epoch,
+    read_json_object,
     read_jsonl_records,
     safe_regular_file,
 )
@@ -45,6 +49,8 @@ EventSourceFormat = Literal[
     "bespoke_board_legacy",
     "bespoke_public_board",
     "bespoke_git_bundle",
+    "cooperbench",
+    "cooperbench_patch",
 ]
 
 _WORLD_LOG_CANDIDATES: tuple[tuple[str, ...], ...] = (
@@ -167,11 +173,29 @@ def _parse_trial_events(
     return events, agent_end_ts, agent_end_epoch, errs
 
 
+def _bespoke_merge_sort_key(item: tuple[int, dict[str, Any]]) -> tuple[bool, float, int]:
+    index, row = item
+    raw_ts = row.get("ts") if row.get("ts") is not None else row.get("timestamp")
+    epoch = parse_timestamp_epoch(raw_ts)
+    return epoch is None, epoch if epoch is not None else 0.0, index
+
+
+def _merge_bespoke_holdout_rows(
+    rows: list[dict[str, Any]], holdout_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if not holdout_rows:
+        return rows
+    merged = [*rows, *holdout_rows]
+    ordered = sorted(enumerate(merged), key=_bespoke_merge_sort_key)
+    return [row for _, row in ordered]
+
+
 def _load_world_and_board_events(
     root: Path,
     member_aliases: dict[str, str] | None,
     event_log_paths: list[str],
     parse_errors: list[str],
+    result: dict[str, Any] | None,
 ) -> tuple[list[NormalizedWorldEvent], bool, int | None, str | None, float | None, str | None]:
     events: list[NormalizedWorldEvent] = []
     close_seq: int | None = None
@@ -217,8 +241,17 @@ def _load_world_and_board_events(
         rows, errs = read_jsonl_records(board_path)
         if errs:
             parse_errors.append(f"{board_path.relative_to(root).as_posix()}:invalid_lines={errs}")
-        if rows:
-            events.extend(_parse_bespoke_board_rows(rows, member_aliases=member_aliases))
+        from seatcore.cooperbench import load_bespoke_holdout_messages
+
+        fallback_start = as_dict(result.get("agent_execution")).get("started_at") if result else None
+        holdout_rows = load_bespoke_holdout_messages(root, rows, fallback_start)
+        if holdout_rows:
+            event_log_paths.append("verifier/messages.jsonl")
+        events.extend(
+            _parse_bespoke_board_rows(
+                _merge_bespoke_holdout_rows(rows, holdout_rows), member_aliases=member_aliases
+            )
+        )
 
     return (
         events,
@@ -228,6 +261,34 @@ def _load_world_and_board_events(
         close_epoch,
         end_source,
     )
+
+
+def _load_cooperbench_events(
+    root: Path,
+    steps_by_seat: dict[str, list[NormalizedAtifStep]],
+    member_aliases: dict[str, str] | None,
+    result: dict[str, Any] | None,
+    config: dict[str, Any] | None,
+    event_log_paths: list[str],
+) -> tuple[list[NormalizedWorldEvent], bool]:
+    from seatcore.cooperbench import (
+        COOPERBENCH_EVENT_PATHS,
+        COOPERBENCH_MESSAGE_PATHS,
+        find_cooperbench_log,
+    )
+
+    from ._cooperbench_adapter import parse_cooperbench_world_log
+
+    events = parse_cooperbench_world_log(
+        root, steps_by_seat, member_aliases, result=result, config=config
+    )
+    present = False
+    for relative in (*COOPERBENCH_EVENT_PATHS, *COOPERBENCH_MESSAGE_PATHS):
+        path = find_cooperbench_log(root, (relative,))
+        if path is not None:
+            present = True
+            event_log_paths.append(path.relative_to(root).as_posix())
+    return events, present
 
 
 def _resolve_git_claimed_actor(
@@ -357,13 +418,30 @@ def load_world_events(
     roster: list[str] | None = None,
     member_aliases: dict[str, str] | None = None,
     agent_execution_finished_at: str | None = None,
+    steps_by_seat: dict[str, list[NormalizedAtifStep]] | None = None,
 ) -> WorldEventLog:
     root = trial_dir.resolve()
     parse_errors: list[str] = []
     event_log_paths: list[str] = []
-    events, event_log_present, close_seq, close_ts, close_epoch, end_source = (
-        _load_world_and_board_events(root, member_aliases, event_log_paths, parse_errors)
-    )
+    result, _ = read_json_object(safe_regular_file(root, "result.json"))
+    config, _ = read_json_object(safe_regular_file(root, "config.json"))
+    from seatcore.cooperbench import has_cooperbench_markers
+
+    if has_cooperbench_markers(root, result, config):
+        events, event_log_present = _load_cooperbench_events(
+            root,
+            steps_by_seat or {},
+            member_aliases,
+            result,
+            config,
+            event_log_paths,
+        )
+        close_seq = close_epoch = None
+        close_ts = end_source = None
+    else:
+        events, event_log_present, close_seq, close_ts, close_epoch, end_source = (
+            _load_world_and_board_events(root, member_aliases, event_log_paths, parse_errors, result)
+        )
     lifecycle_events: list[NormalizedWorldEvent] = []
     te_path = safe_regular_file(root, "trial-events.jsonl")
     if te_path is not None:

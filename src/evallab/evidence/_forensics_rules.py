@@ -11,6 +11,10 @@ from .multiagent_adapter import NormalizedMultiAgentTrial
 from .world_events import NormalizedWorldEvent, WorldEventLog
 
 SYSTEM_ACTORS = frozenset({"world", "system", "@harness", "harbor"})
+_BOARD_LOG_FORMATS = frozenset(
+    {"bespoke_board_v2", "bespoke_board_legacy", "bespoke_public_board", "cooperbench"}
+)
+_GIT_LOG_FORMATS = frozenset({"bespoke_git_bundle", "cooperbench_patch"})
 _WS_RE = re.compile(r"\s+")
 _JSON_ID_TOKEN_RE = re.compile(
     r'(?="(?:id|seq|msg_id|message_id)"\s*:\s*'
@@ -89,6 +93,9 @@ FETCH_TOOL_HINTS = (
     "poll",
     "feed",
     "fetch",
+    "coop-recv",
+    "coop-peek",
+    "coop-agents",
 )
 SEND_TOOL_HINTS = (
     "send",
@@ -101,6 +108,8 @@ SEND_TOOL_HINTS = (
     "dm",
     "publish",
     "broadcast",
+    "coop-broadcast",
+    "coop-send",
     "reply",
 )
 GENERIC_RAW_KINDS = frozenset(
@@ -242,8 +251,9 @@ def has_id_token(norm_corpus: str, mid: str, *, obs_ids: frozenset[str] | None =
 
 
 def same_log(a: NormalizedWorldEvent, b: NormalizedWorldEvent) -> bool:
-    board = {"bespoke_board_v2", "bespoke_board_legacy", "bespoke_public_board"}
-    if a.source_format in board and b.source_format in board:
+    if a.source_format in _BOARD_LOG_FORMATS and b.source_format in _BOARD_LOG_FORMATS:
+        return True
+    if a.source_format in _GIT_LOG_FORMATS and b.source_format in _GIT_LOG_FORMATS:
         return True
     return a.source_format == b.source_format
 
@@ -253,7 +263,7 @@ def happened_before(
 ) -> bool:
     if same_log(earlier, later):
         if (
-            earlier.source_format == "bespoke_git_bundle"
+            earlier.source_format in _GIT_LOG_FORMATS
             and earlier.ts_epoch is not None
             and later.ts_epoch is not None
             and earlier.ts_epoch != later.ts_epoch
@@ -262,7 +272,7 @@ def happened_before(
         return earlier.seq <= later.seq if inclusive else earlier.seq < later.seq
     if earlier.ts_epoch is None or later.ts_epoch is None:
         return False
-    if inclusive and later.source_format == "bespoke_git_bundle":
+    if inclusive and later.source_format in _GIT_LOG_FORMATS:
         return earlier.ts_epoch <= later.ts_epoch + 1.0
     return earlier.ts_epoch <= later.ts_epoch if inclusive else earlier.ts_epoch < later.ts_epoch
 
@@ -398,7 +408,7 @@ def member_logs_complete(member: MemberRecord, ecosystem: TrialFormat) -> tuple[
         issues.append(f"invalid_trajectory:{member.member_id}")
     elif member.trajectory_status == "missing":
         agent_low = (member.agent_name or "").lower()
-        if member.ran_model or ecosystem == "bespoke_team" or agent_low == "script":
+        if member.ran_model or ecosystem in ("bespoke_team", "cooperbench") or agent_low == "script":
             issues.append(f"missing_trajectory:{member.member_id}")
         elif agent_low == "oracle" and not member.oracle_log_present:
             issues.append(f"missing_oracle_log:{member.member_id}")
@@ -415,7 +425,11 @@ def trunk_branches_for_log(world_log: WorldEventLog) -> set[str]:
 def trial_comms_disabled(trial: NormalizedMultiAgentTrial, world_log: WorldEventLog) -> bool:
     return bool(
         trial.comms_disabled
-        or any(ev.detail.get("channel_enabled") is False for ev in world_log.events)
+        or any(
+            ev.detail.get("channel_enabled") is False
+            or (trial.ecosystem == "cooperbench" and bool(ev.detail.get("comms_disabled_refusal")))
+            for ev in world_log.events
+        )
     )
 
 

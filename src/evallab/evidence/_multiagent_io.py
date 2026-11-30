@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-TrialFormat = Literal["olam_seats", "bespoke_team", "single_agent"]
+TrialFormat = Literal["olam_seats", "bespoke_team", "cooperbench", "single_agent"]
 CostStatus = Literal["recorded", "zero_no_model", "missing", "partial"]
 TrajectoryStatus = Literal["present", "missing", "invalid"]
 

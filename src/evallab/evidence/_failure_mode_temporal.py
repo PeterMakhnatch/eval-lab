@@ -375,7 +375,7 @@ def _find_intervening_git_write(
             break
     if hit_g is not None:
         r_idx = bisect_right(r_list, hit_g[0])
-        hi_ts = t_val + (1.0 if gev.source_format == "bespoke_git_bundle" else 0.0)
+        hi_ts = t_val + (1.0 if log_group(gev.source_format) == "bespoke_git_bundle" else 0.0)
         if r_idx < len(r_list) and r_list[r_idx] <= hi_ts:
             return None
     return hit_g

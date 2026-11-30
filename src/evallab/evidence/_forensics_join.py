@@ -248,7 +248,7 @@ def _infer_end_stamped(
                 ]
         if len(hits) == 1 and hits[0].ts_epoch is not None:
             diff = ev.ts_epoch - hits[0].ts_epoch
-            neg_thresh = -1.05 if ev.source_format == "bespoke_git_bundle" else -0.05
+            neg_thresh = -1.05 if log_group(ev.source_format) == "bespoke_git_bundle" else -0.05
             if diff < neg_thresh:
                 neg_votes += 1
             elif diff > 0.05:

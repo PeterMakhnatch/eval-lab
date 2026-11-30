@@ -152,7 +152,7 @@ def _find_intervening_git_race(
             break
     if hit_ts is not None:
         r_idx = bisect_right(r_list, hit_ts[0])
-        hi_ts = ts + (1.0 if src_fmt == "bespoke_git_bundle" else 0.0)
+        hi_ts = ts + (1.0 if log_group(src_fmt) == "bespoke_git_bundle" else 0.0)
         if r_idx < len(r_list) and r_list[r_idx] <= hi_ts:
             return None
     return hit_ts

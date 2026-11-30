@@ -2,18 +2,25 @@ from __future__ import annotations
 
 import json
 import math
-import subprocess
-import sys
 from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from worldwatch.detectors import run_detectors
 from worldwatch.validity import classify_trial_validity
 
+from ._bridge_helpers import (
+    BridgeMusterRegrade,
+    BridgeTidegaugeAudit,
+    _RegradeIndex,
+    _run_json_tool,
+    _run_muster_regrade,
+    _run_tidegauge_audit,
+    _StrictModel,
+)
 from ._multiagent_io import safe_finite_float, sanitize_json_value, sanitize_utf8_text
 from ._seat_bridge_html import build_bridge_html_document
 from .seat_cda import JobCdaReport, TrialCdaReport, analyze_cda
@@ -22,11 +29,6 @@ from .seat_forensics import JobForensicsReport, TrialForensicsReport, analyze_fo
 
 BRIDGE_SCHEMA = "seat-unified-bridge/v1"
 _MAX_FINITE_NODES = 2_000_000
-_SUBPROCESS_TIMEOUT_SEC = 120.0
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
 
 class BridgeForensicsRollup(_StrictModel):
@@ -79,26 +81,6 @@ class BridgeValidityRollup(_StrictModel):
     unmeasured: int
     unmeasured_rate: float
     by_reason: dict[str, int]
-
-
-class BridgeTidegaugeAudit(_StrictModel):
-    available: bool
-    error: str | None = None
-    stall_seconds: float
-    arms: list[dict[str, Any]] = Field(default_factory=list)
-    counts: dict[str, int] = Field(default_factory=dict)
-    worst: str | None = None
-    findings: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class BridgeMusterRegrade(_StrictModel):
-    available: bool
-    reason: str | None = None
-    trials: int = 0
-    counts: dict[str, int] = Field(default_factory=dict)
-    trials_with_late_actions: int = 0
-    chain_checked: int = 0
-    chain_failures: int = 0
 
 
 class BridgeDecomposePair(_StrictModel):
@@ -168,99 +150,10 @@ def _assert_all_finite(value: Any) -> None:
             stack.extend(cur)
 
 
-def _run_json_tool(
-    module: str, args: list[str], *, ok_codes: tuple[int, ...] = (0,)
-) -> tuple[dict[str, Any] | None, str | None]:
-    cmd = [sys.executable, "-m", module, *args]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_SUBPROCESS_TIMEOUT_SEC,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"{module}: {type(exc).__name__}: {exc}"
-    stdout = proc.stdout.strip()
-    stderr = proc.stderr.strip()
-    if proc.returncode not in ok_codes:
-        return None, stderr or stdout or f"{module} exited {proc.returncode}"
-    if not stdout:
-        return None, stderr or f"{module} produced no JSON output"
-    try:
-        parsed = json.loads(stdout)
-    except ValueError as exc:
-        return None, f"{module} returned invalid JSON: {exc}"
-    if not isinstance(parsed, dict):
-        return None, f"{module} JSON root is not an object"
-    return parsed, None
-
-
-_RegradeIndex = tuple[
-    dict[str, dict[str, Any]],
-    dict[str, dict[str, Any]],
-    dict[tuple[str, str], dict[str, Any]],
-]
-
-
 def _finite_float_map(raw: dict[str, Any] | None) -> dict[str, float]:
     return {
         str(k): fv for k, v in (raw or {}).items() if (fv := safe_finite_float(v)) is not None
     }
-
-
-def _run_tidegauge_audit(
-    target: Path, stall_seconds: float, *, split: bool = False
-) -> BridgeTidegaugeAudit:
-    args = ["audit", str(target), "--stall-seconds", str(stall_seconds), "--json"]
-    if split:
-        args.insert(1, "--split")
-    doc, err = _run_json_tool("tidegauge", args, ok_codes=(0, 1))
-    if doc is None:
-        return BridgeTidegaugeAudit(available=False, error=err, stall_seconds=stall_seconds)
-    return BridgeTidegaugeAudit(
-        available=True,
-        stall_seconds=safe_finite_float(doc.get("stall_seconds")) or stall_seconds,
-        arms=list(doc.get("arms") or []),
-        counts={str(k): int(v) for k, v in (doc.get("counts") or {}).items()},
-        worst=doc.get("worst"),
-        findings=list(doc.get("findings") or []),
-    )
-
-
-def _run_muster_regrade(
-    target: Path, task_root: Path | None
-) -> tuple[BridgeMusterRegrade, _RegradeIndex]:
-    args = ["regrade", str(target), "--json"]
-    if task_root is not None:
-        args.extend(["--task-root", str(task_root)])
-    doc, err = _run_json_tool("muster", args, ok_codes=(0, 1, 3))
-    if doc is None or not isinstance(doc.get("rows"), list):
-        return BridgeMusterRegrade(available=False, reason=err or "no regrade rows"), ({}, {}, {})
-    rows = [r for r in doc["rows"] if isinstance(r, dict)]
-    by_path: dict[str, dict[str, Any]] = {}
-    by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    by_pair: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for row in rows:
-        raw_path = row.get("trial_dir") or row.get("path")
-        if isinstance(raw_path, str) and raw_path:
-            by_path[Path(raw_path).resolve().as_posix()] = row
-        tname = str(row.get("trial") or "")
-        ttask = str(row.get("task") or "").lower()
-        by_name[tname].append(row)
-        by_pair[(tname, ttask)].append(row)
-    uniq_name = {k: v[0] for k, v in by_name.items() if len(v) == 1}
-    uniq_pair = {k: v[0] for k, v in by_pair.items() if len(v) == 1}
-    summary = BridgeMusterRegrade(
-        available=True,
-        trials=int(doc.get("trials", len(rows))),
-        counts={str(k): int(v) for k, v in (doc.get("counts") or {}).items()},
-        trials_with_late_actions=int(doc.get("trials_with_late_actions", 0)),
-        chain_checked=int(doc.get("chain_checked", 0)),
-        chain_failures=int(doc.get("chain_failures", 0)),
-    )
-    return summary, (by_path, uniq_name, uniq_pair)
 
 
 def _build_forensics_rollup(report: TrialForensicsReport | JobForensicsReport) -> BridgeForensicsRollup:

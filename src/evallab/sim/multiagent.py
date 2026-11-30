@@ -4,6 +4,7 @@ from pathlib import Path
 from random import Random
 
 from evallab.sim._multiagent_bridge import check_unified_bridge_invariants
+from evallab.sim._multiagent_cooperbridge import check_cooperbridge_invariants
 from evallab.sim.engine import Simulation
 from evallab.sim.multiagent_gen import (
     build_olam_crucible_trial,
@@ -58,6 +59,9 @@ class MultiAgentSimulation:
         if self.sim.seed % 4 == 0:
             solo, silent, team = build_decompose_arms(self.root / "arms", self.rng, t0)
             check_decompose_invariants(self.sim, solo, silent, team)
+            check_cooperbridge_invariants(
+                self.sim, self.root / "cooperbridge", self.rng, t0, scratch
+            )
         if self.sim.seed % 4 == 1:
             tasks_root = self.root / "tasks"
             task_dir, expected_errors = build_task_dir(tasks_root, self.rng, canary)

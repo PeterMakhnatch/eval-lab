@@ -336,7 +336,11 @@ def _compute_protocol_automaton(
     comms_disabled: bool,
 ) -> dict[str, Any]:
     action_ids = {id(act) for act in all_in_play_actions}
-    git_acts = [act for act in all_in_play_actions if act.source_format == "bespoke_git_bundle"]
+    git_acts = [
+        act
+        for act in all_in_play_actions
+        if log_group(act.source_format) == "bespoke_git_bundle"
+    ]
     stream = [
         ev
         for ev in (*in_play_events, *git_acts)
@@ -357,7 +361,7 @@ def _compute_protocol_automaton(
             key=lambda ev: (
                 0 if ev.ts_epoch is not None else 1,
                 ev.ts_epoch if ev.ts_epoch is not None else 0.0,
-                1 if ev.source_format == "bespoke_git_bundle" else 0,
+                1 if log_group(ev.source_format) == "bespoke_git_bundle" else 0,
                 log_group(ev.source_format),
                 ev.seq,
             )

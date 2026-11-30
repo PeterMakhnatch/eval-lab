@@ -16,6 +16,7 @@ from ._bespoke_adapter import (
     read_bespoke_members,
     safe_iterdir,
 )
+from ._cooperbench_adapter import read_cooperbench_members
 from ._multiagent_io import (
     CostStatus,
     GradeMarkRecord,
@@ -280,6 +281,10 @@ def _detect_trial_format_loaded(
     config: dict[str, Any] | None,
     lock: dict[str, Any] | None,
 ) -> TrialFormat:
+    from seatcore.cooperbench import has_cooperbench_markers
+
+    if has_cooperbench_markers(root, result, config, lock):
+        return "cooperbench"
     if result and isinstance(result.get("seat_results"), list) and result["seat_results"]:
         return "olam_seats"
     for source in (as_dict(result.get("config")) if result else {}, config or {}, lock or {}):
@@ -365,6 +370,8 @@ def _load_ecosystem_members(
     lock: dict[str, Any] | None,
     anomalies: list[str],
 ) -> tuple[list[MemberRecord], dict[str, list[NormalizedAtifStep]], BespokeExtraContext]:
+    if ecosystem == "cooperbench":
+        return read_cooperbench_members(root, result, config, lock, anomalies)
     if ecosystem == "olam_seats":
         members, steps = _read_olam_members(root, result, config, lock, anomalies)
         return members, steps, BespokeExtraContext()

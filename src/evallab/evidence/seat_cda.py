@@ -420,7 +420,7 @@ def _build_cda_ctx(
                 rel_map.setdefault(idx, set()).add(canonical_target(pf))
     comb = merge_causal_events(in_play, in_git)
     by_act, post_state, fwrites, freads, rel_events, act_events = _walk_causal_state(
-        comb, rset, pfx_map, rel_map, trial.ecosystem == "bespoke_team"
+        comb, rset, pfx_map, rel_map, trial.ecosystem in ("bespoke_team", "cooperbench")
     )
     areads: dict[tuple[str, str], list[float]] = defaultdict(list)
     for ts_ep, aid, fp in fj.extract_timed_atif_file_reads(obs) if obs else ():
@@ -518,7 +518,13 @@ def analyze_normalized_trial_cda(
 def analyze_trial_cda(tdir: Path) -> TrialCdaReport:
     t = ma.read_multiagent_trial(tdir)
     r, als, fin = [m.member_id for m in t.members], t.member_aliases, t.agent_execution_finished_at
-    wlog = we.load_world_events(tdir, roster=r, member_aliases=als, agent_execution_finished_at=fin)
+    wlog = we.load_world_events(
+        tdir,
+        roster=r,
+        member_aliases=als,
+        agent_execution_finished_at=fin,
+        steps_by_seat=t.member_steps,
+    )
     return analyze_normalized_trial_cda(t, wlog, trial_dir=tdir)
 
 

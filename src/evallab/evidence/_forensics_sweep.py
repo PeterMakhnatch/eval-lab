@@ -12,6 +12,10 @@ _BOARD_FORMATS = frozenset({"bespoke_board_v2", "bespoke_board_legacy", "bespoke
 
 
 def log_group(source_format: str) -> str:
+    if source_format == "cooperbench":
+        return "bespoke_board"
+    if source_format == "cooperbench_patch":
+        return "bespoke_git_bundle"
     return "bespoke_board" if source_format in _BOARD_FORMATS else source_format
 
 
@@ -255,9 +259,8 @@ def sweep_unread_for_actor(
 
     acts_by_bucket: dict[tuple[str, bool], list[NormalizedWorldEvent]] = defaultdict(list)
     for act in actor_actions:
-        acts_by_bucket[
-            (log_group(act.source_format), act.source_format == "bespoke_git_bundle")
-        ].append(act)
+        act_group = log_group(act.source_format)
+        acts_by_bucket[(act_group, act_group == "bespoke_git_bundle")].append(act)
 
     for (act_grp, is_git), bucket_acts in acts_by_bucket.items():
         same_posts = elig_by_grp.get(act_grp)

@@ -119,6 +119,12 @@ _DOCKERIGNORE = """**/__pycache__
 **/solution
 **/hidden
 """
+_LEAKS: dict[str, frozenset[str]] = {
+    "unguarded-git": frozenset({"strict-git-hook-guard"}),
+    "missing-dockerignore": frozenset({"missing-dockerignore", "strict-dockerignore-hygiene"}),
+    "shared-verifier": frozenset({"strict-verifier-not-separate"}),
+    "root-privileged": frozenset({"compose-privileged-forbidden", "strict-compose-hardening"}),
+}
 
 
 class _CspParser(HTMLParser):
@@ -222,11 +228,17 @@ def _validate(
     markdown_path: Path | None,
     html_paths: tuple[Path, ...],
     expect_stdout: str | None,
+    expect_codes: frozenset[str] | None,
 ) -> None:
     if expect_stdout is not None:
         assert expect_stdout in proc.stdout
     if json_stdout:
         assert isinstance(json.loads(proc.stdout), dict)
+    if expect_codes is not None:
+        report = json.loads(proc.stdout)
+        codes = {str(item["code"]) for item in report["findings"]}
+        assert codes == expect_codes, f"finding codes {sorted(codes)} != {sorted(expect_codes)}"
+        assert report["passed"] is (not expect_codes)
     if markdown_stdout:
         _check_markdown(proc.stdout)
     if markdown_path is not None:
@@ -248,6 +260,8 @@ def _run(
     markdown_path: Path | None = None,
     html_paths: tuple[Path, ...] = (),
     expect_stdout: str | None = None,
+    expect_returncode: int = 0,
+    expect_codes: frozenset[str] | None = None,
 ) -> bool:
     try:
         proc = subprocess.run(
@@ -265,7 +279,7 @@ def _run(
     except (OSError, subprocess.TimeoutExpired) as exc:
         _failure(steps, name, str(exc))
         return False
-    if proc.returncode != 0:
+    if proc.returncode != expect_returncode:
         _failure(steps, name, (proc.stderr or proc.stdout).strip(), proc.returncode)
         return False
     try:
@@ -276,6 +290,7 @@ def _run(
             markdown_path=markdown_path,
             html_paths=html_paths,
             expect_stdout=expect_stdout,
+            expect_codes=expect_codes,
         )
     except (AssertionError, OSError, UnicodeError, ValueError) as exc:
         _failure(steps, name, str(exc) or type(exc).__name__)
@@ -307,6 +322,26 @@ def _write_strict_task(task: Path) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+def _swap(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1, (path.name, old)
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _write_leaky_task(task: Path, leak: str) -> None:
+    assert leak in _LEAKS
+    _write_strict_task(task)
+    if leak == "unguarded-git":
+        source = 'import subprocess\nsubprocess.run(["git", "status"], check=True)\n'
+        (task / "tests/unsafe_git.py").write_text(source, encoding="utf-8")
+    elif leak == "missing-dockerignore":
+        (task / "environment/.dockerignore").unlink()
+    elif leak == "shared-verifier":
+        _swap(task / "task.toml", 'environment_mode = "separate"', 'environment_mode = "shared"')
+    else:
+        _swap(task / "environment/docker-compose.yaml", "  p1:\n", "  p1:\n    privileged: true\n")
+
+
 def _run_cli_steps(
     steps: list[dict[str, Any]],
     harbor: Path,
@@ -329,7 +364,12 @@ def _run_cli_steps(
     _run(steps, "view-agent-system", [str(harbor), "view", str(agent_system), "--out", str(out / "va.html")], cwd=cwd, env=env, html_paths=(out / "va.html",))
     worldwatch = harbor.with_name("worldwatch")
     _run(steps, "detectors-agent-system", [str(worldwatch), "detectors", str(agent_system), "--json"], cwd=cwd, env=env, json_stdout=True)
-    _run(steps, "preflight-strict", [str(harbor), "preflight", "--policy", "strict-isolation", str(task)], cwd=cwd, env=env)
+    strict = [str(harbor), "preflight", "--policy", "strict-isolation"]
+    _run(steps, "preflight-strict", [*strict, str(task)], cwd=cwd, env=env, expect_stdout="preflight: PASS")
+    _run(steps, "preflight-strict-json", [*strict, str(task), "--json"], cwd=cwd, env=env, json_stdout=True, expect_codes=frozenset())
+    for leak, codes in _LEAKS.items():
+        argv = [*strict, str(work / "leaky" / leak), "--json"]
+        _run(steps, f"preflight-strict-leaky-{leak}", argv, cwd=cwd, env=env, json_stdout=True, expect_returncode=1, expect_codes=codes)
     _run(steps, "shakeout", [str(harbor), "shakeout", "--split", str(work / "shakeout"), "--json"], cwd=cwd, env=env, json_stdout=True)
     _run(steps, "shakeout-github", [str(harbor), "shakeout", "--split", str(work / "shakeout"), "--github", "--out", str(out / "s.md")], cwd=cwd, env=env, markdown_path=out / "s.md")
     _run(steps, "sim-check", [str(harbor), "sim", "check"], cwd=cwd, env=env, timeout=_SIM_TIMEOUT_S)
@@ -360,6 +400,8 @@ def _verify(steps: list[dict[str, Any]]) -> int:
             return _finish(steps)
         if not _run(steps, "fixtures", [str(python), "-c", _FIXTURE_SCRIPT], cwd=cwd, env=env):
             return _finish(steps)
+        for leak in _LEAKS:
+            _write_leaky_task(work / "leaky" / leak, leak)
         _write_strict_task(work / "strict-task")
         _run_cli_steps(steps, harbor, work, cwd, env)
     return _finish(steps)

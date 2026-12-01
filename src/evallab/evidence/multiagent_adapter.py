@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ._agent_system_adapter import AgentSystemExtraContext, read_agent_system_members
 from ._bespoke_adapter import (
     BESPOKE_BOARD_PATHS,
     BESPOKE_BOOKKEEPING_DIRS,
@@ -112,7 +113,15 @@ def _is_job_result(data: dict[str, Any] | None) -> bool:
 
 
 def _is_trial_result(data: dict[str, Any] | None) -> bool:
-    return bool(data and ("trial_name" in data or "seat_results" in data))
+    return bool(
+        data
+        and (
+            "trial_name" in data
+            or "seat_results" in data
+            or "system_info" in data
+            or "system_result" in data
+        )
+    )
 
 
 def is_job_dir(path: Path) -> bool:
@@ -281,6 +290,7 @@ def _detect_trial_format_loaded(
     config: dict[str, Any] | None,
     lock: dict[str, Any] | None,
 ) -> TrialFormat:
+    from seatcore.agent_system import detect_agent_system_trial
     from seatcore.cooperbench import has_cooperbench_markers
 
     if has_cooperbench_markers(root, result, config, lock):
@@ -318,8 +328,14 @@ def _detect_trial_format_loaded(
             and c.name not in BESPOKE_BOOKKEEPING_DIRS
             and safe_regular_file(c, "trajectory.json") is not None
         ]
-        if member_trajs and safe_regular_file(root, "agent", "trajectory.json") is None:
+        if (
+            member_trajs
+            and safe_regular_file(root, "agent", "trajectory.json") is None
+            and not detect_agent_system_trial(root, result)
+        ):
             return "bespoke_team"
+    if detect_agent_system_trial(root, result):
+        return "agent_system"
     return "single_agent"
 
 
@@ -369,7 +385,15 @@ def _load_ecosystem_members(
     config: dict[str, Any] | None,
     lock: dict[str, Any] | None,
     anomalies: list[str],
+    rewards: dict[str, float] | None,
+    reward_valid: bool | None,
+    reward_source: str | None,
+    reward_problems: list[str],
 ) -> tuple[list[MemberRecord], dict[str, list[NormalizedAtifStep]], BespokeExtraContext]:
+    if ecosystem == "agent_system":
+        return read_agent_system_members(
+            root, result, anomalies, rewards, reward_valid, reward_source, reward_problems
+        )
     if ecosystem == "cooperbench":
         return read_cooperbench_members(root, result, config, lock, anomalies)
     if ecosystem == "olam_seats":
@@ -392,17 +416,16 @@ def read_multiagent_trial(trial_dir: Path) -> NormalizedMultiAgentTrial:
     config, _ = read_json_object(safe_regular_file(root, "config.json"))
     lock, _ = read_json_object(safe_regular_file(root, "lock.json"))
     ecosystem = _detect_trial_format_loaded(root, result, config, lock)
+    rewards, reward_valid, reward_source, reward_mismatch, reward_problems = extract_rewards(root, result)
     members, member_steps, bespoke_extra = _load_ecosystem_members(
-        ecosystem, root, result, config, lock, anomalies
+        ecosystem, root, result, config, lock, anomalies, rewards, reward_valid, reward_source, reward_problems,
     )
-    rewards, reward_valid, reward_source, reward_mismatch, reward_problems = extract_rewards(
-        root, result
-    )
+    if isinstance(bespoke_extra, AgentSystemExtraContext):
+        rewards, reward_valid = bespoke_extra.rewards, bespoke_extra.reward_valid
+        reward_source, reward_problems = bespoke_extra.reward_source, bespoke_extra.reward_problems
     t_in, t_ca, t_ou, t_cost, known_cost, cost_complete = _roll_up_usage(members, anomalies)
-    if (
-        ecosystem == "bespoke_team"
-        and not cost_complete
-        and bespoke_extra.fallback_total_cost_usd is not None
+    if ecosystem == "bespoke_team" and not cost_complete and (
+        bespoke_extra.fallback_total_cost_usd is not None
         and all(m.usage.cost_status != "partial" for m in members)
     ):
         t_cost = known_cost = round(bespoke_extra.fallback_total_cost_usd, 9)

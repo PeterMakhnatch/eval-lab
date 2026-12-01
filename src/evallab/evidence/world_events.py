@@ -51,6 +51,7 @@ EventSourceFormat = Literal[
     "bespoke_git_bundle",
     "cooperbench",
     "cooperbench_patch",
+    "agent_system",
 ]
 
 _WORLD_LOG_CANDIDATES: tuple[tuple[str, ...], ...] = (
@@ -253,14 +254,7 @@ def _load_world_and_board_events(
             )
         )
 
-    return (
-        events,
-        (world_path is not None or board_path is not None),
-        close_seq,
-        close_ts,
-        close_epoch,
-        end_source,
-    )
+    return events, world_path is not None or board_path is not None, close_seq, close_ts, close_epoch, end_source
 
 
 def _load_cooperbench_events(
@@ -412,6 +406,17 @@ def _apply_post_play_cutoff(
             ev.phase = "post_play"
 
 
+def _load_agent_system_world_events(
+    root: Path, parse_errors: list[str]
+) -> tuple[list[NormalizedWorldEvent], bool, None, None, None, None]:
+    from seatcore.agent_system import load_agent_system_bundle
+
+    from ._agent_system_adapter import normalize_agent_system_events
+
+    events, present = normalize_agent_system_events(load_agent_system_bundle(root), parse_errors)
+    return events, present, None, None, None, None
+
+
 def load_world_events(
     trial_dir: Path,
     *,
@@ -425,19 +430,19 @@ def load_world_events(
     event_log_paths: list[str] = []
     result, _ = read_json_object(safe_regular_file(root, "result.json"))
     config, _ = read_json_object(safe_regular_file(root, "config.json"))
+    from seatcore.agent_system import detect_agent_system_trial
     from seatcore.cooperbench import has_cooperbench_markers
 
     if has_cooperbench_markers(root, result, config):
         events, event_log_present = _load_cooperbench_events(
-            root,
-            steps_by_seat or {},
-            member_aliases,
-            result,
-            config,
-            event_log_paths,
+            root, steps_by_seat or {}, member_aliases, result, config, event_log_paths,
         )
         close_seq = close_epoch = None
         close_ts = end_source = None
+    elif detect_agent_system_trial(root, result):
+        events, event_log_present, close_seq, close_ts, close_epoch, end_source = (
+            _load_agent_system_world_events(root, parse_errors)
+        )
     else:
         events, event_log_present, close_seq, close_ts, close_epoch, end_source = (
             _load_world_and_board_events(root, member_aliases, event_log_paths, parse_errors, result)
@@ -455,14 +460,9 @@ def load_world_events(
         if fb_epoch is not None:
             close_ts, close_epoch = fb_ts, fb_epoch
             end_source = "result.agent_execution.finished_at"
-    (
-        git_bundle_present,
-        git_events,
-        git_commits,
-        git_branches,
-        git_shared_branches,
-        git_shared_files,
-    ) = _load_git_bundle_events(root, roster, member_aliases, parse_errors)
+    git_bundle_present, git_events, git_commits, git_branches, git_shared_branches, git_shared_files = (
+        _load_git_bundle_events(root, roster, member_aliases, parse_errors)
+    )
     _apply_post_play_cutoff(events, git_events, close_epoch, end_source)
     formats = sorted({ev.source_format for ev in (*events, *lifecycle_events, *git_events)})
     return WorldEventLog(

@@ -41,7 +41,10 @@ _FORMATS = frozenset({"chat-masked", "episode-grouped"})
 _ACTION_KINDS = frozenset({"world_action", "artifact_write"})
 _READ_KINDS = frozenset({"world_read", "message_fetch"})
 _ROLES = {"system": "system", "user": "user", "agent": "assistant", "tool": "tool"}
-_WW_ECOSYSTEM = {"olam_seats": "olam", "single_agent": "olam", "bespoke_team": "bespoke", "cooperbench": "cooperbench"}
+_WW_ECOSYSTEM = {
+    "olam_seats": "olam", "single_agent": "olam", "bespoke_team": "bespoke",
+    "cooperbench": "cooperbench", "agent_system": "agent_system",
+}
 _WORLD_EVENT_FIELDS = (
     "source_format", "seq", "actor", "kind", "target", "msg_id", "recipients", "visibility", "accepted",
     "phase", "raw_kind", "fetched_msg_ids", "text", "action_signature", "files", "branch", "commit_sha", "detail",
@@ -212,6 +215,15 @@ def _under_test(member: MemberRecord) -> bool:
 
 def _admission(trial_dir: Path, min_reward: float, allow_failed_reward: bool) -> tuple[NormalizedMultiAgentTrial, float | None, str | None]:
     trial = read_multiagent_trial(trial_dir)
+    if trial.ecosystem == "agent_system":
+        if not trial.members:
+            return trial, None, "empty_bundle"
+        if any(m.trajectory_status == "invalid" for m in trial.members):
+            return trial, None, "corrupt_trajectory"
+        if any(_under_test(m) and m.trajectory_status != "present" for m in trial.members):
+            return trial, None, "missing_trajectory"
+        if any(a.startswith("agent_system_reward:") for a in trial.anomalies):
+            return trial, None, "invalid_reward"
     validity = classify_trial_validity(trial_dir, _WW_ECOSYSTEM[trial.ecosystem])
     if validity.get("measured") is not True:
         return trial, None, f"unmeasured:{validity.get('reason') or 'unknown'}"

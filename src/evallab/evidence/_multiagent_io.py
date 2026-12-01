@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-TrialFormat = Literal["olam_seats", "bespoke_team", "cooperbench", "single_agent"]
+TrialFormat = Literal["olam_seats", "bespoke_team", "cooperbench", "agent_system", "single_agent"]
 CostStatus = Literal["recorded", "zero_no_model", "missing", "partial"]
 TrajectoryStatus = Literal["present", "missing", "invalid"]
 
@@ -58,6 +58,7 @@ class NormalizedAtifStep(_StrictModel):
     reasoning_content: str | None = None
     tool_calls: list[NormalizedToolCall] = Field(default_factory=list)
     observations: list[NormalizedObservation] = Field(default_factory=list)
+    extra: dict[str, Any] = Field(default_factory=dict, exclude=True)
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     cached_tokens: int | None = None
@@ -103,6 +104,8 @@ class MemberRecord(_StrictModel):
     stopped: bool | None = None
     lost: bool = False
     usage: MemberUsage
+    final_metrics: dict[str, Any] = Field(default_factory=dict, exclude=True)
+    extra: dict[str, Any] = Field(default_factory=dict, exclude=True)
 
 
 class GradeMarkRecord(_StrictModel):
@@ -411,13 +414,8 @@ def _extract_message_text(raw: object) -> str:
 
 
 AtifParseResult = tuple[
-    TrajectoryStatus,
-    str | None,
-    list[str],
-    str | None,
-    list[NormalizedAtifStep],
-    dict[str, Any],
-    str | None,
+    TrajectoryStatus, str | None, list[str], str | None,
+    list[NormalizedAtifStep], dict[str, Any], str | None,
 ]
 
 
@@ -523,6 +521,7 @@ def _parse_atif_step(
         reasoning_content=as_str(item.get("reasoning_content")),
         tool_calls=_parse_atif_tool_calls(item.get("tool_calls"), issues),
         observations=_parse_atif_observations(item.get("observation")),
+        extra=cast(dict[str, Any], sanitize_json_value(as_dict(item.get("extra")))),
         prompt_tokens=as_nonneg_int(metrics.get("prompt_tokens")),
         completion_tokens=as_nonneg_int(metrics.get("completion_tokens")),
         cached_tokens=as_nonneg_int(metrics.get("cached_tokens")),
@@ -547,10 +546,10 @@ def parse_atif_file(member_id: str, path: Path | None, root: Path) -> AtifParseR
         issues.append("invalid_schema_version")
     if not as_str(doc.get("session_id")):
         issues.append("missing_session_id")
-    agent = as_dict(doc.get("agent"))
+    agent = as_dict(doc.get("agent")) or as_dict(doc.get("agent_info"))
     if not as_str(agent.get("name")):
         issues.append("invalid_agent")
-    traj_model = as_str(agent.get("model_name"))
+    traj_model = as_str(agent.get("model_name")) or as_str(as_dict(agent.get("model_info")).get("name"))
     raw_steps = doc.get("steps")
     if not isinstance(raw_steps, list):
         bad_issues = sorted({*issues, "invalid_steps"})

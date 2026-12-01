@@ -54,6 +54,8 @@ _LEAKS = (
     "shared-verifier",
     "root-privileged",
     "root-sudo",
+    "root-user-compose",
+    "root-user-docker",
     "main-seat",
 )
 _AGENT_PATHS = ["agent/lead/trajectory.json", "agent/worker/trajectory.json"]
@@ -160,11 +162,14 @@ _GOLDEN: dict[str, dict[str, Any]] = {
             "shared-verifier": _spec(1, "strict-verifier-not-separate"),
             "root-privileged": _spec(1, "compose-privileged-forbidden", "strict-compose-hardening"),
             "root-sudo": _spec(1, "strict-dockerfile-leak"),
+            "root-user-compose": _spec(1, "strict-root-user"),
+            "root-user-docker": _spec(1, "strict-root-user"),
+            "root-user-overridden": _spec(0),
             "main-seat": _spec(1, "strict-main-seat-forbidden"),
             "leaky-all": _spec(
                 1, "compose-privileged-forbidden", "missing-dockerignore", "strict-compose-hardening",
                 "strict-dockerfile-leak", "strict-dockerignore-hygiene", "strict-git-hook-guard",
-                "strict-main-seat-forbidden", "strict-verifier-not-separate",
+                "strict-main-seat-forbidden", "strict-root-user", "strict-verifier-not-separate",
             ),
         },
         "strict_pair": {"exit": 1, "tasks_checked": 2, "tasks_failed": 1},
@@ -352,6 +357,17 @@ def _inject_leak(task: Path, leak: str, variant: int) -> None:
         target = "environment/seat/Dockerfile" if variant == 0 else "environment/Dockerfile"
         with (task / target).open("a", encoding="utf-8") as handle:
             handle.write("RUN echo 'agent ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers\n")
+    elif leak == "root-user-compose":
+        value = "'root:wheel'" if variant == 0 else '"0"'
+        _replace(task, "environment/docker-compose.yaml", "  p1:\n", f"  p1:\n    user: {value}\n")
+    elif leak in ("root-user-docker", "root-user-overridden"):
+        target = "environment/seat/Dockerfile" if variant == 0 else "environment/Dockerfile"
+        with (task / target).open("a", encoding="utf-8") as handle:
+            if leak == "root-user-overridden":
+                handle.write("USER root\nFROM scratch\nUSER agent\n")
+            else:
+                value = "root" if variant == 0 else '"0:0"'
+                handle.write(f"FROM scratch AS root_stage\nUSER {value}\nFROM root_stage\n")
     elif leak == "main-seat":
         with (task / "task.toml").open("a", encoding="utf-8") as handle:
             handle.write('\n[agents.main]\ntimeout_sec = 600.0\ninstruction_path = "instructions/main.md"\n')
@@ -367,10 +383,12 @@ def _build_strict(root: Path, rng: Random) -> dict[str, Path]:
     for leak in _LEAKS:
         fixtures[leak] = _strict_task(root / leak)
         _inject_leak(fixtures[leak], leak, variant)
+    fixtures["root-user-overridden"] = _strict_task(root / "root-user-overridden")
+    _inject_leak(fixtures["root-user-overridden"], "root-user-overridden", variant)
     fixtures["leaky-all"] = _strict_task(root / "leaky-all")
     for leak in _LEAKS:
         _inject_leak(fixtures["leaky-all"], leak, variant)
-    assert len(fixtures) == len(_LEAKS) + 3
+    assert len(fixtures) == len(_LEAKS) + 4
     return fixtures
 
 

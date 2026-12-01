@@ -124,6 +124,7 @@ _LEAKS: dict[str, frozenset[str]] = {
     "missing-dockerignore": frozenset({"missing-dockerignore", "strict-dockerignore-hygiene"}),
     "shared-verifier": frozenset({"strict-verifier-not-separate"}),
     "root-privileged": frozenset({"compose-privileged-forbidden", "strict-compose-hardening"}),
+    "root-user": frozenset({"strict-root-user"}),
 }
 
 
@@ -338,6 +339,8 @@ def _write_leaky_task(task: Path, leak: str) -> None:
         (task / "environment/.dockerignore").unlink()
     elif leak == "shared-verifier":
         _swap(task / "task.toml", 'environment_mode = "separate"', 'environment_mode = "shared"')
+    elif leak == "root-user":
+        _swap(task / "environment/Dockerfile", "COPY world/ /world/\n", "COPY world/ /world/\nUSER root\n")
     else:
         _swap(task / "environment/docker-compose.yaml", "  p1:\n", "  p1:\n    privileged: true\n")
 

@@ -12,9 +12,14 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from worldwatch._io import read_regular_text, stat_regular_file
+from worldwatch._io import read_regular_text, split_text_lines_strict, stat_regular_file
 from worldwatch._preflight_rules import make_finding
-from worldwatch._preflight_strict_compose import check_strict_compose
+from worldwatch._preflight_strict_compose import (
+    _COMPOSE_NAMES,
+    _entries,
+    _scalar,
+    check_strict_compose,
+)
 from worldwatch.model import as_map, finite_float
 
 _MAX_TASK_ENTRIES = 5_000
@@ -273,11 +278,18 @@ def _forbidden_chmod(instruction: str) -> bool:
     return False
 
 
+def _is_root_user(value: str) -> bool:
+    return value.split(":", 1)[0] in ("root", "0")
+
+
 def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
     text = _read(path, task_dir)
     if text is None:
         return
     stages: set[str] = set()
+    stage_users: dict[str, bool] = {}
+    current_stage: str | None = None
+    root_user = False
     for instruction in _docker_instructions(text):
         tokens = _instruction_tokens(instruction)
         if not tokens:
@@ -285,10 +297,19 @@ def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings
         operation = tokens[0].upper()
         args = [token for token in tokens[1:] if not token.startswith("--")]
         if operation == "FROM":
+            root_user = stage_users.get(args[0].lower(), False) if args else False
+            current_stage = None
             if not args or not _base_image_pinned(args[0], stages):
                 findings.append(make_finding("strict-unpinned-base-image", f"{rel} FROM must use a non-latest tag, digest, scratch, or earlier stage", label))
             if len(args) >= 3 and args[1].upper() == "AS":
-                stages.add(args[2].lower())
+                stage = args[2].lower()
+                current_stage = stage
+                stages.add(stage)
+                stage_users[stage] = root_user
+        elif operation == "USER":
+            root_user = bool(args) and _is_root_user(args[0])
+            if current_stage is not None:
+                stage_users[current_stage] = root_user
         sources = args[:-1] if operation in ("COPY", "ADD") and len(args) >= 2 else []
         if any(_forbidden_docker_source(source) for source in sources):
             findings.append(make_finding("strict-dockerfile-leak", f"{rel} copies sealed or secret material", label))
@@ -302,6 +323,30 @@ def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings
         escapes = any(".." in Path(source).parts or source.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", source) for source in sources)
         if operation in ("COPY", "ADD") and escapes and not from_stage:
             findings.append(make_finding("strict-worktree-escape", f"{rel} source escapes the build context", label))
+    if root_user:
+        findings.append(make_finding("strict-root-user", f"{rel} final effective USER is root", label))
+
+
+def _check_root_compose(task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
+    for name in _COMPOSE_NAMES:
+        path = task_dir / "environment" / name
+        if not os.path.lexists(path):
+            continue
+        text = _read(path, task_dir, max_bytes=2 * 1024 * 1024)
+        if text is None:
+            continue
+        try:
+            lines = split_text_lines_strict(text)
+        except ValueError:
+            continue
+        flagged: set[str] = set()
+        for entry in _entries(lines):
+            if entry.sequence or len(entry.path) != 3 or entry.path[0] != "services" or entry.key.lower() != "user":
+                continue
+            service = entry.path[1]
+            if service not in flagged and _is_root_user(_scalar(entry.value)):
+                flagged.add(service)
+                findings.append(make_finding("strict-root-user", f"environment/{name} service {service} runs as root", label))
 
 
 def _ignore_match(rule: str, sample: str) -> bool:
@@ -439,6 +484,7 @@ def check_strict_isolation(task_dir: Path, label: str, findings: list[dict[str, 
         _check_agents(doc, task_dir, label, findings)
         _check_config(doc, label, findings)
     check_strict_compose(task_dir, label, findings)
+    _check_root_compose(task_dir, label, findings)
     for path, rel in files:
         if _is_dockerfile(path):
             _check_dockerfile(path, rel, task_dir, label, findings)

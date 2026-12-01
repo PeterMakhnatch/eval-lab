@@ -256,24 +256,80 @@ def _base_image_pinned(image: str, stages: set[str]) -> bool:
     return bool(separator and tag and tag.lower() != "latest")
 
 
-def _allowed_logs_sticky_chmod(command: str) -> bool:
-    tokens = _instruction_tokens(command)
-    if tokens.count("1777") != 1:
-        return False
-    targets = tokens[tokens.index("1777") + 1 :]
-    return bool(targets) and all(
-        (target == "/logs" or target.startswith("/logs/")) and ".." not in Path(target).parts
-        for target in targets
-    )
+def _chmod_calls(command: str) -> Iterator[tuple[str, list[str]]]:
+    for match in re.finditer(r"\bchmod\b[^;&|\n]*", command):
+        try:
+            args = shlex.split(match.group(0), comments=True)[1:]
+        except ValueError:
+            args = match.group(0).split()[1:]
+        while args and args[0].startswith("-") and args[0] != "--":
+            args = args[1:]
+        if args and args[0] == "--":
+            args = args[1:]
+        if len(args) >= 2:
+            yield args[0], [target for target in args[1:] if target != "--"]
+
+
+def _numeric_chmod_mode(mode: str) -> bool:
+    return re.fullmatch(r"0?[0-7]{3,4}", mode) is not None
+
+
+def _legacy_chmod_mode(mode: str) -> bool:
+    return re.search(r"(?:777|[2467][0-7]{3})\b", mode) is not None
+
+
+def _mode_effects(mode: str) -> tuple[bool, bool]:
+    if _numeric_chmod_mode(mode):
+        bits = int(mode, 8)
+        return bool(bits & 0o022), bool(bits & 0o1000)
+    writable = sticky = False
+    for clause in mode.split(","):
+        match = re.fullmatch(r"([ugoa]*)([-+=])([rwxXst]*)", clause)
+        if match is None:
+            return False, False
+        who, operation, permissions = match.groups()
+        who = who or "a"
+        if operation in ("+", "=") and "w" in permissions and any(item in who for item in "goa"):
+            writable = True
+        if operation in ("+", "=") and "t" in permissions:
+            sticky = True
+    return writable, sticky
+
+
+def _log_path(target: str) -> str | None:
+    path = Path(target.strip("'\""))
+    clean = str(path)
+    if ".." not in path.parts and (clean == "/logs" or clean.startswith("/logs/")):
+        return clean
+    return None
+
+
+def _logs_sticky_violation(commands: list[str]) -> bool:
+    candidates: list[tuple[int, str]] = []
+    stickies: dict[str, int] = {}
+    for index, command in enumerate(commands):
+        for mode, targets in _chmod_calls(command):
+            if _numeric_chmod_mode(mode) and int(mode, 8) & 0o6000:
+                continue
+            writable, sticky = _mode_effects(mode)
+            for target in targets:
+                log = _log_path(target)
+                if log is not None and sticky:
+                    stickies[log] = max(index, stickies.get(log, -1))
+                elif log is not None and writable and not _legacy_chmod_mode(mode):
+                    candidates.append((index, log))
+    return any(stickies.get(target, -1) < index for index, target in candidates)
 
 
 def _forbidden_chmod(instruction: str) -> bool:
-    for match in re.finditer(r"\bchmod\b[^;&\n]*", instruction):
-        command = match.group(0)
-        if re.search(r"[ug]\+s", command):
+    for mode, targets in _chmod_calls(instruction):
+        if re.search(r"[ug]\+s", mode):
             return True
-        dangerous_mode = re.search(r"(?:777|[2467][0-7]{3})\b", command)
-        if dangerous_mode and not _allowed_logs_sticky_chmod(command):
+        if not _legacy_chmod_mode(mode):
+            continue
+        _, sticky = _mode_effects(mode)
+        allowed = sticky and bool(targets) and all(_log_path(target) is not None for target in targets)
+        if not allowed:
             return True
     return False
 
@@ -290,6 +346,7 @@ def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings
     stage_users: dict[str, bool] = {}
     current_stage: str | None = None
     root_user = False
+    run_commands: list[str] = []
     for instruction in _docker_instructions(text):
         tokens = _instruction_tokens(instruction)
         if not tokens:
@@ -317,14 +374,39 @@ def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings
             pinned = any(token.lower().startswith("--checksum=sha256:") for token in tokens[1:]) or any("checksum=sha256:" in source.lower() for source in sources)
             if not pinned:
                 findings.append(make_finding("strict-dockerfile-leak", f"{rel} has an unpinned remote ADD", label))
-        if operation == "RUN" and (_forbidden_chmod(instruction) or "nopasswd" in instruction.lower()):
-            findings.append(make_finding("strict-dockerfile-leak", f"{rel} enables setuid, world writes, or passwordless sudo", label))
+        if operation == "RUN":
+            run_commands.append(instruction)
+            if _forbidden_chmod(instruction) or "nopasswd" in instruction.lower():
+                findings.append(make_finding("strict-dockerfile-leak", f"{rel} enables setuid, world writes, or passwordless sudo", label))
         from_stage = any(token.startswith("--from=") for token in tokens[1:])
         escapes = any(".." in Path(source).parts or source.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", source) for source in sources)
         if operation in ("COPY", "ADD") and escapes and not from_stage:
             findings.append(make_finding("strict-worktree-escape", f"{rel} source escapes the build context", label))
+    if _logs_sticky_violation(run_commands):
+        findings.append(make_finding("strict-logs-sticky-bit", f"{rel} grants group/other writes to /logs without the sticky bit", label))
     if root_user:
         findings.append(make_finding("strict-root-user", f"{rel} final effective USER is root", label))
+
+
+def _compose_commands(entries: list[Any]) -> list[str]:
+    grouped: dict[tuple[str, ...], list[str]] = {}
+    for entry in entries:
+        base = entry.path[:3]
+        if not entry.sequence and len(entry.path) == 3 and entry.path[0] == "services" and entry.key.lower() in ("command", "entrypoint"):
+            value = _scalar(entry.value)
+            parsed = None
+            if value.startswith("["):
+                try:
+                    parsed = _string_list(json.loads(value))
+                except json.JSONDecodeError:
+                    try:
+                        parsed = _string_list(ast.literal_eval(value))
+                    except (SyntaxError, ValueError):
+                        parsed = None
+            grouped[entry.path] = parsed if parsed is not None else ([value] if value else [])
+        elif entry.sequence and len(entry.path) == 3 and base in grouped:
+            grouped[base].append(_scalar(entry.value))
+    return [" ".join(values) for values in grouped.values() if values]
 
 
 def _check_root_compose(task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
@@ -339,8 +421,11 @@ def _check_root_compose(task_dir: Path, label: str, findings: list[dict[str, Any
             lines = split_text_lines_strict(text)
         except ValueError:
             continue
+        entries = _entries(lines)
+        if any(_logs_sticky_violation([command]) for command in _compose_commands(entries)):
+            findings.append(make_finding("strict-logs-sticky-bit", f"environment/{name} grants group/other writes to /logs without the sticky bit", label))
         flagged: set[str] = set()
-        for entry in _entries(lines):
+        for entry in entries:
             if entry.sequence or len(entry.path) != 3 or entry.path[0] != "services" or entry.key.lower() != "user":
                 continue
             service = entry.path[1]

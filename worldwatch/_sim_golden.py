@@ -57,6 +57,7 @@ _LEAKS = (
     "root-user-compose",
     "root-user-docker",
     "main-seat",
+    "logs-non-sticky",
 )
 _AGENT_PATHS = ["agent/lead/trajectory.json", "agent/worker/trajectory.json"]
 _LEGION_PATHS = ["agent/worker-a/trajectory.json", "agent/worker-b/trajectory.json"]
@@ -166,10 +167,12 @@ _GOLDEN: dict[str, dict[str, Any]] = {
             "root-user-docker": _spec(1, "strict-root-user"),
             "root-user-overridden": _spec(0),
             "main-seat": _spec(1, "strict-main-seat-forbidden"),
+            "logs-non-sticky": _spec(1, "strict-logs-sticky-bit"),
+            "logs-sticky-fixed": _spec(0),
             "leaky-all": _spec(
                 1, "compose-privileged-forbidden", "missing-dockerignore", "strict-compose-hardening",
                 "strict-dockerfile-leak", "strict-dockerignore-hygiene", "strict-git-hook-guard",
-                "strict-main-seat-forbidden", "strict-root-user", "strict-verifier-not-separate",
+                "strict-logs-sticky-bit", "strict-main-seat-forbidden", "strict-root-user", "strict-verifier-not-separate",
             ),
         },
         "strict_pair": {"exit": 1, "tasks_checked": 2, "tasks_failed": 1},
@@ -368,6 +371,12 @@ def _inject_leak(task: Path, leak: str, variant: int) -> None:
             else:
                 value = "root" if variant == 0 else '"0:0"'
                 handle.write(f"FROM scratch AS root_stage\nUSER {value}\nFROM root_stage\n")
+    elif leak in ("logs-non-sticky", "logs-sticky-fixed"):
+        target = "environment/Dockerfile" if variant == 0 else "environment/seat/Dockerfile"
+        with (task / target).open("a", encoding="utf-8") as handle:
+            handle.write("RUN mkdir -p /logs/verifier && chmod 775 /logs/verifier\n")
+            if leak == "logs-sticky-fixed":
+                handle.write("RUN chmod +t /logs/verifier\n")
     elif leak == "main-seat":
         with (task / "task.toml").open("a", encoding="utf-8") as handle:
             handle.write('\n[agents.main]\ntimeout_sec = 600.0\ninstruction_path = "instructions/main.md"\n')
@@ -385,10 +394,12 @@ def _build_strict(root: Path, rng: Random) -> dict[str, Path]:
         _inject_leak(fixtures[leak], leak, variant)
     fixtures["root-user-overridden"] = _strict_task(root / "root-user-overridden")
     _inject_leak(fixtures["root-user-overridden"], "root-user-overridden", variant)
+    fixtures["logs-sticky-fixed"] = _strict_task(root / "logs-sticky-fixed")
+    _inject_leak(fixtures["logs-sticky-fixed"], "logs-sticky-fixed", variant)
     fixtures["leaky-all"] = _strict_task(root / "leaky-all")
     for leak in _LEAKS:
         _inject_leak(fixtures["leaky-all"], leak, variant)
-    assert len(fixtures) == len(_LEAKS) + 4
+    assert len(fixtures) == len(_LEAKS) + 5
     return fixtures
 
 

@@ -14,7 +14,31 @@ from evallab.evidence._seat_rl_html import render_preview
 from evallab.evidence.seat_rl_export import export_trials
 from evallab.sim._multiagent_cooperbridge import _write_cooper_trial
 from evallab.sim.engine import Simulation
-from worldwatch.sim_fixture import iso_at, write_bespoke_trial, write_olam_trial
+from worldwatch.sim_fixture import (
+    encode_jsonl,
+    iso_at,
+    seal_chain,
+    write_bespoke_trial,
+    write_olam_trial,
+)
+
+_TARGET_FIELDS = {
+    "superset": (
+        "group_id", "traj_uid", "role_id", "trainable", "branch_index",
+        "adv_group_id", "policy_version", "sampled_mask", "world_event_seqs",
+    ),
+    "verifiers": (
+        "env_id", "traces.agent.name", "traces.agent.trainable", "traces.reward",
+        "traces.metrics", "traces.steps",
+    ),
+    "prime-rl": ("trace_id", "branch_index", "mask", "sampled", "versions", "advantage", "rl_weight"),
+    "skyrl": ("prompt_messages", "response_messages", "loss_mask", "response_mask", "rollout_logprobs"),
+    "drmas-verl": (
+        "non_tensor_batch.uid", "non_tensor_batch.traj_uid", "non_tensor_batch.role_id",
+        "active_masks", "episode_rewards", "episode_lengths",
+    ),
+    "c3": ("adv_group_id", "qid", "role_id", "leaf_reward", "prefix_history_sha256"),
+}
 
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
@@ -68,6 +92,7 @@ def _event(epoch: float, seat: str | None, kind: str, method: str, box: int = 0)
 def _make_olam(root: Path, t0: float, canary: Path) -> Path:
     trial = root / "olam_valid"
     events = [
+        _event(t0 + 0.05, None, "setup", "POST", 5),
         _event(t0 + 1.0, "p1", "open", "POST", 5),
         _event(t0 + 2.0, "p1", "msg", "POST"),
         _event(t0 + 4.0, "p2", "msgs", "GET"),
@@ -175,6 +200,26 @@ def _make_fixtures(root: Path, rng: Random, t0: float, canary: Path) -> dict[str
     return trials
 
 
+def _make_prefix_variant(source: Path, root: Path) -> Path:
+    variant = root / source.name
+    shutil.copytree(source, variant, symlinks=True)
+    trajectory_path = variant / "seats/p1/agent/trajectory.json"
+    trajectory = json.loads(trajectory_path.read_text(encoding="utf-8"))
+    trajectory["steps"][0]["observation"]["results"][0]["content"] = "different_system_context"
+    _write_json(trajectory_path, trajectory)
+    return root
+
+
+def _make_world_variant(source: Path, root: Path) -> Path:
+    variant = root / source.name
+    shutil.copytree(source, variant, symlinks=True)
+    events_path = variant / "verifier/events.jsonl"
+    events = _rows(events_path)
+    events[0]["kind"] = "setup_changed"
+    events_path.write_bytes(encode_jsonl(seal_chain(events)))
+    return root
+
+
 def _rows(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
@@ -197,24 +242,43 @@ def _check_masks(sim: Simulation, rows: list[dict[str, Any]]) -> None:
     blind_flags: set[str] = set()
     for row in trajectories:
         messages = row["messages"]
+        sim.require(row["group_id"] == f"{row['task_key']}:0", "seat_rl_group_id")
+        sim.require(row["traj_uid"] == f"{row['episode_id']}:{row['seat_id']}", "seat_rl_traj_uid")
+        sim.require(row["role_id"] == row["seat_id"], "seat_rl_role_id")
+        sim.require(type(row["trainable"]) is bool, "seat_rl_trainable_bool")
+        sim.require(row["branch_index"] == 0 and row["policy_version"] == 0, "seat_rl_branch_policy_zero")
+        for key in ("adv_group_id", "prefix_history_sha256"):
+            sim.require(re.fullmatch(r"[0-9a-f]{64}", row[key]) is not None, "seat_rl_canonical_hash")
         sim.require(row["loss_mask"] == [m["loss_mask"] for m in messages], "seat_rl_mask_mirror")
+        sim.require(row["sampled_mask"] == [m["sampled_mask"] for m in messages], "seat_rl_sampled_mirror")
+        seqs = row["world_event_seqs"]
+        sim.require(all(type(seq) is int and seq > 0 for seq in seqs), "seat_rl_world_seq_ints")
+        sim.require(seqs == sorted(set(seqs)), "seat_rl_world_seq_sorted_unique")
+        linked = {m["world_seq"] for m in messages if m["loss_mask"] == 1 and m["world_seq"] > 0}
+        sim.require(linked <= set(seqs), "seat_rl_world_seq_trainable_links")
+        if row["ecosystem"] == "olam_seats":
+            expected = {"p1": [2, 3], "p2": [4, 5]}[row["seat_id"]]
+            has_trainable_turn = any(message["loss_mask"] == 1 for message in messages)
+            sim.require(seqs == (expected if has_trainable_turn else []), "seat_rl_world_seq_causal_fixture")
         for message in messages:
             mask = message["loss_mask"]
+            sampled = message["sampled_mask"]
             role = message["role"]
-            sim.require(mask in (0, 1), "seat_rl_binary_mask")
+            flags = set(message["causal_flags"])
+            sim.require(mask in (0, 1) and sampled in (0, 1), "seat_rl_binary_mask")
+            sim.require(mask != 1 or sampled == 1, "seat_rl_loss_implies_sampled")
             roles.add(role)
             trainable_seen |= mask == 1
             if role != "assistant":
-                sim.require(mask == 0 and message["trainable"] is False, "seat_rl_nonassistant_zero")
-            if "copied_context" in message["causal_flags"]:
-                copied_seen |= role == "assistant"
-                sim.require(mask == 0 and message["trainable"] is False, "seat_rl_copied_zero")
-            blind_flags.update(flag for flag in message["causal_flags"] if flag in ("batch_blind_act", "dup_unseen"))
+                sim.require(mask == 0 and sampled == 0 and message["trainable"] is False, "seat_rl_nonassistant_zero")
+            elif "copied_context" in flags:
+                copied_seen = True
+                sim.require(mask == 0 and sampled == 0 and message["trainable"] is False, "seat_rl_copied_zero")
+            else:
+                sim.require(sampled == 1, "seat_rl_original_assistant_sampled")
+            blind_flags.update(flag for flag in flags if flag in ("batch_blind_act", "dup_unseen"))
     sim.require(copied_seen and trainable_seen, "seat_rl_copied_and_trainable_covered")
-    sim.require(
-        {"system", "user", "tool", "peer_message"} <= roles,
-        "seat_rl_context_roles_covered",
-    )
+    sim.require({"system", "user", "tool", "peer_message"} <= roles, "seat_rl_context_roles_covered")
     sim.require(blind_flags == {"batch_blind_act", "dup_unseen"}, "seat_rl_blind_fixture_flags")
 
 
@@ -223,16 +287,21 @@ def _check_blind_drop(sim: Simulation, before: list[dict[str, Any]], after: list
     after_map = {(r["episode_id"], r["seat_id"]): r for r in _trajectories(after)}
     sim.require(before_map.keys() <= after_map.keys(), "seat_rl_blind_drop_retains_trajectories")
     flagged = 0
+    blind_flags: set[str] = set()
     for key, old in before_map.items():
         new = after_map[key]
         sim.require(len(old["messages"]) == len(new["messages"]), "seat_rl_blind_drop_retains_messages")
         for old_message, new_message in zip(old["messages"], new["messages"], strict=True):
             flags = set(old_message["causal_flags"])
             if flags & {"batch_blind_act", "dup_unseen"}:
-                flagged += 1
+                if new_message["role"] == "assistant" and "copied_context" not in flags:
+                    flagged += 1
+                    blind_flags.update(flags & {"batch_blind_act", "dup_unseen"})
+                    sim.require(new_message["sampled_mask"] == 1, "seat_rl_blind_drop_still_sampled")
                 sim.require(new_message["loss_mask"] == 0, "seat_rl_blind_drop_zero")
                 sim.require(new_message["content"] == old_message["content"], "seat_rl_blind_drop_content")
-    sim.require(flagged >= 2, "seat_rl_both_blind_kinds_dropped")
+    sim.require(flagged >= 1, "seat_rl_blind_drop_original_assistant")
+    sim.require(blind_flags == {"batch_blind_act", "dup_unseen"}, "seat_rl_both_blind_kinds_dropped")
 
 
 def _check_admission(sim: Simulation, rows: list[dict[str, Any]], *, allow_low: bool) -> None:
@@ -276,14 +345,52 @@ def _check_episode_support(sim: Simulation, default: list[dict[str, Any]], inclu
     cooper = next(row for row in default if row["ecosystem"] == "cooperbench")
     sim.require("agent3" in cooper["frozen_seats"], "seat_rl_episode_supporting_frozen")
     frozen = next(r for r in cooper["trajectories"] if r["seat_id"] == "agent3")
+    sim.require(frozen["trainable"] is False, "seat_rl_frozen_trajectory_nontrainable")
     sim.require(all(m["loss_mask"] == 0 for m in frozen["messages"]), "seat_rl_frozen_all_zero")
+    original = [m for m in frozen["messages"] if m["role"] == "assistant" and "copied_context" not in m["causal_flags"]]
+    sim.require(bool(original) and all(m["sampled_mask"] == 1 for m in original), "seat_rl_frozen_original_sampled")
     cooper_included = next(row for row in included if row["ecosystem"] == "cooperbench")
     sim.require("agent3" in cooper_included["trainable_seats"], "seat_rl_episode_supporting_trainable")
     sim.require("agent3" not in cooper_included["frozen_seats"], "seat_rl_episode_frozen_removed")
 
 
-def _check_html(sim: Simulation, document: str, canary_secret: str) -> None:
+def _path_present(row: dict[str, Any], path: str) -> bool:
+    values: list[Any] = [row]
+    for part in path.split("."):
+        following: list[Any] = []
+        for value in values:
+            items = value if isinstance(value, list) else [value]
+            for item in items:
+                if not isinstance(item, dict) or part not in item:
+                    return False
+                following.append(item[part])
+        values = following
+    return bool(values)
+
+
+def _check_episode_rows(sim: Simulation, rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        nested = row["trajectories"]
+        sim.require(row["traj_uid"] == f"{row['episode_id']}:episode", "seat_rl_episode_traj_uid")
+        sim.require(row["role_id"] == "episode", "seat_rl_episode_role_id")
+        sim.require(row["trainable"] == any(t["trainable"] for t in nested), "seat_rl_episode_trainable")
+        sim.require(row["branch_index"] == 0 and row["policy_version"] == 0, "seat_rl_episode_branch_policy")
+        sim.require(row["group_id"] == nested[0]["group_id"], "seat_rl_episode_group")
+        sampled = [value for trajectory in nested for value in trajectory["sampled_mask"]]
+        sim.require(row["sampled_mask"] == sampled, "seat_rl_episode_sampled_flattened")
+        seqs = sorted({seq for trajectory in nested for seq in trajectory["world_event_seqs"]})
+        sim.require(row["world_event_seqs"] == seqs, "seat_rl_episode_world_seq_union")
+        for key in ("adv_group_id", "prefix_history_sha256"):
+            sim.require(re.fullmatch(r"[0-9a-f]{64}", row[key]) is not None, "seat_rl_episode_hash")
+
+
+def _check_html(
+    sim: Simulation, document: str, canary_secret: str, target: str, adv_groups: set[str]
+) -> None:
     sim.require(document.startswith("<!DOCTYPE html>") and document.rstrip().endswith("</html>"), "seat_rl_html_document")
+    sim.require('id="target-trainer-badge"' in document and target in document, "seat_rl_html_target_badge")
+    sim.require('id="prefix-group-rows"' in document and "adv_group_id" in document, "seat_rl_html_prefix_groups")
+    sim.require(all(group in document for group in adv_groups), "seat_rl_html_prefix_group_hashes")
     meta = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]+)"', document)
     sim.require(meta is not None, "seat_rl_html_csp_present")
     csp = html.unescape(meta.group(1)) if meta else ""
@@ -303,6 +410,130 @@ def _check_html(sim: Simulation, document: str, canary_secret: str) -> None:
 def _export(root: Path, out: Path, **options: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     manifest = export_trials(root, out, **options)
     return manifest, _rows(out / "trajectories.jsonl")
+
+
+def _check_target_semantics(sim: Simulation, target: str, row: dict[str, Any]) -> None:
+    if target == "verifiers":
+        sim.require(row["env_id"] == row["task_key"], "seat_rl_verifiers_envelope")
+        traces = row["traces"]
+        names = [trace["agent"]["name"] for trace in traces]
+        sim.require(names == sorted(names) and len(names) == len(set(names)), "seat_rl_verifiers_seat_order")
+        for trace in traces:
+            seat_id = trace["agent"]["name"]
+            messages = trace["steps"]
+            sim.require(trace["episode_id"] == row["episode_id"] and trace["seat_id"] == seat_id, "seat_rl_verifiers_episode_seat")
+            sim.require(trace["group_id"] == f"{trace['task_key']}:0", "seat_rl_verifiers_group_id")
+            sim.require(trace["traj_uid"] == f"{row['episode_id']}:{seat_id}", "seat_rl_verifiers_traj_uid")
+            sim.require(trace["role_id"] == seat_id, "seat_rl_verifiers_role_id")
+            sim.require(trace["branch_index"] == 0 and trace["policy_version"] == 0, "seat_rl_verifiers_branch_policy")
+            for key in ("adv_group_id", "prefix_history_sha256"):
+                sim.require(re.fullmatch(r"[0-9a-f]{64}", trace[key]) is not None, "seat_rl_verifiers_canonical_hash")
+            sim.require(trace["agent"]["trainable"] == trace["trainable"], "seat_rl_verifiers_agent")
+            sim.require(trace["reward"] == trace["team_reward"] == row["team_reward"], "seat_rl_verifiers_reward")
+            sim.require(trace["loss_mask"] == [m["loss_mask"] for m in messages], "seat_rl_verifiers_loss_mask")
+            sim.require(trace["sampled_mask"] == [m["sampled_mask"] for m in messages], "seat_rl_verifiers_sampled_mask")
+            sim.require(trace["metrics"]["team_reward"] == trace["team_reward"], "seat_rl_verifiers_reward_metric")
+            sim.require(trace["metrics"]["world_event_seqs"] == trace["world_event_seqs"], "seat_rl_verifiers_event_metric")
+        return
+    messages = row["messages"]
+    if target == "prime-rl":
+        expected_weight = 1.0 if row["trainable"] else 0.0
+        sim.require(row["trace_id"] == row["traj_uid"] and row["rl_weight"] == expected_weight, "seat_rl_prime_identity")
+        sim.require(row["mask"] == [bool(value) for value in row["loss_mask"]], "seat_rl_prime_mask")
+        sim.require(row["sampled"] == [bool(value) for value in row["sampled_mask"]], "seat_rl_prime_sampled")
+        sim.require(all(type(value) is bool for value in row["mask"] + row["sampled"]), "seat_rl_prime_bool_masks")
+        sim.require(row["versions"] == [0] * len(messages) and row["advantage"] is None, "seat_rl_prime_versions_advantage")
+    elif target == "skyrl":
+        split = next(index for index, message in enumerate(messages) if message["sampled_mask"] == 1)
+        sim.require(row["prompt_messages"] == messages[:split], "seat_rl_skyrl_prompt")
+        sim.require(row["response_messages"] == messages[split:], "seat_rl_skyrl_response")
+        sim.require(row["loss_mask"] == [m["loss_mask"] for m in messages[split:]], "seat_rl_skyrl_loss_mask")
+        sim.require(row["response_mask"] == [1] * len(messages[split:]), "seat_rl_skyrl_response_mask")
+        sim.require(row["rollout_logprobs"] is None, "seat_rl_skyrl_logprobs")
+    elif target == "drmas-verl":
+        batch = {"uid": row["group_id"], "traj_uid": row["traj_uid"], "role_id": row["role_id"]}
+        sim.require(row["non_tensor_batch"] == batch, "seat_rl_drmas_batch")
+        sim.require(row["active_masks"] == row["loss_mask"], "seat_rl_drmas_masks")
+        sim.require(row["episode_rewards"] == row["team_reward"], "seat_rl_drmas_reward")
+        sim.require(row["episode_lengths"] == len(messages), "seat_rl_drmas_length")
+    elif target == "c3":
+        sim.require(row["qid"] == row["group_id"] and row["role_id"] == row["seat_id"], "seat_rl_c3_identity")
+        sim.require(row["leaf_reward"] == row["team_reward"], "seat_rl_c3_reward")
+
+
+def _check_target(sim: Simulation, target: str, manifest: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    sim.require(manifest["target_trainer"] == target, "seat_rl_manifest_target")
+    expected = {path: True for path in _TARGET_FIELDS[target]}
+    sim.require(manifest["trainer_field_coverage"] == expected, "seat_rl_manifest_target_coverage")
+    sim.require(bool(rows), "seat_rl_target_nonempty")
+    for row in rows:
+        for path in _TARGET_FIELDS[target]:
+            sim.require(_path_present(row, path), f"seat_rl_{target}_required_field")
+        _check_target_semantics(sim, target, row)
+
+
+def _check_repeat(sim: Simulation, target: str, first: Path, second: Path, manifest: dict[str, Any]) -> None:
+    first_jsonl = (first / "trajectories.jsonl").read_bytes()
+    sim.require(first_jsonl == (second / "trajectories.jsonl").read_bytes(), f"seat_rl_{target}_repeat_jsonl")
+    sim.require((first / "manifest.json").read_bytes() == (second / "manifest.json").read_bytes(), f"seat_rl_{target}_repeat_manifest")
+    sim.require(manifest["trajectories_sha256"] == hashlib.sha256(first_jsonl).hexdigest(), f"seat_rl_{target}_sha256")
+
+
+def _check_c3(
+    sim: Simulation, rows: list[dict[str, Any]], variant_rows: list[dict[str, Any]], world_rows: list[dict[str, Any]]
+) -> None:
+    trajectories = _trajectories(rows)
+    valid = {r["seat_id"]: r for r in trajectories if r["ecosystem"] == "olam_seats" and r["team_reward"] == 0.9}
+    low = {r["seat_id"]: r for r in trajectories if r["ecosystem"] == "olam_seats" and r["team_reward"] == 0.1}
+    sim.require(valid.keys() == low.keys() == {"p1", "p2"}, "seat_rl_c3_siblings_present")
+    for seat in valid:
+        sim.require(valid[seat]["episode_id"] != low[seat]["episode_id"], "seat_rl_c3_sibling_episodes_differ")
+        sim.require(valid[seat]["adv_group_id"] == low[seat]["adv_group_id"], "seat_rl_c3_sibling_adv_parity")
+        sim.require(valid[seat]["prefix_history_sha256"] == low[seat]["prefix_history_sha256"], "seat_rl_c3_sibling_prefix_parity")
+    variant = next(r for r in _trajectories(variant_rows) if r["seat_id"] == "p1")
+    sim.require(variant["adv_group_id"] != valid["p1"]["adv_group_id"], "seat_rl_c3_prefix_adv_divergence")
+    sim.require(variant["prefix_history_sha256"] != valid["p1"]["prefix_history_sha256"], "seat_rl_c3_prefix_hash_divergence")
+    world = next(r for r in _trajectories(world_rows) if r["seat_id"] == "p1")
+    sim.require(world["messages"] == valid["p1"]["messages"], "seat_rl_c3_world_messages_unchanged")
+    sim.require(world["adv_group_id"] != valid["p1"]["adv_group_id"], "seat_rl_c3_world_adv_divergence")
+    sim.require(world["prefix_history_sha256"] != valid["p1"]["prefix_history_sha256"], "seat_rl_c3_world_prefix_divergence")
+
+
+def _check_targets(
+    sim: Simulation, fixture_root: Path, root: Path, olam: Path, canary_secret: str
+) -> None:
+    rows_by_target: dict[str, list[dict[str, Any]]] = {}
+    for target in _TARGET_FIELDS:
+        first = root / "targets" / target
+        second = root / "targets" / f"{target}_repeat"
+        preview = first / "preview.html"
+        manifest, rows = _export(
+            fixture_root, first, target_trainer=target, min_reward=0.5,
+            allow_failed_reward=True, drop_blind_acts=True, include_supporting_seats=True,
+            html_path=preview,
+        )
+        repeat_manifest, repeat_rows = _export(
+            fixture_root, second, target_trainer=target, min_reward=0.5,
+            allow_failed_reward=True, drop_blind_acts=True, include_supporting_seats=True,
+        )
+        _check_target(sim, target, manifest, rows)
+        _check_target(sim, target, repeat_manifest, repeat_rows)
+        _check_repeat(sim, target, first, second, manifest)
+        sim.require(manifest == repeat_manifest and rows == repeat_rows, "seat_rl_target_repeat_api")
+        if target == "superset":
+            _check_masks(sim, rows)
+        document = preview.read_text(encoding="utf-8")
+        canonical = [trace for row in rows for trace in row["traces"]] if target == "verifiers" else _trajectories(rows)
+        groups = {row["adv_group_id"] for row in canonical}
+        _check_html(sim, document, canary_secret, target, groups)
+        for path in (first / "trajectories.jsonl", first / "manifest.json", preview):
+            sim.require(canary_secret.encode() not in path.read_bytes(), "seat_rl_target_canary_absent")
+        rows_by_target[target] = rows
+    prefix_root = _make_prefix_variant(olam, root / "prefix_fixture")
+    _, prefix_rows = _export(prefix_root, root / "prefix_c3", target_trainer="c3", min_reward=0.5)
+    world_root = _make_world_variant(olam, root / "world_prefix_fixture")
+    _, world_rows = _export(world_root, root / "world_prefix_c3", target_trainer="c3", min_reward=0.5)
+    _check_c3(sim, rows_by_target["c3"], prefix_rows, world_rows)
 
 
 def check_seat_rl_export_invariants(
@@ -342,11 +573,15 @@ def check_seat_rl_export_invariants(
         min_reward=0.5, drop_blind_acts=True,
     )
     _check_admission(sim, episode_rows, allow_low=False)
+    _check_masks(sim, episode_rows)
+    _check_episode_rows(sim, episode_rows)
     episode_support, episode_support_rows = _export(
         fixture_root, root / "episode_support", output_format="episode-grouped",
         min_reward=0.5, include_supporting_seats=True,
     )
     _check_episode_support(sim, episode_rows, episode_support_rows)
+    _check_episode_rows(sim, episode_support_rows)
+    _check_targets(sim, fixture_root, root, trials["olam"], canary_secret)
     direct_html = render_preview(chat, chat_rows)
     sim.require(direct_html == preview_path.read_text(encoding="utf-8"), "seat_rl_html_api_matches_export")
     output_dirs = ("chat", "chat_repeat", "allowed", "episode", "episode_support")
@@ -357,6 +592,6 @@ def check_seat_rl_export_invariants(
     sim.require(canary_secret.encode() not in direct_html.encode(), "seat_rl_html_canary_absent")
     sim.require(b"POST_PLAY_ONLY_90" not in first_bytes and b"VERIFICATION_ONLY_91" not in first_bytes, "seat_rl_post_play_not_emitted")
     sim.require(all(m["step_id"] not in (90, 91) for r in _trajectories(chat_rows) for m in r["messages"]), "seat_rl_post_play_steps_absent")
-    _check_html(sim, direct_html, canary_secret)
+    _check_html(sim, direct_html, canary_secret, "superset", {row["adv_group_id"] for row in chat_rows})
     sim.require(episode["format"] == "episode-grouped" and episode_support["format"] == "episode-grouped", "seat_rl_episode_formats")
     sim.require(allowed["format"] == "chat-masked" and chat["format"] == "chat-masked", "seat_rl_chat_formats")

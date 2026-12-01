@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 def _print_summary(manifest: dict[str, object], out_dir: Path, html_path: Path | None) -> None:
     print(f"Seat RL export: {manifest['format']}")
+    print(f"Target trainer: {manifest['target_trainer']}")
     print(f"Trajectories: {out_dir / 'trajectories.jsonl'}")
     print(f"Manifest: {out_dir / 'manifest.json'}")
     if html_path is not None:
@@ -32,6 +33,7 @@ def _seat_rl_export_command(
         allow_failed_reward=args.allow_failed_reward,
         drop_blind_acts=args.drop_blind_acts,
         include_supporting_seats=args.include_supporting_seats,
+        target_trainer=args.target_trainer,
         html_path=args.html,
     )
     if args.json:
@@ -53,6 +55,12 @@ def register_seat_rl_parser(seat_commands: argparse._SubParsersAction) -> None:
         choices=("chat-masked", "episode-grouped"),
         default="chat-masked",
         help="trajectory format (default: chat-masked)",
+    )
+    parser.add_argument(
+        "--target-trainer",
+        choices=("superset", "verifiers", "prime-rl", "skyrl", "drmas-verl", "c3"),
+        default="superset",
+        help="target trainer schema (default: superset)",
     )
     parser.add_argument("--min-reward", type=float, default=0.0, help="minimum admitted reward")
     parser.add_argument(

@@ -18,6 +18,7 @@ const rows=Array.isArray(payload.rows)?payload.rows:[];
 const trajectories=[];
 const edges=[];
 const MAX_VISIBLE_TURNS=2000;
+const MAX_VISIBLE_PREFIX_GROUPS=2000;
 function text(value){
  if(value===null||value===undefined)return "";
  if(typeof value==="object")return JSON.stringify(value);
@@ -55,6 +56,7 @@ function flatten(){
 function kpi(label,value){const card=node("div","","card");card.appendChild(node("div",label,"kpi-label"));card.appendChild(node("div",value,"kpi-value"));return card;}
 function renderHeader(){
  document.getElementById("subtitle").textContent=[manifest.format,manifest.row_schema,manifest.schema_version].filter(Boolean).join(" · ");
+ document.getElementById("target-trainer-badge").textContent=text(manifest.target_trainer||"unknown");
  const box=document.getElementById("kpis");
  box.appendChild(kpi("Exported trajectories",trajectories.length));
  box.appendChild(kpi("Cross-seat causal edges",edges.length));
@@ -62,6 +64,26 @@ function renderHeader(){
  box.appendChild(kpi("Scrubbed secrets",text(manifest.scrubbed_secrets||0)));
  const digest=node("code",manifest.trajectories_sha256||"No trajectory digest");
  const digestCard=node("div","","card");digestCard.appendChild(node("div","Trajectories SHA-256","kpi-label"));digestCard.appendChild(digest);box.appendChild(digestCard);
+}
+function renderPrefixGroups(){
+ const groups={};
+ trajectories.forEach(function(trajectory){
+  const hash=text(trajectory.adv_group_id);
+  if(!hash)return;
+  if(!groups[hash])groups[hash]={count:0,episodes:new Set(),seatRoles:new Set()};
+  const group=groups[hash];
+  group.count+=1;
+  group.episodes.add(text(trajectory.episode_id));
+  group.seatRoles.add(text(trajectory.seat_id||"unknown")+" / "+text(trajectory.role_id||"unknown"));
+ });
+ const hashes=Object.keys(groups).sort();
+ const body=document.getElementById("prefix-group-rows");
+ hashes.slice(0,MAX_VISIBLE_PREFIX_GROUPS).forEach(function(hash){
+  const group=groups[hash];
+  addRow(body,[node("code",hash),group.count,Array.from(group.episodes).sort().join(", "),Array.from(group.seatRoles).sort().join(", ")]);
+ });
+ if(!hashes.length)empty(body,"No counterfactual prefix groups",4);
+ document.getElementById("prefix-group-count").textContent=hashes.length+" prefix groups"+(hashes.length>MAX_VISIBLE_PREFIX_GROUPS?"; showing first "+MAX_VISIBLE_PREFIX_GROUPS:"");
 }
 function rejectionCounts(funnel){
  const counts={};
@@ -177,7 +199,7 @@ function messageRoles(){
  return Array.from(roles);
 }
 function init(){
- flatten();renderHeader();renderFunnel();renderSummary("seat-summary-rows",summarize("seat_id",false));renderSummary("role-summary-rows",summarize("role",true));renderEdges();
+ flatten();renderHeader();renderPrefixGroups();renderFunnel();renderSummary("seat-summary-rows",summarize("seat_id",false));renderSummary("role-summary-rows",summarize("role",true));renderEdges();
  fillSelect("filter-episode",Array.from(new Set(trajectories.map(function(t){return text(t.episode_id);}))),"episodes");
  fillSelect("filter-seat",Array.from(new Set(trajectories.map(function(t){return text(t.seat_id||"unknown");}))),"seats");
  fillSelect("filter-role",messageRoles(),"message roles");
@@ -196,9 +218,10 @@ _CSP = (
 )
 
 _BODY = """\
-<header><h1>Seat RL Export Preview</h1><div id="subtitle" class="subtitle"></div></header>
+<header><h1>Seat RL Export Preview</h1><div id="subtitle" class="subtitle"></div><div class="subtitle">Target trainer schema: <span id="target-trainer-badge" class="badge flag-text"></span></div></header>
 <main>
 <div id="kpis" class="kpis"></div>
+<section class="card"><h2>Counterfactual Prefix Groups (adv_group_id)</h2><p class="muted">Canonical trajectories grouped by identical task and pre-action prefix.</p><div id="prefix-group-count" class="muted"></div><div class="table-wrap"><table><thead><tr><th>Group hash</th><th>Trajectory count</th><th>Episode IDs</th><th>Seat ID / role ID</th></tr></thead><tbody id="prefix-group-rows"></tbody></table></div></section>
 <section class="card"><h2>Validity Admission / Drop Funnel by Reason</h2><div class="table-wrap"><table><thead><tr><th>Stage or drop reason</th><th>Count</th><th>Share</th></tr></thead><tbody id="funnel-rows"></tbody></table></div></section>
 <div class="grid">
 <section class="card"><h2>Per-Seat Trainable vs Masked Summary</h2><div class="table-wrap"><table><thead><tr><th>Seat</th><th>Turns</th><th>Trainable turns</th><th>Masked turns</th><th>Trainable chars</th><th>Masked chars</th><th>Trainable turn share</th><th>Trainable char share</th></tr></thead><tbody id="seat-summary-rows"></tbody></table></div></section>

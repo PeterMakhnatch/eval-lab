@@ -22,6 +22,13 @@ from ._forensics_metrics import (
 )
 from ._forensics_rules import step_observation_corpus
 from ._multiagent_io import MemberRecord, NormalizedAtifStep, read_json_object, safe_regular_file
+from ._seat_rl_trainers import (
+    TARGET_TRAINERS,
+    adapt_rows,
+    canonicalize_episode,
+    canonicalize_trajectory,
+    trainer_field_coverage,
+)
 from ._seatlab_scrub import canonical_sha256, scrub_text
 from .multiagent_adapter import (
     NormalizedMultiAgentTrial,
@@ -35,6 +42,10 @@ _ACTION_KINDS = frozenset({"world_action", "artifact_write"})
 _READ_KINDS = frozenset({"world_read", "message_fetch"})
 _ROLES = {"system": "system", "user": "user", "agent": "assistant", "tool": "tool"}
 _WW_ECOSYSTEM = {"olam_seats": "olam", "single_agent": "olam", "bespoke_team": "bespoke", "cooperbench": "cooperbench"}
+_WORLD_EVENT_FIELDS = (
+    "source_format", "seq", "actor", "kind", "target", "msg_id", "recipients", "visibility", "accepted",
+    "phase", "raw_kind", "fetched_msg_ids", "text", "action_signature", "files", "branch", "commit_sha", "detail",
+)
 
 class _Scrubber:
     def __init__(self) -> None:
@@ -75,6 +86,24 @@ def _episode_id(trial: NormalizedMultiAgentTrial) -> str:
         "task_checksum": trial.task_checksum or "", "trial_name": trial.trial_name,
     }
     return f"episode-{canonical_sha256(identity)[:24]}"
+
+
+def _seed_group(trial_dir: Path) -> str:
+    sources: list[dict[str, Any]] = []
+    for filename in ("config.json", "result.json"):
+        doc, error = read_json_object(safe_regular_file(trial_dir, filename))
+        if error is not None or doc is None:
+            continue
+        sources.append(doc)
+        sources.extend(doc[key] for key in ("metadata", "task", "agent", "config", "harness")
+                       if isinstance(doc.get(key), dict))
+    for key in ("seed_group", "seed"):
+        for source in sources:
+            value = source.get(key)
+            if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value):
+                return str(value)
+    return "0"
+
 
 def _primary_reward(trial: NormalizedMultiAgentTrial, validity: dict[str, Any]) -> float | None:
     raw = validity.get("reward")
@@ -219,12 +248,15 @@ def _turn_class(step: NormalizedAtifStep, events: list[NormalizedWorldEvent]) ->
     return "pass_or_stop"
 
 def _make_message(scrubber: _Scrubber, *, role: str, content: str, loss_mask: int,
-                  step_id: int, world_seq: int, turn_class: str, unread: int,
+                  sampled_mask: int, step_id: int, world_seq: int, turn_class: str, unread: int,
                   flags: set[str]) -> dict[str, Any]:
     assert role in ("system", "user", "assistant", "tool", "peer_message")
     assert loss_mask in (0, 1) and loss_mask == int(role == "assistant" and loss_mask == 1)
+    assert sampled_mask in (0, 1) and loss_mask <= sampled_mask
+    assert role == "assistant" or sampled_mask == 0
     return {
         "role": role, "content": scrubber.clean(content), "loss_mask": loss_mask,
+        "sampled_mask": sampled_mask,
         "trainable": loss_mask == 1, "step_id": step_id, "world_seq": world_seq,
         "turn_action_class": turn_class, "unread_peer_msgs": unread,
         "causal_flags": sorted(scrubber.clean(flag, max_chars=256) for flag in flags),
@@ -251,19 +283,44 @@ def _step_messages(scrubber: _Scrubber, step: NormalizedAtifStep, events: list[N
     if role in ("tool", "user", "system") and step.observations:
         content = "\n".join([content, step_observation_corpus(step)]).strip()
     rows = [_make_message(scrubber, role=role, content=content, loss_mask=loss,
+                          sampled_mask=int(role == "assistant" and not is_copied),
                           step_id=step.step_id, world_seq=world_seq, turn_class=turn_class,
                           unread=unread, flags=flags)]
     if role == "assistant" and step.observations:
         rows.append(_make_message(scrubber, role="tool", content=step_observation_corpus(step),
-                                  loss_mask=0, step_id=step.step_id, world_seq=world_seq,
+                                  loss_mask=0, sampled_mask=0, step_id=step.step_id, world_seq=world_seq,
                                   turn_class=turn_class, unread=unread, flags=flags))
     return rows
 
+
+def _prefix_world_events(state: dict[str, Any], member_id: str,
+                         messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    first_action = next((i for i, message in enumerate(messages)
+                         if message["role"] == "assistant" and message["sampled_mask"] == 1), len(messages))
+    action_events = [] if first_action == len(messages) else state["step_events"].get(
+        (member_id, messages[first_action]["step_id"]), [])
+    action_keys = {(event.source_format, event.seq) for event in action_events}
+    first_action_event = action_events[0] if action_events else None
+    selected = {(event.source_format, event.seq): event for event in state["by_key"].values()
+                if (event.source_format, event.seq) not in action_keys and first_action_event is not None
+                and happened_before(event, first_action_event)}
+    prefix_steps = {message["step_id"] for message in messages[:first_action]}
+    for step_id in prefix_steps:
+        for event in state["step_events"].get((member_id, step_id), []):
+            if event.accepted and (event.source_format, event.seq) not in action_keys:
+                selected[(event.source_format, event.seq)] = event
+    ordered = sorted(selected.values(), key=lambda event: (event.source_format, event.seq))
+    assert len(ordered) <= 200_000
+    return [{field: getattr(event, field) for field in _WORLD_EVENT_FIELDS} for event in ordered]
+
+
 def _chat_row(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, member: MemberRecord,
-              messages: list[dict[str, Any]], reward: float) -> dict[str, Any]:
+              messages: list[dict[str, Any]], world_event_seqs: list[int],
+              prefix_world_events: list[dict[str, Any]], reward: float,
+              trainable: bool, seed_group: str) -> dict[str, Any]:
     episode_id = scrubber.clean(_episode_id(trial), max_chars=512)
     task_key = scrubber.clean(trial.task_name or trial.task_checksum or trial.trial_name, max_chars=512)
-    return {
+    row = {
         "schema_version": "evallab.seat-rl-chat/v1", "episode_id": episode_id,
         "task_key": task_key, "ecosystem": trial.ecosystem,
         "seat_id": scrubber.clean(member.member_id, max_chars=256),
@@ -272,6 +329,10 @@ def _chat_row(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, member: Mem
         "team_reward": reward, "messages": messages,
         "loss_mask": [m["loss_mask"] for m in messages], "mask_stats": _mask_stats(messages),
     }
+    return canonicalize_trajectory(
+        row, trainable=trainable, group_id=f"{task_key}:{seed_group}", world_event_seqs=world_event_seqs,
+        world_events=prefix_world_events
+    )
 
 def _peer_messages(scrubber: _Scrubber, member_id: str, state: dict[str, Any],
                    step_events: dict[tuple[str, int], list[NormalizedWorldEvent]]) -> dict[int, list[dict[str, Any]]]:
@@ -288,7 +349,7 @@ def _peer_messages(scrubber: _Scrubber, member_id: str, state: dict[str, Any],
                       for ev in step_events.get((member_id, step_id), [])), default=0)
         out[step_id].append(_make_message(
             scrubber, role="peer_message", content=f"{sender}: {post.text or ''}", loss_mask=0,
-            step_id=step_id, world_seq=fetch.seq, turn_class="recv_message", unread=unread, flags=flags))
+            sampled_mask=0, step_id=step_id, world_seq=fetch.seq, turn_class="recv_message", unread=unread, flags=flags))
     return out
 
 def _step_visible(step: NormalizedAtifStep, member_id: str, state: dict[str, Any],
@@ -303,7 +364,7 @@ def _step_visible(step: NormalizedAtifStep, member_id: str, state: dict[str, Any
 
 def _member_messages(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, member: MemberRecord,
                      state: dict[str, Any], copied: dict[str, set[int]], excluded: dict[str, set[int]],
-                     trainable_seat: bool, drop_blind_acts: bool) -> list[dict[str, Any]]:
+                     trainable_seat: bool, drop_blind_acts: bool) -> tuple[list[dict[str, Any]], list[int]]:
     step_events = state["step_events"]
     blind = state["blind"]
     peers = _peer_messages(scrubber, member.member_id, state, step_events)
@@ -319,7 +380,10 @@ def _member_messages(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, memb
                                        copied.get(member.member_id, set()), trainable_seat,
                                        drop_blind_acts, state["unread"]))
     assert len(messages) <= 300_000
-    return messages
+    trained_steps = {message["step_id"] for message in messages if message["loss_mask"] == 1}
+    world_event_seqs = sorted({event.seq for step_id in trained_steps
+                               for event in step_events.get((member.member_id, step_id), [])})
+    return messages, world_event_seqs
 
 def _causal_edges(scrubber: _Scrubber, state: dict[str, Any]) -> list[dict[str, Any]]:
     posts = {(log_group(ev.source_format), ev.msg_id): ev for ev in state["posts"]}
@@ -367,6 +431,7 @@ def _export_trial(trial: NormalizedMultiAgentTrial, reward: float, output_format
     state["step_events"] = _step_events(state["links"], state["by_key"])
     state["blind"] = _blind_steps(state["step_events"], state["unseen"])
     copied, excluded = _step_annotations(trial_dir, trial.members)
+    seed_group = scrubber.clean(_seed_group(trial_dir), max_chars=128)
     chats: list[dict[str, Any]] = []
     trainable_chats: list[dict[str, Any]] = []
     trainable_seats: list[str] = []
@@ -377,10 +442,12 @@ def _export_trial(trial: NormalizedMultiAgentTrial, reward: float, output_format
         (trainable_seats if trainable else frozen_seats).append(seat_id)
         if output_format == "chat-masked" and not trainable:
             continue
-        messages = _member_messages(
+        messages, world_event_seqs = _member_messages(
             scrubber, trial, member, state, copied, excluded, trainable, drop_blind_acts
         )
-        chat = _chat_row(scrubber, trial, member, messages, reward)
+        prefix_world_events = _prefix_world_events(state, member.member_id, messages)
+        chat = _chat_row(scrubber, trial, member, messages, world_event_seqs, prefix_world_events,
+                         reward, trainable, seed_group)
         chats.append(chat)
         if trainable:
             trainable_chats.append(chat)
@@ -389,13 +456,14 @@ def _export_trial(trial: NormalizedMultiAgentTrial, reward: float, output_format
     if output_format == "chat-masked":
         return trainable_chats, None
     triggered = set(detector.get("triggered") or [])
-    return [{
+    episode = {
         "schema_version": "evallab.seat-rl-episode/v1", "episode_id": chats[0]["episode_id"],
         "task_key": chats[0]["task_key"], "ecosystem": trial.ecosystem, "team_reward": reward,
         "trainable_seats": trainable_seats, "frozen_seats": frozen_seats, "trajectories": chats,
         "causal_message_edges": _causal_edges(scrubber, state),
         "anti_rush_flag": bool(triggered & {"early_stop_with_budget", "post_settlement_waste", "batch_blind_act"}),
-    }], None
+    }
+    return [canonicalize_episode(episode)], None
 
 def _process_trial(trial_dir: Path, output_format: str, min_reward: float, allow_failed_reward: bool,
                    include_supporting_seats: bool, drop_blind_acts: bool,
@@ -451,12 +519,29 @@ def _atomic_write(path: Path, payload: bytes) -> None:
     finally:
         tmp.unlink(missing_ok=True)
 
+def _write_exports(destination: Path, rows: list[dict[str, Any]], manifest: dict[str, Any],
+                   target_trainer: str, html_path: Path | None) -> dict[str, object]:
+    adapted_rows = adapt_rows(rows, target_trainer)
+    payload = b"".join(_json_bytes(row) for row in adapted_rows)
+    manifest.update({
+        "target_trainer": target_trainer,
+        "trainer_field_coverage": trainer_field_coverage(adapted_rows, target_trainer),
+        "trajectories_sha256": hashlib.sha256(payload).hexdigest(),
+    })
+    _atomic_write(destination / "trajectories.jsonl", payload)
+    _atomic_write(destination / "manifest.json", _json_bytes(manifest))
+    if html_path is not None:
+        from ._seat_rl_html import render_preview
+        _atomic_write(html_path.expanduser().resolve(), render_preview(manifest, rows).encode("utf-8"))
+    return manifest
+
+
 def export_trials(root: Path, out_dir: Path, *, output_format: str = "chat-masked",
                   min_reward: float = 0.0, allow_failed_reward: bool = False,
                   drop_blind_acts: bool = False, include_supporting_seats: bool = False,
-                  html_path: Path | None = None) -> dict[str, object]:
+                  target_trainer: str = "superset", html_path: Path | None = None) -> dict[str, object]:
     assert isinstance(root, Path) and isinstance(out_dir, Path)
-    assert output_format in _FORMATS and math.isfinite(min_reward)
+    assert output_format in _FORMATS and target_trainer in TARGET_TRAINERS and math.isfinite(min_reward)
     trial_dirs, _, discovery_issues = discover_trial_dirs(root.expanduser().resolve())
     if not trial_dirs:
         raise ValueError(f"no Harbor trials found under {root}")
@@ -473,13 +558,11 @@ def export_trials(root: Path, out_dir: Path, *, output_format: str = "chat-maske
         validity_passed += int(valid)
         for reason in record["reasons"]:
             reasons[reason] += 1
-    payload = b"".join(_json_bytes(row) for row in rows)
     chats = _flatten(rows)
     total, admitted = len(trial_dirs), sum(1 for tr in trials if tr["admitted"])
     manifest: dict[str, Any] = {
         "schema_version": "evallab.seat-rl-manifest/v1", "format": output_format,
         "row_schema": f"evallab.seat-rl-{'chat' if output_format == 'chat-masked' else 'episode'}/v1",
-        "trajectories_sha256": hashlib.sha256(payload).hexdigest(),
         "admission_drop_funnel": {"total_trials": total, "validity_passed": validity_passed,
                                   "admitted": admitted, "dropped": total - admitted},
         "trials": trials, "rejection_reasons": dict(sorted(reasons.items())),
@@ -491,10 +574,4 @@ def export_trials(root: Path, out_dir: Path, *, output_format: str = "chat-maske
         "scrubbed_secrets": scrubber.changed,
     }
     destination = out_dir.expanduser().resolve()
-    _atomic_write(destination / "trajectories.jsonl", payload)
-    _atomic_write(destination / "manifest.json", _json_bytes(manifest))
-    if html_path is not None:
-        from ._seat_rl_html import render_preview
-        written_rows = [json.loads(line) for line in payload.decode("utf-8").splitlines()]
-        _atomic_write(html_path.expanduser().resolve(), render_preview(manifest, written_rows).encode("utf-8"))
-    return manifest
+    return _write_exports(destination, rows, manifest, target_trainer, html_path)

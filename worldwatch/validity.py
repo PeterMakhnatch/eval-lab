@@ -335,6 +335,7 @@ def classify_trial_validity(
     stall_seconds: float = DEFAULT_STALL_SECONDS,
     *,
     bundle: TrialBundle | None = None,
+    logs: tuple[list[dict[str, Any]], bool, bool] | None = None,
 ) -> dict[str, Any]:
     assert ecosystem in ECOSYSTEMS
     assert stall_seconds > 0 and math.isfinite(stall_seconds)
@@ -346,7 +347,7 @@ def classify_trial_validity(
         return _validity_row(bundle, measured=False, reason="unreadable-result")
     if bundle.not_started is not None:
         return _validity_row(bundle, measured=False, reason="not-started")
-    events, log_bad, log_missing = _load_validity_logs(trial_dir, ecosystem, bundle)
+    events, log_bad, log_missing = _load_validity_logs(trial_dir, ecosystem, bundle) if logs is None else logs
     if log_bad:
         return _validity_row(bundle, measured=False, reason="corrupt-world-log")
     if log_missing:

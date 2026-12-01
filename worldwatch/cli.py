@@ -21,6 +21,7 @@ from worldwatch._cli_audit import (
     _pos_int,
     _ratio_float,
     audit_parser,
+    configure_shakeout,
     normalize_audit_argv,
 )
 from worldwatch.baselines import run_certify_baselines
@@ -224,6 +225,7 @@ def parser() -> argparse.ArgumentParser:
     _configure_audit(subs)
     _configure_compare_and_preflight(subs)
     _configure_step_join_and_storyboard(subs)
+    configure_shakeout(subs)
     _configure_sim(subs)
     return root
 

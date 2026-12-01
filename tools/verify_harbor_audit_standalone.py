@@ -16,7 +16,7 @@ from typing import Any
 _WHEEL_NAME = "harbor_audit-0.1.0-py3-none-any.whl"
 _DIST_INFO = "harbor_audit-0.1.0.dist-info"
 _COMMAND_TIMEOUT_S = 90
-_SIM_TIMEOUT_S = 300
+_SIM_TIMEOUT_S = 600
 _MAX_PACKAGE_FILES = 512
 _MAX_ERROR_CHARS = 1_200
 _METADATA = """Metadata-Version: 2.1
@@ -45,7 +45,7 @@ from random import Random
 from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 from worldwatch._sim_agent_system import write_agent_system_trial
 from worldwatch._sim_cooper_audit import _write_cooper_trial
-from worldwatch.sim_fixture import write_bespoke_trial
+from worldwatch.sim_fixture import write_bespoke_trial, write_olam_trial
 root = Path.cwd().parent
 for index, mode in enumerate(('solo', 'silent', 'talk_clean')):
     _write_cooper_trial(root / 'cooper', mode, Random(8100 + index))
@@ -57,6 +57,9 @@ bundle = load_agent_system_bundle(agent_system)
 assert bundle['system_name'] == 'swarm', bundle['system_name']
 assert bundle['events'] and bundle['agents'], bundle
 assert not bundle['errors'] and not bundle['events_bad_lines'], bundle
+for index in range(1, 7):
+    name = f'probe_v1__ctrl__i{index:02d}__Aa11Bb2'
+    write_olam_trial(root / 'shakeout' / name, trial_name=name, reward=1.0)
 """
 _TASK_TOML = """schema_version = "1.4"
 artifacts = ["/logs/world/events.jsonl"]
@@ -327,6 +330,8 @@ def _run_cli_steps(
     worldwatch = harbor.with_name("worldwatch")
     _run(steps, "detectors-agent-system", [str(worldwatch), "detectors", str(agent_system), "--json"], cwd=cwd, env=env, json_stdout=True)
     _run(steps, "preflight-strict", [str(harbor), "preflight", "--policy", "strict-isolation", str(task)], cwd=cwd, env=env)
+    _run(steps, "shakeout", [str(harbor), "shakeout", "--split", str(work / "shakeout"), "--json"], cwd=cwd, env=env, json_stdout=True)
+    _run(steps, "shakeout-github", [str(harbor), "shakeout", "--split", str(work / "shakeout"), "--github", "--out", str(out / "s.md")], cwd=cwd, env=env, markdown_path=out / "s.md")
     _run(steps, "sim-check", [str(harbor), "sim", "check"], cwd=cwd, env=env, timeout=_SIM_TIMEOUT_S)
 
 

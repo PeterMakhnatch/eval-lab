@@ -15,7 +15,7 @@ from worldwatch.render import render_compare, render_preflight, render_storyboar
 from worldwatch.step_join import DEFAULT_STEP_MARGIN_S
 from worldwatch.storyboard import DEFAULT_MAX_STORYBOARD_TRIALS
 
-_AUDIT_SUBCOMMANDS = frozenset({"audit", "diff", "pace", "view", "preflight", "sim"})
+_AUDIT_SUBCOMMANDS = frozenset({"audit", "diff", "pace", "view", "preflight", "shakeout", "sim"})
 _HTML_SUFFIXES = frozenset({".html", ".htm"})
 
 
@@ -268,6 +268,33 @@ def _cmd_sim(args: argparse.Namespace) -> int:
     return sim.dispatch_parsed(args)
 
 
+def _cmd_shakeout(args: argparse.Namespace) -> int:
+    from worldwatch.shakeout import render_shakeout, render_shakeout_github, run_shakeout
+
+    _, out = _payload_paths(args, html_suffix=False)
+    report, code = run_shakeout(
+        list(args.targets), split=args.split, alpha=args.alpha, stall_seconds=args.stall_seconds,
+        max_reward_gap=args.max_reward_gap, seed=args.seed,
+    )
+    payload = to_json(report) if args.json else (
+        render_shakeout_github(report) if args.github else render_shakeout(report)
+    )
+    _emit_payload(payload, out)
+    return code
+
+
+def configure_shakeout(subs: Any) -> None:
+    sub = subs.add_parser("shakeout", help="A/A calibration gate: fail on drift between two same-condition arms")
+    sub.add_argument("targets", nargs="+", help="two arm directories (DIR or LABEL=DIR), or one job with --split")
+    sub.add_argument("--split", action="store_true", help="split one job directory into two seeded pseudo-arms")
+    sub.add_argument("--alpha", type=_open_unit_float, default=0.05)
+    sub.add_argument("--stall-seconds", type=_pos_float, default=DEFAULT_STALL_SECONDS)
+    sub.add_argument("--max-reward-gap", type=_nonneg_float, default=0.10)
+    sub.add_argument("--seed", type=_nonneg_int, default=0)
+    _add_payload_options(sub)
+    sub.set_defaults(handler=_cmd_shakeout)
+
+
 def _configure_sim(subs: Any) -> None:
     p_sim = subs.add_parser("sim", help="deterministic simulation testing (check, hunt, replay)")
     sim_subs = p_sim.add_subparsers(dest="sim_command", required=True)
@@ -328,5 +355,6 @@ def audit_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--out", type=Path, default=None)
     p_pre.add_argument("--json", action="store_true")
     p_pre.set_defaults(handler=_cmd_preflight)
+    configure_shakeout(subs)
     _configure_sim(subs)
     return root

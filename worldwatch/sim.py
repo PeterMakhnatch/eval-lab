@@ -27,6 +27,7 @@ from worldwatch._sim_cooper_audit import exercise_cooper_audit
 from worldwatch._sim_f1_f12 import exercise_redteam_regressions
 from worldwatch._sim_frontier import exercise_frontier_v2
 from worldwatch._sim_harbor_suite import exercise_harbor_audit_suite
+from worldwatch._sim_shakeout import exercise_shakeout
 from worldwatch._sim_step_join import exercise_step_join
 from worldwatch._sim_workflow import exercise_compare_and_preflight
 from worldwatch.cli import main as worldwatch_main
@@ -79,6 +80,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
         exercise_cooper_audit(run, root / "s10", Random(f"{seed}:cooperaudit"), _capture_cli)
         exercise_harbor_audit_suite(run, root / "s11", Random(f"{seed}:harborsuite"))
         exercise_agent_system(run, root / "s12", Random(f"{seed}:agentsystem"))
+        exercise_shakeout(run, root / "s13", Random(f"{seed}:shakeout"), _capture_cli)
     digest = hashlib.sha256(canonical_json(run.digest_items).encode("utf-8")).hexdigest()
     return run, digest
 

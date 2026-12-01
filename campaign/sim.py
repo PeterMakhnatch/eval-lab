@@ -28,6 +28,7 @@ from campaign import (
     sim_hardening,
     sim_keyenv,
     sim_matrix,
+    sim_scorecard,
     sim_spend,
 )
 from campaign.plan import RERUN_TAG, Plan, PlanError, base_arm, load, parse, sha256_file
@@ -86,6 +87,7 @@ _GLOBAL_FLAGS = ("stop-file", "cap", "cap-root")
 _SHUTDOWN = ("interrupted", "crash", "tick-limit")
 _ADMISSION_SEED = 1_124_010
 _MATRIX_SEED = 1_124_011
+_SCORECARD_SEED = 1_124_012
 
 
 @dataclass(frozen=True)
@@ -1129,6 +1131,8 @@ def _run_seed(seed: int) -> Run:
             sim_admission.replay(run, seed, root / "admission")
         if seed == _MATRIX_SEED:
             sim_matrix.replay(run, seed, root / "matrix")
+        if seed == _SCORECARD_SEED:
+            sim_scorecard.replay(run, seed, root / "scorecard")
         if seed == 0:
             _check_ledger_void_and_orphan_settle(run, root)
             sim_hardening.replay(run, root / "hardening", sim.plan())

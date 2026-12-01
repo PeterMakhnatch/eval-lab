@@ -14,6 +14,7 @@ from typing import Any
 
 from campaign import __version__, fill, report, spend_cli
 from campaign import matrix as matrix_api
+from campaign import scorecard as scorecard_api
 from campaign.plan import Plan, PlanError, load
 from campaign.runner import EventLog, Expand, Runner, Stop, drive, expand_first_run, read_funds
 from campaign.system import RealSystem
@@ -125,6 +126,22 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_merge(args: argparse.Namespace) -> int:
     for arm, count in report.merge(load(args.plan), args.dest).items():
         print(f"{arm} {count}")
+    return 0
+
+
+def cmd_scorecard(args: argparse.Namespace) -> int:
+    result = scorecard_api.run_scorecard(root=args.root, arm_specs=args.arm, html_path=args.html)
+    if args.json:
+        sys.stdout.write(scorecard_api.canonical_json(result, max_nodes=scorecard_api.MAX_REPORT_JSON_NODES) + "\n")
+        return 0
+    print(result["verdict"]["text"])
+    for arm in result["arms"]:
+        validity = arm["validity"]
+        reward = arm["mean_valid_reward"]
+        reward_text = "n/a" if reward is None else f"{reward:.6f}"
+        tokens = arm["tokens"]["mean_total"]
+        token_text = "n/a" if tokens is None else f"{tokens:.1f}"
+        print(f"{arm['arm']} ({arm['role'] or 'unclassified'}): valid {validity['valid']}/{validity['total']}, mean reward {reward_text}, mean total tokens {token_text}")
     return 0
 
 
@@ -245,6 +262,12 @@ def parser(*, private: bool = False) -> argparse.ArgumentParser:
     filler.add_argument("--dry-run", action="store_true", help="print the rerun plan; start and write nothing")
     merge = _command(sub, "merge", "link every trial with a reward under DEST/<arm>", cmd_merge)
     merge.add_argument("dest", type=Path)
+    scorecard = sub.add_parser("scorecard", help="score PACE arms with paired verdicts and guard impact", description="score PACE arms with paired verdicts and guard impact")
+    scorecard.set_defaults(run=cmd_scorecard)
+    scorecard.add_argument("--root", type=Path, help="matrix root containing arm directories or output/arm directories")
+    scorecard.add_argument("--arm", action="append", metavar="NAME=DIR", help="explicit arm; repeat for at least two arms")
+    scorecard.add_argument("--html", type=Path, help="write a self-contained interactive HTML scorecard")
+    scorecard.add_argument("--json", action="store_true", help="print canonical JSON")
     _matrix_command(sub)
     spend_cli.register(sub)
     return top
@@ -265,7 +288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = command_parser.parse_args(values)
     try:
         return args.run(args)
-    except (PlanError, matrix_api.MatrixError) as error:
+    except (PlanError, matrix_api.MatrixError, scorecard_api.ScorecardError) as error:
         print(f"campaign: {error}", file=sys.stderr)
         return 3
 

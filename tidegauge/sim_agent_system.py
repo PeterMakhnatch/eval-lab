@@ -4,13 +4,22 @@ import hashlib
 import json
 import math
 import shutil
+from collections import Counter
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from random import Random
+from statistics import fmean
 from typing import Any
 
+from coordkit.rfc4299 import export_agent_system_bundle
+from coordkit.server import CoordConfig, CoordWorld
 from tidegauge.agent_system import fields, read_system
+from tidegauge.commands.decompose import run_decompose, text
 from tidegauge.load import load_arm
+from tidegauge.model import InputError
+from tidegauge.sim_fixture import write_arm
+from tidegauge.timeline import stamp
 
 Require = Callable[[str, str, bool, str], None]
 Report = Callable[..., dict[str, Any] | None]
@@ -256,6 +265,248 @@ def _symlink_fault(root: Path, clean: Path, require: Require) -> None:
     _require(require, "agent-system/symlink", "escape-refused-with-diagnostic", seats["worker"]["trajectory"] == "unreadable" and seats["worker"]["calls"] in (None, 0) and any("symlink" in reason for _, _, reason in rows), rows)
 
 
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        assert 0 < seconds <= 60
+        self.now = round(self.now + seconds, 6)
+
+
+def _coordkit_build(seed: int, root: Path) -> tuple[CoordWorld, _Clock, list[str]]:
+    rng, clock = Random(f"{seed}:coordkit-world"), _Clock()
+    seats = ("alice", "bob", "carol", "dave")[:rng.choice((3, 4))]
+    tokens = {f"token-{rng.getrandbits(64):016x}": seat for seat in seats}
+    extra = f'extra-{rng.getrandbits(48):012x}-[*]"\\'
+    world = CoordWorld(tokens, root / "agent-system-coordkit" / "world.jsonl", config=CoordConfig(rate_capacity=0), clock=clock)
+    return world, clock, [*tokens, extra]
+
+
+def _coordkit_populate(seed: int, world: CoordWorld, clock: _Clock, secrets: list[str]) -> tuple[bool, dict[str, int]]:
+    rng, seats, held = Random(f"{seed}:coordkit-operations"), world.seats, list[bool]()
+    tally = {"command": 0, "message": 0, "post": 0, "skipped": 0}
+
+    def call(seat: str, method: str, path: str, body: Any = None, want: int = 200) -> dict[str, Any]:
+        clock.advance(rng.choice((0.25, 1.5)))
+        status, out = world.dispatch(seat, method, path, body)
+        held.append(status == want)
+        tally["post" if path == "/msg" else "message" if path == "/dm" else "command" if path.startswith(("/tasks", "/claims")) else "skipped"] += 1
+        return out
+
+    call(seats[0], "POST", "/msg", {"text": f"plan {secrets[0]} {secrets[-1]}"})
+    call(seats[1], "POST", "/dm", {"to": seats[2], "text": f"private {secrets[1]}"})
+    call(seats[0], "POST", "/tasks", {"title": "root"})
+    task = call(seats[1], "POST", "/tasks/claim-next", {"from_actors": [seats[0]], "ttl_sec": 60})["task"]
+    assert isinstance(task, dict)
+    call(seats[1], "POST", "/tasks/complete", {"task_id": task["id"], "lease_id": task["lease_id"], "result": "done"})
+    claim = call(seats[2], "POST", "/claims/acquire", {"prefix": "src/shared", "ttl_sec": 60})["claim"]
+    assert isinstance(claim, dict)
+    call(seats[0], "POST", "/claims/acquire", {"prefix": claim["prefix"]}, 409)
+    call(seats[2], "POST", "/claims/release", {"lease_id": claim["lease_id"]})
+    for path in ("/tasks", "/inbox", "/dms", "/notices", "/rules", "/msgs", "/claims"):
+        call(rng.choice(seats), "GET", path)
+    clock.advance(rng.choice((0.25, 1.5)))
+    held.append(world.add_notice(f"rotate {secrets[-1]}", kind="ops") is not None)
+    tally["message"] += 1
+    for index in range(rng.randint(3, 6)):
+        seat, other = rng.sample(seats, 2)
+        kind = rng.choice(("msg", "dm", "task", "read"))
+        path = {"msg": "/msg", "dm": "/dm", "task": "/tasks", "read": "/inbox"}[kind]
+        body = {"msg": {"text": f"post-{index}"}, "dm": {"to": other, "text": f"dm-{index}"}, "task": {"title": f"task-{index}"}, "read": None}[kind]
+        call(seat, "GET" if kind == "read" else "POST", path, body)
+    return all(held), tally
+
+
+def _coordkit_expected(world: CoordWorld) -> dict[int, tuple[str, str, float]]:
+    rows: dict[int, tuple[str, str, float]] = {}
+    for event in world.events:
+        kind = event["kind"]
+        stream = "post" if kind == "msg" else "message" if kind in ("dm", "world.notice") else "command" if kind.startswith(("tasks", "claims")) else None
+        if stream is not None:
+            rows[event["seq"]] = (stream, event["seat"] or "system", event["t"])
+    return rows
+
+
+def _coordkit_events(report: dict[str, Any], export: dict[str, Any], world: CoordWorld, tally: dict[str, int], require: Require) -> None:
+    step, events, expected = "agent-system/coordkit-events", report["events"], _coordkit_expected(world)
+    observed, logged = Counter(event["kind"] for event in events), Counter(kind for kind, _, _ in expected.values())
+    wanted = {kind: tally[kind] for kind in ("command", "message", "post")}
+    manifest = {"commands": tally["command"], "messages": tally["message"], "posts": tally["post"], "skipped": tally["skipped"]}
+    counts_ok = dict(observed) == wanted == dict(logged) and export["manifest"]["event_counts"] == manifest and min(tally.values()) > 0
+    _require(require, step, "event-counts-match-tally-world-and-manifest", counts_ok, (dict(observed), tally, export["manifest"]["event_counts"]))
+    ids = [event["id"] for event in events]
+    wanted_ids = {f"coordkit:{kind}:{seq}" for seq, (kind, _, _) in expected.items()}
+    _require(require, step, "canonical-unique-event-ids", len(ids) == len(set(ids)) and set(ids) == wanted_ids, ids)
+    rows = [(event, expected.get(event["data"].get("seq"))) for event in events]
+    actors = {event["actor"] for event in events}
+    actors_ok = all(row is not None and event["actor"] == row[1] for event, row in rows) and actors <= {*world.seats, "system"} and "system" in actors
+    _require(require, step, "actors-match-world-seats", actors_ok, actors)
+    stamps = [event["timestamp"] for event in events]
+    stamps_ok = all(row is not None and event["timestamp"] == stamp(datetime.fromtimestamp(row[2], UTC)) for event, row in rows)
+    _require(require, step, "timestamps-match-world-and-canonical-order", None not in stamps and stamps_ok and stamps == sorted(stamps), stamps)
+
+
+def _coordkit_seats_grades(report: dict[str, Any], world: CoordWorld, grades: dict[tuple[str, str], float], require: Require) -> None:
+    step, rows = "agent-system/coordkit-seats", {row["seat"]: row for row in report["seats"]}
+    turns = Counter(event["seat"] for event in world.events if event["seat"] is not None)
+    seats_ok = set(rows) == set(world.seats) and all(row["turns"] == 1 + turns[seat] for seat, row in rows.items())
+    _require(require, step, "seat-names-and-turns-match-world", seats_ok, {seat: row["turns"] for seat, row in rows.items()})
+    states = {seat: (row["trajectory"], row["calls"]) for seat, row in rows.items()}
+    _require(require, step, "seat-trajectories-have-no-call-metrics", all(state == ("no-call-metrics", 0) for state in states.values()), states)
+    actual = [(row["step"], row["worker"], row["reward"], row["error"]) for row in report["grades"]]
+    wanted = sorted((name, worker, reward, None) for (name, worker), reward in grades.items())
+    _require(require, "agent-system/coordkit-grades", "exported-grades-round-trip", actual == wanted, actual)
+
+
+def _coordkit_determinism(first: dict[str, Any], second: dict[str, Any], again: dict[str, Any], same_export: bool, secrets: list[str], require: Require) -> None:
+    step, encoded = "agent-system/coordkit-determinism", _canonical(first)
+    keys = {"name", "version", "ended_by", "seats", "events", "dependencies", "handoffs", "grades", "metrics", "problems"}
+    _require(require, step, "canonical-keys-and-byte-stable-reads", set(first) == keys and encoded == _canonical(again))
+    _require(require, step, "independent-exports-are-identical", same_export and encoded == _canonical(second))
+    leaked = [index for index, secret in enumerate(secrets) if json.dumps(secret, ensure_ascii=False)[1:-1].encode() in encoded]
+    _require(require, "agent-system/coordkit-redaction", "secrets-redacted-with-marker", not leaked and b"[REDACTED]" in encoded, leaked)
+
+
+def _coordkit_fault(bundle: Path, total: int, messages: int, require: Require) -> None:
+    path = bundle.parent / "fault"
+    shutil.copytree(bundle, path)
+    target = path / "system" / "coordkit" / "messages.jsonl"
+    for index, seq in enumerate((None, True, -1, "", 1.5), 1):
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"kind": "dm", "seat": "alice", "t": 1.0} | ({} if seq is None else {"seq": seq}), sort_keys=True) + "\n")
+        report = read_system(path)
+        assert report is not None
+        problems = _problem_rows(report)
+        wanted = ("system/coordkit/messages.jsonl", messages + index, "missing event identity")
+        _require(require, "agent-system/coordkit-fault", f"invalid-row-{index}-refused-with-diagnostic", wanted in problems and len(problems) == index and len(report["events"]) == total, problems)
+
+
+def _coordkit_roundtrip(seed: int, root: Path, require: Require) -> None:
+    world, clock, secrets = _coordkit_build(seed, root)
+    operations_ok, tally = _coordkit_populate(seed, world, clock, secrets)
+    _require(require, "agent-system/coordkit-operations", "seeded-operation-statuses", operations_ok)
+    rng = Random(f"{seed}:coordkit-grades")
+    grades = {(f"verify-{index % 2}", seat): rng.choice((0.0, 0.25, 0.5, 1.0)) for index, seat in enumerate(world.seats)}
+    parent = root / "agent-system-coordkit"
+    out1 = export_agent_system_bundle(world, parent / "first", grades=grades, extra_secrets=secrets[-1:])
+    out2 = export_agent_system_bundle(world, parent / "second", grades=grades, extra_secrets=secrets[-1:])
+    first, second, again = read_system(parent / "first"), read_system(parent / "second"), read_system(parent / "first")
+    assert first is not None and second is not None and again is not None
+    _require(require, "agent-system/coordkit-load", "bundle-loads-without-problems", not first["problems"] and not second["problems"], first["problems"])
+    _coordkit_events(first, out1, world, tally, require)
+    _coordkit_seats_grades(first, world, grades, require)
+    _coordkit_determinism(first, second, again, out1 == out2, secrets, require)
+    _coordkit_fault(parent / "first", len(first["events"]), tally["message"], require)
+
+
+def _pace_outcomes(seed: int) -> tuple[dict[str, dict[str, list[float]]], str, str]:
+    rng, names = Random(f"{seed}:decompose-guard"), ("solo", "indep", "team", "guard")
+    tasks = [f"task-{index}" for index in range(rng.randint(5, 7))]
+    dropped_task, dropped_arm = rng.choice(tasks), rng.choice(names)
+    zero_task = next(task for task in tasks if task != dropped_task)
+    repeats = {arm: {task: rng.randint(1, 3) for task in tasks} for arm in names}
+    repeats["indep"][zero_task] = repeats["solo"][zero_task] % 3 + 1
+    outcomes: dict[str, dict[str, list[float]]] = {arm: {} for arm in names}
+    for arm in names:
+        for task in tasks:
+            if arm == dropped_arm and task == dropped_task:
+                continue
+            count = repeats[arm][task]
+            if arm == "guard":
+                rewards = [1.0] * count
+            elif arm == "team" and task == zero_task:
+                rewards = [0.0] * count
+            else:
+                rewards = [float(rng.randint(0, 1)) for _ in range(count)]
+            outcomes[arm][task] = rewards
+    return outcomes, dropped_task, dropped_arm
+
+
+def _pace_expected(outcomes: dict[str, dict[str, list[float]]], names: tuple[str, ...]) -> tuple[list[str], dict[str, float]]:
+    shared = sorted(set.intersection(*(set(outcomes[name]) for name in names)))
+    means = {name: fmean(fmean(outcomes[name][task]) for task in shared) for name in names}
+    pairs = {"headcount": ("solo", "indep"), "coordination": ("indep", "team"), "total": ("solo", "team")}
+    if len(names) == 4:
+        pairs.update({"guard_effect": ("team", "guard"), "total_with_guard": ("solo", "guard")})
+    return shared, {effect: means[candidate] - means[baseline] for effect, (baseline, candidate) in pairs.items()}
+
+
+def _pace_four(report: dict[str, Any], positional: dict[str, Any], repeated: dict[str, Any], expected: dict[str, float], shared: list[str], outcomes: dict[str, dict[str, list[float]]], dropped: dict[str, list[str]], require: Require) -> None:
+    step, effects = "agent-system/decompose-guard", report["effects"]
+    wanted = ["headcount", "coordination", "guard_effect", "total", "total_with_guard"]
+    _require(require, step, "effect-keys-and-order", list(effects) == wanted, list(effects))
+    identity = abs(effects["headcount"]["difference"] + effects["coordination"]["difference"] - effects["total"]["difference"]) <= 1e-9
+    guard_identity = abs(effects["headcount"]["difference"] + effects["coordination"]["difference"] + effects["guard_effect"]["difference"] - effects["total_with_guard"]["difference"]) <= 1e-9
+    _require(require, step, "additive-effect-identities", identity and guard_identity)
+    _require(require, step, "differences-match-task-macro-means", all(abs(effects[name]["difference"] - value) <= 1e-9 for name, value in expected.items()))
+    _require(require, step, "guard-improves-on-team", effects["guard_effect"]["difference"] > 0)
+    _require(require, step, "partial-overlap-and-shared-count", report["dropped_tasks"] == dropped and report["shared_tasks"] == len(shared), report["dropped_tasks"])
+    rows = report["arms"]
+    guard = rows[-1]
+    trials = sum(len(outcomes["guard"][task]) for task in shared)
+    row_ok = [row["role"] for row in rows] == ["solo", "indep", "team", "guard"] and guard["name"] == "guard" and guard["score"] == 1.0 and guard["tasks"] == len(shared) and guard["trials"] == trials
+    _require(require, step, "roles-and-guard-arm-row", row_ok, guard)
+    rendered = text(report)
+    _require(require, step, "text-names-guard-effects", bool(rendered.strip()) and "guard_effect" in rendered and "total_with_guard" in rendered)
+    _require(require, step, "positional-fourth-arm-and-determinism", report == positional and report == repeated)
+
+
+def _pace_three(report: dict[str, Any], four: dict[str, Any], expected: dict[str, float], dropped: dict[str, list[str]], require: Require) -> None:
+    step, effects = "agent-system/decompose-three", report["effects"]
+    _require(require, step, "three-effect-keys-and-roles", set(effects) == {"headcount", "coordination", "total"} and [row["role"] for row in report["arms"]] == ["solo", "indep", "team"])
+    identity = abs(effects["headcount"]["difference"] + effects["coordination"]["difference"] - effects["total"]["difference"]) <= 1e-9
+    _require(require, step, "three-arm-additive-identity", identity)
+    keys = {"command", "metric", "trials", "level", "alpha", "shared_tasks", "dropped_tasks", "arms", "effects", "coordination_share", "other_counting", "findings"}
+    _require(require, step, "top-level-keys-unchanged", set(report) == keys and set(four) == keys, sorted(report))
+    _require(require, step, "three-arm-differences-match-own-task-set", all(abs(effects[name]["difference"] - value) <= 1e-9 for name, value in expected.items()))
+    _require(require, step, "three-arm-dropped-tasks", report["dropped_tasks"] == dropped, report["dropped_tasks"])
+    _require(require, step, "three-arm-text-has-no-guard", "guard" not in text(report))
+
+
+def _pace_refusals(paths: dict[str, Path], seed: int, require: Require) -> None:
+    values = [str(paths[name]) for name in ("solo", "indep", "team", "guard")]
+    cases = ((values[:2], None), ([*values, values[0]], None), (values, str(paths["guard"])))
+    results = []
+    for entries, guard in cases:
+        try:
+            run_decompose(entries, guard=guard, seed=seed)
+        except InputError:
+            results.append(True)
+        else:
+            results.append(False)
+    _require(require, "agent-system/decompose-refusals", "invalid-arm-counts-raise-input-error", all(results), results)
+
+
+def _decompose_guard(seed: int, root: Path, report_fn: Report, require: Require) -> None:
+    outcomes, dropped_task, dropped_arm = _pace_outcomes(seed)
+    paths = {name: root / "agent-system-decompose" / name for name in outcomes}
+    seats = Random(f"{seed}:decompose-seats").choice((2, 3))
+    (root / "agent-system-decompose").mkdir()
+    for name, arm in outcomes.items():
+        write_arm(paths[name], arm, 0 if name == "solo" else seats)
+    names4 = ("solo", "indep", "team", "guard")
+    actual4, expected4 = _pace_expected(outcomes, names4)
+    _, expected3 = _pace_expected(outcomes, names4[:3])
+    entries = [str(paths[name]) for name in names4[:3]]
+    four = run_decompose(entries, guard=str(paths["guard"]), seed=seed)
+    repeated = run_decompose(entries, guard=str(paths["guard"]), seed=seed)
+    positional = run_decompose([str(paths[name]) for name in names4], seed=seed)
+    three = run_decompose(entries, seed=seed)
+    dropped4 = {dropped_task: [dropped_arm]}
+    dropped3 = dropped4 if dropped_arm != "guard" else {}
+    _pace_four(four, positional, repeated, expected4, actual4, outcomes, dropped4, require)
+    _pace_three(three, four, expected3, dropped3, require)
+    _pace_refusals(paths, seed, require)
+    cli = report_fn("agent-system/decompose-guard", "decompose", [paths[name] for name in names4[:3]], options=("--guard", str(paths["guard"])))
+    if cli is not None:
+        same = list(cli["effects"]) == list(four["effects"]) and all(abs(cli["effects"][name]["difference"] - effect["difference"]) <= 1e-9 for name, effect in four["effects"].items())
+        _require(require, "agent-system/decompose-guard-cli", "cli-matches-programmatic-four-arm-report", same)
+
+
 def run_agent_system(seed: int, root: Path, report_fn: Report, require_fn: Require) -> None:
     assert 0 <= seed < 2**64
     rng = Random(f"{seed}:agent-system")
@@ -275,3 +526,5 @@ def run_agent_system(seed: int, root: Path, report_fn: Report, require_fn: Requi
         system = report["systems"][0] if "systems" in report else report
         require_fn("agent-system/timeline", "timeline-has-canonical-events", len(system["events"]) == 7 and not system["problems"], str(system.get("problems")))
     _faults(root, clean, require_fn)
+    _coordkit_roundtrip(seed, root, require_fn)
+    _decompose_guard(seed, root, report_fn, require_fn)

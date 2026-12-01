@@ -39,10 +39,22 @@ and only the tasks that all 3 arms have are used, so the 2 parts add up exactly.
 
 Headcount and coordination share the arm indep, so their 2 estimates are negatively correlated.
 Each interval is valid on its own. The table makes no joint claim.
+
+Add --guard PATH for a 4th arm: the same team with communication and mechanical guardrails. Then
+guard_effect = guard - team and total_with_guard = guard - solo = headcount + coordination + guard_effect.
+With --guard, only the tasks that all 4 arms have are used.
 """
 HELP = "split the gain of a team into a headcount effect and a coordination effect"
 ROLES = ("solo", "indep", "team")
 EFFECTS = {"headcount": ("solo", "indep"), "coordination": ("indep", "team"), "total": ("solo", "team")}
+GUARD_ROLES = (*ROLES, "guard")
+GUARD_EFFECTS = {
+    "headcount": ("solo", "indep"),
+    "coordination": ("indep", "team"),
+    "guard_effect": ("team", "guard"),
+    "total": ("solo", "team"),
+    "total_with_guard": ("solo", "guard"),
+}
 QUESTIONS = ("rerun", "tasks")
 SHOWN_NOTES = ("attempts-mismatch", "seat-errors", "unmatched-task-key")
 LEGEND = (
@@ -53,15 +65,30 @@ LEGEND = (
     "Headcount and coordination share the arm indep, so their 2 estimates are negatively correlated.",
     "Each interval is valid on its own. The table makes no joint claim.",
 )
+GUARD_LEGEND = (
+    *LEGEND[:2],
+    "guard_effect = guard - team · total_with_guard = guard - solo = headcount + coordination + guard_effect",
+    *LEGEND[2:-1],
+    "Coordination and guard_effect share the arm team, so their 2 estimates are negatively correlated.",
+    LEGEND[-1],
+)
 WORDS = {
     "headcount": ("More agents without communication add {}", "More agents without communication remove {}"),
     "coordination": (
         "Communication adds {} to the same agents",
         "Communication removes {} from the same agents",
     ),
+    "guard_effect": (
+        "Guardrails add {} to the team with communication",
+        "Guardrails remove {} from the team with communication",
+    ),
     "total": (
         "The team with communication is {} above 1 agent",
         "The team with communication is {} below 1 agent",
+    ),
+    "total_with_guard": (
+        "The team with guardrails is {} above 1 agent",
+        "The team with guardrails is {} below 1 agent",
     ),
 }
 
@@ -73,6 +100,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
         metavar="PATH",
         help="solo, then indep, then team: 1 agent, the team without communication, the team with "
         "communication. Use NAME=PATH to name an arm",
+    )
+    parser.add_argument(
+        "--guard",
+        default=None,
+        metavar="PATH",
+        help="optional 4th arm: team with mechanical guardrails (NAME=PATH allowed)",
     )
     add_common(parser)
 
@@ -100,17 +133,25 @@ def _macro(values: Mapping[str, Sequence[float]], tasks: Iterable[str]) -> float
 
 
 def _shared(arms: Sequence[Arm], metric: str, counting: Counting) -> tuple[list[dict], dict[str, dict]]:
+    assert len(arms) in (3, 4)
+    roles = GUARD_ROLES if len(arms) == 4 else ROLES
     raw = [arm.outcomes(metric, counting) for arm in arms]
-    shared = sorted(set(raw[0]) & set(raw[1]) & set(raw[2]))
+    shared_set = set(raw[0])
+    for outcomes in raw[1:]:
+        shared_set &= set(outcomes)
+    shared = sorted(shared_set)
     if not shared:
-        raise ValueError("the 3 arms share no task with counted trials. Tasks pair by name, or by --task-key")
-    return raw, {role: {task: o[task] for task in shared} for role, o in zip(ROLES, raw, strict=True)}
+        raise ValueError(
+            f"the {len(arms)} arms share no task with counted trials. Tasks pair by name, or by --task-key"
+        )
+    return raw, {role: {task: o[task] for task in shared} for role, o in zip(roles, raw, strict=True)}
 
 
 def _effects(outs: Mapping[str, stats.Outcomes], level: float, alpha: float, seed: int) -> dict[str, dict]:
     effects: dict[str, dict] = {}
     differences: dict[str, float] = {}
-    for name, (baseline, candidate) in EFFECTS.items():
+    table = GUARD_EFFECTS if "guard" in outs else EFFECTS
+    for name, (baseline, candidate) in table.items():
         c = stats.compare(outs[baseline], outs[candidate], seed=seed)
         rerun = _answer(c.se_rerun, c.ci_rerun(level), c.rerun_p(), c.mde_rerun(alpha), alpha, c.rerun_p())
         tasks = _answer(c.se_tasks, c.ci_tasks(level), c.p_tasks, c.mde_tasks(alpha), alpha, c.tasks_p())
@@ -126,24 +167,36 @@ def _effects(outs: Mapping[str, stats.Outcomes], level: float, alpha: float, see
     gap = differences["total"] - differences["headcount"] - differences["coordination"]
     scale = max(1.0, *(abs(x) for o in outs.values() for xs in o.values() for x in xs))
     assert abs(gap) <= 1e-12 * scale, f"total is not headcount + coordination: the gap is {gap}"
+    if "guard" in outs:
+        guard_gap = (
+            differences["total_with_guard"]
+            - differences["headcount"]
+            - differences["coordination"]
+            - differences["guard_effect"]
+        )
+        assert abs(guard_gap) <= 1e-12 * scale, (
+            "total_with_guard is not headcount + coordination + guard_effect: "
+            f"the gap is {guard_gap}"
+        )
     return effects
 
 
 def _design(arms: Sequence[Arm], outs: Mapping[str, dict], dropped: Mapping[str, list[str]]) -> list[Finding]:
     findings = []
     shared = outs["solo"]
+    count = len(arms)
     if dropped:
         names = ", ".join(list(dropped)[:5]) + (" and more" if len(dropped) > 5 else "")
         message = (
-            f"{len(dropped)} tasks do not have counted trials in all 3 arms and are left out: {names}. "
-            f"The decomposition uses the {len(shared)} tasks that all 3 arms have."
+            f"{len(dropped)} tasks do not have counted trials in all {count} arms and are left out: {names}. "
+            f"The decomposition uses the {len(shared)} tasks that all {count} arms have."
         )
         detail = {"count": len(dropped), "missing_in": dict(list(dropped.items())[:20])}
         findings.append(Finding("task-set-mismatch", "warn", message, None, detail))
     uneven = sum(1 for task in shared if len({len(o[task]) for o in outs.values()}) > 1)
     if uneven:
         message = (
-            f"{uneven} of {len(shared)} shared tasks have different numbers of counted trials in the 3 arms."
+            f"{uneven} of {len(shared)} shared tasks have different numbers of counted trials in the {count} arms."
         )
         findings.append(Finding("attempts-mismatch", "note", message, None, {"tasks": uneven}))
     for a, b in combinations(arms, 2):
@@ -151,16 +204,11 @@ def _design(arms: Sequence[Arm], outs: Mapping[str, dict], dropped: Mapping[str,
     return findings
 
 
-def build(arms: Sequence[Arm], metric: str, counting: Counting, level: float, seed: int = 0) -> dict:
-    alpha = round(1.0 - level, 12)
-    raw, outs = _shared(arms, metric, counting)
-    shared = sorted(outs["solo"])
-    effects = _effects(outs, level, alpha, seed)
-    left_out = sorted(set().union(*(arm.by_task() for arm in arms)) - set(shared))
-    dropped = {t: [a.name for a, o in zip(arms, raw, strict=True) if t not in o] for t in left_out}
-    costs = [{t: v for t, v in arm.outcomes("cost_usd").items() if t in outs["solo"]} for arm in arms]
+def _report_arms(
+    arms: Sequence[Arm], outs: Mapping[str, dict], costs: Sequence[dict], shared: Sequence[str], level: float
+) -> list[dict]:
     rows = []
-    for role, arm, cost in zip(ROLES, arms, costs, strict=True):
+    for role, arm, cost in zip(outs, arms, costs, strict=True):
         s = stats.score(outs[role])
         rerun, tasks = s.ci_rerun(level), s.ci_tasks(level)
         seats = [len(t.seats) or 1 for t in arm.trials if t.task in outs["solo"]]
@@ -188,6 +236,18 @@ def build(arms: Sequence[Arm], metric: str, counting: Counting, level: float, se
                 "cost_ratio": ratio,
             }
         )
+    return rows
+
+
+def build(arms: Sequence[Arm], metric: str, counting: Counting, level: float, seed: int = 0) -> dict:
+    alpha = round(1.0 - level, 12)
+    raw, outs = _shared(arms, metric, counting)
+    shared = sorted(outs["solo"])
+    effects = _effects(outs, level, alpha, seed)
+    left_out = sorted(set().union(*(arm.by_task() for arm in arms)) - set(shared))
+    dropped = {t: [a.name for a, o in zip(arms, raw, strict=True) if t not in o] for t in left_out}
+    costs = [{t: v for t, v in arm.outcomes("cost_usd").items() if t in outs["solo"]} for arm in arms]
+    rows = _report_arms(arms, outs, costs, shared, level)
     total = effects["total"]
     share = None
     if total["rerun"]["verdict"] == "resolved" and total["difference"]:
@@ -327,6 +387,7 @@ def text(report: dict) -> str:
     mean = "score" if is_rate(metric) else "mean"
     arm_headers = f"arm,seats,tasks,trials,{mean},rerun,tasks,$/trial,cost ratio".split(",")
     effect_headers = f"effect,difference,rerun {level},p,verdict,tasks {level},p,sign-flip p,verdict"
+    legend = GUARD_LEGEND if "guard_effect" in effects else LEGEND
     shared = report["shared_tasks"]
     out = [
         f"metric: {metric} · {shared} shared task{'s' if shared != 1 else ''} · "
@@ -336,7 +397,7 @@ def text(report: dict) -> str:
         "",
         render.table(effect_headers.split(","), effect_rows, right=(1, 3, 6, 7)),
         "",
-        *(line.format(alpha=report["alpha"]) for line in LEGEND),
+        *(line.format(alpha=report["alpha"]) for line in legend),
         "",
     ]
     out.extend(_effect_notes(report, diff, unit))
@@ -362,6 +423,7 @@ def text(report: dict) -> str:
 def run_decompose(
     paths: Sequence[str],
     *,
+    guard: str | None = None,
     metric: str = "reward",
     counting: Counting | str = Counting.VALID,
     level: float = 0.95,
@@ -370,8 +432,12 @@ def run_decompose(
     seed: int = 0,
 ) -> dict[str, Any]:
     paths = list(paths)
-    if len(paths) != 3:
-        raise InputError("decompose takes exactly 3 paths: solo, indep, team")
+    if guard is not None:
+        if len(paths) != 3:
+            raise InputError("decompose with guard takes 3 paths, then guard: solo, indep, team, guard")
+        paths.append(guard)
+    elif len(paths) not in (3, 4):
+        raise InputError("decompose takes 3 or 4 paths in this order: solo, indep, team, optional guard")
     if not 0.0 < level < 1.0:
         raise InputError("confidence level must be strictly between 0 and 1")
     args = argparse.Namespace(
@@ -384,14 +450,15 @@ def run_decompose(
         task_key=task_key,
     )
     arms = load(args)
-    if len(arms) != 3:
-        raise InputError("decompose requires exactly 3 arms: solo, indep, team")
+    if len(arms) != len(paths):
+        raise InputError("decompose requires 1 arm per path: solo, indep, team, optional guard")
     return build(arms, str(metric), Counting(counting), float(level), seed=seed)
 
 
 def run(args: argparse.Namespace) -> int:
     report = run_decompose(
         args.paths,
+        guard=getattr(args, "guard", None),
         metric=args.metric,
         counting=args.counting,
         level=args.level,

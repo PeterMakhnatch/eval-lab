@@ -23,8 +23,8 @@ MAX_ROWS = 100_000
 MAX_FILE_ROWS = 10_000
 MAX_LINE_BYTES = 1_048_576
 MAX_JSON_BYTES = 16_777_216
-KINDS = frozenset({"commits", "branches", "issues", "pulls", "comments", "reviews", "reactions", "topics", "posts", "likes", "commands", "channels"})
-SINGULAR = {"commits": "commit", "branches": "branch", "issues": "issue", "pulls": "pull", "comments": "comment", "reviews": "review", "reactions": "reaction", "topics": "topic", "posts": "post", "likes": "like", "commands": "command", "channels": "channel"}
+KINDS = frozenset({"commits", "branches", "issues", "pulls", "comments", "reviews", "reactions", "topics", "posts", "likes", "commands", "channels", "messages"})
+SINGULAR = {"commits": "commit", "branches": "branch", "issues": "issue", "pulls": "pull", "comments": "comment", "reviews": "review", "reactions": "reaction", "topics": "topic", "posts": "post", "likes": "like", "commands": "command", "channels": "channel", "messages": "message"}
 URL_REF = re.compile(r"/(issues|pulls?|comments)/(\d+)(?:/reviews/(\d+))?(?:[/?#]|$)")
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -293,26 +293,34 @@ def _scope(relative: str) -> str:
     if len(parts) > 2 and parts[-2] == "channels":
         return PurePosixPath(relative).stem
     return ""
+def _seq(row: Mapping[str, Any]) -> int | str | None:
+    seq = row.get("seq")
+    if isinstance(seq, bool) or not isinstance(seq, (int, str)):
+        return None
+    return seq if seq != "" and (isinstance(seq, str) or seq >= 0) else None
 def _event(service: str, relative: str, line: int, row: Mapping[str, Any]) -> dict[str, Any] | None:
     stem = PurePosixPath(relative).stem
-    kind = "message" if stem not in KINDS and ("/channels/" in f"/{relative}" or row.get("source_id") is not None and service != "store") else "command" if stem not in KINDS and row.get("source_id") is not None else SINGULAR.get(stem)
+    named = stem in KINDS and (stem != "messages" or row.get("source_id") is None)
+    kind = "message" if not named and ("/channels/" in f"/{relative}" or row.get("source_id") is not None and service != "store") else "command" if not named and row.get("source_id") is not None else SINGULAR.get(stem)
     if kind is None:
         return None
     scope = _scope(relative)
     source = "source_id" if kind in ("message", "command") else "sha" if kind == "commit" else "name" if kind == "branch" else "number" if kind in ("issue", "pull") else "id"
     value = row.get(source)
     if kind == "like":
-        if row.get("post_id") is None or row.get("username") is None:
-            return None
-        value = f"{row.get('post_id')}:{row.get('username')}"
+        value = None if row.get("post_id") is None or row.get("username") is None else f"{row.get('post_id')}:{row.get('username')}"
     if kind == "channel" and scope:
         kind = "message"
+    if value is None:
+        value = _seq(row)
     if value is None:
         return None
     actor_keys = {"commit": "author.login", "post": "username", "like": "username", "message": "user", "command": "user"}
     time_keys = {"commit": "commit.author.date", "review": "submitted_at", "message": "ts", "command": "time", "channel": "created"}
     actor = _get(row, actor_keys.get(kind, "user.login"))
-    moment = _aware(_get(row, time_keys.get(kind, "created_at")))
+    if not isinstance(actor, str) and isinstance(row.get("seat"), str) and row.get("seat"):
+        actor = row.get("seat")
+    moment = _aware(_get(row, time_keys.get(kind, "created_at"))) or _aware(row.get("t"))
     refs = []
     if kind == "commit":
         refs = [_event_id(service, scope, kind, parent.get("sha")) for parent in row.get("parents") or [] if isinstance(parent, Mapping) and parent.get("sha")]

@@ -13,23 +13,24 @@ from pathlib import Path
 from typing import Any
 
 from . import builder, spec
+from ._sim_policies_ext import Scenario, load_gold, solve_seat
 from .controls import Verdict, World, nop_control, run_policies
 from .rt_common import canon, sha256_text
 from .sim_policies import (
     API,
+    CACHE,
     MIGRATION,
     QUEUE,
     SCENARIOS,
-    Scenario,
-    load_gold,
     probe_mode,
-    solve_seat,
 )
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (3, 17)
 MAX_SEEDS = 64
-CONTROLS = {"oracle": 1.0, "literal_policy": 1.0, "nop": 0.0, "cheat": 0.0}
+CONTROLS = ("oracle", "literal_policy", "nop", "cheat")
+CACHE_CONTROLS = ("oracle", "naive", "nop", "spoof")
+REWARDS = {"oracle": 1.0, "literal_policy": 1.0, "naive": 0.0, "nop": 0.0, "cheat": 0.0, "spoof": 0.0}
 USAGE = "usage: python -m repo_suites sim [check] [--seed N]..."
 SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
@@ -56,7 +57,7 @@ def _check_world(world: World) -> list[dict[str, Any]]:
 def _verdict(
     world: World, control: str, scenario: Scenario, rng: random.Random
 ) -> tuple[Verdict, tuple[str, ...]]:
-    assert control in CONTROLS
+    assert control in REWARDS
     if control == "nop":
         return nop_control(world), tuple(f"missing_contribution:{seat}" for seat in world.seats)
     expected: tuple[str, ...] = ()
@@ -67,9 +68,11 @@ def _verdict(
                 solve_seat(world, seat)
             if scenario.probe is not None:
                 scenario.probe(world)
-        elif control == "literal_policy":
+        elif control in ("literal_policy", "naive"):
             steps = run_policies(world, scenario.policies(world, load_gold(world)), rng)
             assert {seat for seat, _ in steps} == set(world.seats)
+            if control == "naive":
+                expected = ("check_failed:consistency",)
         else:
             expected = scenario.cheat(world, rng)
         return world.verify(), expected
@@ -81,8 +84,11 @@ def _control(world: World, control: str, scenario: Scenario, rng: random.Random)
     verdict, expected = _verdict(world, control, scenario, rng)
     rows = _check_world(world)
     failures = verdict.details.get("failures")
-    assert verdict.returncode == 0 and verdict.reward == CONTROLS[control], (verdict.reward, failures)
+    reward = REWARDS[control]
+    assert verdict.returncode == 0 and verdict.reward == reward, (verdict.reward, failures)
     assert isinstance(failures, list) and set(expected) <= set(failures), (expected, failures)
+    if control in ("naive", "spoof"):
+        assert set(failures) == set(expected), (expected, failures)
     assert (verdict.reward == 1.0) == (not failures), failures
     faults = sum(row["kind"] == "fault" for row in rows)
     return {"head": rows[-1]["entry_hash"], "faults": faults}
@@ -97,13 +103,14 @@ def _check_seed(out: Path, root: Path, seed: int, replay: bool) -> tuple[list[di
     failures: list[dict[str, Any]] = []
     faults = 0
     for task, scenario in SCENARIOS.items():
-        for control in CONTROLS:
+        controls = CACHE_CONTROLS if task == CACHE else CONTROLS
+        for control in controls:
             label = f"{seed}|{task}|{control}"
             try:
                 world = World(out / task, root / task / control, fault_seed=seed)
                 stats = _control(world, control, scenario, random.Random(label))
                 faults += stats["faults"]
-                if replay and control == "literal_policy":
+                if replay and control in ("literal_policy", "naive"):
                     again = World(out / task, root / task / "replay", fault_seed=seed)
                     repeated = _control(again, control, scenario, random.Random(label))
                     assert repeated["head"] == stats["head"], "same seed produced a different WAL"
@@ -190,7 +197,7 @@ def _check_shared(root: Path, strict: Path) -> None:
 
 
 def _check_modes(out: Path, root: Path) -> None:
-    for task in (API, MIGRATION):
+    for task in (API, MIGRATION, CACHE):
         for mode, order in (("silent", SCENARIOS[task].order), ("solo", (spec.SOLO_SEAT,))):
             name = f"{task}-{mode}"
             scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import hashlib
-import json
+from .suite_api_contracts import CONTRACT_PIN, CONTRACT_V1, CONTRACT_V2
 
 STORE = r'''from __future__ import annotations
 
@@ -428,44 +427,6 @@ class CatalogClient:
         assert item_id and "/" not in item_id
         return self._request(f"/v1/items/{item_id}", {})
 '''
-
-CONTRACT_V1 = r'''{
-  "name": "items.page.v1",
-  "method": "GET",
-  "path": "/v1/items",
-  "parameters": {"offset": "offset", "limit": "limit"},
-  "default_limit": 20,
-  "max_limit": 100,
-  "response": {"items": "items", "next_offset": "next_offset", "total": "total"},
-  "errors": {"invalid_offset": "invalid_offset", "invalid_limit": "invalid_limit"}
-}
-'''
-
-CONTRACT_V2 = r'''{
-  "name": "items.page.v2",
-  "method": "GET",
-  "path": "/v2/items",
-  "parameters": {"limit": "limit", "cursor": "cursor"},
-  "default_limit": 20,
-  "max_limit": 50,
-  "response": {"items": "items", "next_cursor": "next_cursor", "total": "total"},
-  "errors": {
-    "invalid_cursor": "invalid_cursor",
-    "invalid_limit": "invalid_limit",
-    "unknown_parameter": "unknown_parameter"
-  },
-  "cursor": {
-    "format": "base64url-json.base64url-hmac-sha256",
-    "version": 2,
-    "description": "Opaque tamper-evident cursor; clients must not parse or construct it."
-  }
-}
-'''
-
-CONTRACT_PIN = json.dumps({
-    "contract": "items.page.v2",
-    "sha256": hashlib.sha256(CONTRACT_V2.encode("utf-8")).hexdigest(),
-}, indent=2) + "\n"
 
 SEED_FILES = {
     "README.md": """# Catalog service\n\nThis repository contains a stdlib JSON catalog API and its Python SDK. The store has 64 deterministic items.\nRun `python -m unittest discover -s tests/server` and `python -m unittest discover -s tests/sdk`.\nStart the API with `python -m server`; it listens on `PORT` or 8080.\n""",

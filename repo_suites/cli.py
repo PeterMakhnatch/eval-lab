@@ -25,6 +25,7 @@ def _parser() -> Parser:
     parser = Parser(prog="python -m repo_suites generate")
     parser.add_argument("--out", required=True)
     parser.add_argument("--mode", choices=(*spec.MODES, "all"), default="team")
+    parser.add_argument("--profile", choices=spec.PROFILES, default=spec.DEFAULT_PROFILE)
     parser.add_argument("--token-seed", default=builder.DEFAULT_TOKEN_SEED)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--check", action="store_true")
@@ -65,14 +66,16 @@ def _compare_digests(existing: Any, fresh: dict[str, Any]) -> list[str]:
     return errors
 
 
-def _check(out: Path, modes: tuple[str, ...], token_seed: str) -> int:
+def _check(out: Path, modes: tuple[str, ...], token_seed: str, profile: str) -> int:
     errors = builder.check_manifest(out)
     try:
         existing = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         existing = None
     with tempfile.TemporaryDirectory(prefix="rs-check-") as raw:
-        fresh = builder.generate(Path(raw), modes=modes, token_seed=token_seed)
+        fresh = builder.generate(Path(raw), modes=modes, token_seed=token_seed, profile=profile)
+    if isinstance(existing, dict) and existing.get("profile", spec.DEFAULT_PROFILE) != profile:
+        errors.append(f"manifest: the task set does not have the {profile} profile")
     errors.extend(_compare_digests(existing, fresh))
     if errors:
         for error in errors:
@@ -89,12 +92,13 @@ def _generate(argv: Sequence[str]) -> int:
     modes = spec.MODES if args.mode == "all" else (args.mode,)
     out = Path(args.out)
     if args.check:
-        return _check(out, modes, args.token_seed)
+        return _check(out, modes, args.token_seed, args.profile)
     manifest = builder.generate(
         out,
         modes=modes,
         token_seed=args.token_seed,
         overwrite=args.overwrite,
+        profile=args.profile,
     )
     _print_json(manifest)
     return 0

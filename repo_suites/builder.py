@@ -55,9 +55,12 @@ def _number(value: float) -> str:
     return repr(float(value))
 
 
-def _render_toml(content: TaskContent, mode: str) -> str:
+def _render_toml(content: TaskContent, mode: str, profile: str) -> str:
+    assert profile in spec.PROFILES, profile
     seats = spec.seats_for(content, mode)
     name = spec.task_dir_name(content, mode)
+    verifier_mode = f"environment_mode = {_quoted(spec.VERIFIER_MODES[profile])}"
+    network_mode = f"network_mode = {_quoted(spec.NETWORK_MODES[profile])}"
     lines = [
         'schema_version = "1.4"',
         'artifacts = ["/logs/world/events.jsonl", "/logs/world/repo.bundle", "/logs/world/state.json"]',
@@ -74,14 +77,16 @@ def _render_toml(content: TaskContent, mode: str) -> str:
     ]
     if mode == "silent":
         lines.append("allow_push = false")
+    if profile != spec.DEFAULT_PROFILE:
+        lines.append(f"profile = {_quoted(profile)}")
     lines.extend(
         [
             f"seats = {len(seats)}",
             "",
             "[verifier]",
             f"timeout_sec = {_number(content.verifier_timeout_sec)}",
-            'environment_mode = "separate"',
-            'network_mode = "no-network"',
+            verifier_mode,
+            network_mode,
             "",
             "[[verifier.collect]]",
             'command = "python3 -m repo_suites.rt_hub close"',
@@ -90,10 +95,10 @@ def _render_toml(content: TaskContent, mode: str) -> str:
             "",
             "[agent]",
             f"timeout_sec = {_number(content.agent_timeout_sec)}",
-            'network_mode = "no-network"',
+            network_mode,
             "",
             "[environment]",
-            'network_mode = "no-network"',
+            network_mode,
             "",
             "[environment.env]",
             'COMPOSE_BAKE = "false"',
@@ -106,7 +111,10 @@ def _render_toml(content: TaskContent, mode: str) -> str:
     assert parsed["task"]["name"] == f"repo-suites/{name}"
     assert parsed["metadata"]["seats"] == len(seats)
     assert set(parsed["agents"]) == set(seats) and not any(parsed["agents"].values())
-    assert parsed["agent"]["network_mode"] == "no-network"
+    assert parsed["verifier"]["environment_mode"] == spec.VERIFIER_MODES[profile]
+    tables = ("verifier", "agent", "environment")
+    assert all(parsed[table]["network_mode"] == spec.NETWORK_MODES[profile] for table in tables)
+    assert parsed["metadata"].get("profile", spec.DEFAULT_PROFILE) == profile
     return text
 
 
@@ -195,7 +203,9 @@ def _instruction_body(content: TaskContent, mode: str, seat: str) -> str:
     return "\n\n".join(parts)
 
 
-def render_task(content: TaskContent, mode: str, token_seed: str) -> dict[str, str]:
+def render_task(
+    content: TaskContent, mode: str, token_seed: str, profile: str = spec.DEFAULT_PROFILE
+) -> dict[str, str]:
     content.validate()
     assert mode in content.modes, mode
     seats = spec.seats_for(content, mode)
@@ -230,7 +240,7 @@ def render_task(content: TaskContent, mode: str, token_seed: str) -> dict[str, s
     _add_runtime(files, "environment/seat/repo_suites", SEAT_MODULES)
     _add_runtime(files, "tests/repo_suites", VERIFIER_MODULES)
     files["environment/docker-compose.yaml"] = _compose_with_tokens(seats, mode, tokens)
-    files["task.toml"] = _render_toml(content, mode)
+    files["task.toml"] = _render_toml(content, mode, profile)
     assert len(files) <= MAX_TREE_FILES
     return files
 
@@ -325,12 +335,13 @@ def write_task(
     *,
     token_seed: str,
     overwrite: bool,
+    profile: str = spec.DEFAULT_PROFILE,
 ) -> dict[str, Any]:
     root = Path(out_root)
     root.mkdir(parents=True, exist_ok=True)
     name = spec.task_dir_name(content, mode)
     target = root / name
-    files = render_task(content, mode, token_seed)
+    files = render_task(content, mode, token_seed, profile)
     staged = Path(tempfile.mkdtemp(prefix=f".{name}-", dir=root))
     try:
         _write_tree(staged, files)
@@ -373,10 +384,12 @@ def generate(
     token_seed: str = DEFAULT_TOKEN_SEED,
     overwrite: bool = False,
     contents: tuple[TaskContent, ...] | list[TaskContent] | None = None,
+    profile: str = spec.DEFAULT_PROFILE,
 ) -> dict[str, Any]:
     root = Path(out_root)
     assert modes and len(modes) <= len(spec.MODES) and len(set(modes)) == len(modes)
     assert all(mode in spec.MODES for mode in modes)
+    assert profile in spec.PROFILES, profile
     selected = tuple(all_contents() if contents is None else contents)
     assert selected and len(selected) <= 128
     root.mkdir(parents=True, exist_ok=True)
@@ -388,9 +401,13 @@ def generate(
         for mode in modes:
             if mode in content.modes:
                 entries.append(
-                    write_task(content, mode, root, token_seed=token_seed, overwrite=overwrite)
+                    write_task(
+                        content, mode, root, token_seed=token_seed, overwrite=overwrite, profile=profile
+                    )
                 )
-    manifest = {"schema_version": 1, "tasks": entries}
+    manifest: dict[str, Any] = {"schema_version": 1, "tasks": entries}
+    if profile != spec.DEFAULT_PROFILE:
+        manifest["profile"] = profile
     _write_manifest(root, manifest)
     return manifest
 

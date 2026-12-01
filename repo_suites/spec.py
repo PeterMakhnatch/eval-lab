@@ -17,6 +17,10 @@ HUB_KEYS = frozenset(
     ("claims", "unread_guard_kinds", "tasks", "assets_acl", "faults", "service", "service_config")
 )
 COMMS_MODES = {"team": "channel", "silent": "silent", "solo": "solo"}
+PROFILES = ("strict", "shared")
+DEFAULT_PROFILE = "strict"
+VERIFIER_MODES = {"strict": "separate", "shared": "shared"}
+NETWORK_MODES = {"strict": "no-network", "shared": "public"}
 MAX_FILES = 400
 MAX_FILE_CHARS = 200_000
 

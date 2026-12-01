@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,9 @@ FIXED_SEEDS = (3, 17)
 MAX_SEEDS = 64
 CONTROLS = {"oracle": 1.0, "literal_policy": 1.0, "nop": 0.0, "cheat": 0.0}
 USAGE = "usage: python -m repo_suites sim [check] [--seed N]..."
+SHARED = "shared"
+POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
+STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:
@@ -119,20 +123,61 @@ def _check_generation(root: Path) -> Path:
     return root / "pass-1"
 
 
-def check_preflight(out: Path) -> None:
+def _check_isolation(task_dir: Path, profile: str) -> None:
+    doc = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8"))
+    assert doc["verifier"]["environment_mode"] == spec.VERIFIER_MODES[profile], task_dir.name
+    modes = {doc[table]["network_mode"] for table in ("verifier", "agent", "environment")}
+    assert modes == {spec.NETWORK_MODES[profile]}, (task_dir.name, modes)
+    assert doc["metadata"].get("profile", spec.DEFAULT_PROFILE) == profile, task_dir.name
+    assert [hook["service"] for hook in doc["verifier"]["collect"]] == ["main"], task_dir.name
+    assert doc["agents"] and not any(doc["agents"].values()), task_dir.name
+
+
+def _preflight(out: Path, policy: str) -> tuple[int, dict[str, Any]]:
+    assert policy in POLICIES.values(), policy
     sibling = Path(sys.executable).with_name("harbor-audit")
     tool = str(sibling) if sibling.is_file() else shutil.which("harbor-audit")
     assert tool, "harbor-audit is not installed; a missing preflight is not a pass"
     proc = subprocess.run(
-        [tool, "preflight", str(out), "--policy", "strict-isolation", "--json"],
+        [tool, "preflight", str(out), "--policy", policy, "--json"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600.0, check=False,
     )
-    assert proc.returncode == 0, proc.stdout[-600:] + proc.stderr[-600:]
+    assert proc.returncode in (0, 1), proc.stdout[-600:] + proc.stderr[-600:]
     report = json.loads(proc.stdout)
-    assert report["policy"] == "strict-isolation" and report["passed"] is True
-    assert report["findings_count"] == 0 and report["findings"] == [] and report["tasks_failed"] == 0
+    assert report["policy"] == policy and report["passed"] is (proc.returncode == 0)
     assert {Path(task["path"]).name for task in report["tasks"]} >= set(SCENARIOS)
-    assert report["tasks_checked"] == len(report["tasks"]) == report["tasks_passed"]
+    assert report["tasks_checked"] == len(report["tasks"])
+    return proc.returncode, report
+
+
+def check_preflight(out: Path, policy: str = "strict-isolation") -> None:
+    code, report = _preflight(out, policy)
+    assert code == 0, json.dumps(report["findings"])[-600:]
+    assert report["findings_count"] == 0 and report["findings"] == [] and report["tasks_failed"] == 0
+    assert report["tasks_checked"] == report["tasks_passed"]
+
+
+def _check_shared(root: Path, strict: Path) -> None:
+    out = root / "shared-1"
+    first = builder.generate(out, modes=spec.MODES, profile=SHARED)
+    second = builder.generate(root / "shared-2", modes=spec.MODES, profile=SHARED)
+    assert first["profile"] == SHARED and sha256_text(canon(first)) == sha256_text(canon(second))
+    assert builder.check_manifest(out) == [] and builder.check_manifest(root / "shared-2") == []
+    base = json.loads((strict / "manifest.json").read_text(encoding="utf-8"))
+    assert "profile" not in base and len(base["tasks"]) == len(first["tasks"])
+    for left, right in zip(base["tasks"], first["tasks"], strict=True):
+        name = left["name"]
+        assert name == right["name"] and set(left["files"]) == set(right["files"]), name
+        changed = {path for path in left["files"] if left["files"][path] != right["files"][path]}
+        assert changed == {"task.toml"}, (name, changed)
+        assert builder.tree_digest(out / name) == right["tree_sha256"] != left["tree_sha256"], name
+        _check_isolation(strict / name, spec.DEFAULT_PROFILE)
+        _check_isolation(out / name, SHARED)
+    check_preflight(out, POLICIES[SHARED])
+    code, report = _preflight(out, POLICIES[spec.DEFAULT_PROFILE])
+    assert code == 1 and report["tasks_failed"] == report["tasks_checked"], report["tasks_failed"]
+    codes = {finding["code"] for finding in report["findings"]}
+    assert codes == STRICT_REFUSALS, sorted(codes)
 
 
 def _check_modes(out: Path, root: Path) -> None:
@@ -175,6 +220,7 @@ def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     except Exception as exc:
         return None, [_failure(None, "all", "determinism", exc)]
     failures = _guard("preflight", lambda: check_preflight(out))
+    failures.extend(_guard(SHARED, lambda: _check_shared(root / "generated", out)))
     failures.extend(_guard("modes", lambda: _check_modes(out, root / "modes")))
     return out, failures
 
@@ -201,7 +247,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"repo_suites.sim check: {len(SCENARIOS)} tasks x {len(CONTROLS)} controls passed on seeds "
         f"{list(seeds)} with {faults} injected faults; strict-isolation preflight 0 findings; "
-        "two-pass tree digests equal; silent and solo modes passed."
+        "two-pass tree digests equal; shared profile changes only task.toml with standard preflight "
+        "0 findings; silent and solo modes passed."
     )
     return 0
 

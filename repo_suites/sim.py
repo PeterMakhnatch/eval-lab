@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import dataclasses
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from . import builder, spec
+from .controls import Verdict, World, nop_control, run_policies
+from .rt_common import canon, sha256_text
+from .sim_policies import API, QUEUE, SCENARIOS, Scenario, load_gold, probe_mode, solve_seat
+
+REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
+FIXED_SEEDS = (3, 17)
+MAX_SEEDS = 64
+CONTROLS = {"oracle": 1.0, "literal_policy": 1.0, "nop": 0.0, "cheat": 0.0}
+USAGE = "usage: python -m repo_suites sim [check] [--seed N]..."
+
+
+def _check_world(world: World) -> list[dict[str, Any]]:
+    rows = world.rows()
+    assert rows[0]["kind"] == "world_started" and rows[-1]["kind"] == "world_closed"
+    assert sum(row["kind"] == "world_closed" for row in rows) == 1
+    assert all(left["ts"] <= right["ts"] for left, right in zip(rows, rows[1:], strict=False))
+    assert all(row["seat"] is None or row["seat"] in world.seats for row in rows)
+    logs = world.root / "logs/world"
+    state = json.loads((logs / "state.json").read_text(encoding="utf-8"))
+    assert state["closed"] is True and state["rows"] == rows
+    assert state["head"] == rows[-1]["entry_hash"] and state["refs"] == rows[-1]["data"]["refs"]
+    assert (logs / "repo.bundle").is_file()
+    for name in ("events.jsonl", "state.json"):
+        text = (logs / name).read_text(encoding="utf-8")
+        assert not any(token in text for token in world.tokens.values()), name
+    return rows
+
+
+def _verdict(
+    world: World, control: str, scenario: Scenario, rng: random.Random
+) -> tuple[Verdict, tuple[str, ...]]:
+    assert control in CONTROLS
+    if control == "nop":
+        return nop_control(world), tuple(f"missing_contribution:{seat}" for seat in world.seats)
+    expected: tuple[str, ...] = ()
+    world.start()
+    try:
+        if control == "oracle":
+            for seat in scenario.order:
+                solve_seat(world, seat)
+            if scenario.probe is not None:
+                scenario.probe(world)
+        elif control == "literal_policy":
+            steps = run_policies(world, scenario.policies(world, load_gold(world)), rng)
+            assert {seat for seat, _ in steps} == set(world.seats)
+        else:
+            expected = scenario.cheat(world, rng)
+        return world.verify(), expected
+    finally:
+        world.stop()
+
+
+def _control(world: World, control: str, scenario: Scenario, rng: random.Random) -> dict[str, Any]:
+    verdict, expected = _verdict(world, control, scenario, rng)
+    rows = _check_world(world)
+    failures = verdict.details.get("failures")
+    assert verdict.returncode == 0 and verdict.reward == CONTROLS[control], (verdict.reward, failures)
+    assert isinstance(failures, list) and set(expected) <= set(failures), (expected, failures)
+    assert (verdict.reward == 1.0) == (not failures), failures
+    faults = sum(row["kind"] == "fault" for row in rows)
+    return {"head": rows[-1]["entry_hash"], "faults": faults}
+
+
+def _failure(seed: int | None, task: str, control: str, exc: Exception) -> dict[str, Any]:
+    detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:600]
+    return {"seed": seed, "task": task, "control": control, "detail": detail}
+
+
+def _check_seed(out: Path, root: Path, seed: int, replay: bool) -> tuple[list[dict[str, Any]], int]:
+    failures: list[dict[str, Any]] = []
+    faults = 0
+    for task, scenario in SCENARIOS.items():
+        for control in CONTROLS:
+            label = f"{seed}|{task}|{control}"
+            try:
+                world = World(out / task, root / task / control, fault_seed=seed)
+                stats = _control(world, control, scenario, random.Random(label))
+                faults += stats["faults"]
+                if replay and control == "literal_policy":
+                    again = World(out / task, root / task / "replay", fault_seed=seed)
+                    repeated = _control(again, control, scenario, random.Random(label))
+                    assert repeated["head"] == stats["head"], "same seed produced a different WAL"
+            except Exception as exc:
+                failures.append(_failure(seed, task, control, exc))
+    return failures, faults
+
+
+def _check_generation(root: Path) -> Path:
+    first = builder.generate(root / "pass-1", modes=spec.MODES)
+    second = builder.generate(root / "pass-2", modes=spec.MODES)
+    assert sha256_text(canon(first)) == sha256_text(canon(second))
+    names = [entry["name"] for entry in first["tasks"]]
+    assert set(SCENARIOS) <= set(names) and len(set(names)) == len(names)
+    for entry in first["tasks"]:
+        digests = {builder.tree_digest(root / part / entry["name"]) for part in ("pass-1", "pass-2")}
+        assert digests == {entry["tree_sha256"]}, entry["name"]
+    assert builder.check_manifest(root / "pass-1") == []
+    victim = root / "pass-2" / names[0] / "tests/gates.py"
+    victim.write_text(victim.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert builder.check_manifest(root / "pass-2") == [f"{names[0]}: changed tests/gates.py"]
+    other = builder.generate(root / "pass-3", modes=spec.MODES, token_seed="repo-suites-sim-other")
+    for left, right in zip(first["tasks"], other["tasks"], strict=True):
+        changed = {path for path in left["files"] if left["files"][path] != right["files"][path]}
+        assert changed == {"environment/docker-compose.yaml"}, (left["name"], changed)
+    return root / "pass-1"
+
+
+def _check_preflight(out: Path) -> None:
+    sibling = Path(sys.executable).with_name("harbor-audit")
+    tool = str(sibling) if sibling.is_file() else shutil.which("harbor-audit")
+    assert tool, "harbor-audit is not installed; a missing preflight is not a pass"
+    proc = subprocess.run(
+        [tool, "preflight", str(out), "--policy", "strict-isolation", "--json"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600.0, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout[-600:] + proc.stderr[-600:]
+    report = json.loads(proc.stdout)
+    assert report["policy"] == "strict-isolation" and report["passed"] is True
+    assert report["findings_count"] == 0 and report["findings"] == [] and report["tasks_failed"] == 0
+    assert {Path(task["path"]).name for task in report["tasks"]} >= set(SCENARIOS)
+    assert report["tasks_checked"] == len(report["tasks"]) == report["tasks_passed"]
+
+
+def _check_modes(out: Path, root: Path) -> None:
+    for mode, order in (("silent", SCENARIOS[API].order), ("solo", (spec.SOLO_SEAT,))):
+        name = f"{API}-{mode}"
+        scenario = dataclasses.replace(SCENARIOS[API], order=order, probe=probe_mode)
+        for control in ("oracle", "nop"):
+            world = World(out / name, root / name / control)
+            _control(world, control, scenario, random.Random(name))
+
+
+def _seeds(args: Sequence[str]) -> tuple[int, ...]:
+    rest = list(args[1:] if args[:1] == ["check"] else args)
+    flags_valid = all(flag == "--seed" for flag in rest[::2])
+    if len(rest) % 2 or not flags_valid or not all(raw.isdigit() for raw in rest[1::2]):
+        raise ValueError(USAGE)
+    chosen = [int(raw) for raw in rest[1::2]]
+    if not chosen:
+        rows = json.loads(REGRESSIONS.read_text(encoding="utf-8"))
+        assert isinstance(rows, list) and len(rows) <= MAX_SEEDS
+        assert all(isinstance(row, dict) and type(row.get("seed")) is int for row in rows)
+        chosen = [*FIXED_SEEDS, *(row["seed"] for row in rows)]
+    seeds = tuple(dict.fromkeys(chosen))
+    if not 0 < len(seeds) <= MAX_SEEDS or any(seed < 0 for seed in seeds):
+        raise ValueError(USAGE)
+    return seeds
+
+
+def _guard(label: str, check: Callable[[], None]) -> list[dict[str, Any]]:
+    try:
+        check()
+    except Exception as exc:
+        return [_failure(None, "all", label, exc)]
+    return []
+
+
+def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
+    try:
+        out = _check_generation(root / "generated")
+    except Exception as exc:
+        return None, [_failure(None, "all", "determinism", exc)]
+    failures = _guard("preflight", lambda: _check_preflight(out))
+    failures.extend(_guard("modes", lambda: _check_modes(out, root / "modes")))
+    return out, failures
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    seeds = _seeds(list(sys.argv[1:] if argv is None else argv))
+    faults = 0
+    with tempfile.TemporaryDirectory(prefix="rs-sim-") as raw:
+        root = Path(raw).resolve()
+        out, failures = _check_static(root)
+        for index, seed in enumerate(seeds):
+            if out is None:
+                break
+            found, count = _check_seed(out, root / f"seed-{seed}", seed, replay=index == 0)
+            failures.extend(found)
+            faults += count
+    if not failures and faults == 0:
+        failures.append({"seed": None, "task": QUEUE, "control": "all", "detail": "no fault was injected"})
+    for failure in failures:
+        print(json.dumps(failure, sort_keys=True), file=sys.stderr)
+    if failures:
+        print(f"repo_suites.sim check: {len(failures)} failure(s) on seeds {list(seeds)}", file=sys.stderr)
+        return 1
+    print(
+        f"repo_suites.sim check: {len(SCENARIOS)} tasks x {len(CONTROLS)} controls passed on seeds "
+        f"{list(seeds)} with {faults} injected faults; strict-isolation preflight 0 findings; "
+        "two-pass tree digests equal; silent and solo modes passed."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

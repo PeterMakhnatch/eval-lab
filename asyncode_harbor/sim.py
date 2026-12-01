@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
 import threading
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -14,13 +16,14 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from asyncode_harbor.builder import generate_bundle
+from asyncode_harbor.builder import generate_bundle, task_name
 from asyncode_harbor.schema import fixture_catalog, load_catalog, seat_assignments
 
 _SOURCE = Path("/Users/petermakhnatch/Developer/AsynCodeBench")
 _PROTOCOLS = ("single", "serial_specialists", "async_private", "caid_manager", "async_manager")
 _PROFILES = ("seats-shared", "strict-separate")
 _REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
+_HARBOR_TASK_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*")
 _FIXED_SEEDS = (0,)
 _MAX_REGRESSIONS = 512
 _MAX_TASKS = 64
@@ -126,6 +129,25 @@ def _audit(report: _Report, executable: str | None, task_dir: Path, profile: str
             parsed.get("passed") is True and parsed.get("policy") == policy,
             f"preflight-{policy}-passed", parsed,
         )
+
+
+def _check_task_toml(report: _Report, task_dir: Path, profile: str, protocol: str) -> None:
+    doc = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8"))
+    label = f"{profile}-{protocol}"
+    name = doc["task"]["name"]
+    report.check(_HARBOR_TASK_NAME.fullmatch(name) is not None and ".." not in name, f"task-name-harbor-valid-{label}", name)
+    seats = doc.get("agents", {})
+    assert len(seats) <= _MAX_ASSIGNMENTS + 1
+    report.check(bool(seats) and not any(seats.values()), f"seat-tables-empty-{label}", seats)
+    instructions = [seat for seat in seats if not (task_dir / "instructions" / f"{seat}.md").is_file()]
+    report.check(not instructions, f"seat-instructions-present-{label}", instructions)
+    agent, verifier = doc["agent"], doc["verifier"]
+    if profile == "strict-separate":
+        isolated = (agent.get("network_mode") == "no-network" and verifier.get("network_mode") == "no-network"
+                    and verifier.get("environment_mode") == "separate")
+    else:
+        isolated = agent.get("network_mode") == "public" and "environment_mode" not in verifier
+    report.check(isolated, f"task-isolation-keys-{label}", {"agent": agent, "verifier": verifier})
 
 
 def _load_hub(report: _Report, task_dir: Path) -> Any | None:
@@ -288,6 +310,10 @@ def _check_ingestion(report: _Report) -> dict[str, int]:
         report.check(len(budgets) == 1, "real-task-equal-pace-budgets", task.task_id)
         scenarios += len(task.scenarios)
     report.check(scenarios == 95, "real-catalog-95-scenarios", scenarios)
+    names = {task_name(task, protocol, profile) for task in catalog.tasks for protocol in _PROTOCOLS for profile in _PROFILES}
+    valid = all(_HARBOR_TASK_NAME.fullmatch(name) is not None and ".." not in name for name in names)
+    expected = len(catalog.tasks) * len(_PROTOCOLS) * len(_PROFILES)
+    report.check(valid and len(names) == expected, "real-task-names-harbor-valid-unique", sorted(names)[:3])
     return {"real_tasks": len(catalog.tasks), "real_scenarios": scenarios}
 
 
@@ -306,6 +332,7 @@ def _generate_and_check(report: _Report, root: Path, rng: Random) -> None:
                 if pass_index == 0:
                     hashes[key] = digest
                     _audit(report, executable, task_dir, profile)
+                    _check_task_toml(report, task_dir, profile, protocol)
                     if profile == "seats-shared":
                         hub = _load_hub(report, task_dir)
                         if hub is not None:

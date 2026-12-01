@@ -20,6 +20,7 @@ SOURCE_NAME = "AsynCodeBench"
 SOURCE_RELEASE = "v0.4.2"
 SOURCE_REPOSITORY = "https://github.com/KaituoZhang/AsynCodeBench"
 SEAT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
+TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)*")
 DOCKERIGNORE = "**/__pycache__\n*.pyc\n*.pyo\n**/.git\n**/.env*\n**/*.pem\n**/*.key\n**/tests\n**/solution\n**/hidden\n.DS_Store\n"
 
 
@@ -131,6 +132,15 @@ def _tests_dockerfile() -> str:
     )
 
 
+def task_name(task: Task, protocol: str, isolation: str) -> str:
+    assert protocol in PROTOCOLS and isolation in ISOLATION_PROFILES
+    if len(task.task_id) > 128 or not TASK_ID.fullmatch(task.task_id):
+        raise ValueError(f"task_id cannot form a Harbor task name: {task.task_id!r}")
+    name = f"asyncode/{task.task_id.replace(':', '.')}.{protocol}.{isolation}"
+    assert ".." not in name and name.count("/") == 1
+    return name
+
+
 def _task_toml(task: Task, protocol: str, isolation: str, seats: list[str]) -> str:
     scenario = task.scenario(protocol)
     strict = isolation == "strict-separate"
@@ -150,7 +160,7 @@ def _task_toml(task: Task, protocol: str, isolation: str, seats: list[str]) -> s
         'artifacts = ["/logs/verifier/reward.json", "/logs/verifier/metrics.json", "/logs/world/events.jsonl"]',
         "",
         "[task]",
-        f"name = {_toml_value(f'asyncode/{task.task_id}/{protocol}/{isolation}')}",
+        f"name = {_toml_value(task_name(task, protocol, isolation))}",
         f"description = {_toml_value(f'{SOURCE_NAME} {task.task_id}: {protocol}, {isolation}')}",
         'version = "0.4.2"',
         'keywords = ["asyncodebench", "multi-agent", "dependency-aware"]',
@@ -187,8 +197,6 @@ def _task_toml(task: Task, protocol: str, isolation: str, seats: list[str]) -> s
     lines += ["", "[verifier.env]", f"ASYNCODE_WORKSPACE = {_toml_value(_runtime_root(task))}"]
     for seat in seats:
         lines += ["", f"[agents.{seat}]"]
-        if strict:
-            lines.append('network_mode = "no-network"')
     return "\n".join(lines) + "\n"
 
 

@@ -113,8 +113,7 @@ def _task_toml(pair: PairSpec, options: BuildOptions, task_name: str, merge_clas
     agent_timeout = options.agent_timeout_sec * (options.solo_time_scale if options.arm == "solo" else 1.0)
     verifier: dict[str, Any] = {"timeout_sec": options.verifier_timeout_sec}
     agent: dict[str, Any] = {"timeout_sec": agent_timeout}
-    agent_seats = {seat: {"network_mode": "no-network"} if options.isolation_profile == "strict-separate" else {}
-                   for seat in seats}
+    agent_seats: dict[str, dict[str, Any]] = {seat: {} for seat in seats}
     if options.isolation_profile == "strict-separate":
         verifier.update(environment_mode="separate", network_mode="no-network")
         agent["network_mode"] = "no-network"
@@ -412,6 +411,8 @@ def preflight_check(out_root: Path) -> list[str]:
                 errors.append(f"invalid strict-separate TOML: {root.name}")
             if not strict and ("environment_mode" in doc["verifier"] or config["freeze"] != "close"):
                 errors.append(f"invalid seats-shared TOML: {root.name}")
+            if not doc.get("agents") or any(doc["agents"].values()):
+                errors.append(f"seat tables must be empty: {root.name}")
             for dockerfile in root.rglob("Dockerfile"):
                 image = dockerfile.read_text(encoding="utf-8").splitlines()[0].removeprefix("FROM ")
                 if ":" not in image.rsplit("/", 1)[-1] or ":latest" in image:

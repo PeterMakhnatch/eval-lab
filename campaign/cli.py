@@ -13,6 +13,7 @@ from types import FrameType
 from typing import Any
 
 from campaign import __version__, fill, report, spend_cli
+from campaign import matrix as matrix_api
 from campaign.plan import Plan, PlanError, load
 from campaign.runner import EventLog, Expand, Runner, Stop, drive, expand_first_run, read_funds
 from campaign.system import RealSystem
@@ -127,6 +128,99 @@ def cmd_merge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _matrix_path(value: Path, cwd: Path) -> Path:
+    if value.is_absolute() or str(value).startswith("~/"):
+        return value
+    return cwd / value
+
+
+def _matrix_config(args: argparse.Namespace) -> matrix_api.MatrixConfig:
+    invoked = Path.cwd()
+    cwd = _matrix_path(args.cwd, invoked) if args.cwd is not None else invoked
+    out = _matrix_path(args.out, invoked)
+    task_dir = args.task_dir
+    if task_dir is None:
+        task_dir = cwd / "muster" / "tasks" / args.family / "build"
+    return matrix_api.MatrixConfig(
+        family=args.family,
+        task_dir=_matrix_path(task_dir, invoked),
+        model=args.model,
+        provider=args.provider,
+        k_seats=args.seats,
+        max_turns_per_seat=args.max_turns,
+        budget_usd=args.budget_usd,
+        guard=args.guard,
+        naming=args.naming,
+        seed=args.seed,
+        attempts=args.attempts,
+        concurrency=args.concurrency,
+        env=args.env,
+        key_env=args.key_env,
+        harbor=_matrix_path(args.harbor, invoked),
+        cwd=cwd,
+        output_root=_matrix_path(args.output_root, invoked) if args.output_root is not None else out / "output",
+        state_root=_matrix_path(args.state_root, invoked) if args.state_root is not None else out / "state",
+        ledger=_matrix_path(args.ledger, invoked) if args.ledger is not None else out / "spend-ledger.jsonl",
+        roster=_matrix_path(args.roster, invoked) if args.roster is not None else None,
+    )
+
+
+def cmd_matrix(args: argparse.Namespace) -> int:
+    out = _matrix_path(args.out, Path.cwd())
+    config = _matrix_config(args)
+    if not args.dry_run:
+        document = matrix_api.write_matrix_plan(config, out)
+        payload = {"matrix": document}
+        if args.json:
+            print(json.dumps(payload, indent=1, sort_keys=True))
+        else:
+            print(out / "plan.toml")
+        return 0
+    spec = matrix_api.build_matrix(config)
+    document = matrix_api.matrix_to_dict(spec)
+    rendered = matrix_api.render_plan_toml(spec, out)
+    if args.json:
+        payload = {"matrix": document, "plan_toml": rendered}
+        print(json.dumps(payload, indent=1, sort_keys=True))
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
+def _matrix_command(sub: Any) -> None:
+    child = sub.add_parser(
+        "matrix", help="generate a matched-budget PACE control-arm matrix",
+        description="generate a matched-budget PACE control-arm matrix",
+    )
+    child.set_defaults(run=cmd_matrix, guard=True)
+    add = child.add_argument
+    add("--family", required=True)
+    add("--task-dir", type=Path)
+    add("--model", required=True)
+    add("--provider", default="openrouter")
+    add("--seats", type=int, required=True)
+    add("--max-turns", type=int, required=True)
+    add("--budget-usd", type=float)
+    guard = child.add_mutually_exclusive_group()
+    guard.add_argument("--guard", dest="guard", action="store_true")
+    guard.add_argument("--no-guard", dest="guard", action="store_false")
+    add("--naming", choices=("muster", "silent"), default="muster")
+    add("--seed", type=int, default=0)
+    add("--out", type=Path, required=True)
+    add("--attempts", type=int, default=1)
+    add("--concurrency", type=int, default=2)
+    add("--env", choices=("docker", "daytona"), default="docker")
+    add("--key-env")
+    add("--harbor", type=Path, default=Path(matrix_api.DEFAULT_HARBOR))
+    add("--cwd", type=Path)
+    add("--output-root", type=Path)
+    add("--state-root", type=Path)
+    add("--ledger", type=Path)
+    add("--roster", type=Path)
+    add("--dry-run", action="store_true")
+    add("--json", action="store_true")
+
+
 def _command(sub: Any, name: str, text: str, handler: Callable[[argparse.Namespace], int]) -> Any:
     child = sub.add_parser(name, help=text, description=text)
     child.add_argument("plan", type=Path)
@@ -151,6 +245,7 @@ def parser(*, private: bool = False) -> argparse.ArgumentParser:
     filler.add_argument("--dry-run", action="store_true", help="print the rerun plan; start and write nothing")
     merge = _command(sub, "merge", "link every trial with a reward under DEST/<arm>", cmd_merge)
     merge.add_argument("dest", type=Path)
+    _matrix_command(sub)
     spend_cli.register(sub)
     return top
 
@@ -170,7 +265,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = command_parser.parse_args(values)
     try:
         return args.run(args)
-    except PlanError as error:
+    except (PlanError, matrix_api.MatrixError) as error:
         print(f"campaign: {error}", file=sys.stderr)
         return 3
 

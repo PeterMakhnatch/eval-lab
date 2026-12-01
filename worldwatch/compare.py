@@ -79,9 +79,9 @@ def _evaluate_compare_arm(
     assert len(discovered) <= MAX_TRIALS
     entries: list[_TrialEntry] = []
     for trial_dir, ecosystem in discovered:
-        val_row = classify_trial_validity(trial_dir, ecosystem, stall_seconds)
-        det_row = analyze_trial_detectors(trial_dir, ecosystem)
         bundle = load_trial_bundle(trial_dir, ecosystem)
+        val_row = classify_trial_validity(trial_dir, ecosystem, stall_seconds, bundle=bundle)
+        det_row = analyze_trial_detectors(trial_dir, ecosystem, bundle=bundle)
         key = _extract_pairing_key(trial_dir, bundle)
         toks = extract_trial_tokens(trial_dir, ecosystem, bundle)
         rew = bundle.reward

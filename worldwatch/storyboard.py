@@ -192,9 +192,9 @@ def _make_verdict(
 
 def _build_trial_entry(trial_dir: Path, ecosystem: str, margin_s: float) -> dict[str, Any]:
     bundle = load_trial_bundle(trial_dir, ecosystem)
-    validity = classify_trial_validity(trial_dir, ecosystem)
+    validity = classify_trial_validity(trial_dir, ecosystem, bundle=bundle)
     join_row = join_trial_steps(trial_dir, ecosystem, margin_s=margin_s, bundle=bundle)
-    det_row = analyze_trial_detectors(trial_dir, ecosystem, step_join=join_row)
+    det_row = analyze_trial_detectors(trial_dir, ecosystem, step_join=join_row, bundle=bundle)
     events = _storyboard_events(trial_dir, ecosystem, bundle)
     conflicts, cooperbench, bespoke = build_conflicts(bundle, det_row, events)
     seats, seats_total = _prepare_seats(join_row)

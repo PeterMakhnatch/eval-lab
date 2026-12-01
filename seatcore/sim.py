@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 from seatcore.chain import (
     GENESIS_HASH,
     MAX_JSON_DEPTH,
@@ -253,6 +254,56 @@ def _check_holdout_messages(seed: int) -> None:
         assert [row["ts"] for row in fallback] == [501.0, 502.0]
 
 
+def _check_agent_system(seed: int) -> None:
+    rng = random.Random(seed)
+    with tempfile.TemporaryDirectory() as raw_dir:
+        root = Path(raw_dir)
+        for topology in ("swarm", "legion"):
+            trial = root / topology
+            names = ["worker-1", "worker-2"]
+            rng.shuffle(names)
+            refs = [{"trajectory_path": f"{name}/trajectory.json"} for name in names]
+            refs.append({"trajectory_path": "../escape/trajectory.json"})
+            unified = {"steps": [{"observation": {"results": [{"subagent_trajectory_ref": refs}]}}]}
+            _write_text(trial / "agent/trajectory.json", json.dumps(unified))
+            if topology == "legion":
+                result = {"system_info": {"name": "legion"}, "system_result": {"agents": {}}}
+                _write_text(trial / "result.json", json.dumps(result))
+            else:
+                assert detect_ecosystem(trial) == "agent_system"
+            for name in names:
+                _write_text(trial / f"agent/{name}/trajectory.json", '{"schema_version":"ATIF-v1.0","steps":[]}')
+            post = {"username": names[0], "raw": "hello", "created_at": 1}
+            _write_text(trial / "system/board/posts.jsonl", json.dumps(post))
+            _write_text(trial / "system/board/unknown.jsonl", '{"value": 1}\nnot-json')
+            outside = root / f"outside-{topology}.jsonl"
+            _write_text(outside, '{"username":"escape","raw":"bad"}')
+            (trial / "system/board/escape.jsonl").symlink_to(outside)
+            rewards = {name: rng.random() for name in names}
+            if topology == "legion":
+                for name, reward in rewards.items():
+                    path = trial / f"system/grading/step-1/{name}/reward.json"
+                    _write_text(path, json.dumps({"reward": reward}))
+            bundle = load_agent_system_bundle(trial)
+            assert detect_agent_system_trial(trial) and detect_ecosystem(trial) == "agent_system"
+            assert bundle["system_name"] == ("legion" if topology == "legion" else None)
+            assert [agent["name"] for agent in bundle["agents"]] == ["worker-1", "worker-2"]
+            assert all(agent["trajectory"] is not None and agent["error"] is None for agent in bundle["agents"])
+            assert len(bundle["events"]) == 2 and bundle["events_bad_lines"] == 1
+            assert sum(event["recognized"] for event in bundle["events"]) == 1
+            assert any("symlink" in error for error in bundle["errors"])
+            assert any("unsafe agent trajectory" in error for error in bundle["errors"])
+            assert bundle == load_agent_system_bundle(trial)
+            actual = {grade["worker"]: grade["reward"] for grade in bundle["grades"]}
+            assert actual == (rewards if topology == "legion" else {})
+            external = root / f"external-{topology}"
+            external.mkdir()
+            linked = root / f"linked-{topology}"
+            (linked / "system").mkdir(parents=True)
+            (linked / "system/chat").symlink_to(external, target_is_directory=True)
+            assert not detect_agent_system_trial(linked)
+
+
 def _check_symlink_fail_closed(seed: int) -> None:
     rng = random.Random(seed)
     with tempfile.TemporaryDirectory() as raw_dir:
@@ -290,8 +341,9 @@ def main(argv: list[str] | None = None) -> int:
         _check_epoch_anchors(seed)
         _check_diff_hunks(seed)
         _check_holdout_messages(seed)
+        _check_agent_system(seed)
         _check_symlink_fail_closed(seed)
-    print("seatcore.sim check: 10 scenario groups passed; 7 new groups replayed on 3 seeds.")
+    print("seatcore.sim check: 11 scenario groups passed; 8 new groups replayed on 3 seeds.")
     return 0
 
 

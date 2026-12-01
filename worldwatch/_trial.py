@@ -530,7 +530,11 @@ def load_trial_bundle(
         else:
             result_state = "ready"
             res_map = parsed_res
-    if ecosystem == "bespoke":
+    if ecosystem == "agent_system":
+        from worldwatch._trial_agent_system import build_agent_system_trial
+        seats, extra_meta, grade_rewards = build_agent_system_trial(trial_dir, res_map)
+        facing_map = {s.seat: s.seat for s in seats}
+    elif ecosystem == "bespoke":
         seats, facing_map = _build_bespoke_seats(trial_dir, res_map)
         extra_meta = build_bespoke_extra_meta(trial_dir, res_map)
     else:
@@ -538,6 +542,8 @@ def load_trial_bundle(
         facing_map = {s.seat: s.seat for s in seats}
         extra_meta = build_cooper_extra_meta(trial_dir, res_map, seats) if ecosystem == "cooperbench" else {}
     rewards, primary, valid = _extract_rewards(trial_dir, res_map) if result_state == "ready" else ({}, None, False)
+    if ecosystem == "agent_system":
+        rewards.update(grade_rewards)
     exc_raw = _as_dict(res_map.get("exception_info")).get("exception_type")
     ag_exec = _as_dict(res_map.get("agent_execution"))
     ag_start = parse_iso_utc(ag_exec.get("started_at"))

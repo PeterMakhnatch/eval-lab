@@ -1,3 +1,3 @@
-from seatcore import chain, cooperbench, io, openrouter
+from seatcore import agent_system, chain, cooperbench, io, openrouter
 
-__all__ = ["chain", "cooperbench", "io", "openrouter"]
+__all__ = ["agent_system", "chain", "cooperbench", "io", "openrouter"]

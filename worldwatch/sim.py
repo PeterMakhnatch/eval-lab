@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import TypedDict
 
 from worldwatch._io import atomic_write_text
+from worldwatch._sim_agent_system import exercise_agent_system
 from worldwatch._sim_cases import (
     SimRun,
     SimViolation,
@@ -77,6 +78,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
         exercise_frontier_v2(run, root / "s9", Random(f"{seed}:frontier"), _capture_cli)
         exercise_cooper_audit(run, root / "s10", Random(f"{seed}:cooperaudit"), _capture_cli)
         exercise_harbor_audit_suite(run, root / "s11", Random(f"{seed}:harborsuite"))
+        exercise_agent_system(run, root / "s12", Random(f"{seed}:agentsystem"))
     digest = hashlib.sha256(canonical_json(run.digest_items).encode("utf-8")).hexdigest()
     return run, digest
 

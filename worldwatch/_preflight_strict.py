@@ -132,15 +132,37 @@ def _check_agent_network(doc: Mapping[str, Any], label: str, findings: list[dict
 
 
 def _check_process(doc: Mapping[str, Any], label: str, findings: list[dict[str, Any]]) -> None:
+    direct_paths = {("agent", "timeout_sec"), ("verifier", "timeout_sec")}
     for section in ("agent", "verifier"):
         value = finite_float(as_map(doc.get(section)).get("timeout_sec"))
-        if value is None or not 0.0 < value <= _MAX_TIMEOUT_SEC:
-            findings.append(make_finding("strict-process-guard", f"[{section}].timeout_sec must be in (0, 86400]", label))
+        if value is None or value <= 0.0:
+            findings.append(make_finding("strict-missing-timeout", f"[{section}].timeout_sec must be numeric and greater than zero", label))
+        elif value > _MAX_TIMEOUT_SEC:
+            findings.append(make_finding("strict-process-guard", f"[{section}].timeout_sec must not exceed 86400", label))
     for path, node in _config_nodes(doc):
+        if path in direct_paths:
+            continue
         if path and path[-1].endswith("timeout_sec"):
             value = finite_float(node)
             if value is None or not 0.0 < value <= _MAX_TIMEOUT_SEC:
                 findings.append(make_finding("strict-process-guard", f"{'.'.join(path)} must be in (0, 86400]", label))
+
+
+def _check_agents(doc: Mapping[str, Any], task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
+    agents = as_map(doc.get("agents"))
+    for name, raw in sorted(agents.items()):
+        if name == "main":
+            findings.append(make_finding("strict-main-seat-forbidden", "[agents.main] is forbidden; main is the world service", label))
+        seat = as_map(raw)
+        raw_path = seat.get("instruction_path", f"instructions/{name}.md")
+        valid = isinstance(raw_path, str) and bool(raw_path.strip()) and "\0" not in raw_path
+        candidate = Path(raw_path) if valid else Path()
+        if valid:
+            valid = not candidate.is_absolute() and ".." not in candidate.parts
+        if valid and not _regular(task_dir / candidate, task_dir):
+            valid = False
+        if not valid:
+            findings.append(make_finding("strict-missing-seat-instruction", f"agent {name} needs a regular task-local instruction file", label))
 
 
 def _string_list(value: Any) -> list[str] | None:
@@ -207,22 +229,66 @@ def _instruction_tokens(instruction: str) -> list[str]:
         return instruction.split()
 
 
+def _is_dockerfile(path: Path) -> bool:
+    name = path.name.lower()
+    return name.startswith("dockerfile") or name.endswith(".dockerfile")
+
+
 def _forbidden_docker_source(source: str) -> bool:
     clean = source.replace("\\", "/").strip("\"'")
     parts = [part for part in clean.split("/") if part and part != "."]
     return any(part in ("tests", "solution", "hidden", ".git", "keys") or part.startswith(".env") for part in parts)
 
 
+def _base_image_pinned(image: str, stages: set[str]) -> bool:
+    lowered = image.lower()
+    if lowered == "scratch" or lowered in stages:
+        return True
+    if "@" in image:
+        return re.fullmatch(r"[^@]+@[A-Za-z][A-Za-z0-9_+.-]*:[A-Za-z0-9=_-]+", image) is not None
+    final = image.rsplit("/", 1)[-1]
+    _, separator, tag = final.rpartition(":")
+    return bool(separator and tag and tag.lower() != "latest")
+
+
+def _allowed_logs_sticky_chmod(command: str) -> bool:
+    tokens = _instruction_tokens(command)
+    if tokens.count("1777") != 1:
+        return False
+    targets = tokens[tokens.index("1777") + 1 :]
+    return bool(targets) and all(
+        (target == "/logs" or target.startswith("/logs/")) and ".." not in Path(target).parts
+        for target in targets
+    )
+
+
+def _forbidden_chmod(instruction: str) -> bool:
+    for match in re.finditer(r"\bchmod\b[^;&\n]*", instruction):
+        command = match.group(0)
+        if re.search(r"[ug]\+s", command):
+            return True
+        dangerous_mode = re.search(r"(?:777|[2467][0-7]{3})\b", command)
+        if dangerous_mode and not _allowed_logs_sticky_chmod(command):
+            return True
+    return False
+
+
 def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
     text = _read(path, task_dir)
     if text is None:
         return
+    stages: set[str] = set()
     for instruction in _docker_instructions(text):
         tokens = _instruction_tokens(instruction)
         if not tokens:
             continue
         operation = tokens[0].upper()
         args = [token for token in tokens[1:] if not token.startswith("--")]
+        if operation == "FROM":
+            if not args or not _base_image_pinned(args[0], stages):
+                findings.append(make_finding("strict-unpinned-base-image", f"{rel} FROM must use a non-latest tag, digest, scratch, or earlier stage", label))
+            if len(args) >= 3 and args[1].upper() == "AS":
+                stages.add(args[2].lower())
         sources = args[:-1] if operation in ("COPY", "ADD") and len(args) >= 2 else []
         if any(_forbidden_docker_source(source) for source in sources):
             findings.append(make_finding("strict-dockerfile-leak", f"{rel} copies sealed or secret material", label))
@@ -230,7 +296,7 @@ def _check_dockerfile(path: Path, rel: str, task_dir: Path, label: str, findings
             pinned = any(token.lower().startswith("--checksum=sha256:") for token in tokens[1:]) or any("checksum=sha256:" in source.lower() for source in sources)
             if not pinned:
                 findings.append(make_finding("strict-dockerfile-leak", f"{rel} has an unpinned remote ADD", label))
-        if operation == "RUN" and (re.search(r"\bchmod\b[^;&\n]*(?:777|[2467][0-7]{3})\b", instruction) or "nopasswd" in instruction.lower() or re.search(r"\bchmod\b[^;&\n]*u\+s", instruction)):
+        if operation == "RUN" and (_forbidden_chmod(instruction) or "nopasswd" in instruction.lower()):
             findings.append(make_finding("strict-dockerfile-leak", f"{rel} enables setuid, world writes, or passwordless sudo", label))
         from_stage = any(token.startswith("--from=") for token in tokens[1:])
         escapes = any(".." in Path(source).parts or source.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", source) for source in sources)
@@ -268,7 +334,7 @@ def _dockerignore_complete(text: str) -> bool:
 
 def _check_dockerignores(files: list[tuple[Path, str]], task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
     available = {rel: path for path, rel in files if path.name == ".dockerignore"}
-    parents = sorted({str(Path(rel).parent) for _, rel in files if Path(rel).name.lower() == "dockerfile" or rel.lower().endswith(".dockerfile")})
+    parents = sorted({str(Path(rel).parent) for path, rel in files if _is_dockerfile(path)})
     for parent in parents:
         rel = ".dockerignore" if parent == "." else f"{parent}/.dockerignore"
         text = _read(available[rel], task_dir, 65_536) if rel in available else None
@@ -282,7 +348,7 @@ def _check_secret_files(files: list[tuple[Path, str]], task_dir: Path, label: st
         if (name.startswith(".env") and not name.endswith((".example", ".template"))) or name.endswith(_SECRET_SUFFIXES):
             findings.append(make_finding("strict-secret-leak", f"secret-bearing file is forbidden: {rel}", label))
             continue
-        if not (name.endswith(_TEXT_SUFFIXES) or name == "dockerfile" or name.endswith(".dockerfile")):
+        if not (name.endswith(_TEXT_SUFFIXES) or _is_dockerfile(path)):
             continue
         text = _read(path, task_dir)
         if text is not None and _TOKEN_RE.search(text):
@@ -370,10 +436,11 @@ def check_strict_isolation(task_dir: Path, label: str, findings: list[dict[str, 
         _check_verifier(doc, task_dir, label, findings)
         _check_agent_network(doc, label, findings)
         _check_process(doc, label, findings)
+        _check_agents(doc, task_dir, label, findings)
         _check_config(doc, label, findings)
     check_strict_compose(task_dir, label, findings)
     for path, rel in files:
-        if path.name.lower() == "dockerfile" or rel.lower().endswith(".dockerfile"):
+        if _is_dockerfile(path):
             _check_dockerfile(path, rel, task_dir, label, findings)
     _check_dockerignores(files, task_dir, label, findings)
     _check_secret_files(files, task_dir, label, findings)

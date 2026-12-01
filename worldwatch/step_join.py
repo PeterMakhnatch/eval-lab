@@ -68,6 +68,10 @@ def _candidate_traj_paths(
     trial_dir: Path, ecosystem: str, seat_info: SeatInfo, seats: tuple[SeatInfo, ...]
 ) -> list[Path]:
     cands: list[Path] = []
+    if ecosystem == "agent_system":
+        if _valid_seat(seat_info.seat):
+            cands.append(trial_dir / "agent" / seat_info.seat / "trajectory.json")
+        return cands
     if ecosystem == "bespoke":
         if _valid_seat(seat_info.seat):
             cands.append(trial_dir / "agent" / seat_info.seat / "trajectory.json")
@@ -451,7 +455,7 @@ def join_trial_steps(
     bundle: TrialBundle | None = None,
     events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    assert ecosystem in ("olam", "bespoke", "cooperbench")
+    assert ecosystem in ("olam", "bespoke", "cooperbench", "agent_system")
     clean_margin = _validate_margin(margin_s)
     tdir = Path(trial_dir)
     bun = bundle if bundle is not None else load_trial_bundle(tdir, ecosystem)

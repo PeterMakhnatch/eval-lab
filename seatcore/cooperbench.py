@@ -12,6 +12,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from seatcore.agent_system import detect_agent_system_trial
 from seatcore.io import (
     check_no_symlink_ancestors,
     parse_iso_epoch,
@@ -173,6 +174,8 @@ def detect_ecosystem(
 ) -> str | None:
     if has_cooperbench_markers(trial_dir, result_doc, config_doc, lock_doc):
         return "cooperbench"
+    if detect_agent_system_trial(trial_dir, result_doc):
+        return "agent_system"
     return None
 
 

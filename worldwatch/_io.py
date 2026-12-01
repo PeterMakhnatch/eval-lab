@@ -381,24 +381,46 @@ def classify_trial_dir(directory: Path) -> str | None:
             return None
         if has_cooperbench_markers(directory, result_doc=None, config_doc=cfg_doc, lock_doc=lock_doc):
             return "cooperbench"
-        return "bespoke" if _has_bespoke_markers(directory) else "olam"
+        if _has_bespoke_markers(directory):
+            return "bespoke"
+        if _has_olam_live_markers(directory):
+            return "olam"
+        from seatcore.agent_system import detect_agent_system_trial
+        return "agent_system" if detect_agent_system_trial(directory) else "olam"
     if isinstance(res_doc, dict) and "n_total_trials" in res_doc and "trial_name" not in res_doc:
         return None
     if has_cooperbench_markers(directory, result_doc=res_doc, config_doc=cfg_doc, lock_doc=lock_doc):
         return "cooperbench"
+    if isinstance(res_doc, dict) and not is_job_cfg and any(key in res_doc for key in ("system_info", "system_result")):
+        return "agent_system"
     if isinstance(res_doc, dict) and ("trial_name" in res_doc or "seat_results" in res_doc):
         if _has_bespoke_markers(directory) and "seat_results" not in res_doc:
             return "bespoke"
         env_imp = str(((res_doc.get("config") or {}).get("environment") or {}).get("import_path") or "")
         if ("TeamEnvironment" in env_imp or "HardenedTeamEnvironment" in env_imp) and "seat_results" not in res_doc:
             return "bespoke"
+        if _has_olam_live_markers(directory):
+            return "olam"
+        if not is_job_cfg:
+            from seatcore.agent_system import detect_agent_system_trial
+            if detect_agent_system_trial(directory, result_doc=res_doc):
+                return "agent_system"
         return "olam"
     if isinstance(cfg_doc, dict) and not is_job_cfg and ("trial_name" in cfg_doc or "participants" in cfg_doc):
-        return "bespoke" if _has_bespoke_markers(directory) else "olam"
+        if _has_bespoke_markers(directory):
+            return "bespoke"
+        if _has_olam_live_markers(directory):
+            return "olam"
+        from seatcore.agent_system import detect_agent_system_trial
+        return "agent_system" if detect_agent_system_trial(directory, result_doc=res_doc) else "olam"
     if _has_bespoke_markers(directory):
         return "bespoke"
     if _has_olam_live_markers(directory):
         return "olam"
+    if not is_job_cfg:
+        from seatcore.agent_system import detect_agent_system_trial
+        if detect_agent_system_trial(directory, result_doc=res_doc):
+            return "agent_system"
     return None
 
 

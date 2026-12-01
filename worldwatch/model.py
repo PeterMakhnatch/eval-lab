@@ -60,7 +60,7 @@ MAX_ALERTS = 50_000
 DEFAULT_STALL_SECONDS = 300.0
 DEFAULT_MAX_REJECT_RATIO = 0.5
 
-ECOSYSTEMS = ("olam", "bespoke", "cooperbench")
+ECOSYSTEMS = ("olam", "bespoke", "cooperbench", "agent_system")
 
 CRITICAL_TRIPWIRES = frozenset({
     "broken-hash-chain",

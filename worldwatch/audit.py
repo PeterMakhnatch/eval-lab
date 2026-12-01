@@ -167,6 +167,8 @@ def _cooper_meta(bundle: TrialBundle) -> dict[str, Any] | None:
 
 
 def _format_label(ecosystem: str, bundle: TrialBundle, events_total: int) -> str:
+    if ecosystem == "agent_system":
+        return "agent-system"
     if ecosystem == "cooperbench":
         return "cooperbench"
     if ecosystem == "bespoke":
@@ -233,16 +235,16 @@ def _analyze_trial(
     skip_detectors: bool, skip_step_join: bool,
 ) -> dict[str, Any]:
     bundle = load_trial_bundle(trial_dir, ecosystem)
-    validity = classify_trial_validity(trial_dir, ecosystem, stall_seconds)
+    validity = classify_trial_validity(trial_dir, ecosystem, stall_seconds, bundle=bundle)
     joined = None if skip_step_join else join_trial_steps(
         trial_dir, ecosystem, margin_s=margin_s, bundle=bundle
     )
     if skip_detectors:
         detected = None
     elif joined is None:
-        detected = analyze_trial_detectors(trial_dir, ecosystem)
+        detected = analyze_trial_detectors(trial_dir, ecosystem, bundle=bundle)
     else:
-        detected = analyze_trial_detectors(trial_dir, ecosystem, step_join=joined)
+        detected = analyze_trial_detectors(trial_dir, ecosystem, step_join=joined, bundle=bundle)
     events_total = int(
         (joined or detected or {}).get("events_count", 0)
     )

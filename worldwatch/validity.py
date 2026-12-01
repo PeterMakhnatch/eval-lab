@@ -19,7 +19,14 @@ from worldwatch._trial import (
     TrialBundle,
     load_trial_bundle,
 )
-from worldwatch.model import DEFAULT_STALL_SECONDS, ECOSYSTEMS, InputError, stamp_utc
+from worldwatch.model import (
+    DEFAULT_STALL_SECONDS,
+    ECOSYSTEMS,
+    InputError,
+    as_list,
+    as_map,
+    stamp_utc,
+)
 
 _EXACT_COMB_LIMIT = 25_000
 _MAX_SUPPORT = 1_000_000
@@ -221,6 +228,11 @@ def _load_validity_logs(
     ecosystem: str,
     bundle: TrialBundle,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
+    if ecosystem == "agent_system":
+        agent_system = as_map(bundle.extra_meta.get("agent_system"))
+        events = [row for row in as_list(agent_system.get("events")) if isinstance(row, dict)]
+        corrupt = bool(agent_system.get("events_bad_lines") or agent_system.get("errors"))
+        return events, corrupt, False
     if ecosystem == "bespoke":
         b_path = find_bespoke_board_log(trial_dir)
         events, chain_ok, _ = (
@@ -321,10 +333,13 @@ def classify_trial_validity(
     trial_dir: Path,
     ecosystem: str,
     stall_seconds: float = DEFAULT_STALL_SECONDS,
+    *,
+    bundle: TrialBundle | None = None,
 ) -> dict[str, Any]:
     assert ecosystem in ECOSYSTEMS
     assert stall_seconds > 0 and math.isfinite(stall_seconds)
-    bundle = load_trial_bundle(trial_dir, ecosystem)
+    bundle = load_trial_bundle(trial_dir, ecosystem) if bundle is None else bundle
+    assert bundle.path == trial_dir and bundle.ecosystem == ecosystem
     if bundle.result_state == "missing":
         return _validity_row(bundle, measured=False, reason="unfinished-trial")
     if bundle.result_state == "unreadable":

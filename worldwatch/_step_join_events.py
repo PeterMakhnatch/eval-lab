@@ -214,8 +214,11 @@ def _bundle_extra(bundle: TrialBundle) -> Mapping[str, Any]:
 def _load_raw_events(
     trial_dir: Path, ecosystem: str, bundle: TrialBundle, events: list[dict[str, Any]] | None,
 ) -> tuple[list[dict[str, Any]], str]:
+    extra = _bundle_extra(bundle)
+    if ecosystem == "agent_system":
+        rows = events if events is not None else _dict_rows(as_map(extra.get("agent_system")).get("events"))
+        return rows, "agent_system" if events is not None or "agent_system" in extra else "none"
     if ecosystem == "cooperbench":
-        extra = _bundle_extra(bundle)
         rows = events if events is not None else _dict_rows(as_map(extra.get("cooperbench")).get("events"))
         source = "cooperbench_hub" if events is not None or "cooperbench" in extra else "none"
         return rows, source
@@ -239,14 +242,16 @@ def _load_raw_events(
 def load_event_source(
     trial_dir: Path, ecosystem: str, bundle: TrialBundle, events: list[dict[str, Any]] | None,
 ) -> tuple[list[dict[str, Any]], str]:
-    assert ecosystem in ("olam", "bespoke", "cooperbench")
+    assert ecosystem in ("olam", "bespoke", "cooperbench", "agent_system")
     return _load_raw_events(trial_dir, ecosystem, bundle, events)
 
 
 def normalize_event_stream(
     events: list[dict[str, Any]], ecosystem: str, facing_map: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    assert ecosystem in ("olam", "bespoke", "cooperbench")
+    assert ecosystem in ("olam", "bespoke", "cooperbench", "agent_system")
+    if ecosystem == "agent_system":
+        return [row for row in events if row.get("recognized") is True]
     if ecosystem == "bespoke":
         normalized = _normalize_bespoke(events, facing_map)
     elif ecosystem == "cooperbench":

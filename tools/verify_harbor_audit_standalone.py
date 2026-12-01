@@ -42,12 +42,21 @@ assert not m.requires('harbor-audit'), m.requires('harbor-audit')
 """
 _FIXTURE_SCRIPT = """from pathlib import Path
 from random import Random
+from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
+from worldwatch._sim_agent_system import write_agent_system_trial
 from worldwatch._sim_cooper_audit import _write_cooper_trial
 from worldwatch.sim_fixture import write_bespoke_trial
 root = Path.cwd().parent
 for index, mode in enumerate(('solo', 'silent', 'talk_clean')):
     _write_cooper_trial(root / 'cooper', mode, Random(8100 + index))
 write_bespoke_trial(root / 'bespoke' / 'trial', trial_name='bespoke-standalone')
+agent_system = root / 'agent_system'
+write_agent_system_trial(agent_system, topology='swarm', seed=4299)
+assert detect_agent_system_trial(agent_system)
+bundle = load_agent_system_bundle(agent_system)
+assert bundle['system_name'] == 'swarm', bundle['system_name']
+assert bundle['events'] and bundle['agents'], bundle
+assert not bundle['errors'] and not bundle['events_bad_lines'], bundle
 """
 _TASK_TOML = """schema_version = "1.4"
 artifacts = ["/logs/world/events.jsonl"]
@@ -275,6 +284,8 @@ def _run(
 def _write_strict_task(task: Path) -> None:
     files = {
         "task.toml": _TASK_TOML,
+        "instructions/p1.md": "Instruction for p1.\n",
+        "instructions/p2.md": "Instruction for p2.\n",
         "environment/Dockerfile": "FROM python:3.13-slim\nCOPY world/ /world/\n",
         "environment/world/world.py": "print('ok')\n",
         "environment/seat/Dockerfile": "FROM python:3.13-slim\n",
@@ -286,7 +297,7 @@ def _write_strict_task(task: Path) -> None:
         "tests/verify.py": "print('ok')\n",
         "solution/solve.sh": "#!/bin/sh\nexit 0\n",
     }
-    assert len(files) == 11
+    assert len(files) == 13
     for relative, text in files.items():
         path = task / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -301,15 +312,20 @@ def _run_cli_steps(
     env: dict[str, str],
 ) -> None:
     cooper, bespoke, task = work / "cooper", work / "bespoke" / "trial", work / "strict-task"
+    agent_system = work / "agent_system"
     out = work / "out"
     out.mkdir()
     _run(steps, "help", [str(harbor), "--help"], cwd=cwd, env=env, expect_stdout="usage:")
     _run(steps, "audit-json", [str(harbor), str(cooper), "--json"], cwd=cwd, env=env, json_stdout=True)
+    _run(steps, "audit-agent-system-json", [str(harbor), str(agent_system), "--json"], cwd=cwd, env=env, json_stdout=True)
     _run(steps, "audit-github", [str(harbor), "audit", str(cooper), "--github", "--out", str(out / "x.md")], cwd=cwd, env=env, markdown_path=out / "x.md")
     _run(steps, "diff", [str(harbor), "diff", str(cooper), "--github", "--html", str(out / "d.html")], cwd=cwd, env=env, markdown_stdout=True, html_paths=(out / "d.html",))
     _run(steps, "pace", [str(harbor), "pace", str(cooper), "--github", "--out", str(out / "p.md")], cwd=cwd, env=env, markdown_path=out / "p.md")
     _run(steps, "view-cooper", [str(harbor), "view", str(cooper), "--out", str(out / "v.html")], cwd=cwd, env=env, html_paths=(out / "v.html",))
     _run(steps, "view-bespoke", [str(harbor), "view", str(bespoke), "--out", str(out / "vb.html")], cwd=cwd, env=env, html_paths=(out / "vb.html",))
+    _run(steps, "view-agent-system", [str(harbor), "view", str(agent_system), "--out", str(out / "va.html")], cwd=cwd, env=env, html_paths=(out / "va.html",))
+    worldwatch = harbor.with_name("worldwatch")
+    _run(steps, "detectors-agent-system", [str(worldwatch), "detectors", str(agent_system), "--json"], cwd=cwd, env=env, json_stdout=True)
     _run(steps, "preflight-strict", [str(harbor), "preflight", "--policy", "strict-isolation", str(task)], cwd=cwd, env=env)
     _run(steps, "sim-check", [str(harbor), "sim", "check"], cwd=cwd, env=env, timeout=_SIM_TIMEOUT_S)
 

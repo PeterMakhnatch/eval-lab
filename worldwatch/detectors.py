@@ -410,13 +410,29 @@ def _applicable_detectors(
     return [name for name in DETECTOR_NAMES if name in applicable]
 
 
+def _load_detector_events(
+    trial_dir: Path, ecosystem: str, bundle: TrialBundle
+) -> tuple[list[dict[str, Any]], bool | None, str | None, bool]:
+    if ecosystem == "agent_system":
+        raw_events = as_map(bundle.extra_meta.get("agent_system")).get("events")
+        events = [row for row in as_list(raw_events) if isinstance(row, dict)]
+        return events, None, None, bool(events)
+    ev_path = find_bespoke_board_log(trial_dir) if ecosystem == "bespoke" else find_olam_event_log(trial_dir)
+    if ev_path is None:
+        return [], None, None, False
+    events, chain_ok, chain_err = read_jsonl_static(ev_path, require_seq=(ecosystem != "bespoke"), root=trial_dir)
+    return events, chain_ok, chain_err, True
+
+
 def analyze_trial_detectors(
     trial_dir: Path,
     ecosystem: str,
     *,
     step_join: Mapping[str, Any] | None = None,
+    bundle: TrialBundle | None = None,
 ) -> dict[str, Any]:
-    bundle = load_trial_bundle(trial_dir, ecosystem)
+    bundle = load_trial_bundle(trial_dir, ecosystem) if bundle is None else bundle
+    assert bundle.path == trial_dir and bundle.ecosystem == ecosystem
     cooper_breakdown: dict[str, Any] | None = None
     if ecosystem == "cooperbench":
         cooper = as_map(bundle.extra_meta.get("cooperbench"))
@@ -426,12 +442,7 @@ def analyze_trial_detectors(
         chain_ok = chain_err = None
         hits_list, cooper_breakdown, applicable = evaluate_cooper_detectors(bundle)
     else:
-        ev_path = find_bespoke_board_log(trial_dir) if ecosystem == "bespoke" else find_olam_event_log(trial_dir)
-        events, chain_ok, chain_err = (
-            read_jsonl_static(ev_path, require_seq=(ecosystem != "bespoke"), root=trial_dir)
-            if ev_path is not None
-            else ([], None, None)
-        )
+        events, chain_ok, chain_err, has_event_log = _load_detector_events(trial_dir, ecosystem, bundle)
         bundle = with_olam_seat_alias(bundle, events)
         joined_map = step_join if step_join is not None else join_trial_steps(trial_dir, ecosystem, bundle=bundle, events=events)
         dup_unseen, dup_seen = rule_duplicates(events, bundle, step_join=joined_map)
@@ -445,7 +456,7 @@ def analyze_trial_detectors(
             rule_post_settlement_waste(events, bundle),
             unauth_rel,
             cred_over,
-            _rule_silent_seat(events, bundle, ev_path is not None),
+            _rule_silent_seat(events, bundle, has_event_log),
             _rule_tool_friction(events, bundle),
             _rule_message_neglect(events, bundle),
             rule_batch_blind_act(events, bundle, joined_map),
@@ -455,9 +466,7 @@ def analyze_trial_detectors(
         )
         applicable = _applicable_detectors(events, bundle, joined_map, hits_list)
     assert tuple(h.name for h in hits_list) == DETECTOR_NAMES
-    detectors_map = {h.name: h.as_dict() for h in hits_list}
-    triggered = [h.name for h in hits_list if h.fired]
-    record = {
+    record: dict[str, Any] = {
         "trial": bundle.trial_name,
         "path": str(trial_dir),
         "ecosystem": ecosystem,
@@ -466,8 +475,8 @@ def analyze_trial_detectors(
         "reward": bundle.reward,
         "chain_ok": chain_ok,
         "chain_error": chain_err,
-        "triggered": triggered,
-        "detectors": detectors_map,
+        "triggered": [h.name for h in hits_list if h.fired],
+        "detectors": {h.name: h.as_dict() for h in hits_list},
         "applicable": applicable,
     }
     if cooper_breakdown is not None:

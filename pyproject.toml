@@ -39,6 +39,7 @@ worldwatch = "worldwatch.cli:main"
 cooperseats = "cooperseats.cli:main"
 harbor-audit = "worldwatch.cli:main_audit"
 asyncode-harbor = "asyncode_harbor.cli:main"
+repo-suites = "repo_suites.cli:main"
 
 [dependency-groups]
 benchmarks = [
@@ -65,7 +66,7 @@ exclude-newer = "7 days"
 default-groups = ["dev"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/evallab", "seatcore", "tidegauge", "muster", "campaign", "worldwatch", "cooperseats", "coordkit", "asyncode_harbor"]
+packages = ["src/evallab", "seatcore", "tidegauge", "muster", "campaign", "worldwatch", "cooperseats", "coordkit", "asyncode_harbor", "repo_suites"]
 
 [tool.ruff]
 line-length = 100

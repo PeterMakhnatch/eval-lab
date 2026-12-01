@@ -238,10 +238,12 @@ def _check_chain(report: _Report, hub: Any, root: Path, rng: Random) -> None:
     report.check(not hub.verify_event_chain(path), "chain-tamper-rejected")
 
 
-def _request(url: str, payload: bytes | None = None) -> tuple[int, str]:
+def _request(url: str, payload: bytes | None = None, token: str | None = None) -> tuple[int, str]:
     request = urllib.request.Request(url, data=payload, method="GET" if payload is None else "POST")
     if payload is not None:
         request.add_header("Content-Type", "application/json")
+    if token is not None:
+        request.add_header("Authorization", "Bearer " + token)
     try:
         with urllib.request.urlopen(request, timeout=_HTTP_TIMEOUT_SECONDS) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
@@ -266,19 +268,23 @@ def _check_http(report: _Report, hub: Any, task: Any, task_dir: Path, root: Path
     nonce = f"private-{rng.getrandbits(64)}"
     message = json.dumps({"sender": manager, "recipient": recipient, "content": nonce}).encode()
     server = hub.create_server("127.0.0.1", 0, task_dir / "environment" / "task.json", root / "http-logs")
+    tokens = {seat: "token-" + seat for seat in (manager, *specialists)}
+    server.state.tokens = {token: seat for seat, token in tokens.items()}
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         thread.start()
-        send_status, _ = _request(base + "/send", message)
+        send_status, _ = _request(base + "/send", message, tokens[manager])
         report.check(send_status == 200, "http-private-send", send_status)
-        inbox_status, inbox_body = _request(base + f"/inbox?seat={recipient}")
-        other_status, other_body = _request(base + f"/inbox?seat={other}")
+        inbox_status, inbox_body = _request(base + f"/inbox?seat={recipient}", token=tokens[recipient])
+        other_status, other_body = _request(base + f"/inbox?seat={other}", token=tokens[other])
+        leak_status, _ = _request(base + f"/inbox?seat={recipient}", token=tokens[other])
         report.check(inbox_status == 200 and nonce in inbox_body, "http-recipient-sees-message", inbox_body)
         report.check(other_status == 200 and nonce not in other_body, "http-other-cannot-see-message", other_body)
+        report.check(leak_status == 403, "http-cross-seat-inbox-refused", leak_status)
         close_status, _ = _request(base + "/admin/close", b"")
         repeat_status, _ = _request(base + "/admin/close", b"")
-        send_after_status, _ = _request(base + "/send", message)
+        send_after_status, _ = _request(base + "/send", message, tokens[manager])
         health_status, health_body = _request(base + "/health")
         report.check(close_status == 200, "http-first-close-succeeds", close_status)
         report.check(repeat_status == 410, "http-repeated-close-410", repeat_status)

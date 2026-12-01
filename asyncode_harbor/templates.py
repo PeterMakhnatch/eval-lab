@@ -146,6 +146,17 @@ class HubState:
         if len(data) > 1048576:
             raise ValueError("config limit")
         self.config = decode_json(data)
+        tokens = json.loads(os.environ.get("SEAT_TOKENS", "{}"))
+        agents = json.loads(os.environ.get("SEAT_AGENTS", "{}"))
+        if not isinstance(tokens, dict) or not isinstance(agents, dict) or len(tokens) > 64 or len(agents) > 64:
+            raise ValueError("seat token limit")
+        if not all(isinstance(token, str) and token and isinstance(service, str) for token, service in tokens.items()):
+            raise ValueError("invalid seat tokens")
+        if not all(isinstance(service, str) and isinstance(agent, str) and agent for service, agent in agents.items()):
+            raise ValueError("invalid seat agents")
+        self.tokens = {token: agents.get(service, service) for token, service in tokens.items()}
+        if len(set(self.tokens.values())) != len(tokens):
+            raise ValueError("duplicate seat identity")
         self.log_dir = Path(log_dir)
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.events_path = self.log_dir / "events.jsonl"
@@ -198,6 +209,13 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(5)
     def log_message(self, format, *args):
         return
+    def identity(self):
+        authorization = self.headers.get("Authorization", "")
+        token = authorization.removeprefix("Bearer ")
+        seat = self.server.state.tokens.get(token)
+        if not authorization.startswith("Bearer ") or seat is None:
+            raise RequestError(401, "bad_token")
+        return seat
     def reply(self, status, payload):
         data = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
         self.send_response_only(status)
@@ -243,6 +261,9 @@ class Handler(BaseHTTPRequestHandler):
             recipients = query.get("recipient", query.get("seat", []))
             if len(recipients) != 1 or not recipients[0]:
                 raise RequestError(400, "recipient required")
+            seat = self.identity()
+            if recipients[0] != seat:
+                raise RequestError(403, "seat_mismatch")
             with self.server.state.lock:
                 messages = [{key: event[key] for key in ("seq", "sender", "recipient", "content")} for event in self.server.state.messages if event.get("recipient") == recipients[0]]
             self.reply(200, {"messages": messages})
@@ -257,9 +278,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.state.closed:
                     raise RequestError(410, "closed")
                 if path == "/send":
-                    result = self.send_message(self.body())
+                    result = self.send_message(self.body(), self.identity())
                 elif path == "/checkpoint":
-                    result = self.checkpoint(self.body())
+                    result = self.checkpoint(self.body(), self.identity())
                 elif path == "/admin/close":
                     result = self.close()
                 else:
@@ -267,21 +288,25 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, result)
         except (RequestError, ValueError) as error:
             self.fail(error)
-    def send_message(self, body):
+    def send_message(self, body, seat):
         sender, recipient, content = body.get("sender"), body.get("recipient"), body.get("content")
         if not all(isinstance(value, str) and value for value in (sender, recipient)) or not isinstance(content, str):
             raise RequestError(400, "sender, recipient, and content required")
+        if sender != seat:
+            raise RequestError(403, "seat_mismatch")
         if not allowed_send(self.server.state.config, sender, recipient, self.server.state.completed):
             raise RequestError(403, "message forbidden")
         event = append_event(self.server.state.log_dir, {"type": "message", "sender": sender, "recipient": recipient, "content": content})
         self.server.state.messages.append(event)
         return {"event": event}
-    def checkpoint(self, body):
+    def checkpoint(self, body, seat):
         agent_id = body.get("agent_id")
         completed = body.get("completed", False)
         results = body.get("dependency_results", {})
         if not isinstance(agent_id, str) or not agent_id or type(completed) is not bool or not isinstance(results, dict):
             raise RequestError(400, "invalid checkpoint")
+        if agent_id != seat:
+            raise RequestError(403, "seat_mismatch")
         event = append_event(self.server.state.log_dir, {"type": "checkpoint", "agent_id": agent_id, "completed": completed, "dependency_results": results})
         record = {"checkpoint_id": "agent-" + str(event["seq"]), "logical_step": event["seq"], "checkpoint_type": "agent", "agent_id": agent_id, "workspace_kind": "integrated", "dependency_results": results}
         with self.server.state.checkpoints_path.open("a", encoding="utf-8") as stream:

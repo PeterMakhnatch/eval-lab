@@ -37,6 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     preflight.add_argument("--json", action="store_true")
     sim = commands.add_parser("sim")
     sim.add_argument("arguments", nargs=argparse.REMAINDER)
+    smoke = commands.add_parser("docker-smoke")
+    smoke.add_argument("--arm", choices=ARMS, action="append", dest="arms")
+    smoke.add_argument("--control", choices=("oracle", "nop", "spoof"), action="append", dest="controls")
     return parser
 
 
@@ -96,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
             import importlib
             sim_main = importlib.import_module("cooperseats.sim").main
             return sim_main(args.arguments)
+        if args.command == "docker-smoke":
+            from .docker_smoke import main as smoke_main
+            selected = [("--arm", value) for value in args.arms or []]
+            selected += [("--control", value) for value in args.controls or []]
+            return smoke_main([part for option in selected for part in option])
         parser.error("unknown command")
     except (OSError, ValueError) as exc:
         print(f"cooperseats: {exc}", file=sys.stderr)

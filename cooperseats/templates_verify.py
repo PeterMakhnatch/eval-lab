@@ -401,6 +401,7 @@ def run_feature(v, slot, patch, limit):
         log.write(f"=== feature {slot} with {argument or 'base'} ===\n".encode())
         log.flush()
         proc = subprocess.Popen(["bash", str(v.inp / "runner.sh"), tests, argument], cwd=repo,
+                                env=dict(os.environ, COOP_PATCHES=str(patches)),
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = proc.wait(timeout=limit)

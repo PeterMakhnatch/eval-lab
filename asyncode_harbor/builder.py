@@ -16,6 +16,7 @@ from .schema import (
 from .templates import hub_source, test_script, verifier_source
 
 BASE_IMAGE = "python:3.12.11-slim"
+TOKEN_SEED = "asyncode-harbor-seat-auth-v1"
 SOURCE_NAME = "AsynCodeBench"
 SOURCE_RELEASE = "v0.4.2"
 SOURCE_REPOSITORY = "https://github.com/KaituoZhang/AsynCodeBench"
@@ -88,6 +89,39 @@ def _seats(task: Task, protocol: str) -> list[tuple[str, Assignment]]:
     return sorted(seats, key=lambda item: item[0])
 
 
+def _seat_tokens(
+    task: Task, seated: list[tuple[str, Assignment]], protocol: str, isolation: str
+) -> dict[str, str]:
+    tokens = {}
+    for service, _ in seated:
+        material = f"{TOKEN_SEED}|{task.task_id}|{protocol}|{isolation}|{service}"
+        tokens[service] = "ah-" + hashlib.sha256(material.encode()).hexdigest()[:40]
+    assert len(tokens) == len(seated)
+    return tokens
+
+
+def _seat_compose(service: str, assignment: Assignment, root: str, token: str) -> list[str]:
+    return [
+        f"  {service}:",
+        "    build:",
+        "      context: ./seat",
+        "      dockerfile: Dockerfile",
+        f"    working_dir: {_toml_value(root)}",
+        '    command: ["sleep", "infinity"]',
+        "    init: true",
+        "    depends_on:",
+        "      main:",
+        "        condition: service_healthy",
+        "    networks:",
+        f"      {service}-world:",
+        "    environment:",
+        f"      SEAT: {_toml_value(service)}",
+        f"      SEAT_AGENT: {_toml_value(assignment.agent_id)}",
+        f"      SEAT_TOKEN: {_toml_value(token)}",
+        '      WORLD: "http://world:8000"',
+    ]
+
+
 def _main_dockerfile() -> str:
     return (
         f"FROM {BASE_IMAGE}\n"
@@ -96,7 +130,7 @@ def _main_dockerfile() -> str:
         "COPY hub/async_hub.py /world/async_hub.py\n"
         "COPY task.json /world/task.json\n"
         "RUN mkdir -p /logs /logs/world \\\n"
-        "    && chmod '$ASYNCODE_LOG_MODE' /logs /logs/world \\\n"
+        "    && chmod \"$ASYNCODE_LOG_MODE\" /logs /logs/world \\\n"
         "    && chmod +t /logs /logs/world\n"
     )
 
@@ -108,7 +142,7 @@ def _seat_dockerfile(task: Task) -> str:
         "ENV ASYNCODE_LOG_MODE=1777",
         f"WORKDIR {root}",
         "RUN mkdir -p /logs /logs/world \\",
-        "    && chmod '$ASYNCODE_LOG_MODE' /logs /logs/world \\",
+        "    && chmod \"$ASYNCODE_LOG_MODE\" /logs /logs/world \\",
         "    && chmod +t /logs /logs/world",
     ]
     if task.fixture:
@@ -126,7 +160,7 @@ def _tests_dockerfile() -> str:
         "COPY test.sh /tests/test.sh\n"
         "COPY task.json /tests/task.json\n"
         "RUN mkdir -p /logs /logs/world /logs/verifier \\\n"
-        "    && chmod '$ASYNCODE_LOG_MODE' /logs /logs/world /logs/verifier \\\n"
+        "    && chmod \"$ASYNCODE_LOG_MODE\" /logs /logs/world /logs/verifier \\\n"
         "    && chmod +t /logs /logs/world /logs/verifier \\\n"
         "    && chmod +x /tests/test.sh\n"
     )
@@ -200,8 +234,12 @@ def _task_toml(task: Task, protocol: str, isolation: str, seats: list[str]) -> s
     return "\n".join(lines) + "\n"
 
 
-def _compose(seats: list[str], task: Task) -> str:
+def _compose(seated: list[tuple[str, Assignment]], task: Task, protocol: str, isolation: str) -> str:
     root = _runtime_root(task)
+    seats = [service for service, _ in seated]
+    tokens = _seat_tokens(task, seated, protocol, isolation)
+    token_config = json.dumps({token: service for service, token in tokens.items()}, sort_keys=True, separators=(",", ":"))
+    agent_config = json.dumps({service: assignment.agent_id for service, assignment in seated}, sort_keys=True, separators=(",", ":"))
     lines = [
         "services:",
         "  main:",
@@ -211,6 +249,8 @@ def _compose(seats: list[str], task: Task) -> str:
         '    command: ["python3", "/world/async_hub.py"]',
         "    environment:",
         '      ASYNCODE_LOG_DIR: "/logs/world"',
+        f"      SEAT_TOKENS: {_toml_value(token_config)}",
+        f"      SEAT_AGENTS: {_toml_value(agent_config)}",
         "    networks:",
     ]
     for seat in seats:
@@ -223,24 +263,8 @@ def _compose(seats: list[str], task: Task) -> str:
         "      retries: 15",
         "      start_period: 2s",
     ]
-    for seat in seats:
-        lines += [
-            f"  {seat}:",
-            "    build:",
-            "      context: ./seat",
-            "      dockerfile: Dockerfile",
-            f"    working_dir: {_toml_value(root)}",
-            '    command: ["sleep", "infinity"]',
-            "    init: true",
-            "    depends_on:",
-            "      main:",
-            "        condition: service_healthy",
-            "    networks:",
-            f"      {seat}-world:",
-            "    environment:",
-            f"      SEAT: {_toml_value(seat)}",
-            '      WORLD: "http://world:8000"',
-        ]
+    for service, assignment in seated:
+        lines += _seat_compose(service, assignment, root, tokens[service])
     lines += ["", "networks:"]
     for seat in seats:
         lines += [f"  {seat}-world:", "    internal: true"]
@@ -331,7 +355,7 @@ def _bundle_files(task: Task, protocol: str, isolation: str) -> tuple[dict[str, 
     config_text = _json_text(config)
     files = {
         "task.toml": _task_toml(task, protocol, isolation, seats),
-        "environment/docker-compose.yaml": _compose(seats, task),
+        "environment/docker-compose.yaml": _compose(seated, task, protocol, isolation),
         "environment/Dockerfile": _main_dockerfile(),
         "environment/seat/Dockerfile": _seat_dockerfile(task),
         "environment/hub/async_hub.py": hub_source(),

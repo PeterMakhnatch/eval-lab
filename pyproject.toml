@@ -36,6 +36,7 @@ tidegauge = "tidegauge.cli:main"
 muster = "muster.cli:main"
 campaign = "campaign.cli:main"
 worldwatch = "worldwatch.cli:main"
+cooperseats = "cooperseats.cli:main"
 harbor-audit = "worldwatch.cli:main_audit"
 
 [dependency-groups]
@@ -63,7 +64,7 @@ exclude-newer = "7 days"
 default-groups = ["dev"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/evallab", "seatcore", "tidegauge", "muster", "campaign", "worldwatch"]
+packages = ["src/evallab", "seatcore", "tidegauge", "muster", "campaign", "worldwatch", "cooperseats"]
 
 [tool.ruff]
 line-length = 100

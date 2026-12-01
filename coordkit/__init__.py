@@ -8,13 +8,17 @@ from .codec import Reject
 from .idempotency import IdempotencyCache
 from .inbox import InboxStore
 from .ratelimit import TokenBucket
+from .rfc4299 import export_agent_system_bundle, export_system_snapshot, redact_value
 from .server import CoordConfig, CoordWorld
 from .tasks import TaskDagStore
 
 if TYPE_CHECKING:
     from .shakeout import run_aa_shakeout, run_protocol_shakeout
 
-__all__ = ["CoordConfig", "CoordWorld", "IdempotencyCache", "InboxStore", "PathClaimTable", "Reject", "TaskDagStore", "TokenBucket", "run_aa_shakeout", "run_protocol_shakeout"]
+__all__ = [
+    "CoordConfig", "CoordWorld", "IdempotencyCache", "InboxStore", "PathClaimTable", "Reject", "TaskDagStore", "TokenBucket",
+    "export_agent_system_bundle", "export_system_snapshot", "redact_value", "run_aa_shakeout", "run_protocol_shakeout",
+]
 LAZY_NAMES = ("run_aa_shakeout", "run_protocol_shakeout")
 
 

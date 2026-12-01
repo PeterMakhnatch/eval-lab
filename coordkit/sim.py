@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ._sim_faults import FAULT_SCENARIOS, SEATS, Scenario, SimRun, SimViolation
+from ._sim_rfc4299 import RFC4299_SCENARIOS
 from ._sim_shakeouts import SHAKEOUT_SCENARIOS
 from ._sim_walks import CORE_SCENARIOS, EPS, _Ctx
 from .server import CoordConfig
@@ -90,7 +91,7 @@ def _inbox_walk(run: SimRun, rng: random.Random, root: Path) -> None:
     ctx.finish()
 
 
-SCENARIOS: tuple[tuple[str, Scenario], ...] = (*CORE_SCENARIOS, ("inbox_walk", _inbox_walk), *FAULT_SCENARIOS, *SHAKEOUT_SCENARIOS)
+SCENARIOS: tuple[tuple[str, Scenario], ...] = (*CORE_SCENARIOS, ("inbox_walk", _inbox_walk), *FAULT_SCENARIOS, *SHAKEOUT_SCENARIOS, *RFC4299_SCENARIOS)
 assert len({name for name, _ in SCENARIOS}) == len(SCENARIOS)
 
 

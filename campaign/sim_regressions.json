@@ -1,5 +1,12 @@
 [
   {
+    "seed": 1124012,
+    "step": "scorecard/rfc-efficiency",
+    "invariant": "scorecard-rfc-ratio-of-sums-and-missingness",
+    "detail": "RFC arms need same-trial reward and token evidence, and observable turns and duration, for efficiency rates",
+    "known": false
+  },
+  {
     "seed": 1124010,
     "step": "admission/reserve-equality",
     "invariant": "cap-admission-exposure",

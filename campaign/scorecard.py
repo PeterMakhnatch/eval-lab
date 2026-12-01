@@ -2,34 +2,48 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 import os
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from campaign._scorecard_metrics import Usage, trial_metrics
+from seatcore.agent_system import detect_agent_system_trial
 from seatcore.chain import canonical_json
 from worldwatch._chain import (
     find_bespoke_board_log,
     find_cooperbench_event_log,
     find_olam_event_log,
-    find_olam_proxy_log,
     read_jsonl_static,
 )
+from worldwatch._compare_arms import _extract_pairing_key, _parse_arm_spec
 from worldwatch._compare_triad import _classify_arm_role
-from worldwatch._io import atomic_write_text, discover_trials, read_tolerant_json_object
-from worldwatch._trial import load_trial_bundle
-from worldwatch.compare import run_compare
+from worldwatch._io import atomic_write_text, discover_trials
+from worldwatch._trial import TrialBundle, load_trial_bundle
+from worldwatch.compare import (
+    _MAX_METRIC_ABS,
+    _PASS_THRESHOLD,
+    _ArmEval,
+    _build_comparison,
+    _summarize_arm,
+    _TrialEntry,
+)
 from worldwatch.dashboard import esc
+from worldwatch.detectors import analyze_trial_detectors
 from worldwatch.model import (
+    DEFAULT_STALL_SECONDS,
     MAX_REPORT_JSON_NODES,
+    MAX_TRIALS,
     InputError,
     as_list,
     as_map,
     finite_float,
-    nonneg_int,
     sanitize_surrogates,
 )
+from worldwatch.validity import classify_trial_validity
 
 _MAX_ARMS = 64
 _PASS_COMPARISONS = ("S0k_vs_S1", "Sk_vs_S1", "Sk_vs_S0k", "Sk_guard_vs_Sk")
@@ -74,130 +88,92 @@ def _root_specs(root: Path) -> tuple[list[str], str]:
     return [f"{name}={path}" for name, path in entries], str(root)
 
 
-def _usage_row(row: Mapping[str, Any]) -> tuple[int | None, int | None, int | None]:
-    tokens = as_map(row.get("tokens"))
-    inp = nonneg_int(row.get("prompt_tokens"))
-    if inp is None:
-        inp = nonneg_int(row.get("input_tokens"))
-    if inp is None:
-        inp = nonneg_int(row.get("n_input_tokens"))
-    if inp is None:
-        inp = nonneg_int(tokens.get("input"))
-    out = nonneg_int(row.get("completion_tokens"))
-    if out is None:
-        out = nonneg_int(row.get("output_tokens"))
-    if out is None:
-        out = nonneg_int(row.get("n_output_tokens"))
-    if out is None:
-        out = nonneg_int(tokens.get("output"))
-    total = nonneg_int(row.get("total_tokens"))
-    if total is None:
-        total = nonneg_int(tokens.get("total"))
-    if total is None and (inp is not None or out is not None):
-        total = (inp or 0) + (out or 0)
-    return inp, out, total
+@dataclass(slots=True)
+class _Budget:
+    token_sums: list[int] = field(default_factory=lambda: [0, 0, 0])
+    token_counts: list[int] = field(default_factory=lambda: [0, 0, 0])
+    turns: int = 0
+    turn_trials: int = 0
+    timed_turns: int = 0
+    timed_trials: int = 0
+    seconds: float = 0.0
 
-
-def _combine_usage(usages: Iterable[tuple[int | None, int | None, int | None]]) -> tuple[int | None, int | None, int | None] | None:
-    sums = [0, 0, 0]
-    counts = [0, 0, 0]
-    found = False
-    for usage in usages:
-        if not any(value is not None for value in usage):
-            continue
-        found = True
-        for idx, value in enumerate(usage):
+    def observe(self, usage: Usage, turns: int | None, seconds: float | None) -> None:
+        for i, value in enumerate(usage):
             if value is not None:
-                sums[idx] += value
-                counts[idx] += 1
-    if not found:
-        return None
-    return (
-        sums[0] if counts[0] else None,
-        sums[1] if counts[1] else None,
-        sums[2] if counts[2] else None,
+                self.token_sums[i] += value
+                self.token_counts[i] += 1
+        if turns is not None:
+            self.turns += turns
+            self.turn_trials += 1
+            if seconds is not None:
+                assert math.isfinite(seconds) and seconds > 0
+                self.timed_turns += turns
+                self.timed_trials += 1
+                self.seconds += seconds
+
+    def summary(self, entries: Sequence[_TrialEntry], arm: Mapping[str, Any]) -> dict[str, Any]:
+        token_means = {
+            key: round(total / count, 3) if count else None
+            for key, total, count in zip(
+                ("mean_input", "mean_output", "mean_total"), self.token_sums, self.token_counts, strict=True
+            )
+        }
+        measured = [(e.reward, e.tokens) for e in entries if e.measured and e.reward is not None and e.tokens is not None]
+        tokens = sum(count for _, count in measured)
+        rewards = math.fsum(reward for reward, _ in measured)
+        mean_tokens = tokens / len(measured) if measured else None
+        successes = sum(1 for e in entries if e.measured and e.reward is not None and e.reward >= _PASS_THRESHOLD)
+        pass_rate = successes / arm["measured"] if successes else None
+        return {
+            "tokens": token_means,
+            "mean_tokens": token_means["mean_total"],
+            "total_tokens": self.token_sums[2] if self.token_counts[2] else None,
+            "mean_measured_tokens": round(mean_tokens, 3) if mean_tokens is not None else None,
+            "tokens_per_success": round(mean_tokens / pass_rate, 3) if mean_tokens is not None and pass_rate else None,
+            "mean_turns": round(self.turns / self.turn_trials, 6) if self.turn_trials else None,
+            "turns_per_minute": round(60.0 * self.timed_turns / self.seconds, 6) if self.timed_trials else None,
+            "reward_per_100k_tokens": round(100_000.0 * rewards / tokens, 6) if tokens > 0 else None,
+            "efficiency_trials": {"turns": self.turn_trials, "timed_turns": self.timed_trials, "reward_and_tokens": len(measured)},
+        }
+
+
+def _system_record(
+    bundle: TrialBundle, entry: _TrialEntry, usage: Usage, turns: int | None, seconds: float | None,
+) -> dict[str, Any]:
+    system = bundle.extra_meta["agent_system"]
+    services = Counter(row["service"] for row in system["events"] if row["recognized"])
+    return {
+        "trial": bundle.trial_name, "task": bundle.task_name, "system": system["system_name"],
+        "agent_count": len(bundle.seats), "recognized_events": services.total(), "services": dict(services),
+        "turns": turns, "duration_seconds": seconds, "input_tokens": usage[0], "output_tokens": usage[1],
+        "tokens": entry.tokens, "cost_usd": entry.cost_usd,
+        "reward": entry.reward if entry.measured else None,
+        "grades": [{k: grade[k] for k in ("step", "worker", "reward")} for grade in system["grades"]],
+    }
+
+
+def _trial_entry(bundle: TrialBundle, tokens: int | None, cost: float | None) -> _TrialEntry:
+    path, ecosystem = bundle.path, bundle.ecosystem
+    validity = classify_trial_validity(path, ecosystem, bundle=bundle)
+    detectors = analyze_trial_detectors(path, ecosystem, bundle=bundle)
+    reward, valid = bundle.reward, bundle.reward_valid
+    measured, reason = validity["measured"], validity["reason"]
+    if reward is not None and not -_MAX_METRIC_ABS <= reward <= _MAX_METRIC_ABS:
+        reward, valid, measured, reason = None, False, False, "invalid_reward_magnitude"
+    raw_mode = bundle.extra_meta.get("comms_mode")
+    return _TrialEntry(
+        trial=bundle.trial_name, path=str(path), key=_extract_pairing_key(path, bundle),
+        measured=measured, unmeasured_reason=reason, reward=reward, reward_valid=valid,
+        cost_usd=cost if cost is not None and 0 <= cost <= _MAX_METRIC_ABS else None,
+        tokens=tokens, triggered=frozenset(detectors["triggered"]),
+        comms_mode=raw_mode.strip().lower() if isinstance(raw_mode, str) and raw_mode.strip() else None,
     )
-
-
-def _rows_usage(rows: Iterable[Mapping[str, Any]]) -> tuple[int | None, int | None, int | None] | None:
-    return _combine_usage(_usage_row(row) for row in rows)
-
-
-def _result_usage(trial_dir: Path, ecosystem: str) -> tuple[int | None, int | None, int | None] | None:
-    doc, err = read_tolerant_json_object(trial_dir / "result.json", root=trial_dir)
-    if err is not None or doc is None:
-        return None
-    if ecosystem == "bespoke":
-        agents = as_map(as_map(as_map(doc.get("agent_result")).get("metadata")).get("agents"))
-        usage = _rows_usage(as_map(value) for value in agents.values())
-        if usage is not None:
-            return usage
-    seats = as_list(doc.get("seat_results"))
-    if seats:
-        usage = _rows_usage(as_map(as_map(item).get("agent_result")) for item in seats)
-        if usage is not None:
-            return usage
-    return _rows_usage((as_map(doc.get("agent_result")),))
-
-
-def _atif_usage(path: Path, trial_dir: Path) -> tuple[int | None, int | None, int | None] | None:
-    doc, err = read_tolerant_json_object(path, root=trial_dir)
-    if err is not None or doc is None:
-        return None
-    final = as_map(doc.get("final_metrics"))
-    inp = nonneg_int(final.get("total_prompt_tokens"))
-    out = nonneg_int(final.get("total_completion_tokens"))
-    if inp is not None or out is not None:
-        return inp, out, (inp or 0) + (out or 0)
-    rows = []
-    for step in as_list(doc.get("steps"))[:100_000]:
-        item = as_map(step)
-        if item.get("is_copied_context") is not True and item.get("source") == "agent":
-            rows.append(as_map(item.get("metrics")))
-    return _rows_usage(rows)
-
-
-def _trial_usage(trial_dir: Path, ecosystem: str) -> tuple[int | None, int | None, int | None] | None:
-    proxy = trial_dir / "agent" / "proxy-usage.jsonl" if ecosystem == "bespoke" else find_olam_proxy_log(trial_dir)
-    if proxy is not None and os.path.lexists(proxy):
-        rows, _, _ = read_jsonl_static(proxy, require_seq=False, root=trial_dir)
-        usage = _rows_usage(rows)
-        if usage is not None:
-            return usage
-    for rel in ("agent/proxy-usage.json", "proxy-usage.json", "artifacts/proxy-usage.json"):
-        doc, err = read_tolerant_json_object(trial_dir / rel, root=trial_dir)
-        if err is None and doc is not None:
-            total = as_map(doc.get("total"))
-            usage = _rows_usage((total if total else doc,))
-            if usage is not None:
-                return usage
-    usage = _result_usage(trial_dir, ecosystem)
-    if usage is not None:
-        return usage
-    bundle = load_trial_bundle(trial_dir, ecosystem)
-    return _combine_usage(
-        usage for usage in (
-            _atif_usage(seat.atif.path, trial_dir)
-            for seat in bundle.seats if seat.is_model and seat.atif is not None
-        ) if usage is not None
-    )
-
-
-def _mean_usage(usages: Iterable[tuple[int | None, int | None, int | None] | None]) -> dict[str, float | None]:
-    sums = [0, 0, 0]
-    counts = [0, 0, 0]
-    for usage in usages:
-        if usage is None:
-            continue
-        for idx, value in enumerate(usage):
-            if value is not None:
-                sums[idx] += value
-                counts[idx] += 1
-    means = [round(sums[idx] / counts[idx], 3) if counts[idx] else None for idx in range(3)]
-    return {"mean_input": means[0], "mean_output": means[1], "mean_total": means[2]}
 
 
 def _event_log(trial_dir: Path, ecosystem: str) -> Path | None:
+    if ecosystem == "agent_system":
+        return None
     if ecosystem == "bespoke":
         return find_bespoke_board_log(trial_dir)
     if ecosystem == "cooperbench":
@@ -230,27 +206,46 @@ def _validity(arm: Mapping[str, Any]) -> dict[str, int]:
     }
 
 
-def _enrich_arm(source: Mapping[str, Any]) -> dict[str, Any]:
-    arm = dict(source)
-    trials = discover_trials(Path(str(arm["path"])))
-    if len(trials) != int(arm.get("total_trials") or 0):
-        raise ScorecardError(f"arm trials changed during scoring: {arm.get('arm')}")
-    usages = []
+def _score_arm(name: str, path: Path) -> _ArmEval:
+    if not path.is_dir():
+        raise ScorecardError(f"arm path is not a directory: {path}")
+    trials = discover_trials(path)
+    if not trials:
+        raise ScorecardError(f"arm {name!r} ({path}) contains no trials")
+    assert len(trials) <= MAX_TRIALS
+    entries: list[_TrialEntry] = []
+    systems: list[dict[str, Any]] = []
+    budget = _Budget()
     unread = denied = verified = tampered = 0
     for trial_dir, ecosystem in trials:
-        usages.append(_trial_usage(trial_dir, ecosystem))
+        if ecosystem in ("bespoke", "olam") and (
+            os.path.lexists(trial_dir / "system") or os.path.lexists(trial_dir / "agent/trajectory.json")
+        ) and detect_agent_system_trial(trial_dir):
+            ecosystem = "agent_system"
+        bundle = load_trial_bundle(trial_dir, ecosystem)
+        usage, turns, seconds, cost = trial_metrics(bundle)
+        entry = _trial_entry(bundle, usage[2], cost)
+        entries.append(entry)
+        budget.observe(usage, turns, seconds)
+        if ecosystem == "agent_system":
+            systems.append(_system_record(bundle, entry, usage, turns, seconds))
         u, d, v, t = _guard_trial(trial_dir, ecosystem)
         unread += u
         denied += d
         verified += v
         tampered += t
+    entries.sort(key=lambda item: (item.key, item.trial, item.path))
+    evaluated = _summarize_arm(name, path, tuple(entries))
+    arm = evaluated.summary
     detectors = as_map(arm.get("detector_counts"))
     total = int(arm.get("total_trials") or 0)
     arm.update({
         "role": None,
         "validity": _validity(arm),
         "mean_valid_reward": arm.get("mean_measured_reward"),
-        "tokens": _mean_usage(usages),
+        **budget.summary(entries, arm),
+        "agent_system_trials": systems,
+        "recognized_system_events": sum(row["recognized_events"] for row in systems) if systems else None,
         "guard": {
             "dup_unseen": int(detectors.get("dup_unseen") or 0),
             "batch_blind_act": int(detectors.get("batch_blind_act") or 0),
@@ -261,7 +256,22 @@ def _enrich_arm(source: Mapping[str, Any]) -> dict[str, Any]:
             "hash_chain_verification_rate": round(verified / total, 6) if verified and total else 0.0,
         },
     })
-    return arm
+    return evaluated
+
+
+def _score_arms(specs: list[str]) -> dict[str, Any]:
+    if not 2 <= len(specs) <= _MAX_ARMS:
+        raise ScorecardError(f"between 2 and {_MAX_ARMS} arm paths are required")
+    parsed = [_parse_arm_spec(spec) for spec in specs]
+    names = [label or path.resolve().name for label, path in parsed]
+    if len(set(names)) != len(names):
+        names = [label or str(path) for label, path in parsed]
+    if len(set(names)) != len(names):
+        raise ScorecardError("arm labels must be distinct")
+    evaluated = [_score_arm(name, path) for name, (_, path) in zip(names, parsed, strict=True)]
+    report, _ = _build_comparison(evaluated, command="compare", html_path=None, alpha=0.05,
+                                  stall_seconds=DEFAULT_STALL_SECONDS, seed=0, require_triad=False)
+    return report
 
 
 def _assign_roles(arms: list[dict[str, Any]], triad: Mapping[str, Any] | None) -> None:
@@ -355,8 +365,8 @@ def run_scorecard(*, root: Path | None = None, arm_specs: list[str] | None = Non
     specs, root_text = _root_specs(Path(root)) if root is not None else (arm_specs, None)
     assert specs is not None
     try:
-        compared, _ = run_compare(specs)
-        arms = [_enrich_arm(arm) for arm in sorted(compared["arms"], key=lambda item: str(item["arm"]))]
+        compared = _score_arms(specs)
+        arms = sorted(compared["arms"], key=lambda item: str(item["arm"]))
         triad = compared.get("triad")
         _assign_roles(arms, triad)
         comparisons = _comparisons(arms, compared["pairs"])
@@ -399,10 +409,28 @@ def _arm_table(arms: Sequence[Mapping[str, Any]]) -> str:
             f'<td class="num">{esc(_num(arm.get("mean_valid_reward")))}</td>',
             f'<td class="num">{esc(_num(tokens.get("mean_input"), 1))}</td><td class="num">{esc(_num(tokens.get("mean_output"), 1))}</td><td class="num">{esc(_num(tokens.get("mean_total"), 1))}</td>',
             f'<td class="num">{esc(_money(arm.get("mean_measured_cost_usd")))}</td>',
+            *(f'<td class="num">{esc(_num(arm.get(key)))}</td>' for key in
+              ("mean_turns", "turns_per_minute", "reward_per_100k_tokens")),
         )
         rows.append(_filter_row((arm.get("arm"), arm.get("role")), cells))
-    head = "<tr><th>Arm</th><th>Role</th><th>Valid / total</th><th>Mean valid reward</th><th>Mean input tokens</th><th>Mean output tokens</th><th>Mean total tokens</th><th>Mean measured cost</th></tr>"
+    head = "<tr><th>Arm</th><th>Role</th><th>Valid / total</th><th>Mean valid reward</th><th>Mean input tokens</th><th>Mean output tokens</th><th>Mean total tokens</th><th>Mean measured cost</th><th>Mean turns</th><th>Turns / minute</th><th>Reward / 100k tokens</th></tr>"
     return f"<table><thead>{head}</thead><tbody>{''.join(rows)}</tbody></table>"
+
+
+def _system_table(arms: Sequence[Mapping[str, Any]]) -> str:
+    rows = []
+    for arm in arms:
+        for trial in as_list(arm.get("agent_system_trials")):
+            services = ", ".join(f"{name}: {count}" for name, count in trial["services"].items())
+            grades = ", ".join(f"{g['step']}/{g['worker']}: {_num(g['reward'])}" for g in trial["grades"])
+            labels = (arm["arm"], trial["trial"], trial["task"], trial["system"])
+            cells = (*labels, trial["agent_count"], trial["recognized_events"], services,
+                     _num(trial["reward"]), grades)
+            rows.append(_filter_row((*labels, services), (f"<td>{esc(v)}</td>" for v in cells)))
+    if not rows:
+        return ""
+    head = "<tr><th>Arm</th><th>Trial</th><th>Task</th><th>System</th><th>Agents</th><th>Recognized events</th><th>Events by service</th><th>Measured reward</th><th>Step / worker grades</th></tr>"
+    return f"<h2>AgentSystem trials</h2><table><thead>{head}</thead><tbody>{''.join(rows)}</tbody></table>"
 
 
 def _comparison_table(comparisons: Mapping[str, Any]) -> str:
@@ -452,6 +480,9 @@ def render_scorecard_html(report: Mapping[str, Any]) -> str:
         f"<header><h1>Campaign PACE Scorecard</h1><div class=\"meta\">{esc(report.get('schema'))}</div></header>{cards_html}"
         f'<section class="card verdict"><div class="label">Verdict</div><h2>{esc(verdict.get("text"))}</h2><ul class="reasons">{reasons}</ul></section>'
         '<div class="toolbar"><input id="scorecard-filter" type="search" placeholder="Filter arms, roles, and contrasts" aria-label="Filter scorecard rows"></div>'
-        f"<h2>Arm scorecard</h2>{_arm_table(arms)}<h2>Role comparisons</h2>{_comparison_table(comparisons)}<h2>Guard impact and chain integrity</h2>{_guard_table(arms)}"
+        f"<h2>Arm scorecard</h2><div style=\"overflow-x:auto\">{_arm_table(arms)}</div>"
+        '<p class="meta">Turns / minute uses trials with observed turns and a positive execution duration. '
+        'Reward / 100k tokens uses measured trials with a known token total. Each rate divides sums over the same trials.</p>'
+        f"{_system_table(arms)}<h2>Role comparisons</h2>{_comparison_table(comparisons)}<h2>Guard impact and chain integrity</h2>{_guard_table(arms)}"
         f'<script id="campaign-scorecard" type="application/json">{_json_blob(report)}</script><script>{_JS}</script></body></html>'
     )

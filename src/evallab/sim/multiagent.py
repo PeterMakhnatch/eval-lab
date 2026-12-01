@@ -5,6 +5,7 @@ from random import Random
 
 from evallab.sim._multiagent_bridge import check_unified_bridge_invariants
 from evallab.sim._multiagent_cooperbridge import check_cooperbridge_invariants
+from evallab.sim._multiagent_rl_export import check_seat_rl_export_invariants
 from evallab.sim._multiagent_wave3 import (
     check_direct_regrade_invariants,
     check_seat_diff_cli_invariants,
@@ -60,6 +61,9 @@ class MultiAgentSimulation:
             )
 
         check_trial_invariants(self.sim, tdir, scratch, _CANARY_SECRET, export_parquet=heavy)
+        check_seat_rl_export_invariants(
+            self.sim, self.root / "rl_export", self.rng, t0, canary, _CANARY_SECRET
+        )
 
         if self.sim.seed % 4 == 0:
             solo, silent, team = build_decompose_arms(self.root / "arms", self.rng, t0)

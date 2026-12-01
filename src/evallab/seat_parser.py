@@ -17,6 +17,7 @@ from evallab._seat_cli_common import (
 from evallab._seat_cli_common import (
     resolve_input as _resolve_input,
 )
+from evallab.seat_rl_parser import register_seat_rl_parser
 from evallab.seat_worldwatch_parser import register_worldwatch_seat_parsers
 
 if TYPE_CHECKING:
@@ -476,5 +477,6 @@ def register_parser(commands: argparse._SubParsersAction) -> None:
     _register_decompose_parser(seat_commands)
     _register_report_parser(seat_commands)
     _register_export_and_lint_parsers(seat_commands)
+    register_seat_rl_parser(seat_commands)
     register_worldwatch_seat_parsers(seat_commands)
     _register_bridge_parser(seat_commands)

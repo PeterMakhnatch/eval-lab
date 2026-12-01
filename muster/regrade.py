@@ -262,9 +262,17 @@ def late_actions(graded: list[dict], collected: list[dict]) -> list[dict]:
     return late
 
 
-def read_chain_text(path: Path, max_bytes: int = MAX_CHAIN_BYTES) -> tuple[str | None, str | None]:
+def read_chain_text(
+    path: Path, max_bytes: int = MAX_CHAIN_BYTES, *, root: Path | None = None
+) -> tuple[str | None, str | None]:
     assert max_bytes >= 1
     target = Path(path)
+    if root is not None:
+        from muster.load import no_symlink_ancestors
+
+        anc_err = no_symlink_ancestors(target, root)
+        if anc_err is not None:
+            return None, anc_err
     try:
         info = os.lstat(target)
     except OSError as error:
@@ -438,6 +446,14 @@ def verify_proxy_usage_logs(trial_dir: Path, hmac_key: str | None = None) -> tup
         if pst is not True:
             return False, f"proxy-usage.jsonl: {ppr or 'log has no hash chain'}"
     return True, None
+
+
+def run_regrade(
+    directory: Path, task_root: Path | None = None, hmac_key: str | None = None
+) -> dict[str, Any]:
+    from muster._regrade_report import run_regrade as report
+
+    return report(directory, task_root, hmac_key)
 
 
 def regrade_trial(

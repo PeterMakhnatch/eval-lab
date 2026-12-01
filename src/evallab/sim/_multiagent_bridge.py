@@ -154,8 +154,20 @@ def check_unified_bridge_invariants(
 ) -> None:
     sim.begin("unified_bridge", name=tdir.name)
     decomps = [("3-Arm", solo_dir, silent_dir, team_dir)]
-    r1 = analyze_unified_bridge(tdir, decompositions=decomps)
-    r2 = analyze_unified_bridge(tdir, decompositions=decomps)
+    original_run = subprocess.run
+    muster_calls: list[str] = []
+
+    def reject_subprocess_muster(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        tokens = [cmd] if isinstance(cmd, str) else list(cmd)
+        if any("muster" in str(token) for token in tokens):
+            muster_calls.append(str(cmd))
+            raise AssertionError("subprocess muster is forbidden")
+        return original_run(cmd, *args, **kwargs)
+
+    with patch("subprocess.run", new=reject_subprocess_muster):
+        r1 = analyze_unified_bridge(tdir, decompositions=decomps)
+        r2 = analyze_unified_bridge(tdir, decompositions=decomps)
+    sim.require(not muster_calls, "bridge_zero_subprocess_muster_calls")
     j1 = format_bridge_json(r1)
     j2 = format_bridge_json(r2)
     sim.require(j1 == j2, "bridge_json_byte_identical")

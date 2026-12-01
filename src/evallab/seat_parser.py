@@ -1,67 +1,26 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from evallab._seat_cli_common import (
+    parse_labeled_path as _parse_labeled_path,
+)
+from evallab._seat_cli_common import (
+    positive_float as _positive_float,
+)
+from evallab._seat_cli_common import (
+    positive_int as _positive_int,
+)
+from evallab._seat_cli_common import (
+    resolve_input as _resolve_input,
+)
+from evallab.seat_worldwatch_parser import register_worldwatch_seat_parsers
+
 if TYPE_CHECKING:
     from evallab.fetch import HarborBackend
-
-
-def _exists_or_symlink(path: Path) -> bool:
-    try:
-        return path.exists() or path.is_symlink()
-    except OSError:
-        return False
-
-
-def _resolve_input(root: Path, path: Path) -> Path:
-    expanded = path.expanduser()
-    if expanded.is_absolute() or _exists_or_symlink(expanded):
-        return expanded
-    candidate = root / expanded
-    if _exists_or_symlink(candidate):
-        return candidate
-    return expanded
-
-
-def _positive_int(raw: str) -> int:
-    try:
-        val = int(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid integer value: {raw!r}") from exc
-    if val < 1:
-        raise argparse.ArgumentTypeError(f"must be >= 1, got {val}")
-    return val
-
-
-def _positive_float(raw: str) -> float:
-    import math
-
-    try:
-        val = float(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from exc
-    if not math.isfinite(val) or val <= 0:
-        raise argparse.ArgumentTypeError(f"must be finite and > 0, got {raw!r}")
-    return val
-
-
-def _range_float(raw: str, mode: str) -> float:
-    import math
-
-    assert mode in ("nonnegative", "ratio", "alpha")
-    try:
-        val = float(raw)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid float value: {raw!r}") from exc
-    valid = val >= 0 if mode == "nonnegative" else 0 <= val <= 1 if mode == "ratio" else 0 < val < 1
-    if not math.isfinite(val) or not valid:
-        raise argparse.ArgumentTypeError(f"invalid {mode} value: {raw!r}")
-    return val
 
 
 def _single_path(
@@ -153,19 +112,6 @@ def _seat_decompose_command(
     else:
         print(render_decompose_text(report))
     return 0
-
-
-def _parse_labeled_path(raw: str, root: Path) -> tuple[str | None, Path]:
-    direct = _resolve_input(root, Path(raw))
-    if "=" in raw and not _exists_or_symlink(direct):
-        maybe_label, maybe_path = raw.split("=", 1)
-        label_clean = maybe_label.strip()
-        path_clean = maybe_path.strip()
-        if label_clean and path_clean:
-            cand = _resolve_input(root, Path(path_clean))
-            if _exists_or_symlink(cand) or ("/" not in label_clean and "\\" not in label_clean):
-                return label_clean, cand
-    return None, direct
 
 
 def _seat_report_command(
@@ -317,42 +263,6 @@ def _seat_bridge_command(
     return 0
 
 
-def _seat_audit_command(
-    args: argparse.Namespace, root: Path, *, harbor: HarborBackend | None = None
-) -> int:
-    from worldwatch._audit_html import write_audit_html
-    from worldwatch._cli_audit import _audit_exit_code
-    from worldwatch.audit import audit_json, render_audit, run_audit
-    from worldwatch.model import InputError
-
-    targets = []
-    for raw in args.arms:
-        label, path = _parse_labeled_path(raw, root)
-        targets.append(f"{label}={path}" if label is not None else str(path))
-    try:
-        report = run_audit(
-            targets,
-            split=args.split,
-            stall_seconds=args.stall_seconds,
-            max_unmeasured_rate=args.max_unmeasured_rate,
-            alpha=args.alpha,
-            margin_s=args.margin_s,
-            skip_detectors=args.skip_detectors,
-            skip_step_join=args.skip_step_join,
-            pack=args.pack,
-        )
-        if args.html is not None:
-            write_audit_html(args.html, report)
-        print(audit_json(report) if args.json else render_audit(report, notes=args.notes))
-    except (InputError, FileNotFoundError, OSError) as exc:
-        print(f"harbor-audit: {' '.join(str(exc).split())}", file=sys.stderr)
-        return 3
-    except KeyboardInterrupt:
-        print("harbor-audit: interrupted", file=sys.stderr)
-        return 130
-    return _audit_exit_code(report, args.fail_on, args.strict)
-
-
 def _register_decompose_parser(seat_commands: argparse._SubParsersAction) -> None:
     decompose = seat_commands.add_parser(
         "decompose",
@@ -496,27 +406,6 @@ def _register_export_and_lint_parsers(seat_commands: argparse._SubParsersAction)
     bp_cmd.set_defaults(func=_seat_bespoke_public_command)
 
 
-def _register_audit_parser(seat_commands: argparse._SubParsersAction) -> None:
-    audit = seat_commands.add_parser(
-        "audit", help="audit integrity, comparability, health, and behavior"
-    )
-    audit.add_argument("arms", nargs="+", metavar="TARGET", help="trial, job, job directory, or LABEL=DIR")
-    audit.add_argument("--split", action="store_true", help="make each sub-job an independently labeled arm")
-    audit.add_argument("--fail-on", choices=("error", "warn", "none"), default="error")
-    audit.add_argument("--strict", action="store_true", help="exit 1 for warnings unless --fail-on none")
-    audit.add_argument("--notes", action="store_true", help="expand note-level findings in terminal output")
-    audit.add_argument("--stall-seconds", type=_positive_float, default=300.0)
-    audit.add_argument("--max-unmeasured-rate", type=partial(_range_float, mode="ratio"), default=0.10)
-    audit.add_argument("--alpha", type=partial(_range_float, mode="alpha"), default=0.05)
-    audit.add_argument("--margin-s", type=partial(_range_float, mode="nonnegative"), default=0.5)
-    audit.add_argument("--skip-detectors", action="store_true")
-    audit.add_argument("--skip-step-join", action="store_true")
-    audit.add_argument("--pack", choices=("all", "core", "muster"), default="all")
-    audit.add_argument("--json", action="store_true", help="emit deterministic harbor-audit/v1 JSON")
-    audit.add_argument("--html", type=Path, default=None, help="write an atomic CSP-strict offline HTML report")
-    audit.set_defaults(func=_seat_audit_command)
-
-
 def _register_bridge_parser(seat_commands: argparse._SubParsersAction) -> None:
     bridge = seat_commands.add_parser(
         "bridge",
@@ -587,5 +476,5 @@ def register_parser(commands: argparse._SubParsersAction) -> None:
     _register_decompose_parser(seat_commands)
     _register_report_parser(seat_commands)
     _register_export_and_lint_parsers(seat_commands)
-    _register_audit_parser(seat_commands)
+    register_worldwatch_seat_parsers(seat_commands)
     _register_bridge_parser(seat_commands)

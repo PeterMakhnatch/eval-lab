@@ -5,6 +5,11 @@ from random import Random
 
 from evallab.sim._multiagent_bridge import check_unified_bridge_invariants
 from evallab.sim._multiagent_cooperbridge import check_cooperbridge_invariants
+from evallab.sim._multiagent_wave3 import (
+    check_direct_regrade_invariants,
+    check_seat_diff_cli_invariants,
+    check_seat_pace_cli_invariants,
+)
 from evallab.sim.engine import Simulation
 from evallab.sim.multiagent_gen import (
     build_olam_crucible_trial,
@@ -82,3 +87,11 @@ class MultiAgentSimulation:
             check_unified_bridge_invariants(
                 self.sim, tdir, solo, silent, team, scratch, _CANARY_SECRET
             )
+
+        wave3_root = self.root / "wave3"
+        if choice == 0:
+            check_direct_regrade_invariants(self.sim, wave3_root / "regrade", _CANARY_SECRET)
+        elif choice == 1:
+            check_seat_diff_cli_invariants(self.sim, wave3_root / "diff")
+        else:
+            check_seat_pace_cli_invariants(self.sim, wave3_root / "pace")

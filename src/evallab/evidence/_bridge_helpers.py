@@ -9,6 +9,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from muster.model import InputError as MusterInputError
+from muster.regrade import run_regrade
 from worldwatch.audit import run_audit
 from worldwatch.model import InputError
 
@@ -121,12 +123,13 @@ def _run_tidegauge_audit(
 def _run_muster_regrade(
     target: Path, task_root: Path | None
 ) -> tuple[BridgeMusterRegrade, _RegradeIndex]:
-    args = ["regrade", str(target), "--json"]
-    if task_root is not None:
-        args.extend(["--task-root", str(task_root)])
-    doc, err = _run_json_tool("muster", args, ok_codes=(0, 1, 3))
-    if doc is None or not isinstance(doc.get("rows"), list):
-        return BridgeMusterRegrade(available=False, reason=err or "no regrade rows"), ({}, {}, {})
+    try:
+        doc = run_regrade(target, task_root)
+    except (MusterInputError, OSError) as exc:
+        reason = f"muster.regrade: {type(exc).__name__}: {exc}"
+        return BridgeMusterRegrade(available=False, reason=reason), ({}, {}, {})
+    if not isinstance(doc.get("rows"), list):
+        return BridgeMusterRegrade(available=False, reason="no regrade rows"), ({}, {}, {})
     rows = [r for r in doc["rows"] if isinstance(r, dict)]
     by_path: dict[str, dict[str, Any]] = {}
     by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)

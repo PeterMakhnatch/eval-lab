@@ -19,6 +19,7 @@ from typing import Any, TypedDict
 from tidegauge import _bespoke_sim as bfx
 from tidegauge import stats
 from tidegauge.cli import main as tidegauge_main
+from tidegauge.sim_agent_system import run_agent_system
 from tidegauge.sim_fixture import (
     STALL_CHOICES,
     UNMEASURED_KINDS,
@@ -139,7 +140,6 @@ def _inspect_json(run: Run, step: str, report: Report) -> None:
             bad.append(f"{key}={value}")
     run.require(step, "bounded-json", not pending)
     run.require(step, "probabilities-in-range-and-numbers-finite", not bad, ", ".join(bad[:8]))
-
 
 def _report(
     run: Run, step: str, command: str, paths: list[Path], *, codes: tuple[int, ...] = (0,),
@@ -525,7 +525,6 @@ def _live(run: Run, root: Path, rng: Random) -> None:
 
 def _bespoke(run: Run, case: Scenario, root: Path) -> None:
     run.scenarios += 1
-
     def rep(step: str, cmd: str, paths: list[Path], **kw: Any) -> Report | None:
         return _report(run, step, cmd, paths, **kw)
 
@@ -552,6 +551,7 @@ def _run_seed(seed: int) -> Run:
         run.exercise("gate-decompose", lambda: _gate_and_decompose(run, paths))
         run.exercise("context", lambda: _context(run, paths, case.seats))
         run.exercise("bespoke", lambda: _bespoke(run, case, root))
+        run.exercise("agent-system", lambda: run_agent_system(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require))
         run.exercise(f"fault/{case.fault}", lambda: _fault(run, root, case.fault, case.seats[-1]))
         run.exercise("health", lambda: _health(run, root, Random(f"{seed}:health")))
         run.exercise("timeline", lambda: _timeline(run, root, Random(f"{seed}:timeline")))

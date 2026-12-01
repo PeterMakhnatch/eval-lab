@@ -12,7 +12,6 @@ from tidegauge.load import task_key
 from tidegauge.model import Arm, Counting, Trial, distinct
 
 SEVERITIES = ("error", "warn", "note")
-
 CONTROL_AGENTS = frozenset({"oracle", "nop"})
 COUNTING_MATTERS = 0.005
 
@@ -617,7 +616,8 @@ def audit_arm(arm: Arm, stall_seconds: float = STALL_SECONDS) -> list[Finding]:
             *check_unfinished(arm),
         ]
     findings = [finding for check in ARM_CHECKS for finding in check(arm)]
-    return findings + list(check_seats(arm, stall_seconds))
+    from tidegauge.agent_system_audit import check_arm
+    return findings + list(check_seats(arm, stall_seconds)) + check_arm(arm, Finding)
 
 
 def audit_pair(a: Arm, b: Arm) -> list[Finding]:

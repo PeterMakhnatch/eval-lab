@@ -226,7 +226,8 @@ def _team(path: Path, result: Mapping[str, Any], config: Mapping[str, Any]) -> d
     records = records if isinstance(records, list) else []
     records = [r for r in records if isinstance(r, Mapping) and isinstance(r.get("seat"), str)]
     if not records:
-        return {}
+        from tidegauge.agent_system import fields
+        return fields(path, result, config)
     names = tuple(r["seat"] for r in records)
     configs = {p.get("seat"): p for p in _participants(config)}
     who = [_identity(_mapping(r.get("agent_info")), _mapping(configs.get(r["seat"]))) for r in records]
@@ -243,7 +244,6 @@ def _team(path: Path, result: Mapping[str, Any], config: Mapping[str, Any]) -> d
 
     def roster(index: int) -> str:
         return ",".join(f"{name}={item[index] or '-'}" for name, item in zip(names, who, strict=True))
-
     errors = {r["seat"]: str(e) for r in records if (e := _get(r, "exception_info.exception_type"))}
     return {
         "agent": roster(0),

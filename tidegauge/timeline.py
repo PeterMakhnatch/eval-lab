@@ -43,6 +43,21 @@ def stamp(moment: datetime | None) -> str | None:
     return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def lag(start: datetime | None, end: datetime | None) -> float | None:
+    if start is None or end is None:
+        return None
+    return (end - start).total_seconds()
+
+
+def summarize(values: Sequence[float | None]) -> dict[str, float | int | None]:
+    known = [value for value in values if value is not None]
+    return {
+        "count": len(known),
+        "mean": sum(known) / len(known) if known else None,
+        "max": max(known) if known else None,
+    }
+
+
 def rerun_of(name: str) -> tuple[str, int] | None:
     found = RERUN.match(name)
     return (found["arm"], int(found["round"])) if found else None

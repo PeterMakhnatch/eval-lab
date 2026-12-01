@@ -3,13 +3,15 @@ from __future__ import annotations
 import argparse
 import statistics
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
 from itertools import pairwise
 
 from tidegauge import render
 from tidegauge.atif import Trajectory, read_trajectory
 from tidegauge.audit import SEVERITIES, Finding
 from tidegauge.commands._common import NAME_WIDTH, add_arms, add_task_key, findings_text, load
+from tidegauge.load import _read_regular_json
 from tidegauge.model import Arm, Trial
 
 DESCRIPTION = """``tidegauge context``: where do the input tokens of an agent run go?
@@ -21,8 +23,9 @@ before, ``fresh_tokens`` in the JSON report) and re-sent tokens (the rest).
 Context management and prompt caching can reduce only the re-sent part.
 The split uses token counts. It compares no text.
 
-A seat trial has 1 trajectory per seat (``seats/<seat>/agent/trajectory.json``).
-Its numbers add up the calls of its seats. Its peak is the largest prompt of 1 seat.
+A seat trial has 1 trajectory per seat (``seats/<seat>/agent/trajectory.json``,
+or ``agent/<seat>/trajectory.json`` for AgentSystem). Its numbers add up the calls
+of its seats. Its peak is the largest prompt of 1 seat.
 """
 HELP = "show where the input tokens go: model calls, peak context, re-sent and cached shares, cost per pass"
 
@@ -58,7 +61,66 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print the report as JSON, with 1 row per trial")
 
 
+def _sum_run_values(values: Sequence[int | float | None]) -> int | float | None:
+    known = [value for value in values if value is not None]
+    return sum(known) if known else None
+
+
+def _merge_system_runs(found: Sequence[Trajectory | None]) -> Trajectory | None:
+    runs = [run for run in found if run is not None]
+    if not runs:
+        return None
+    if len(runs) == 1:
+        return runs[0]
+    first = runs[0]
+    return replace(
+        first,
+        problem=next((run.problem for run in runs if run.problem), None),
+        n_steps=sum(run.n_steps for run in runs),
+        calls=tuple(call for run in runs for call in run.calls),
+        total_prompt_tokens=_sum_run_values([run.total_prompt_tokens for run in runs]),
+        total_completion_tokens=_sum_run_values([run.total_completion_tokens for run in runs]),
+        total_cached_tokens=_sum_run_values([run.total_cached_tokens for run in runs]),
+        total_cost_usd=_sum_run_values([run.total_cost_usd for run in runs]),
+        continued=any(run.continued for run in runs),
+        subagents=sum(run.subagents for run in runs),
+        agent_steps=sum(run.agent_steps for run in runs),
+        last_agent_at=max((run.last_agent_at for run in runs if run.last_agent_at), default=None),
+        last_step_at=max((run.last_step_at for run in runs if run.last_step_at), default=None),
+        marked_complete=any(run.marked_complete for run in runs),
+    )
+
+
+def _agent_system_trial(trial: Trial) -> list[Trajectory | None]:
+    try:
+        result = _read_regular_json(trial.path, "result.json")
+    except (OSError, ValueError, RecursionError):
+        result = {}
+    system = result.get("system_result") if isinstance(result, Mapping) else None
+    agents = system.get("agents") if isinstance(system, Mapping) else None
+    agents = agents if isinstance(agents, Mapping) else {}
+    found = []
+    for seat in trial.seats:
+        records = [
+            (key, row)
+            for key, row in sorted(agents.items())
+            if isinstance(row, Mapping) and row.get("agent_id") == seat
+        ]
+        if not records:
+            found.append(read_trajectory(trial.path, system_seat=seat))
+            continue
+        runs: dict[str, Trajectory | None] = {}
+        for execution, record in records:
+            relative = record.get("trajectory_path") or f"agent/{execution}/trajectory.json"
+            if isinstance(relative, str) and relative not in runs:
+                runs[relative] = read_trajectory(trial.path, system_path=relative)
+        found.append(_merge_system_runs(list(runs.values())))
+    return found
+
+
 def read_trial(trial: Trial) -> list[Trajectory | None]:
+    if trial.seats and not (trial.path / "seats").is_dir():
+        return _agent_system_trial(trial)
     return [read_trajectory(trial.path / "seats" / seat) for seat in trial.seats] or [
         read_trajectory(trial.path)
     ]

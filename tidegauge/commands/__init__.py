@@ -9,6 +9,7 @@ from tidegauge.commands import (
     process,
     rank,
     score,
+    timeline,
 )
 
 COMMANDS = {
@@ -22,4 +23,5 @@ COMMANDS = {
     "decompose": decompose,
     "process": process,
     "live": live,
+    "timeline": timeline,
 }

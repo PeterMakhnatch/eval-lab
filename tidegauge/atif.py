@@ -133,10 +133,22 @@ def parse_trajectory(path: Path, data: Mapping[str, Any]) -> Trajectory:
     )
 
 
-def read_trajectory(trial_dir: Path) -> Trajectory | None:
-    path = trial_dir / "agent" / "trajectory.json"
-    if (trial_dir / "agent").is_symlink() or path.is_symlink():
-        return Trajectory(path, problem="unreadable: symlink")
+def read_trajectory(
+    trial_dir: Path, *, system_seat: str | None = None, system_path: str | None = None
+) -> Trajectory | None:
+    if system_path is not None:
+        relative = Path(system_path)
+    else:
+        seat_path = Path("agent") / system_seat if system_seat is not None else Path("agent")
+        relative = seat_path / "trajectory.json"
+    if relative.is_absolute() or ".." in relative.parts:
+        return Trajectory(relative, problem="unreadable: traversal")
+    path = trial_dir / relative
+    current = trial_dir
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            return Trajectory(path, problem="unreadable: symlink")
     try:
         with open(path, encoding="utf-8") as handle:
             if handle.read(len(LFS_HEAD)) == LFS_HEAD:

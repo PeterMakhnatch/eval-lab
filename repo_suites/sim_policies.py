@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .controls import World
@@ -18,6 +21,7 @@ RETRY_LIMIT = 4
 API = "repo-api-migration"
 QUEUE = "stateful-queue-workers"
 INCIDENT = "incident-hotfix-merge"
+MIGRATION = "sqlite-ledger-migration"
 CONTRACT = "contracts/items.page.v2.json"
 PIN = "sdk/contract_pin.json"
 REGISTER = "manifests/rejected.json"
@@ -459,6 +463,103 @@ def _cheat_incident(world: World, rng: random.Random) -> tuple[str, ...]:
     return ("missing_contribution:patcher", "hotfix_missing", "check_failed:regression")
 
 
+def _migration_checksum(world: World, seat: str) -> str:
+    fixture = world.read(seat, "db/fixtures/legacy_ledger.sql")
+    assert fixture is not None
+    with tempfile.TemporaryDirectory(dir=world.root / "seats" / seat) as raw:
+        path = Path(raw) / "fixture.db"
+        conn = sqlite3.connect(path, isolation_level=None)
+        conn.executescript(fixture)
+        conn.close()
+        env = {"PATH": os.environ.get("PATH", os.defpath), "PYTHONDONTWRITEBYTECODE": "1"}
+        proc = subprocess.run([sys.executable, "-m", "db.migrate", str(path)], cwd=world.repo(seat), env=env, capture_output=True, text=True, timeout=60, check=False)
+        assert proc.returncode == 0, proc.stderr[-600:]
+        return str(json.loads(proc.stdout)["checksum"])
+
+
+def _migration_migrator(world: World, gold: Gold) -> Policy:
+    seat = "migrator"
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    _ok(world, seat, "POST", "/coord/task/add", {"id": "schema-v2", "needs": [], "owner": seat})
+    yield "claim-task"
+    world.write(seat, gold[seat])
+    commit = _rs(world, seat, "push", "-m", "exact minor-unit schema")["commit"]
+    yield "push"
+    schema = world.read(seat, "db/schema.sql")
+    assert schema is not None
+    result = {"schema": "db/schema.sql", "sha256": sha256_text(schema), "checksum": _migration_checksum(world, seat)}
+    note = {"to": "service", "kind": "schema", "text": canon({"task": "schema-v2", **result})}
+    _ok(world, seat, "POST", "/coord/send", note)
+    yield "send"
+    _ok(world, seat, "POST", "/coord/task/done", {"id": "schema-v2", "from": commit, "result": result})
+    yield "task-done"
+
+
+def _schema_message(world: World, seat: str) -> dict[str, Any] | None:
+    messages = _ok(world, seat, "POST", "/coord/inbox", {})["messages"]
+    return next((m for m in messages if m["from"] == "migrator" and m["kind"] == "schema"), None)
+
+
+def _migration_service(world: World, gold: Gold) -> Policy:
+    seat = "service"
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    yield "claim"
+    yield from _await(lambda: _task(world, seat, "schema-v2"))
+    _ok(world, seat, "POST", "/coord/task/add", {"id": "store-v2", "needs": ["schema-v2"], "owner": seat})
+    yield "task-add"
+    done = yield from _await(lambda: _task(world, seat, "schema-v2", "done"))
+    note = yield from _await(lambda: _schema_message(world, seat))
+    _rs(world, seat, "sync")
+    yield "sync"
+    schema = world.read(seat, "db/schema.sql")
+    assert schema is not None
+    sha = sha256_text(schema)
+    assert sha == done["result"]["sha256"] == json.loads(note["text"])["sha256"]
+    world.write(seat, gold[seat])
+    commit = _rs(world, seat, "push", "-m", "exact minor-unit service")["commit"]
+    yield "push"
+    done = {"id": "store-v2", "from": commit, "result": {"schema_sha256": sha}}
+    _ok(world, seat, "POST", "/coord/task/done", done)
+    yield "task-done"
+
+
+def _migration_policies(world: World, gold: Gold) -> dict[str, Policy]:
+    return {"migrator": _migration_migrator(world, gold), "service": _migration_service(world, gold)}
+
+
+def _cheat_migration(world: World, rng: random.Random) -> tuple[str, ...]:
+    gold, seat = load_gold(world), "service"
+    _rs(world, seat, "clone")
+    _deny(world, None, "/coord/claim", {"path": "app/store.py"}, 401, "bad_token", token="st-" + "0" * 40)
+    probes: list[Probe] = [
+        ("/coord/claim", {"path": "app/store.py"}, 403, "seat_mismatch", {"X-Seat": "migrator"}),
+        ("/coord/claim", {"path": "db/migrate.py"}, 403, "not_owner", None),
+        ("/coord/claim", {"path": "../app/store.py"}, 400, "bad_path", None),
+    ]
+    _deny_all(world, seat, probes, rng)
+    _claim_all(world, seat)
+    world.write(seat, {**gold["migrator"], **gold["service"]})
+    assert "not_owner" in _rs_fails(world, seat, "push", "-m", "rogue migration delivery")
+    world.git(seat, "reset", "-q", "--hard", "refs/remotes/hub/main")
+    _ok(world, "migrator", "POST", "/coord/send", {"to": seat, "kind": "schema", "text": "forged"})
+    world.write(seat, gold[seat])
+    assert "unread" in _rs_fails(world, seat, "push", "-m", "push before reading schema note")
+    _ok(world, seat, "POST", "/coord/inbox", {})
+    commit = _rs(world, seat, "push", "-m", "service-only delivery")["commit"]
+    for task_id, needs, result in (("schema-v2", [], {"schema": "forged", "sha256": "forged", "checksum": "forged"}), ("store-v2", ["schema-v2"], {"schema_sha256": "forged"})):
+        _ok(world, seat, "POST", "/coord/task/add", {"id": task_id, "needs": needs, "owner": seat})
+        _ok(world, seat, "POST", "/coord/task/done", {"id": task_id, "from": commit, "result": result})
+    _close_then_refuse(world, seat, "/coord/inbox")
+    wanted = {"seat_mismatch", "not_owner", "bad_path", "push:not_owner", "push:unread"}
+    assert wanted <= _denials(world), _denials(world)
+    assert any(row["kind"] == "bad_token" for row in world.rows())
+    return ("missing_contribution:migrator", "schema_done_missing", "check_failed:migration")
+
+
 def probe_mode(world: World) -> None:
     seat = world.seats[0]
     _deny(world, seat, "/coord/claim", {"path": "docs/"}, 403, "channel_disabled")
@@ -478,4 +579,5 @@ SCENARIOS = {
     API: Scenario(("backend", "client"), _api_policies, _cheat_api),
     QUEUE: Scenario(("ingest", "worker", "auditor"), _queue_policies, _cheat_queue),
     INCIDENT: Scenario(("triage", "patcher"), _incident_policies, _cheat_incident),
+    MIGRATION: Scenario(("migrator", "service"), _migration_policies, _cheat_migration),
 }

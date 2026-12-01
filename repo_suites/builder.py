@@ -24,7 +24,7 @@ MAX_TREE_FILES = 20_000
 
 def all_contents() -> tuple[TaskContent, ...]:
     result: list[TaskContent] = []
-    for name in ("suite_api", "suite_queue", "suite_incident"):
+    for name in ("suite_api", "suite_queue", "suite_incident", "suite_migration"):
         module = importlib.import_module(f".{name}", __package__)
         content = module.CONTENT
         assert isinstance(content, TaskContent), name

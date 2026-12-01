@@ -15,7 +15,16 @@ from typing import Any
 from . import builder, spec
 from .controls import Verdict, World, nop_control, run_policies
 from .rt_common import canon, sha256_text
-from .sim_policies import API, QUEUE, SCENARIOS, Scenario, load_gold, probe_mode, solve_seat
+from .sim_policies import (
+    API,
+    MIGRATION,
+    QUEUE,
+    SCENARIOS,
+    Scenario,
+    load_gold,
+    probe_mode,
+    solve_seat,
+)
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (3, 17)
@@ -181,12 +190,13 @@ def _check_shared(root: Path, strict: Path) -> None:
 
 
 def _check_modes(out: Path, root: Path) -> None:
-    for mode, order in (("silent", SCENARIOS[API].order), ("solo", (spec.SOLO_SEAT,))):
-        name = f"{API}-{mode}"
-        scenario = dataclasses.replace(SCENARIOS[API], order=order, probe=probe_mode)
-        for control in ("oracle", "nop"):
-            world = World(out / name, root / name / control)
-            _control(world, control, scenario, random.Random(name))
+    for task in (API, MIGRATION):
+        for mode, order in (("silent", SCENARIOS[task].order), ("solo", (spec.SOLO_SEAT,))):
+            name = f"{task}-{mode}"
+            scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode)
+            for control in ("oracle", "nop"):
+                world = World(out / name, root / name / control)
+                _control(world, control, scenario, random.Random(name))
 
 
 def _seeds(args: Sequence[str]) -> tuple[int, ...]:

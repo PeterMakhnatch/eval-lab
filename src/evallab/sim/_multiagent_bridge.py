@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from evallab.evidence._bridge_helpers import _run_tidegauge_decompose
 from evallab.evidence._seat_bridge_html import extract_bridge_inline_js
 from evallab.evidence.seat_unified_bridge import (
     BRIDGE_SCHEMA,
@@ -143,6 +144,47 @@ def _check_bridge_cli_parser(sim: Simulation, tdir: Path, scratch: Path) -> None
     )
 
 
+def _check_tidegauge_decompose_success(
+    sim: Simulation,
+    report: UnifiedBridgeReport,
+    solo_dir: Path,
+    silent_dir: Path,
+    team_dir: Path,
+) -> None:
+    from tidegauge.commands import decompose
+
+    parser = argparse.ArgumentParser(prog="tidegauge decompose")
+    decompose.configure(parser)
+    args = parser.parse_args([str(solo_dir), str(silent_dir), str(team_dir), "--json"])
+    expected = decompose.build(decompose.load(args), args.metric, args.counting, args.level)
+    actual, error = _run_tidegauge_decompose(solo_dir, silent_dir, team_dir)
+    sim.require(error is None and actual == expected, "bridge_tg_decompose_build_parity")
+    if actual is None:
+        return
+    sim.require(decompose.text(actual) == decompose.text(expected), "bridge_tg_decompose_text_parity")
+    sim.require(
+        report.decompositions[0].tidegauge_decompose == actual,
+        "bridge_tg_decompose_report_parity",
+    )
+    output = StringIO()
+    with redirect_stdout(output):
+        status = decompose.run(args)
+    sim.require(status == 0, "bridge_tg_decompose_cli_exit")
+    cli_doc = json.loads(output.getvalue(), parse_constant=_reject_nonfinite)
+    sim.require(cli_doc == actual, "bridge_tg_decompose_cli_parity")
+
+
+def _check_tidegauge_decompose_error(
+    sim: Simulation, solo_dir: Path, silent_dir: Path, scratch: Path
+) -> None:
+    doc, error = _run_tidegauge_decompose(solo_dir, silent_dir, scratch / "missing-decompose-arm")
+    sim.require(doc is None, "bridge_tg_decompose_invalid_no_document")
+    sim.require(
+        isinstance(error, str) and error.startswith("tidegauge.decompose: "),
+        "bridge_tg_decompose_invalid_typed_error",
+    )
+
+
 def check_unified_bridge_invariants(
     sim: Simulation,
     tdir: Path,
@@ -154,24 +196,22 @@ def check_unified_bridge_invariants(
 ) -> None:
     sim.begin("unified_bridge", name=tdir.name)
     decomps = [("3-Arm", solo_dir, silent_dir, team_dir)]
-    original_run = subprocess.run
-    muster_calls: list[str] = []
+    subprocess_calls: list[str] = []
 
-    def reject_subprocess_muster(cmd: Any, *args: Any, **kwargs: Any) -> Any:
-        tokens = [cmd] if isinstance(cmd, str) else list(cmd)
-        if any("muster" in str(token) for token in tokens):
-            muster_calls.append(str(cmd))
-            raise AssertionError("subprocess muster is forbidden")
-        return original_run(cmd, *args, **kwargs)
+    def reject_subprocess(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        subprocess_calls.append(str(cmd))
+        raise AssertionError("subprocess invocation is forbidden")
 
-    with patch("subprocess.run", new=reject_subprocess_muster):
+    with patch("subprocess.run", new=reject_subprocess):
         r1 = analyze_unified_bridge(tdir, decompositions=decomps)
         r2 = analyze_unified_bridge(tdir, decompositions=decomps)
-    sim.require(not muster_calls, "bridge_zero_subprocess_muster_calls")
+    sim.require(not subprocess_calls, "bridge_zero_subprocess_calls")
     j1 = format_bridge_json(r1)
     j2 = format_bridge_json(r2)
     sim.require(j1 == j2, "bridge_json_byte_identical")
     _check_bridge_report_invariants(sim, r1, j1, canary_secret, expect_decomp=True)
+    _check_tidegauge_decompose_success(sim, r1, solo_dir, silent_dir, team_dir)
+    _check_tidegauge_decompose_error(sim, solo_dir, silent_dir, scratch)
     _check_bridge_html_invariants(sim, r1, scratch, canary_secret)
     _check_bridge_cli_parser(sim, tdir, scratch)
 

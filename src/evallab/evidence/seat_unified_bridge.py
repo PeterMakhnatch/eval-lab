@@ -16,9 +16,9 @@ from ._bridge_helpers import (
     BridgeMusterRegrade,
     BridgeTidegaugeAudit,
     _RegradeIndex,
-    _run_json_tool,
     _run_muster_regrade,
     _run_tidegauge_audit,
+    _run_tidegauge_decompose,
     _StrictModel,
 )
 from ._multiagent_io import safe_finite_float, sanitize_json_value, sanitize_utf8_text
@@ -316,11 +316,7 @@ def _run_decompositions(
     out: list[BridgeDecomposePair] = []
     for label, solo, silent, team in specs:
         seat_dec = decompose_coordination(solo, silent, team).model_dump(mode="json")
-        tg_doc, _ = _run_json_tool(
-            "tidegauge",
-            ["decompose", str(solo), str(silent), str(team), "--json"],
-            ok_codes=(0,),
-        )
+        tg_doc, _ = _run_tidegauge_decompose(solo, silent, team)
         out.append(
             BridgeDecomposePair(
                 label=sanitize_utf8_text(label),

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -16,7 +13,18 @@ from worldwatch.model import InputError
 
 from ._multiagent_io import safe_finite_float
 
-_SUBPROCESS_TIMEOUT_SEC = 120.0
+
+def _run_tidegauge_decompose(
+    solo: Path, silent: Path, team: Path
+) -> tuple[dict[str, Any] | None, str | None]:
+    from tidegauge.commands.decompose import run_decompose
+    from tidegauge.model import InputError as TidegaugeInputError
+
+    try:
+        doc = run_decompose([str(solo), str(silent), str(team)])
+    except (TidegaugeInputError, OSError, ValueError) as exc:
+        return None, f"tidegauge.decompose: {type(exc).__name__}: {exc}"
+    return doc, None
 
 
 class _StrictModel(BaseModel):
@@ -48,35 +56,6 @@ _RegradeIndex = tuple[
     dict[str, dict[str, Any]],
     dict[tuple[str, str], dict[str, Any]],
 ]
-
-
-def _run_json_tool(
-    module: str, args: list[str], *, ok_codes: tuple[int, ...] = (0,)
-) -> tuple[dict[str, Any] | None, str | None]:
-    cmd = [sys.executable, "-m", module, *args]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=_SUBPROCESS_TIMEOUT_SEC,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"{module}: {type(exc).__name__}: {exc}"
-    stdout = proc.stdout.strip()
-    stderr = proc.stderr.strip()
-    if proc.returncode not in ok_codes:
-        return None, stderr or stdout or f"{module} exited {proc.returncode}"
-    if not stdout:
-        return None, stderr or f"{module} produced no JSON output"
-    try:
-        parsed = json.loads(stdout)
-    except ValueError as exc:
-        return None, f"{module} returned invalid JSON: {exc}"
-    if not isinstance(parsed, dict):
-        return None, f"{module} JSON root is not an object"
-    return parsed, None
 
 
 def _run_tidegauge_audit(

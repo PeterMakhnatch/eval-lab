@@ -15,6 +15,10 @@ class Counting(StrEnum):
     ALL = "all"
 
 
+class InputError(ValueError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class Seat:
     name: str

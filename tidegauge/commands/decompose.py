@@ -4,6 +4,7 @@ import argparse
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import combinations
 from statistics import fmean
+from typing import Any
 
 from tidegauge import render, stats
 from tidegauge.audit import SEVERITIES, Finding, audit_arm, check_conditions
@@ -20,7 +21,7 @@ from tidegauge.commands._common import (
     unsigned,
     value_format,
 )
-from tidegauge.model import Arm, Counting
+from tidegauge.model import Arm, Counting, InputError
 
 DESCRIPTION = """``tidegauge decompose``: how much of a team's gain comes from more agents, and how much from coordination?
 
@@ -358,7 +359,44 @@ def text(report: dict) -> str:
     return "\n".join(out)
 
 
+def run_decompose(
+    paths: Sequence[str],
+    *,
+    metric: str = "reward",
+    counting: Counting | str = Counting.VALID,
+    level: float = 0.95,
+    reward_key: str | None = None,
+    task_key: str | None = None,
+    seed: int = 0,
+) -> dict[str, Any]:
+    paths = list(paths)
+    if len(paths) != 3:
+        raise InputError("decompose takes exactly 3 paths: solo, indep, team")
+    if not 0.0 < level < 1.0:
+        raise InputError("confidence level must be strictly between 0 and 1")
+    args = argparse.Namespace(
+        paths=paths,
+        split=False,
+        metric=metric,
+        counting=Counting(counting),
+        level=level,
+        reward_key=reward_key,
+        task_key=task_key,
+    )
+    arms = load(args)
+    if len(arms) != 3:
+        raise InputError("decompose requires exactly 3 arms: solo, indep, team")
+    return build(arms, str(metric), Counting(counting), float(level), seed=seed)
+
+
 def run(args: argparse.Namespace) -> int:
-    report = build(load(args), args.metric, args.counting, args.level)
+    report = run_decompose(
+        args.paths,
+        metric=args.metric,
+        counting=args.counting,
+        level=args.level,
+        reward_key=args.reward_key,
+        task_key=args.task_key,
+    )
     print(render.to_json(report) if args.json else text(report))
     return 0

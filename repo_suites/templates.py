@@ -14,6 +14,7 @@ __pycache__
 HUB_DOCKERFILE = """FROM python:3.12.8-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 ENV PYTHONPATH=/opt/rs
+ENV PYTHONDONTWRITEBYTECODE=1
 WORKDIR /opt/rs
 COPY hub/ /opt/rs/
 RUN chmod 0755 /opt/rs/start.sh
@@ -33,6 +34,7 @@ CMD ["/opt/rs/seat_start.sh"]
 TESTS_DOCKERFILE = """FROM python:3.12.8-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 ENV PYTHONPATH=/tests
+ENV PYTHONDONTWRITEBYTECODE=1
 WORKDIR /tests
 COPY . /tests/
 RUN chmod 0755 /tests/test.sh
@@ -41,9 +43,8 @@ CMD ["/tests/test.sh"]
 
 START_SH = """#!/bin/sh
 set -eu
-mkdir -p /logs/world /srv/git /srv/rs
-chmod 1777 /logs /logs/world
-chmod +t /logs
+mkdir -p /logs /srv/git /srv/rs
+chmod 1777 /logs
 exec python3 -m repo_suites.rt_hub
 """
 
@@ -74,6 +75,8 @@ mkdir -p "$OUT"
 chmod 1777 "$OUT"
 chmod +t "$(dirname "$OUT")"
 export PYTHONPATH="${RS_TESTS:-/tests}"
+export PYTHONDONTWRITEBYTECODE=1
+cd "$PYTHONPATH"
 exec "${RS_PYTHON:-python3}" -m repo_suites.rt_verify
 """
 

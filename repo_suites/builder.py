@@ -100,12 +100,13 @@ def _render_toml(content: TaskContent, mode: str) -> str:
         ]
     )
     for seat in seats:
-        lines.extend(("", f"[agents.{seat}]", 'network_mode = "no-network"'))
+        lines.extend(("", f"[agents.{seat}]"))
     text = "\n".join(lines) + "\n"
     parsed = tomllib.loads(text)
     assert parsed["task"]["name"] == f"repo-suites/{name}"
     assert parsed["metadata"]["seats"] == len(seats)
-    assert set(parsed["agents"]) == set(seats)
+    assert set(parsed["agents"]) == set(seats) and not any(parsed["agents"].values())
+    assert parsed["agent"]["network_mode"] == "no-network"
     return text
 
 
@@ -116,6 +117,9 @@ def _main_service(seats: tuple[str, ...], tokens: dict[str, str]) -> list[str]:
         "    build:",
         "      context: .",
         "      dockerfile: Dockerfile",
+        "    command:",
+        "      - /opt/rs/start.sh",
+        "    init: true",
         "    environment:",
         f"      SEAT_TOKENS: {_quoted(json.dumps(token_map, sort_keys=True))}",
         "    networks:",
@@ -146,6 +150,9 @@ def _seat_service(seat: str, mode: str, token: str) -> list[str]:
         "    build:",
         "      context: ./seat",
         "      dockerfile: Dockerfile",
+        "    command:",
+        "      - /opt/rs/seat_start.sh",
+        "    init: true",
         "    environment:",
         f"      SEAT_TOKEN: {_quoted(token)}",
         f"      SEAT_NAME: {_quoted(seat)}",

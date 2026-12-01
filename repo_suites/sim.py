@@ -119,7 +119,7 @@ def _check_generation(root: Path) -> Path:
     return root / "pass-1"
 
 
-def _check_preflight(out: Path) -> None:
+def check_preflight(out: Path) -> None:
     sibling = Path(sys.executable).with_name("harbor-audit")
     tool = str(sibling) if sibling.is_file() else shutil.which("harbor-audit")
     assert tool, "harbor-audit is not installed; a missing preflight is not a pass"
@@ -174,7 +174,7 @@ def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
         out = _check_generation(root / "generated")
     except Exception as exc:
         return None, [_failure(None, "all", "determinism", exc)]
-    failures = _guard("preflight", lambda: _check_preflight(out))
+    failures = _guard("preflight", lambda: check_preflight(out))
     failures.extend(_guard("modes", lambda: _check_modes(out, root / "modes")))
     return out, failures
 

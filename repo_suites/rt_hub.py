@@ -261,7 +261,7 @@ def install_hook(core: Core) -> None:
     hooks.mkdir(parents=True, exist_ok=True)
     package_root = str(Path(__file__).resolve().parent.parent)
     python_path = os.pathsep.join((package_root, os.environ.get("PYTHONPATH", ""))).rstrip(os.pathsep)
-    script = (f"#!/bin/sh\nPYTHONPATH={shlex.quote(python_path)} "
+    script = (f"#!/bin/sh\nPYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(python_path)} "
               f"exec {shlex.quote(sys.executable)} -m repo_suites.rt_hook \"$@\"\n")
     path = hooks / "pre-receive"
     atomic_text(path, script)

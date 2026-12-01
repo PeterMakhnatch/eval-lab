@@ -64,7 +64,7 @@ exclude-newer = "7 days"
 default-groups = ["dev"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/evallab", "seatcore", "tidegauge", "muster", "campaign", "worldwatch", "cooperseats"]
+packages = ["src/evallab", "seatcore", "tidegauge", "muster", "campaign", "worldwatch", "cooperseats", "coordkit"]
 
 [tool.ruff]
 line-length = 100

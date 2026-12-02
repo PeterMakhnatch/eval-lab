@@ -7,6 +7,8 @@ import json
 import math
 import re
 import shutil
+import stat
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from random import Random
@@ -19,7 +21,27 @@ from evallab.sim.engine import Simulation
 
 _TARGETS = ("verifiers", "prime-rl", "skyrl", "drmas-verl", "c3")
 _MEMBERS = ("lead", "worker")
-_REJECTIONS = ("missing_member", "corrupt_json", "missing_reward", "nonfinite_reward", "traversal")
+_PLAN = "Lead prepared the implementation plan"
+_DONE = "Worker finished the implementation"
+_REVISION = "Revision published after the worker read the plan"
+_FUTURE = "Notice published after the empty query"
+_UNREAD = "Notice never requested by the lead"
+_TURNS = {
+    "lead": ((2.0, "posts", "m-lead", _PLAN), (7.0, "messages", "m-worker", _DONE),
+             (7.5, "messages", "m-unknown", ""), (8.0, "posts", "m-lead", _REVISION),
+             (8.5, "posts", "m-future", _FUTURE)),
+    "worker": ((4.0, "messages", "m-lead", _PLAN), (5.0, "posts", "m-worker", _DONE),
+               (6.0, "messages", "m-future", ""), (8.6, "posts", "m-unread", _UNREAD)),
+}
+_BAD_REWARDS = {"bool_reward": True, "sentinel_reward": -1.0, "string_reward": "0.75"}
+_BAD_TAILS = {"truncated_log": b'{"seat":', "nul_log": b"\x00\n", "non_utf8_log": b"\xff\n"}
+_LINK_PATHS = {"service": "system/board/posts.jsonl", "member": "agent/worker/trajectory.json",
+               "result": "result.json"}
+_REJECTIONS = (
+    "missing_member", "corrupt_json", "missing_reward", "nonfinite_reward", "traversal",
+    *_BAD_REWARDS, *_BAD_TAILS,
+    *(f"{kind}_{field}" for kind in ("external", "broken") for field in _LINK_PATHS),
+)
 
 
 def _write_json(path: Path, value: Any) -> None:
@@ -48,7 +70,9 @@ def _action_step(
     canary_secret: str,
 ) -> dict[str, Any]:
     call_id = f"{member}-{action}-{step_id}"
-    arguments = {"path": action, "id": msg_id, "text": text}
+    arguments = {"path": action, "id": msg_id}
+    if action == "posts":
+        arguments["text"] = text
     result = dict(observation)
     result.update({"source_call_id": call_id, "extra": {"exit_code": 0}})
     return {
@@ -69,74 +93,57 @@ def _action_step(
 
 
 def _member_document(member: str, t0: float, canary_secret: str) -> dict[str, Any]:
-    first_action, second_action = ("posts", "messages") if member == "lead" else ("messages", "posts")
-    first_id, second_id = ("m-lead", "m-worker") if member == "lead" else ("m-lead", "m-worker")
-    peer_text = "Worker finished the implementation" if member == "lead" else "Lead prepared the implementation plan"
-    first_text = "Lead prepared the implementation plan" if member == "lead" else peer_text
-    second_text = "Worker finished the implementation" if member == "lead" else "Worker finished the implementation"
-    first_observation = (
-        {"content": {"id": first_id, "text": first_text}}
-        if first_action == "posts"
-        else {"content": {"messages": [{"id": first_id, "text": peer_text}]}}
-    )
-    second_observation = (
-        {"content": {"id": second_id, "text": second_text}}
-        if second_action == "posts"
-        else {"content": {"messages": [{"id": second_id, "text": peer_text}], "note": f"secret={canary_secret}"}}
-    )
+    steps = [
+        _context_step(0, t0, "system", f"internal-{member}-workspace; secret={canary_secret}"),
+        _context_step(1, t0 + 0.5, "user", "Coordinate the implementation and report completion"),
+    ]
+    for step_id, (offset, action, msg_id, text) in enumerate(_TURNS[member], 2):
+        response = {"id": msg_id, "text": text} if action == "posts" else {
+            "messages": [{"id": msg_id, "text": text}] if text else [], "note": f"secret={canary_secret}",
+        }
+        steps.append(_action_step(step_id, t0 + offset, member, action, msg_id, text,
+                                  {"content": response}, canary_secret))
     return {
         "schema_version": "ATIF-v1.6",
         "session_id": f"rfc4299-{member}",
         "agent": {"name": "terminus-2", "version": "2.0", "model_name": "sim/gpt-test"},
-        "steps": [
-            _context_step(0, t0, "system", f"You are {member}; secret={canary_secret}"),
-            _context_step(1, t0 + 0.5, "user", "Coordinate the implementation and report completion"),
-            _action_step(2, t0 + (2.0 if member == "lead" else 4.0), member, first_action,
-                         first_id, first_text, first_observation, canary_secret),
-            _action_step(3, t0 + (7.0 if member == "lead" else 5.0), member, second_action,
-                         second_id, second_text, second_observation, canary_secret),
-        ],
+        "steps": steps,
         "final_metrics": {
-            "total_prompt_tokens": 120,
-            "total_cached_tokens": 20,
-            "total_completion_tokens": 30,
-            "total_cost_usd": 0.01,
+            "total_prompt_tokens": 60 * len(_TURNS[member]),
+            "total_cached_tokens": 10 * len(_TURNS[member]),
+            "total_completion_tokens": 15 * len(_TURNS[member]),
+            "total_cost_usd": 0.005 * len(_TURNS[member]),
         },
         "extra": {"seat": member, "topology": "swarm"},
     }
 
 
-def _event_rows(t0: float) -> dict[str, list[dict[str, Any]]]:
-    posts = [
-        {"t": _iso(t0 + 2.1), "seat": "lead", "id": "m-lead", "text": "Lead prepared the implementation plan",
-         "method": "POST", "status": 200, "ok": True, "response": {"id": "m-lead"}},
-        {"t": _iso(t0 + 5.1), "seat": "worker", "id": "m-worker", "text": "Worker finished the implementation",
-         "method": "POST", "status": 200, "ok": True, "response": {"id": "m-worker"}},
-    ]
-    messages = [
-        {"t": _iso(t0 + 4.1), "seat": "worker", "id": "m-lead", "target": "m-lead",
-         "text": "Lead prepared the implementation plan", "method": "GET", "status": 200, "ok": True,
-         "response": {"messages": [{"id": "m-lead", "from": "lead", "text": "Lead prepared the implementation plan"}]}},
-        {"t": _iso(t0 + 7.1), "seat": "lead", "id": "m-worker", "target": "m-worker",
-         "text": "Worker finished the implementation", "method": "GET", "status": 200, "ok": True,
-         "response": {"messages": [{"id": "m-worker", "from": "worker", "text": "Worker finished the implementation"}]}},
-    ]
-    return {"posts.jsonl": posts, "messages.jsonl": messages}
+def _event_rows(t0: float, rng: Random) -> dict[str, list[dict[str, Any]]]:
+    logs: dict[str, list[dict[str, Any]]] = {"posts.jsonl": [], "messages.jsonl": []}
+    for member, turns in _TURNS.items():
+        for offset, action, msg_id, text in turns:
+            row: dict[str, Any] = {"t": _iso(t0 + offset + 0.1), "seat": member, "target": msg_id,
+                                   "id": msg_id, "text": text, "method": "POST" if action == "posts" else "GET",
+                                   "status": 200}
+            if action == "messages":
+                row.update(fetched_msg_ids=["m-unread", "m-forged"],
+                           response={"messages": [{"id": msg_id, "text": text}] if text else []})
+            logs[f"{action}.jsonl"].append(row)
+    for rows in logs.values():
+        rng.shuffle(rows)
+        if all(a["t"] <= b["t"] for a, b in zip(rows, rows[1:], strict=False)):
+            rows.reverse()
+    return logs
 
 
 def _root_document(t0: float) -> dict[str, Any]:
-    references = [
-        {"step_id": index, "source": "agent", "timestamp": _iso(t0 + index),
-         "observation": {"results": [{"subagent_trajectory_ref": [
-             {"trajectory_path": f"{member}/trajectory.json"}
-         ]}]}}
-        for index, member in enumerate(_MEMBERS, start=1)
-    ]
+    references = [{"trajectory_path": f"{member}/trajectory.json"} for member in _MEMBERS]
     return {
         "schema_version": "ATIF-v1.6",
         "session_id": "rfc4299-root",
         "agent": {"name": "swarm", "version": "1.0", "model_name": "sim/gpt-test"},
-        "steps": references,
+        "steps": [{"step_id": 1, "source": "agent", "timestamp": _iso(t0 + 1),
+                   "observation": {"results": [{"subagent_trajectory_ref": references}]}}],
         "final_metrics": {"total_cost_usd": 0.02},
     }
 
@@ -165,7 +172,7 @@ def _result_document(t0: float) -> dict[str, Any]:
     }
 
 
-def _make_trial(root: Path, t0: float, canary_secret: str) -> Path:
+def _make_trial(root: Path, t0: float, canary_secret: str, rng: Random) -> Path:
     trial = root / "rfc4299_valid"
     trial.mkdir(parents=True, exist_ok=True)
     _write_json(trial / "config.json", {"trial_name": "rfc4299-swarm", "seed": 4299})
@@ -174,7 +181,7 @@ def _make_trial(root: Path, t0: float, canary_secret: str) -> Path:
     for member in _MEMBERS:
         _write_json(trial / f"agent/{member}/trajectory.json", _member_document(member, t0, canary_secret))
         _write_json(trial / f"system/grading/solve/{member}/reward.json", {"reward": 0.75 if member == "lead" else 0.5})
-    for filename, rows in _event_rows(t0).items():
+    for filename, rows in _event_rows(t0, rng).items():
         path = trial / "system/board" / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row, sort_keys=True, allow_nan=False) + "\n" for row in rows), encoding="utf-8")
@@ -207,8 +214,9 @@ def _check_normalization(sim: Simulation, trial_dir: Path) -> None:
         sim.require(member.under_test is True and member.trajectory_status == "present", "agent_system_member_present")
         sim.require(member.trajectory_path == f"agent/{member.member_id}/trajectory.json", "agent_system_member_path")
         steps = trial.member_steps[member.member_id]
-        sim.require([step.source for step in steps] == ["system", "user", "agent", "agent"], "agent_system_step_sources")
-        sim.require(member.n_steps == 4 and member.n_tool_calls == 2, "agent_system_member_step_totals")
+        count = len(_TURNS[member.member_id])
+        sim.require([s.source for s in steps] == ["system", "user", *(["agent"] * count)], "agent_system_step_sources")
+        sim.require(member.n_steps == count + 2 and member.n_tool_calls == count, "agent_system_member_step_totals")
         for step in steps[2:]:
             sim.require(len(step.tool_calls) == 1 and len(step.observations) == 1, "agent_system_calls_observations")
             sim.require(step.prompt_tokens == 60 and step.completion_tokens == 15, "agent_system_finite_metrics")
@@ -218,9 +226,15 @@ def _check_normalization(sim: Simulation, trial_dir: Path) -> None:
     sim.require(bool(rewards) and all(math.isfinite(value) for value in rewards.values()), "agent_system_finite_rewards")
     world = load_world_events(trial_dir, roster=list(_MEMBERS), steps_by_seat=trial.member_steps)
     sim.require(not world.parse_errors and world.event_log_present, "agent_system_world_loaded")
-    sim.require("agent_system" in world.source_formats and len(world.events) == 4, "agent_system_world_count")
-    sim.require([event.kind for event in world.events].count("message_post") == 2, "agent_system_world_posts")
-    sim.require([event.kind for event in world.events].count("message_fetch") == 2, "agent_system_world_fetches")
+    sim.require("agent_system" in world.source_formats and len(world.events) == 9, "agent_system_world_count")
+    posts = [event for event in world.events if event.kind == "message_post"]
+    fetches = [event for event in world.events if event.kind == "message_fetch"]
+    sim.require(Counter(p.msg_id for p in posts) == Counter(("m-lead", "m-lead", "m-worker", "m-future", "m-unread")),
+                "agent_system_duplicate_post_id")
+    sim.require(sorted(f.fetched_msg_ids for f in fetches) == [["m-future"], ["m-lead"], ["m-unknown"], ["m-worker"]],
+                "agent_system_untrusted_fetch_fields")
+    sim.require(any(a.ts_epoch > b.ts_epoch for a, b in zip(posts, posts[1:], strict=False)
+                    if a.ts_epoch is not None and b.ts_epoch is not None), "agent_system_out_of_order_posts")
     sim.require({event.actor for event in world.events} == set(_MEMBERS), "agent_system_world_actors")
 
 
@@ -245,6 +259,36 @@ def _check_masks(sim: Simulation, rows: list[dict[str, Any]]) -> None:
                 "agent_system_trainable_actions")
 
 
+def _causal_errors(rows: list[dict[str, Any]], grouped: bool) -> set[str]:
+    errors: set[str] = set()
+    for row in _trajectories(rows):
+        member = row["seat_id"]
+        sender, msg_id, step, body = ("worker", "m-worker", 3, _DONE) if member == "lead" else (
+            "lead", "m-lead", 2, _PLAN)
+        messages = row["messages"]
+        view = json.dumps(row)
+        if f"internal-{member}-workspace" not in view or f"internal-{sender}-workspace" in view:
+            errors.add("seat_private_context")
+        forbidden = {"unread_post": _UNREAD} if member == "lead" else {
+            "duplicate_revision": _REVISION, "post_after_empty_fetch": _FUTURE,
+        }
+        errors.update(f"{member}_{reason}" for reason, text in forbidden.items() if text in view)
+        fetch = next(i for i, m in enumerate(messages) if m["role"] == "assistant" and m["step_id"] == step)
+        if any(body in m["content"] for m in messages[:fetch + 1]):
+            errors.add(f"{member}_response_before_request")
+        peers = [m for m in messages if m["role"] == "peer_message"]
+        if [(m["step_id"], m["content"]) for m in peers] != [(step, f"{sender}: {body}")]:
+            errors.add(f"{member}_peer_history")
+        elif not {f"msg_id:{msg_id}", f"from:{sender}"} <= set(peers[0]["causal_flags"]):
+            errors.add(f"{member}_peer_provenance")
+    if grouped:
+        edges = [(e["message_id"], e["from_seat"], e["to_seat"], e["recipient_step_id"])
+                 for r in rows for e in r["causal_message_edges"]]
+        if sorted(edges) != [("m-lead", "lead", "worker", 2), ("m-worker", "worker", "lead", 3)]:
+            errors.add("unobserved_causal_edge")
+    return errors
+
+
 def _check_html(sim: Simulation, path: Path, canary_secret: str, target: str) -> None:
     document = path.read_text(encoding="utf-8")
     sim.require(canary_secret not in document and target in document, "agent_system_html_scrubbed_target")
@@ -262,10 +306,26 @@ def _check_html(sim: Simulation, path: Path, canary_secret: str, target: str) ->
     sim.require(declared == {base64.b64encode(digest).decode("ascii")}, "agent_system_html_sha256_csp")
 
 
+def _output_digest(sim: Simulation, out: Path, manifest: dict[str, Any], canary_secret: str) -> str:
+    paths = sorted(out.iterdir())
+    sim.require({p.name for p in paths} == {"trajectories.jsonl", "manifest.json", "preview.html"},
+                "agent_system_export_artifacts")
+    digest = ""
+    for path in paths:
+        payload = path.read_bytes()
+        sim.require(canary_secret.encode() not in payload, f"agent_system_canary_absent_{path.name}")
+        if path.name == "trajectories.jsonl":
+            digest = hashlib.sha256(payload).hexdigest()
+        if path.name == "manifest.json":
+            sim.require(json.loads(payload) == manifest, "agent_system_manifest_matches_disk")
+    sim.require(manifest["trajectories_sha256"] == digest, "agent_system_trajectories_sha256")
+    return digest
+
+
 def _export(
     sim: Simulation, trial_dir: Path, out: Path, target: str, output_format: str, canary_secret: str
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    preview = out / "preview.html" if output_format == "chat-masked" else None
+) -> tuple[str, list[dict[str, Any]]]:
+    preview = out / "preview.html"
     manifest = cast(dict[str, Any], export_trials(
         trial_dir, out, output_format=output_format, target_trainer=target,
         allow_failed_reward=True, html_path=preview,
@@ -278,85 +338,163 @@ def _export(
     sim.require(all(manifest["trainer_field_coverage"].values()), f"agent_system_{target}_coverage")
     sim.require(manifest["format"] == output_format and manifest["scrubbed_secrets"] > 0,
                 f"agent_system_{target}_format_scrubbing")
-    paths = [out / "trajectories.jsonl", out / "manifest.json"]
-    paths.extend([preview] if preview is not None else [])
-    for path in paths:
-        sim.require(canary_secret.encode() not in path.read_bytes(), f"agent_system_{target}_canary_absent")
-    if preview is not None:
-        _check_html(sim, preview, canary_secret, target)
-    return manifest, rows
+    _check_html(sim, preview, canary_secret, target)
+    return _output_digest(sim, out, manifest, canary_secret), rows
 
 
-def _check_exports(sim: Simulation, trial_dir: Path, root: Path, canary_secret: str) -> None:
+def _permuted_trial(source: Path, destination: Path) -> Path:
+    for path in sorted(source.rglob("*"), reverse=True):
+        if not path.is_file():
+            continue
+        copy = destination / path.relative_to(source)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        if copy.name == "result.json":
+            document = json.loads(path.read_bytes())
+            agents = document["system_result"]["agents"]
+            document["system_result"]["agents"] = dict(reversed(agents.items()))
+            copy.write_text(json.dumps(document), encoding="utf-8")
+        elif path.parent == source / "agent":
+            document = json.loads(path.read_bytes())
+            document["steps"][0]["observation"]["results"][0]["subagent_trajectory_ref"].reverse()
+            _write_json(copy, document)
+        else:
+            shutil.copyfile(path, copy)
+    return destination
+
+
+def _check_exports(sim: Simulation, trial: Path, permuted: Path, root: Path, canary: str) -> set[str]:
+    errors: set[str] = set()
     for output_format in ("chat-masked", "episode-grouped"):
         for target in _TARGETS:
             out = root / output_format / target
-            _manifest, rows = _export(sim, trial_dir, out, target, output_format, canary_secret)
+            digest, rows = _export(sim, trial, out / "original", target, output_format, canary)
+            other, _ = _export(sim, permuted, out / "permuted", target, output_format, canary)
+            sim.require(digest == other, f"agent_system_{target}_{output_format}_permutation_sha256")
             _check_masks(sim, rows)
+            issues = _causal_errors(rows, output_format == "episode-grouped")
+            errors.update(issues)
+            sim.note(target=target, format=output_format, sha256=digest, causal_errors=sorted(issues))
             if target == "drmas-verl":
                 sim.require(all("non_tensor_batch" in row for row in rows), "agent_system_drmas_verl_schema")
             if target == "c3":
                 sim.require(all(re.fullmatch(r"[0-9a-f]{64}", row["adv_group_id"]) for row in rows),
                             "agent_system_c3_group_hashes")
-    first_dir, second_dir = root / "c3_first", root / "c3_second"
-    _export(sim, trial_dir, first_dir, "c3", "chat-masked", canary_secret)
-    _export(sim, trial_dir, second_dir, "c3", "chat-masked", canary_secret)
-    first = _trajectories(_read_rows(first_dir / "trajectories.jsonl"))
-    second = _trajectories(_read_rows(second_dir / "trajectories.jsonl"))
-    first_groups = {row["seat_id"]: row["adv_group_id"] for row in first}
-    second_groups = {row["seat_id"]: row["adv_group_id"] for row in second}
-    sim.require(first_groups == second_groups and set(first_groups) == set(_MEMBERS), "agent_system_c3_deterministic_groups")
-    sim.require((first_dir / "trajectories.jsonl").read_bytes() == (second_dir / "trajectories.jsonl").read_bytes(),
-                "agent_system_c3_repeat_bytes")
+    return errors
 
 
-def _mutate_rejection(source: Path, destination: Path, scenario: str) -> None:
+def _link_fixture(trial: Path, outside: Path, kind: str, field: str, canary: str) -> None:
+    path = trial / _LINK_PATHS[field]
+    target = outside / f"{kind}_{field}"
+    if kind == "external":
+        if field == "service":
+            row = _read_rows(path)[0] | {"text": canary}
+            _write_json(target, row)
+        else:
+            document = json.loads(path.read_bytes())
+            if field == "member":
+                document["steps"][0]["message"] = canary
+            else:
+                document["id"] = canary
+            _write_json(target, document)
+    else:
+        assert kind == "broken" and not target.exists()
+    path.unlink()
+    path.symlink_to(target)
+
+
+def _mutate_rejection(source: Path, destination: Path, outside: Path, scenario: str, canary: str) -> None:
     shutil.copytree(source, destination)
-    if scenario == "missing_member":
+    result = destination / "result.json"
+    document = json.loads(result.read_bytes())
+    document["id"] = scenario
+    if scenario in _BAD_REWARDS:
+        document["verifier_result"]["rewards"]["reward"] = _BAD_REWARDS[scenario]
+    elif scenario == "missing_reward":
+        document["verifier_result"] = None
+    _write_json(result, document)
+    if scenario.partition("_")[0] in ("external", "broken"):
+        kind, field = scenario.split("_")
+        _link_fixture(destination, outside, kind, field, canary)
+    elif scenario == "missing_member":
         (destination / "agent/worker/trajectory.json").unlink()
     elif scenario == "corrupt_json":
         (destination / "agent/worker/trajectory.json").write_text("{not-json\n", encoding="utf-8")
-    elif scenario == "missing_reward":
-        path = destination / "result.json"
-        document = json.loads(path.read_text(encoding="utf-8"))
-        document["verifier_result"] = None
-        _write_json(path, document)
+    elif scenario in _BAD_TAILS:
+        with (destination / "system/board/messages.jsonl").open("ab") as stream:
+            stream.write(_BAD_TAILS[scenario])
     elif scenario == "nonfinite_reward":
         (destination / "system/grading/solve/worker/reward.json").write_text('{"reward": NaN}\n', encoding="utf-8")
-    else:
-        assert scenario == "traversal"
+    elif scenario == "traversal":
         path = destination / "agent/trajectory.json"
         document = json.loads(path.read_text(encoding="utf-8"))
-        reference = document["steps"][1]["observation"]["results"][0]["subagent_trajectory_ref"][0]
+        reference = document["steps"][0]["observation"]["results"][0]["subagent_trajectory_ref"][1]
         reference["trajectory_path"] = "../worker/trajectory.json"
         _write_json(path, document)
 
 
-def _check_rejections(sim: Simulation, valid: Path, root: Path) -> None:
-    for scenario in _REJECTIONS:
-        fixture_root = root / scenario / "fixtures"
-        fixture_root.mkdir(parents=True, exist_ok=True)
-        trial_dir = fixture_root / scenario
-        _mutate_rejection(valid, trial_dir, scenario)
-        out = root / scenario / "out"
+def _snapshot(root: Path) -> dict[Path, tuple[Any, ...]]:
+    snapshot = {}
+    for path in (root, *root.rglob("*")):
+        assert len(snapshot) < 1024
+        info = path.lstat()
+        content: bytes | Path | None = None
+        if stat.S_ISLNK(info.st_mode):
+            content = path.readlink()
+        elif stat.S_ISREG(info.st_mode):
+            content = hashlib.sha256(path.read_bytes()).digest()
+        else:
+            assert stat.S_ISDIR(info.st_mode)
+        snapshot[path.relative_to(root)] = (info.st_mode, info.st_ino, info.st_nlink, info.st_size,
+                                            info.st_mtime_ns, info.st_ctime_ns, content)
+    return snapshot
+
+
+def _check_rejections(sim: Simulation, job: Path, root: Path, canary: str) -> None:
+    scenarios = sorted(_REJECTIONS)
+    for target in _TARGETS:
+        out = root / target
         manifest = cast(dict[str, Any], export_trials(
-            fixture_root, out, target_trainer="c3", allow_failed_reward=True,
+            job, out, target_trainer=target, allow_failed_reward=True, html_path=out / "preview.html",
         ))
-        rows = _read_rows(out / "trajectories.jsonl")
-        record = manifest["trials"][0]
-        sim.require(rows == [] and (out / "trajectories.jsonl").read_bytes() == b"",
-                    f"agent_system_{scenario}_zero_rows")
-        sim.require(record["admitted"] is False and bool(record["reasons"]),
-                    f"agent_system_{scenario}_explicit_rejection")
-        sim.require(manifest["admission_drop_funnel"]["dropped"] == 1 and bool(manifest["rejection_reasons"]),
-                    f"agent_system_{scenario}_funnel_rejection")
+        digest = _output_digest(sim, out, manifest, canary)
+        sim.require(digest == hashlib.sha256(b"").hexdigest(), f"agent_system_{target}_all_rejected_empty")
+        funnel = manifest["admission_drop_funnel"]
+        sim.require((funnel["total_trials"], funnel["admitted"], funnel["dropped"]) ==
+                    (len(scenarios), 0, len(scenarios)), f"agent_system_{target}_all_rejected_funnel")
+        records = manifest["trials"]
+        sim.require(len({r["trial"] for r in records}) == len(records) == len(scenarios) and
+                    not manifest["discovery_issues"], f"agent_system_{target}_all_rejected_membership")
+        reasons: Counter[str] = Counter()
+        for scenario, record in zip(scenarios, records, strict=True):
+            reason = record["reasons"]
+            sim.require(record["admitted"] is False and len(reason) == 1 and bool(reason[0]),
+                        f"agent_system_{scenario}_explicit_rejection")
+            if scenario not in ("broken_result", "external_result"):
+                sim.require(record["trial"] == scenario, f"agent_system_{scenario}_rejection_identity")
+            if scenario in _BAD_REWARDS:
+                sim.require(reason == ["unmeasured:invalid-reward"], f"agent_system_{scenario}_unscored")
+            if scenario in _BAD_TAILS:
+                sim.require(reason == ["unmeasured:corrupt-world-log"], f"agent_system_{scenario}_corrupt_log")
+            reasons.update(reason)
+        sim.require(manifest["rejection_reasons"] == reasons, f"agent_system_{target}_all_rejected_reasons")
+        sim.note(rejected=target, manifest=hashlib.sha256((out / "manifest.json").read_bytes()).hexdigest())
 
 
 def check_agent_system_rl_export_invariants(
     sim: Simulation, root: Path, rng: Random, t0: float, canary_secret: str
 ) -> None:
-    sim.begin("agent_system_rl_export", fixture_seed=rng.randrange(1_000_000))
-    trial_dir = _make_trial(root / "valid_fixture", t0 + 4299.0, canary_secret)
-    _check_normalization(sim, trial_dir)
-    _check_exports(sim, trial_dir, root / "exports", canary_secret)
-    _check_rejections(sim, trial_dir, root / "rejections")
+    fixture_seed = rng.randrange(1_000_000)
+    sim.begin("agent_system_rl_export", fixture_seed=fixture_seed)
+    inputs = root / "inputs"
+    trial = _make_trial(inputs / "original", t0 + 4299.0, canary_secret, Random(fixture_seed))
+    permuted = _permuted_trial(trial, inputs / "permuted" / trial.name)
+    job = inputs / "rejected"
+    _write_json(job / "result.json", {"id": "all-rejected", "n_total_trials": len(_REJECTIONS)})
+    for scenario in _REJECTIONS:
+        _mutate_rejection(trial, job / scenario, inputs / "outside", scenario, canary_secret)
+    before = _snapshot(inputs)
+    _check_normalization(sim, trial)
+    errors = _check_exports(sim, trial, permuted, root / "exports", canary_secret)
+    _check_rejections(sim, job, root / "rejections", canary_secret)
+    sim.require(_snapshot(inputs) == before, "agent_system_disk_inputs_immutable")
+    sim.require(not errors, "agent_system_causality:" + ",".join(sorted(errors)))

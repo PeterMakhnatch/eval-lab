@@ -23,6 +23,7 @@ from seatcore import chain, cooperbench
 from worldwatch.preflight import run_preflight
 
 from ._sim_adversarial import exercise_adversarial
+from ._sim_adversarial_ext import exercise_adversarial_ext
 from .builder import build_dataset, preflight_check
 from .schema import (
     ARMS,
@@ -409,6 +410,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
                 for arm in ARMS:
                     lab.scenario(f"oracle/{arm}", _oracle)
                 exercise_adversarial(lab)
+                exercise_adversarial_ext(lab, "adversarial-ext")
     finally:
         os.environ.clear()
         os.environ.update(saved)

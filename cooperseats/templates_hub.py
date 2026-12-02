@@ -255,7 +255,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): return
     def do_GET(self): self.dispatch("GET")
     def do_POST(self): self.dispatch("POST")
+    def do_PUT(self): self.dispatch("PUT")
+    def do_DELETE(self): self.dispatch("DELETE")
     def dispatch(self, method):
+        if any(any(ord(char) < 32 or ord(char) == 127 for char in value) for value in self.headers.values()):
+            return self.reply(400, err("bad_header"))
         url = urlsplit(self.path)
         try:
             if method == "GET" and url.path == "/health": return self.reply(200, {"ok": True})

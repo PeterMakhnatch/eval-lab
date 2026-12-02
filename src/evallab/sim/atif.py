@@ -3,9 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from random import Random
 from typing import Any
@@ -15,34 +16,17 @@ from evallab.evidence.atif import TrialTrajectoryProjection, project_trial
 from evallab.results import JobRecord, TrialRecord, load_job
 from evallab.sim.engine import STEP_LIMIT, Simulation
 
-_STEP_BUDGET = 20
+_STEP_BUDGET = 10
 _MIN_TRIALS = 4
 _MAX_TRIALS = 8
 _VALIDATOR = "internal-atif-v1"
 _UNSUPPORTED = ("ATIF-v0.9", "ATIF-v1.9", "ATIF-v1.10", "ATIF-v2.0")
-_SHAPES = (
-    "valid",
-    "unsupported",
-    "no-agent-name",
-    "empty-steps",
-    "broken-json",
-    "embedded",
-    "sibling-ref",
-    "missing-ref",
-    "escape-ref",
-    "absolute-ref",
-    "cycle",
-)
 _MISSING_PATH = "subagents/missing-child.json"
 _CYCLE_PATHS = ("agent/trajectory-cycle.json", "subagents/cycle-peer.json")
 _SHARED_PATH = "subagents/shared.json"
 
 Calls = tuple[int, ...]
 Ref = tuple[int, dict[str, str]]
-
-
-class _LoadBound(Exception):
-    pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +50,7 @@ class _Expect:
     tool_calls: int
 
 
-Built = tuple[dict[str, str], list[_Expect]]
+Built = tuple[Mapping[str, str | bytes | Path], list[_Expect]]
 
 
 def _calls(rng: Random, low: int, high: int) -> Calls:
@@ -76,7 +60,7 @@ def _calls(rng: Random, low: int, high: int) -> Calls:
 
 def _plan(rng: Random) -> list[_Shape]:
     trials = rng.randint(_MIN_TRIALS, _MAX_TRIALS)
-    order = list(_SHAPES)
+    order = list(_BUILDERS)
     rng.shuffle(order)
     shapes: list[_Shape] = []
     for index, name in enumerate(order):
@@ -85,9 +69,9 @@ def _plan(rng: Random) -> list[_Shape]:
         shapes.append(
             _Shape(name, trial, _calls(rng, 2, 4), children, rng.randrange(9), rng.randrange(1000))
         )
-    assert len(shapes) == len(_SHAPES)
+    assert len(shapes) == len(_BUILDERS)
     assert {shape.trial for shape in shapes} == set(range(trials))
-    return sorted(shapes, key=lambda shape: (shape.trial, _SHAPES.index(shape.name)))
+    return sorted(shapes, key=lambda shape: (shape.trial, shape.name))
 
 
 def _step(index: int, count: int, refs: tuple[Ref, ...]) -> dict[str, Any]:
@@ -181,8 +165,14 @@ def _broken_json(shape: _Shape) -> Built:
     text = _text(_payload(shape.calls, shape.minor))
     cut = 1 + shape.variant % (len(text) - 1)
     assert 1 <= cut < len(text)
-    expect = _Expect(path, None, "invalid", "json", "JSONDecodeError: ", 0, 0)
-    return {path: text[:cut]}, [expect]
+    files: dict[str, str | bytes] = {path: text[:cut]}
+    expects = [_Expect(path, None, "invalid", "json", "JSONDecodeError: ", 0, 0)]
+    for name, data in (("non-utf8", b'"\xff"'), ("nul", b'"\0"'), ("empty", b"")):
+        path = f"agent/trajectory-{name}.json"
+        files[path] = data
+        error = "UnicodeDecodeError: " if name == "non-utf8" else "JSONDecodeError: "
+        expects.append(_Expect(path, None, "invalid", "json", error, 0, 0))
+    return files, expects
 
 
 def _embedded(shape: _Shape) -> Built:
@@ -266,6 +256,98 @@ def _cycle(shape: _Shape) -> Built:
     return files, expects
 
 
+def _symlinks(shape: _Shape) -> Built:
+    files: dict[str, str | Path] = {"../outside.json": _text(_payload(shape.calls, shape.minor))}
+    expects = []
+    for name, target, reason in (
+        ("outside", "../outside.json", "escapes trial directory"),
+        ("loop", "child-loop.json", ""),
+        ("broken", "absent.json", "is missing"),
+    ):
+        child = f"child-{name}.json"
+        reference = f"../{child}"
+        parent = f"agent/trajectory-ref-{name}.json"
+        files[child] = Path(target)
+        files[f"agent/trajectory-link-{name}.json"] = Path(reference)
+        files[parent] = _text(_payload(shape.calls, shape.minor, ((1, _ref(reference)),)))
+        error = f"trajectory reference {reason}: {reference!r}" if reason else "trajectory reference "
+        expects.append(_doc(parent, shape.calls, "invalid", error))
+    return files, expects
+
+
+_MALFORMED = "agent/trajectory-malformed.json"
+
+
+def _malformed(shape: _Shape) -> Built:
+    payload = _payload((0, 1, 1), shape.minor)
+    wrong, mixed, control = payload["steps"]
+    wrong.update(tool_calls={"not": "a list"}, llm_call_count=True, metrics={
+        "prompt_tokens": "8", "completion_tokens": False, "cost_usd": float("nan"),
+    })
+    mixed["tool_calls"].extend([None, {"tool_call_id": 7, "function_name": "bash"}])
+    mixed["metrics"] = ["not", "an", "object"]
+    control["metrics"] = {"prompt_tokens": 5, "cached_tokens": 2, "cost_usd": 1.5}
+    payload["final_metrics"] = {
+        "total_prompt_tokens": -3, "total_completion_tokens": True,
+        "total_cached_tokens": 6.5, "total_cost_usd": float("inf"),
+    }
+    error = "steps[0].tool_calls must be an array"
+    return {_MALFORMED: _text(payload)}, [_doc(_MALFORMED, (0, 1, 1), "invalid", error)]
+
+
+def _check_malformed(sim: Simulation, projection: TrialTrajectoryProjection) -> None:
+    doc, = (d for d in projection.trajectories if d.source_path == _MALFORMED)
+    steps = {s.step_id: s for s in projection.steps if s.document_id == doc.document_id}
+    for index in (1, 2):
+        step = steps[index]
+        sim.require((step.prompt_tokens, step.completion_tokens, step.cost_usd, step.llm_call_count)
+                    == (None, None, None, 0), "atif_bad_metric_types_not_usage")
+    step = steps[3]
+    sim.require((step.prompt_tokens, step.cached_tokens, step.cost_usd, step.llm_call_count)
+                == (5, 2, 1.5, 1), "atif_valid_step_usage")
+    sim.require((doc.completion_tokens, doc.cached_tokens, doc.cost_usd, doc.llm_call_count)
+                == (None, None, None, 1), "atif_bad_final_metric_types")
+    sim.require(doc.prompt_tokens in (None, -3), "atif_negative_tokens_not_invented_usage")
+    sim.note(atif_invalid_document_prompt_tokens=doc.prompt_tokens)
+    calls = {(c.step_id, c.tool_call_id) for c in projection.tool_calls if c.document_id == doc.document_id}
+    sim.require(calls == {(2, "call-2-0"), (3, "call-3-0")}, "atif_only_identified_calls")
+
+
+_GRAPH_ROOT = "agent/trajectory-diamond.json"
+_CHAIN = "subagents/chain-"
+_CHAIN_VISITS = 16
+
+
+def _graph(shape: _Shape) -> Built:
+    left, right, shared = (f"subagents/{name}.json" for name in ("left", "right", "join"))
+    root = _payload(shape.calls, shape.minor)
+    results = root["steps"][0].setdefault("observation", {}).setdefault("results", [])
+    refs = [_ref(f"../{path}") for path in (left, right)]
+    results.append({"content": "branches", "subagent_trajectory_ref": refs})
+    files = {_GRAPH_ROOT: _text(root)}
+    expects = [_doc(_GRAPH_ROOT, shape.calls)]
+    depth = _CHAIN_VISITS + 2 + shape.variant % 4
+    foreign = "agent/trajectory-foreign.json"
+    nodes = [
+        (left, "join.json", False), (right, "join.json", True), (shared, None, True),
+        (foreign, f"../{_CHAIN}00.json", False),
+    ]
+    for i in range(depth):
+        after = f"chain-{i + 1:02}.json" if i + 1 < depth else f"../{foreign}"
+        nodes.append((f"{_CHAIN}{i:02}.json", after, True))
+    version = _UNSUPPORTED[shape.variant % len(_UNSUPPORTED)]
+    for i, (path, after, supported) in enumerate(nodes):
+        calls = shape.children[i % len(shape.children)]
+        payload = _payload(calls, shape.minor, continued=after)
+        want = _doc(path, calls)
+        if not supported:
+            payload["schema_version"] = version
+            want = _doc(path, calls, "unsupported", f"unsupported schema_version {version!r}")
+        files[path] = _text(payload)
+        expects.append(want)
+    return files, expects
+
+
 _BUILDERS: dict[str, Callable[[_Shape], Built]] = {
     "valid": _valid,
     "unsupported": _unsupported,
@@ -278,28 +360,56 @@ _BUILDERS: dict[str, Callable[[_Shape], Built]] = {
     "escape-ref": _escape_ref,
     "absolute-ref": _absolute_ref,
     "cycle": _cycle,
+    "symlinks": _symlinks,
+    "malformed": _malformed,
+    "graph": _graph,
 }
 
 
 @contextmanager
-def _bounded_loads(limit: int) -> Iterator[list[int]]:
-    assert limit > 0
+def _bounded_loads(
+    sim: Simulation, root: Path, expects: list[_Expect], chain_budget: int | None
+) -> Iterator[None]:
+    allowed = {want.source_path for want in expects}
+    visits: Counter[str] = Counter()
     original = atif._load_json
-    loads = [0]
 
     def counted(path: Path) -> tuple[Any | None, str | None]:
-        loads[0] += 1
-        if loads[0] > limit:
-            raise _LoadBound(path.name)
+        nonlocal chain_budget
+        resolved = path.resolve(strict=True)
+        sim.require(resolved.is_relative_to(root), "atif_load_inside_trial")
+        relative = resolved.relative_to(root).as_posix()
+        sim.require(relative in allowed, "atif_only_expected_documents_read")
+        visits[relative] += 1
+        sim.require(visits[relative] <= 1 + relative.startswith("agent/"), "atif_per_file_load_bound")
+        if chain_budget is not None and relative.startswith(_CHAIN):
+            if not chain_budget:
+                return None, "OSError: simulated chain read budget exhausted"
+            chain_budget -= 1
         return original(path)
 
     namespace = vars(atif)
     assert namespace["_load_json"] is original
     namespace["_load_json"] = counted
     try:
-        yield loads
+        yield
     finally:
         namespace["_load_json"] = original
+
+
+def _snapshot(root: Path) -> dict[Path, bytes | Path | None]:
+    return {
+        p.relative_to(root): p.readlink() if p.is_symlink() else p.read_bytes() if p.is_file() else None
+        for p in root.rglob("*")
+    }
+
+
+@contextmanager
+def _read_only(sim: Simulation, job: JobRecord) -> Iterator[None]:
+    caller, disk = deepcopy(job), _snapshot(job.path)
+    yield
+    sim.require(job == caller, "atif_caller_unchanged")
+    sim.require(_snapshot(job.path) == disk, "atif_disk_unchanged")
 
 
 def _digest(projection: TrialTrajectoryProjection) -> str:
@@ -326,23 +436,61 @@ class AtifSimulation:
         self._write_job(self.root / "second", shapes, trials)
         first = load_job(self.root / "first")
         sim.require(len(first.trials) == trials, "atif_job_trial_count")
-        projected: list[TrialTrajectoryProjection] = []
-        for index, trial in enumerate(first.trials):
-            sim.begin(
-                "atif-trial", trial=index, shapes=[s.name for s in shapes if s.trial == index]
-            )
-            projection = self._project(first, trial)
-            projected.append(projection)
-            self._check_trial(
-                projection, expects[index], {s.name for s in shapes if s.trial == index}
-            )
-            sim.require(self._project(first, trial) == projection, "atif_reprojection_identical")
+        projected = []
+        with _read_only(sim, first):
+            for index, trial in enumerate(first.trials):
+                names = [s.name for s in shapes if s.trial == index]
+                sim.begin("atif-trial", trial=index, shapes=names)
+                projection = self._project(first, trial, expects[index])
+                projected.append(projection)
+                self._check_trial(projection, expects[index])
+                sim.require(self._project(first, trial, expects[index]) == projection,
+                            "atif_reprojection_identical")
         sim.begin("atif-replay", trials=trials)
         second = load_job(self.root / "second")
-        replayed = [self._project(second, trial) for trial in second.trials]
-        sim.require(replayed == projected, "atif_replay_identical_facts")
+        with _read_only(sim, second):
+            for trial, wants, original in zip(second.trials, expects, projected, strict=True):
+                sim.require(self._project(second, trial, wants) == original, "atif_replay_identical_facts")
+        index = next(s.trial for s in shapes if s.name == "graph")
+        self._check_graph(second, index, expects[index], projected[index])
         sim.note(atif_digests=[_digest(projection) for projection in projected])
         sim.require(sim.step - self.start_step <= _STEP_BUDGET, "atif_step_budget")
+
+    def _check_graph(self, job: JobRecord, index: int, wants: list[_Expect],
+                     original: TrialTrajectoryProjection) -> None:
+        path = job.trials[index].path / _GRAPH_ROOT
+        payload = json.loads(path.read_bytes())
+        refs = payload["steps"][0]["observation"]["results"][-1]["subagent_trajectory_ref"]
+        assert len(refs) == 2 and refs[0] != refs[1]
+        ref_facts = [o for o in original.observations if o.source_path == _GRAPH_ROOT and o.subagent_ref_count]
+        self.sim.require(len(ref_facts) == 1 and ref_facts[0].subagent_ref_count == len(refs),
+                         "atif_diamond_records_both_references")
+        refs.reverse()
+        data = _text(payload).encode()
+        path.write_bytes(data)
+        source_hash = "sha256:" + hashlib.sha256(data).hexdigest()
+        ref_data = json.dumps(refs, sort_keys=True, separators=(",", ":")).encode()
+        ref_hash = "sha256:" + hashlib.sha256(ref_data).hexdigest()
+        job = load_job(job.path)
+        trial = job.trials[index]
+        with _read_only(self.sim, job):
+            permuted = self._project(job, trial, wants)
+            cut = f"{_CHAIN}{_CHAIN_VISITS:02}.json"
+            prefix = [w for w in wants if not w.source_path.startswith(_CHAIN) or w.source_path < cut]
+            prefix.append(_Expect(cut, None, "invalid", "json", "OSError: simulated chain", 0, 0))
+            self._check_trial(self._project(job, trial, prefix, _CHAIN_VISITS), prefix)
+        for table in ("trajectories", "steps", "tool_calls", "observations"):
+            expected = []
+            for fact in getattr(original, table):
+                if fact.source_path == _GRAPH_ROOT:
+                    self.sim.require(fact.source_sha256 != source_hash, "atif_permutation_changes_source")
+                    fact = replace(fact, source_sha256=source_hash)
+                    if isinstance(fact, atif.ObservationFact) and fact.subagent_ref_count == 2:
+                        self.sim.require(fact.subagent_refs_sha256 != ref_hash, "atif_reference_order_changed")
+                        fact = replace(fact, subagent_refs_sha256=ref_hash)
+                expected.append(fact)
+            self.sim.require(Counter(expected) == Counter(getattr(permuted, table)),
+                             f"atif_permutation_preserves_{table}")
 
     def _write_job(self, job_dir: Path, shapes: list[_Shape], trials: int) -> list[list[_Expect]]:
         assert _MIN_TRIALS <= trials <= _MAX_TRIALS
@@ -359,11 +507,15 @@ class AtifSimulation:
                 if shape.trial != index:
                     continue
                 files, documents = _BUILDERS[shape.name](shape)
-                for relative, text in files.items():
-                    target = (trial_dir / relative).resolve()
+                for relative, content in files.items():
+                    target = trial_dir / relative
+                    assert target.parent.resolve().is_relative_to(job_dir)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    assert not target.exists()
-                    target.write_text(text)
+                    assert not (target.is_symlink() or target.exists())
+                    if isinstance(content, Path):
+                        target.symlink_to(content)
+                    else:
+                        target.write_bytes(content.encode() if isinstance(content, str) else content)
                 trial_expects.extend(documents)
             expects.append(trial_expects)
         job = {"id": f"atif-job-{self.sim.seed}", "finished_at": now}
@@ -371,20 +523,14 @@ class AtifSimulation:
         (job_dir / "result.json").write_text(json.dumps(job, sort_keys=True))
         return expects
 
-    def _project(self, job: JobRecord, trial: TrialRecord) -> TrialTrajectoryProjection:
-        files = sum(1 for path in trial.path.rglob("*.json") if path.is_file())
-        assert files >= 2
-        try:
-            with _bounded_loads(2 * files) as loads:
-                projection = project_trial(job, trial)
-        except _LoadBound:
-            self.sim.require(False, "atif_projection_load_bound")
-            raise AssertionError("unreachable") from None
-        self.sim.require(loads[0] <= 2 * files, "atif_projection_load_bound")
-        return projection
+    def _project(
+        self, job: JobRecord, trial: TrialRecord, expects: list[_Expect], chain_budget: int | None = None
+    ) -> TrialTrajectoryProjection:
+        with _bounded_loads(self.sim, trial.path, expects, chain_budget):
+            return project_trial(job, trial)
 
     def _check_trial(
-        self, projection: TrialTrajectoryProjection, expects: list[_Expect], names: set[str]
+        self, projection: TrialTrajectoryProjection, expects: list[_Expect]
     ) -> None:
         sim = self.sim
         facts = projection.trajectories
@@ -410,15 +556,5 @@ class AtifSimulation:
         sim.require(
             len(projection.tool_calls) == sum(w.tool_calls for w in expects), "atif_tool_call_total"
         )
-        self._check_references(Counter(fact.source_path for fact in facts), names)
-
-    def _check_references(self, paths: Counter[str], names: set[str]) -> None:
-        sim = self.sim
-        sim.require(
-            all(not path.startswith(("..", "/")) for path in paths), "atif_escape_never_followed"
-        )
-        if "missing-ref" in names:
-            sim.require(paths[_MISSING_PATH] == 0, "atif_missing_never_followed")
-        if "cycle" in names:
-            sim.require(all(paths[path] == 1 for path in _CYCLE_PATHS), "atif_cycle_projects_once")
-            sim.require(paths[_SHARED_PATH] == 1, "atif_shared_reference_projects_once")
+        if (_MALFORMED, None) in by_key:
+            _check_malformed(sim, projection)

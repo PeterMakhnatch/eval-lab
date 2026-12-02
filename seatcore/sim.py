@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from seatcore._sim_adversarial import exercise_adversarial
 from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 from seatcore.chain import (
     GENESIS_HASH,
@@ -343,7 +344,8 @@ def main(argv: list[str] | None = None) -> int:
         _check_holdout_messages(seed)
         _check_agent_system(seed)
         _check_symlink_fail_closed(seed)
-    print("seatcore.sim check: 11 scenario groups passed; 8 new groups replayed on 3 seeds.")
+        exercise_adversarial(seed)
+    print("seatcore.sim check: 12 scenario groups passed; 9 new groups replayed on 3 seeds.")
     return 0
 
 

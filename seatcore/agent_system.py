@@ -85,10 +85,14 @@ def _root_references(document: dict[str, Any], errors: list[str]) -> dict[str, s
                     errors.append("agent trajectory references exceed the scan bound")
                     return references
                 raw_path = raw_ref.get("trajectory_path") if isinstance(raw_ref, dict) else None
+                raw_agent = raw_ref.get("agent") if isinstance(raw_ref, dict) else None
                 reference = _agent_reference(raw_path, errors)
                 if reference is None:
                     continue
                 name, path = reference
+                if isinstance(raw_agent, str) and raw_agent != name:
+                    errors.append(f"conflicting agent trajectory references for {raw_agent}")
+                    continue
                 previous = references.setdefault(name, path)
                 if previous != path:
                     errors.append(f"conflicting agent trajectory references for {name}")

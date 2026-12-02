@@ -153,9 +153,46 @@ def _raw_agent_cost(result: Any) -> Any:
     return agent.get("cost_usd") if isinstance(agent, dict) else None
 
 
+def _usage_cost(entries: Any, *, nested_key: str | None = None) -> float | None:
+    if not isinstance(entries, dict) or not entries:
+        return None
+    assert len(entries) <= MAX_TRIALS
+    total, found = 0.0, False
+    for entry in entries.values():
+        if not isinstance(entry, dict):
+            continue
+        box = entry.get(nested_key) if nested_key is not None else entry
+        cost = _number(box.get("cost_usd")) if isinstance(box, dict) else None
+        if cost is not None and cost >= 0:
+            total += cost
+            found = True
+    return total if found else None
+
+
+def _nested_agent_cost(result: Any) -> float | None:
+    if not isinstance(result, dict):
+        return None
+    agent = result.get("agent_result")
+    model_cost = _usage_cost(agent.get("model_usage") if isinstance(agent, dict) else None)
+    system = result.get("system_result")
+    sys_agents = system.get("agents") if isinstance(system, dict) else None
+    system_cost = _usage_cost(sys_agents, nested_key="usage")
+    if system_cost is None and isinstance(system, dict):
+        sys_usage = system.get("usage")
+        raw_sys = sys_usage.get("cost_usd") if isinstance(sys_usage, dict) else system.get("cost_usd")
+        parsed = _number(raw_sys)
+        system_cost = parsed if parsed is not None and parsed >= 0 else None
+    candidates = [value for value in (model_cost, system_cost) if value is not None]
+    return max(candidates) if candidates else None
+
+
 def _agent_cost(result: Any) -> float | None:
-    cost = _number(_raw_agent_cost(result))
-    return cost if cost is not None and cost >= 0 else None
+    direct = _number(_raw_agent_cost(result))
+    valid_direct = direct if direct is not None and direct >= 0 else None
+    nested = _nested_agent_cost(result)
+    if valid_direct is not None:
+        return max(valid_direct, nested) if nested is not None else valid_direct
+    return nested
 
 
 def _count_tokens(counters: Any) -> float:
@@ -333,6 +370,16 @@ def _seat_costs(
     return known, unknown, subtotal
 
 
+def _config_model_seats(folder: Path) -> int:
+    config = read_json(folder / "config.json")
+    if not isinstance(config, dict) or config.get("trial_name") != folder.name:
+        return 0
+    participants = config.get("participants")
+    if isinstance(participants, list | dict) and participants:
+        return _absent_model_participants(participants, [])
+    return 1 if _configured_model(config.get("agent")) else 0
+
+
 def _result_cost(
     path: Path, totals: Counter[str], problems: list[str], expected_seats: int, free_models: frozenset[str],
 ) -> tuple[float, bool]:
@@ -340,7 +387,7 @@ def _result_cost(
     if not isinstance(result, dict):
         if "__" in path.parent.name and os.path.lexists(path):
             totals["unreadable_results"] += 1
-            _unknown(totals, expected_seats)
+            _unknown(totals, max(expected_seats, _config_model_seats(path.parent)))
         return 0.0, False
     if "trial_name" not in result:
         return 0.0, False

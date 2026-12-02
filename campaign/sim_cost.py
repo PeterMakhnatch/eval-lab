@@ -373,9 +373,13 @@ def _filesystem_cost(run: Run, plan: Plan, rng: Random, root: Path) -> None:
     (main / "external").symlink_to(outside, target_is_directory=True)
     seats = plan.expected_seats
     expected = Counter({(paid, usd(amount), 0): 1, (pending, 0.0, 2): 1, (second, 0.0, 1): 1,
+                        (main / "link-config__1", 0.0, seats): 1, (main / "fifo-config__1", 0.0, seats): 1,
                         (main / "link-result__1", 0.0, seats): 1, (main / "fifo-result__1", 0.0, seats): 1})
-    problems = tuple(f"{path / 'result.json'}: no result file" for path in (pending, second))
-    wanted = evidence.Cost(usd(amount), 3, 2, 2 * seats + 3, 2, 4, problems)
+    problems = (
+        *(f"{main / name / 'config.json'}: unreadable config file" for name in ("fifo-config__1", "link-config__1")),
+        *(f"{path / 'result.json'}: no result file" for path in (pending, second)),
+    )
+    wanted = evidence.Cost(usd(amount), 5, 2, 4 * seats + 3, 2, 6, problems)
     read_bytes = Path.read_bytes
 
     def guarded(path: Path) -> bytes:

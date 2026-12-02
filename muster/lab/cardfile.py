@@ -99,8 +99,9 @@ def markdown(card: dict) -> str:
 
 
 def write(path: Path, card: dict) -> None:
+    payload = canonical(card)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(canonical(card))
+    path.write_bytes(payload)
 
 
 def compare(path: Path, card: dict) -> str | None:

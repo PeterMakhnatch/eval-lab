@@ -287,22 +287,47 @@ def _normalized(event: dict | None) -> dict | None:
                                        if key not in TRANSPORT_FIELDS}
 
 
+def _same_value(left: Any, right: Any) -> bool:
+    stack: list[tuple[Any, Any]] = [(left, right)]
+    for _ in range(100_000):
+        if not stack:
+            return True
+        lhs, rhs = stack.pop()
+        if isinstance(lhs, bool) != isinstance(rhs, bool):
+            return False
+        if isinstance(lhs, dict) and isinstance(rhs, dict):
+            if lhs.keys() != rhs.keys():
+                return False
+            stack.extend((lhs[key], rhs[key]) for key in lhs)
+        elif isinstance(lhs, list) and isinstance(rhs, list):
+            if len(lhs) != len(rhs):
+                return False
+            stack.extend(zip(lhs, rhs, strict=True))
+        elif isinstance(lhs, tuple) and isinstance(rhs, tuple):
+            if len(lhs) != len(rhs):
+                return False
+            stack.extend(zip(lhs, rhs, strict=True))
+        elif lhs != rhs:
+            return False
+    raise ParityError("event comparison exceeded node limit")
+
+
 def _difference(actual: list[dict], expected: tuple[dict, ...],
                 rewards: dict[str, float], reference: dict[str, float]) -> str:
     for index, (left, right) in enumerate(zip_longest(actual, expected), 1):
         lhs, rhs = _normalized(left), _normalized(right)
-        if lhs != rhs:
+        if not _same_value(lhs, rhs):
             if lhs is None or rhs is None:
                 lengths = f"HTTP {len(actual)}, lab {len(expected)}"
                 return f"event {index}: log lengths differ ({lengths})"
             key = next(k for k in sorted(set(lhs) | set(rhs))
-                       if k not in lhs or k not in rhs or lhs[k] != rhs[k])
+                       if k not in lhs or k not in rhs or not _same_value(lhs[k], rhs[k]))
             if key not in lhs or key not in rhs:
                 missing = "HTTP" if key not in lhs else "lab"
                 return f"event {index}: field {key} missing from {missing}"
             return f"event {index} field {key}: HTTP {lhs[key]!r} != lab {rhs[key]!r}"
     for key in sorted(set(rewards) | set(reference)):
-        if key not in rewards or key not in reference or rewards[key] != reference[key]:
+        if key not in rewards or key not in reference or not _same_value(rewards[key], reference[key]):
             return f"score {key}: HTTP {rewards.get(key)!r} != lab {reference.get(key)!r}"
     return ""
 
@@ -313,7 +338,7 @@ def _concurrent_difference(rewards: dict[str, float], reference: dict[str, float
         return f"lab oracle reward: {reference.get('reward')!r} != 1.0"
     for key in ("reward", "focal", "register_sufficient"):
         if (key == "reward" or key in rewards or key in reference) and (
-            key not in rewards or key not in reference or rewards[key] != reference[key]
+            key not in rewards or key not in reference or not _same_value(rewards[key], reference[key])
         ):
             return f"score {key}: HTTP {rewards.get(key)!r} != lab {reference.get(key)!r}"
     return ""

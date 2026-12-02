@@ -23,6 +23,7 @@ from muster.lab.schedule import Bursty, RoundRobin, Scripted, Seeded, parse
 from muster.lab.sim_adversarial import check as adversarial_check
 from muster.lab.sim_holdout import check as holdout_check
 from muster.lab.sim_host import run as run_host
+from muster.lab.sim_interleave import check as interleave_check
 from muster.lab.sim_timeline import check as timeline_check
 from muster.sim_fixture import Run, Violation, write_json
 
@@ -427,6 +428,8 @@ def _run_seed(seed: int) -> Simulation:
     timeline_check(simulation)
     run_host(simulation, seed)
     adversarial_check(simulation, seed)
+    with simulation.measure("interleave"):
+        interleave_check(simulation)
     return simulation
 
 

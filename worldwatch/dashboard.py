@@ -125,7 +125,7 @@ _JS = """
 
 
 def esc(value: Any) -> str:
-    raw = "" if value is None else sanitize_surrogates(str(value))
+    raw = "" if value is None else sanitize_surrogates(str(value)).replace("\\$", "$")
     return html.escape(raw, quote=True)
 
 

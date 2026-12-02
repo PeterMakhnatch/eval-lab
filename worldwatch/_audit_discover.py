@@ -150,6 +150,9 @@ def discover_arm_specs(targets: list[str], *, split: bool) -> list[ArmSpec]:
     assert isinstance(split, bool)
     if not targets:
         raise InputError("at least one target is required")
+    explicit = [label for target in targets if (label := parse_target(target)[0]) is not None]
+    if len(set(explicit)) != len(explicit):
+        raise InputError("duplicate explicit arm label")
     specs = [spec for target in targets for spec in _target_specs(target, split)]
     assert specs
     return _unique_labels(specs)

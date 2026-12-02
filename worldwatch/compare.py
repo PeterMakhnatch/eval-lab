@@ -129,7 +129,9 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
     meas_toks = [int(e.tokens) for e in entries if e.measured and e.tokens is not None and e.tokens > 0]
     pass_n = sum(1 for r in measured_rews if r >= _PASS_THRESHOLD)
     mean_reward = math.fsum(measured_rews) / measured_n if measured_rews else None
-    mean_cost = math.fsum(meas_costs) / len(meas_costs) if meas_costs else None
+    all_costs_complete = len(costs) == total and total > 0
+    meas_costs_complete = len(meas_costs) == measured_n and measured_n > 0
+    mean_cost = math.fsum(meas_costs) / measured_n if meas_costs_complete else None
     mean_tokens = sum(meas_toks) / len(meas_toks) if meas_toks else None
     pass_rate = pass_n / measured_n if measured_rews else None
     det_counts = {d: sum(1 for e in entries if d in e.triggered) for d in DETECTOR_NAMES}
@@ -153,9 +155,9 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
         "mean_reward": round(math.fsum(all_valid_rews) / len(all_valid_rews), 6) if all_valid_rews else None,
         "mean_measured_reward": round(mean_reward, 6) if mean_reward is not None else None,
         "binary_pass_rate": round(pass_rate, 6) if pass_rate is not None else None,
-        "mean_cost_usd": round(math.fsum(costs) / len(costs), 6) if costs else None,
+        "mean_cost_usd": round(math.fsum(costs) / total, 6) if all_costs_complete else None,
         "mean_measured_cost_usd": round(mean_cost, 6) if mean_cost is not None else None,
-        "total_cost_usd": round(math.fsum(costs), 6) if len(costs) == total and costs else None,
+        "total_cost_usd": round(math.fsum(costs), 6) if all_costs_complete else None,
         "cost_per_success_usd": _safe_ratio(mean_cost, pass_rate),
         "cost_per_reward_usd": _safe_ratio(mean_cost, mean_reward),
         "reward_per_usd": _safe_ratio(mean_reward, mean_cost),

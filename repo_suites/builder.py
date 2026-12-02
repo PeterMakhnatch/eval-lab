@@ -24,7 +24,8 @@ MAX_TREE_FILES = 20_000
 
 def all_contents() -> tuple[TaskContent, ...]:
     result: list[TaskContent] = []
-    names = ("suite_api", "suite_queue", "suite_incident", "suite_migration", "suite_cache", "suite_webhook", "suite_lease")
+    names = ("suite_api", "suite_queue", "suite_incident", "suite_migration", "suite_cache", "suite_webhook",
+             "suite_lease", "suite_saga")
     for name in names:
         module = importlib.import_module(f".{name}", __package__)
         content = module.CONTENT

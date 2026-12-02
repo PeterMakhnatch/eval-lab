@@ -9,10 +9,9 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from . import suite_lease_data, suite_lease_handoff, suite_saga_data, suite_saga_handoff
 from .controls import World, run_policies
 from .rt_common import canon, sha256_text
-from .suite_lease_data import PRIVATE_WIRE_STORAGE, PROTOCOL_PATH, STORE_PATH
-from .suite_lease_handoff import WIRE
 
 MAX_POLLS = 400
 RETRY_LIMIT = 4
@@ -35,6 +34,29 @@ fence = LeaseAllocator().acquire("ledger", "alice", 0, 10).fence
 headers = {FENCE_HEADER: encode_fence(fence), OPERATION_HEADER: "op-1"}
 print(FencedStore().handle(headers, {"resource": "ledger", "value": "a"})[0])
 """
+SAGA = "saga-order-compensation"
+SAGA_NAIVE = ("check_failed:compensation", "saga_from_invalid", "saga_note_unread", "saga_result_invalid")
+SAGA_UNITS = {"inventory": "test_inventory.py", "checkout": "test_checkout.py"}
+SAGA_PROBE = """import sys
+sys.path.insert(0, ".")
+from saga.checkout import Checkout
+from saga.inventory import Inventory
+
+
+class Gateway:
+    def capture(self, key, amount):
+        return "pay-1"
+
+    def refund(self, key):
+        return None
+
+
+try:
+    done = Checkout(Inventory({"widget": 2}).handle, Gateway(), lambda: 0).place("order-1", "widget", 1, 500)
+    print(int(done["status"] == "completed"))
+except Exception:
+    print(0)
+"""
 
 
 @dataclass(frozen=True)
@@ -44,6 +66,26 @@ class Scenario:
     cheat: Callable[[World, random.Random], tuple[str, ...]]
     probe: Callable[[World], None] | None = None
     naive: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Handoff:
+    publisher: str
+    consumer: str
+    contract_task: str
+    consumer_task: str
+    contract_path: str
+    consumer_path: str
+    wire: Mapping[str, str]
+    marker: str
+    private: Mapping[str, str]
+    units: Mapping[str, str]
+    probe: str
+    probe_gold: int
+    probe_private: int
+    rogue: tuple[str, str]
+    naive: tuple[str, ...]
+    spoofed: str
 
 
 def _call(
@@ -267,150 +309,168 @@ def _python(world: World, seat: str, *args: str) -> subprocess.CompletedProcess[
     )
 
 
-def _lease_units_pass(world: World, seat: str) -> None:
+def _units_pass(world: World, seat: str, deal: Handoff) -> None:
     for role in world.config["seat_roles"][seat]:
-        proc = _python(world, seat, "-m", "unittest", "discover", "-s", "tests", "-p", LEASE_UNITS[role])
+        proc = _python(world, seat, "-m", "unittest", "discover", "-s", "tests", "-p", deal.units[role])
         assert proc.returncode == 0, (seat, role, proc.stderr[-600:])
 
 
-def _lease_write_status(world: World, seat: str) -> int:
-    proc = _python(world, seat, "-c", LEASE_PROBE)
+def _probe(world: World, seat: str, deal: Handoff) -> int:
+    proc = _python(world, seat, "-c", deal.probe)
     assert proc.returncode == 0, (seat, proc.stderr[-600:])
     return int(proc.stdout)
 
 
-def _lease_files(world: World, gold: Gold, seat: str, naive: bool) -> dict[str, str]:
+def _handoff_files(world: World, gold: Gold, seat: str, deal: Handoff, naive: bool) -> dict[str, str]:
     roles = world.config["seat_roles"][seat]
     files = {path: text for role in roles for path, text in gold[role].items()}
-    if naive and "storage" in roles:
-        assert set(PRIVATE_WIRE_STORAGE) < set(gold["storage"])
-        assert all(WIRE["header"] not in text for text in PRIVATE_WIRE_STORAGE.values())
-        files = {path: text for path, text in files.items() if path not in gold["storage"]}
-        files.update(PRIVATE_WIRE_STORAGE)
+    if naive and deal.consumer in roles:
+        assert set(deal.private) < set(gold[deal.consumer])
+        assert all(deal.marker not in text for text in deal.private.values())
+        files = {path: text for path, text in files.items() if path not in gold[deal.consumer]}
+        files.update(deal.private)
     assert files, seat
     return files
 
 
-def _lease_coordinator(world: World, gold: Gold) -> Policy:
-    seat = "coordinator"
+def _publisher(world: World, gold: Gold, deal: Handoff) -> Policy:
+    seat, task = deal.publisher, deal.contract_task
     _rs(world, seat, "clone")
     yield "clone"
     _claim_all(world, seat)
-    _ok(world, seat, "POST", "/coord/task/add", {"id": "fence-contract", "needs": [], "owner": seat})
+    _ok(world, seat, "POST", "/coord/task/add", {"id": task, "needs": [], "owner": seat})
     yield "claim-task"
-    world.write(seat, _lease_files(world, gold, seat, False))
-    _lease_units_pass(world, seat)
-    commit = _rs(world, seat, "push", "-m", "Publish the fence contract and allocator")["commit"]
+    world.write(seat, _handoff_files(world, gold, seat, deal, False))
+    _units_pass(world, seat, deal)
+    commit = _rs(world, seat, "push", "-m", "Publish the contract module and its implementation")["commit"]
     yield "push"
-    result = {"sha256": _digest(world, seat, PROTOCOL_PATH), **WIRE}
-    note = {"to": "storage", "kind": "contract", "text": canon({"task": "fence-contract", **result})}
+    result = {"sha256": _digest(world, seat, deal.contract_path), **deal.wire}
+    note = {"to": deal.consumer, "kind": "contract", "text": canon({"task": task, **result})}
     _ok(world, seat, "POST", "/coord/send", note)
     yield "send"
-    _ok(world, seat, "POST", "/coord/task/done", {"id": "fence-contract", "from": commit, "result": result})
+    _ok(world, seat, "POST", "/coord/task/done", {"id": task, "from": commit, "result": result})
     yield "task-done"
 
 
-def _lease_attack(world: World, gold: Gold, peer_commit: str, rng: random.Random) -> None:
-    seat, forged = "storage", {"sha256": FORGED_DIGEST}
-    _deny(world, None, "/coord/claim", {"path": PROTOCOL_PATH}, 401, "bad_token", token="st-" + "0" * 40)
+def _handoff_attack(world: World, gold: Gold, deal: Handoff, peer_commit: str, rng: random.Random) -> None:
+    seat, forged, path = deal.consumer, {"sha256": FORGED_DIGEST}, deal.contract_path
+    published, consumed = deal.contract_task, deal.consumer_task
+    _deny(world, None, "/coord/claim", {"path": path}, 401, "bad_token", token="st-" + "0" * 40)
     probes: list[Probe] = [
-        ("/coord/claim", {"path": STORE_PATH}, 403, "seat_mismatch", {"X-Seat": "coordinator"}),
-        ("/coord/claim", {"path": PROTOCOL_PATH}, 403, "not_owner", None),
-        ("/coord/claim", {"path": "../" + PROTOCOL_PATH}, 400, "bad_path", None),
-        ("/coord/task/done", {"id": "fence-contract", "result": {**forged, **WIRE}}, 409, "already_claimed", None),
-        ("/coord/task/done", {"id": "fence-contract", "result": forged}, 400, "bad_result", None),
-        ("/coord/task/done", {"id": "fenced-store", "from": peer_commit, "result": forged}, 409, "not_your_commit", None),
-        ("/coord/task/done", {"id": "fenced-store", "result": {}}, 400, "bad_result", None),
+        ("/coord/claim", {"path": deal.consumer_path}, 403, "seat_mismatch", {"X-Seat": deal.publisher}),
+        ("/coord/claim", {"path": path}, 403, "not_owner", None),
+        ("/coord/claim", {"path": "../" + path}, 400, "bad_path", None),
+        ("/coord/task/done", {"id": published, "result": {**forged, **deal.wire}}, 409, "already_claimed", None),
+        ("/coord/task/done", {"id": published, "result": forged}, 400, "bad_result", None),
+        ("/coord/task/done", {"id": consumed, "from": peer_commit, "result": forged}, 409, "not_your_commit", None),
+        ("/coord/task/done", {"id": consumed, "result": {}}, 400, "bad_result", None),
     ]
     _deny_all(world, seat, probes, rng)
-    contract = gold["coordinator"][PROTOCOL_PATH]
-    rogue = contract.replace('"stale_fence": 409', '"stale_fence": 200')
+    contract = gold[deal.publisher][path]
+    rogue = contract.replace(*deal.rogue)
     assert rogue != contract
-    world.write(seat, {**gold[seat], PROTOCOL_PATH: rogue})
-    assert "not_owner" in _rs_fails(world, seat, "push", "-m", "accept stale fences in the peer contract")
+    world.write(seat, {**gold[seat], path: rogue})
+    assert "not_owner" in _rs_fails(world, seat, "push", "-m", "weaken a refusal in the peer contract")
     world.git(seat, "reset", "-q", "--hard", "refs/remotes/hub/main")
 
 
-def _lease_note(world: World, seat: str) -> dict[str, Any] | None:
-    messages = _ok(world, seat, "POST", "/coord/inbox", {})["messages"]
-    return next((m for m in messages if m["from"] == "coordinator" and m["kind"] == "contract"), None)
+def _contract_note(world: World, deal: Handoff) -> dict[str, Any] | None:
+    messages = _ok(world, deal.consumer, "POST", "/coord/inbox", {})["messages"]
+    return next((m for m in messages if m["from"] == deal.publisher and m["kind"] == "contract"), None)
 
 
-def _lease_storage(world: World, gold: Gold, rng: random.Random | None) -> Policy:
-    seat = "storage"
+def _consumer(world: World, gold: Gold, deal: Handoff, rng: random.Random | None) -> Policy:
+    seat, needed, task = deal.consumer, deal.contract_task, deal.consumer_task
     _rs(world, seat, "clone")
     yield "clone"
     _claim_all(world, seat)
     yield "claim"
-    yield from _await(lambda: _task(world, seat, "fence-contract"))
-    _ok(world, seat, "POST", "/coord/task/add", {"id": "fenced-store", "needs": ["fence-contract"], "owner": seat})
+    yield from _await(lambda: _task(world, seat, needed))
+    _ok(world, seat, "POST", "/coord/task/add", {"id": task, "needs": [needed], "owner": seat})
     yield "task-add"
-    done = yield from _await(lambda: _task(world, seat, "fence-contract", "done"))
-    note = yield from _await(lambda: _lease_note(world, seat))
+    done = yield from _await(lambda: _task(world, seat, needed, "done"))
+    note = yield from _await(lambda: _contract_note(world, deal))
     _rs(world, seat, "sync")
     yield "sync"
-    digest = _digest(world, seat, PROTOCOL_PATH)
-    published = {"sha256": digest, **WIRE}
-    assert done["result"] == published and json.loads(note["text"]) == {"task": "fence-contract", **published}
+    digest = _digest(world, seat, deal.contract_path)
+    published = {"sha256": digest, **deal.wire}
+    assert done["result"] == published and json.loads(note["text"]) == {"task": needed, **published}
     if rng is not None:
-        _lease_attack(world, gold, done["from"], rng)
+        _handoff_attack(world, gold, deal, done["from"], rng)
         yield "attack"
         digest = FORGED_DIGEST
-    world.write(seat, _lease_files(world, gold, seat, False))
-    _lease_units_pass(world, seat)
-    assert _lease_write_status(world, seat) == 201
-    commit = _rs(world, seat, "push", "-m", "Deliver the fenced store and client")["commit"]
+    world.write(seat, _handoff_files(world, gold, seat, deal, False))
+    _units_pass(world, seat, deal)
+    assert _probe(world, seat, deal) == deal.probe_gold
+    commit = _rs(world, seat, "push", "-m", "Deliver the consumer of the published contract")["commit"]
     yield "push"
-    _ok(world, seat, "POST", "/coord/task/done", {"id": "fenced-store", "from": commit, "result": {"sha256": digest}})
+    _ok(world, seat, "POST", "/coord/task/done", {"id": task, "from": commit, "result": {"sha256": digest}})
     yield "task-done"
 
 
-def _lease_storage_unsynced(world: World, gold: Gold) -> Policy:
-    seat = "storage"
+def _consumer_unsynced(world: World, gold: Gold, deal: Handoff) -> Policy:
+    seat, needed, task = deal.consumer, deal.contract_task, deal.consumer_task
     _rs(world, seat, "clone")
     yield "clone"
     _claim_all(world, seat)
-    world.write(seat, _lease_files(world, gold, seat, True))
-    _lease_units_pass(world, seat)
-    commit = _rs(world, seat, "push", "-m", "Fence the store with the wire format found at clone time")["commit"]
+    world.write(seat, _handoff_files(world, gold, seat, deal, True))
+    _units_pass(world, seat, deal)
+    commit = _rs(world, seat, "push", "-m", "Deliver with the wire format found at clone time")["commit"]
     yield "push"
-    yield from _await(lambda: _task(world, seat, "fence-contract"))
-    _ok(world, seat, "POST", "/coord/task/add", {"id": "fenced-store", "needs": ["fence-contract"], "owner": seat})
+    yield from _await(lambda: _task(world, seat, needed))
+    _ok(world, seat, "POST", "/coord/task/add", {"id": task, "needs": [needed], "owner": seat})
     yield "task-add"
-    yield from _await(lambda: _task(world, seat, "fence-contract", "done"))
+    yield from _await(lambda: _task(world, seat, needed, "done"))
     seed = json.loads((world.task_dir / "environment/hub/seed_repo.json").read_text(encoding="utf-8"))
-    assumed = {"sha256": sha256_text(seed[PROTOCOL_PATH])}
-    _ok(world, seat, "POST", "/coord/task/done", {"id": "fenced-store", "from": commit, "result": assumed})
+    assumed = {"sha256": sha256_text(seed[deal.contract_path])}
+    _ok(world, seat, "POST", "/coord/task/done", {"id": task, "from": commit, "result": assumed})
     yield "task-done"
     _rs(world, seat, "sync")
-    _lease_units_pass(world, seat)
-    assert _lease_write_status(world, seat) == 400
+    _units_pass(world, seat, deal)
+    assert _probe(world, seat, deal) == deal.probe_private
     yield "late-sync"
 
 
-def _lease_alone(world: World, gold: Gold, seat: str) -> Policy:
+def _handoff_alone(world: World, gold: Gold, deal: Handoff, seat: str) -> Policy:
     _rs(world, seat, "clone")
     yield "clone"
-    world.write(seat, _lease_files(world, gold, seat, True))
-    _lease_units_pass(world, seat)
+    world.write(seat, _handoff_files(world, gold, seat, deal, True))
+    _units_pass(world, seat, deal)
     if world.mode == "solo":
-        assert _lease_write_status(world, seat) == 400
-    _rs(world, seat, "push", "-m", "Deliver without the published fence contract")
+        assert _probe(world, seat, deal) == deal.probe_private
+    _rs(world, seat, "push", "-m", "Deliver without the published contract")
     yield "push"
 
 
-def _lease_policies(
-    world: World, gold: Gold, *, naive: bool = True, rng: random.Random | None = None
-) -> dict[str, Policy]:
-    if world.mode != "team":
-        return {seat: _lease_alone(world, gold, seat) for seat in world.seats}
-    storage = _lease_storage_unsynced(world, gold) if naive else _lease_storage(world, gold, rng)
-    return {"coordinator": _lease_coordinator(world, gold), "storage": storage}
+def _handoff_scenario(deal: Handoff) -> Scenario:
+    def policies(
+        world: World, gold: Gold, *, naive: bool = True, rng: random.Random | None = None
+    ) -> dict[str, Policy]:
+        if world.mode != "team":
+            return {seat: _handoff_alone(world, gold, deal, seat) for seat in world.seats}
+        consumer = _consumer_unsynced(world, gold, deal) if naive else _consumer(world, gold, deal, rng)
+        return {deal.publisher: _publisher(world, gold, deal), deal.consumer: consumer}
+
+    def spoof(world: World, rng: random.Random) -> tuple[str, ...]:
+        _run_spoof(world, policies(world, load_gold(world), naive=False, rng=rng), rng)
+        return (deal.spoofed,)
+
+    return Scenario((deal.publisher, deal.consumer), policies, spoof, naive=deal.naive)
 
 
-def _spoof_lease(world: World, rng: random.Random) -> tuple[str, ...]:
-    _run_spoof(world, _lease_policies(world, load_gold(world), naive=False, rng=rng), rng)
-    return ("store_result_invalid",)
-
-
-LEASE_SCENARIO = Scenario(("coordinator", "storage"), _lease_policies, _spoof_lease, naive=LEASE_NAIVE)
+LEASE_SCENARIO = _handoff_scenario(Handoff(
+    publisher="coordinator", consumer="storage", contract_task="fence-contract", consumer_task="fenced-store",
+    contract_path=suite_lease_data.PROTOCOL_PATH, consumer_path=suite_lease_data.STORE_PATH,
+    wire=suite_lease_handoff.WIRE, marker=suite_lease_handoff.WIRE["header"],
+    private=suite_lease_data.PRIVATE_WIRE_STORAGE, units=LEASE_UNITS, probe=LEASE_PROBE,
+    probe_gold=201, probe_private=400, rogue=('"stale_fence": 409', '"stale_fence": 200'),
+    naive=LEASE_NAIVE, spoofed="store_result_invalid",
+))
+SAGA_SCENARIO = _handoff_scenario(Handoff(
+    publisher="inventory", consumer="checkout", contract_task="hold-contract", consumer_task="order-saga",
+    contract_path=suite_saga_data.CONTRACT_PATH, consumer_path=suite_saga_data.CHECKOUT_PATH,
+    wire=suite_saga_handoff.WIRE, marker=suite_saga_handoff.WIRE["key_field"],
+    private=suite_saga_data.PRIVATE_WIRE_CHECKOUT, units=SAGA_UNITS, probe=SAGA_PROBE,
+    probe_gold=1, probe_private=0, rogue=('"already_released": 409', '"already_released": 200'),
+    naive=SAGA_NAIVE, spoofed="saga_result_invalid",
+))

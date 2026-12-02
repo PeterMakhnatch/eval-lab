@@ -47,7 +47,7 @@ MAX_ARGS = 32
 MAX_ARTIFACTS = 16
 MAX_HOOKS = 8
 MAX_EVIDENCE_FILES = 64
-USAGE = "usage: python -m repo_suites docker-smoke [--task NAME]... [--control NAME]..."
+USAGE = "usage: python -m repo_suites docker-smoke [--task|--suite NAME]... [--control NAME]..."
 PROBE = """
 import json, os, socket, urllib.error, urllib.request
 url, token, peer = os.environ["RS_URL"], os.environ["SEAT_TOKEN"], os.environ["RS_PEER"]
@@ -405,7 +405,8 @@ def _options(args: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     chosen: dict[str, list[str]] = {flag: [] for flag in valid}
     if len(args) % 2 or len(args) > MAX_ARGS:
         raise ValueError(USAGE)
-    for flag, value in zip(args[::2], args[1::2], strict=True):
+    for name, value in zip(args[::2], args[1::2], strict=True):
+        flag = "--task" if name == "--suite" else name
         if flag not in valid or value not in valid[flag] or value in chosen[flag]:
             raise ValueError(USAGE)
         chosen[flag].append(value)

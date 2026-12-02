@@ -15,6 +15,8 @@ from ._sim_policies_ext import (
     LEASE,
     LEASE_SCENARIO,
     MAX_POLLS,
+    SAGA,
+    SAGA_SCENARIO,
     WEBHOOK,
     WEBHOOK_SCENARIO,
     Gold,
@@ -559,4 +561,5 @@ SCENARIOS = {
     CACHE: Scenario(("store", "cache"), _cache_policies, _spoof_cache, naive=("check_failed:consistency",)),
     WEBHOOK: WEBHOOK_SCENARIO,
     LEASE: LEASE_SCENARIO,
+    SAGA: SAGA_SCENARIO,
 }

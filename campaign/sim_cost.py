@@ -27,7 +27,7 @@ from campaign.sim_fixture import (
 from campaign.system import Walk
 
 if TYPE_CHECKING:
-    from campaign.sim import Run
+    from campaign.sim_base import Run
 
 MUTATIONS = {
     "no-seat-list-zero": "cap-unknown-trial-charged",

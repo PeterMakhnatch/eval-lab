@@ -145,6 +145,12 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_economics(args: argparse.Namespace) -> int:
+    from campaign.economics_cli import run
+
+    return run(args)
+
+
 def _matrix_path(value: Path, cwd: Path) -> Path:
     if value.is_absolute() or str(value).startswith("~/"):
         return value
@@ -267,6 +273,21 @@ def parser(*, private: bool = False) -> argparse.ArgumentParser:
     scorecard.add_argument("--arm", action="append", metavar="NAME=DIR", help="explicit arm; repeat for at least two arms")
     scorecard.add_argument("--html", type=Path, help="write a self-contained interactive HTML scorecard")
     scorecard.add_argument("--json", action="store_true", help="print canonical JSON")
+    economics = sub.add_parser(
+        "economics", help="compare Cost-of-Pass across arms",
+        description="Compare Cost-of-Pass by arm class from a JSON bundle or a Harbor/Muster directory.",
+        epilog=(
+            "A bundle has one record per (task_id, arm_id), with arm_class, trials, passes, "
+            "total cost_usd, and optional wave or cost_complete. Use null for unknown cost. "
+            "Optional fields: human_costs by task, spans with policy, and attempt_matrix "
+            "mapping each task to its repeated rewards (null means unmeasured)."
+        ),
+    )
+    economics.set_defaults(run=cmd_economics)
+    economics.add_argument("path", type=Path, help="bundle with records, or campaign/matrix root")
+    economics.add_argument("--solo-class", default="solo", help="baseline class (default: solo)")
+    economics.add_argument("--html", type=Path, help="atomically write an offline report outside the input")
+    economics.add_argument("--json", action="store_true", help="print canonical JSON instead of the gain table")
     _matrix_command(sub)
     spend_cli.register(sub)
     return top

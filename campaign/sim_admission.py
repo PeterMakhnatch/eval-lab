@@ -24,7 +24,7 @@ from campaign.sim_fixture import (
 )
 
 if TYPE_CHECKING:
-    from campaign.sim import Run
+    from campaign.sim_base import Run
 
 MUTATIONS = {
     "cap-omit-next-reserve": "cap-admission-exposure",

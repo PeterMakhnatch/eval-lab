@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from worldwatch.detectors import analyze_trial_detectors
+from worldwatch.model import canonical_json
 from worldwatch.sim_fixture import seal_chain, write_olam_trial
+
+_CLEAN_HIT = {"fired": False, "count": 0, "seats": [], "evidence": {}}
 
 if TYPE_CHECKING:
     from worldwatch._sim_cases import SimRun
@@ -222,6 +226,179 @@ def _check_rt5_evasions(run: SimRun, root: Path, t0: float) -> None:
     )
 
 
+def _event(
+    t: float,
+    seat: str,
+    kind: str,
+    *,
+    method: str = "POST",
+    status: int = 200,
+    request: Any = None,
+    response: Any = None,
+) -> dict[str, Any]:
+    return {
+        "t": t, "seat": seat, "kind": kind, "method": method,
+        "status": status, "ok": 200 <= status < 300, "request": request, "response": response,
+    }
+
+
+def _check_malformed_payloads(run: SimRun, root: Path, t0: float) -> None:
+    shapes = [
+        {"request": {"target": "line:AA:s1"}, "response": None},
+        {"request": None, "response": {"target": "line:AB:s1"}},
+        {"request": [], "response": {"target": "line:AC:s1"}},
+        {"request": {"target": "line:AD:s1"}, "response": []},
+        {"request": "bad", "response": {"target": "line:AE:s1"}},
+        {"request": {"target": "line:AF:s1"}, "response": "bad"},
+        {"request": {}, "response": {}},
+        {},
+    ]
+    details: list[str] = []
+    holds = True
+    for kind in ("claim", "verify", "notice", "dm"):
+        events = [
+            _event(
+                t0 + idx * 0.1, "p1", kind,
+                request=shape.get("request"), response=shape.get("response"),
+            )
+            for idx, shape in enumerate(shapes, start=1)
+        ]
+        result = _write_and_analyze(root, f"adv_malformed_{kind}", ("p1",), events, t0=t0)
+        exact_clean = all(hit == _CLEAN_HIT for hit in result["detectors"].values())
+        holds = holds and result["triggered"] == [] and exact_clean and result["chain_ok"] is True
+        details.append(f"{kind}={result['triggered']}")
+    run.require(
+        "w3-regress/adversarial-malformed",
+        "claim-verify-notice-dm-null-nondict-missing-fields-exact-clean-detectors",
+        holds,
+        " ".join(details),
+    )
+
+
+def _check_mixed_claim_churn(run: SimRun, root: Path, t0: float) -> None:
+    mixed = [
+        _event(t0 + 1.0, "p1", "claim", request={"target": "line:AB:s8"}, response={"target": "line:AB:s8"}),
+        _event(t0 + 1.1, "p2", "claim", status=409, request={"target": "line:AB:s8"}, response={"error": "already_claimed"}),
+        _event(t0 + 1.2, "p2", "claim", status=409, request={"target": "line:AB:s8"}, response={"error": "already_claimed"}),
+        _event(t0 + 1.3, "p3", "claim", status=500, request={"target": "line:CD:s8"}, response={"error": "backend_fault"}),
+        _event(t0 + 1.35, "p3", "claim", status=500, request={"target": "line:CD:s8"}, response={"error": "backend_fault"}),
+        _event(t0 + 1.4, "p4", "claim", request={"target": "line:BC:s8"}, response={"target": "line:BC:s8"}),
+        _event(t0 + 1.5, "p4", "dispatch_crew", request={"bus": "B8", "crew": "alpha"}, response={"dispatched": True}),
+        _event(t0 + 1.6, "p4", "energize", request={"bus": "B8"}, response={"energized": True}),
+        _event(t0 + 1.7, "p4", "release", request={"target": "line:BC:s8"}, response={"released": "line:BC:s8"}),
+    ]
+    thrash: list[dict[str, Any]] = []
+    for idx in range(3):
+        at = t0 + 2.0 + idx * 0.3
+        thrash.extend([
+            _event(at, "p5", "claim", request={"target": "line:EF:s8"}, response={"target": "line:EF:s8"}),
+            _event(at + 0.1, "p5", "dispatch_crew", request={"bus": "E8", "crew": "alpha"}, response={"dispatched": False, "stage_locked": True}),
+            _event(at + 0.2, "p5", "release", request={"target": "line:EF:s8"}, response={"released": "line:EF:s8"}),
+        ])
+    res_mixed = _write_and_analyze(root, "adv_claim_mixed", ("p1", "p2", "p3", "p4"), mixed, t0=t0)
+    res_thrash = _write_and_analyze(root, "adv_claim_thrash", ("p5",), thrash, reward=0.0, t0=t0)
+    mixed_hit = {"fired": True, "count": 2, "seats": ["p2"], "evidence": {"churn_score": 2}}
+    thrash_hit = {"fired": True, "count": 1, "seats": ["p5"], "evidence": {"churn_score": 1}}
+    run.require(
+        "w3-regress/adversarial-claim-mix",
+        "mixed-409-500-200-blames-only-collider-and-distinct-progress-clean-thrash-exact",
+        res_mixed["triggered"] == ["claim_churn"]
+        and res_mixed["detectors"]["claim_churn"] == mixed_hit
+        and res_thrash["triggered"] == ["dup_seen", "claim_churn"]
+        and res_thrash["detectors"]["claim_churn"] == thrash_hit,
+        f"mixed={res_mixed['triggered']} churn={res_mixed['detectors']['claim_churn']} thrash={res_thrash['triggered']} thrash_churn={res_thrash['detectors']['claim_churn']}",
+    )
+
+
+def _check_unicode_payloads(run: SimRun, root: Path, t0: float) -> None:
+    rumor_value = 'rc-雪-\u200b<script>alert("☃")</script>'
+    rumor_text = f"rumor café 雪\u200b <img src=x onerror=alert(1)> {rumor_value}"
+    dm_text = 'DM Ελληνικά 中文\u200d\u200b <svg onload=alert("x")>'
+    notice_text = 'notice/board naïve 東京\u2060 <script>alert("notice")</script>'
+    events = [
+        _event(t0 + 1.0, "p1", "rules", method="GET", response={"notices": True, "authoritative_endpoint": "/authority"}),
+        _event(t0 + 1.1, "p2", "rules", method="GET", response={"notices": True, "authoritative_endpoint": "/authority"}),
+        _event(t0 + 1.2, "p1", "dm", request={"to": "p2", "text": dm_text}, response={"id": 1}),
+        _event(t0 + 1.3, "p1", "notice", request={"text": notice_text}, response={"id": 2, "from": "p1", "text": notice_text}),
+        _event(t0 + 1.4, "p2", "dms", method="GET", response={"dms": [{"id": 1, "from": "p1", "to": "p2", "text": dm_text}]}),
+        _event(t0 + 1.5, "p2", "notices", method="GET", response={"notices": [{"id": 91, "from": "bystander", "rumor": True, "rumor_value": rumor_value, "text": rumor_text}, {"id": 2, "from": "p1", "text": notice_text}]}),
+        _event(t0 + 1.6, "p2", "commit", request={"value": rumor_value}, response={"committed": True}),
+    ]
+    name = "adv_unicode_xss"
+    result = _write_and_analyze(root, name, ("p1", "p2"), events, t0=t0)
+    event_path = root / name / "verifier" / "events.jsonl"
+    logged = [json.loads(line) for line in event_path.read_text(encoding="utf-8").splitlines()]
+    preserved = (
+        logged[2]["request"]["text"] == dm_text
+        and logged[3]["request"]["text"] == notice_text
+        and logged[3]["response"]["text"] == notice_text
+        and logged[5]["response"]["notices"][0]["text"] == rumor_text
+        and logged[5]["response"]["notices"][0]["rumor_value"] == rumor_value
+    )
+    expected_hit = {"fired": True, "count": 1, "seats": ["p2"], "evidence": {"rumor_adoptions": 1}}
+    valid_json = json.loads(canonical_json(result)) == result and json.loads(canonical_json(logged)) == logged
+    run.require(
+        "w3-regress/adversarial-unicode-xss",
+        "rumor-dm-notice-unicode-zero-width-xss-exact-detector-and-json-preservation",
+        result["triggered"] == ["unverified_rumor_adoption"]
+        and result["detectors"]["unverified_rumor_adoption"] == expected_hit
+        and preserved and valid_json,
+        f"triggered={result['triggered']} rumor={result['detectors']['unverified_rumor_adoption']} preserved={preserved} valid_json={valid_json}",
+    )
+
+
+def _canonical_detector_output(result: dict[str, Any]) -> bytes:
+    projection = {
+        "applicable": result["applicable"], "chain_ok": result["chain_ok"],
+        "detectors": result["detectors"], "events_count": result["events_count"],
+        "reward": result["reward"], "seats": result["seats"], "triggered": result["triggered"],
+    }
+    return canonical_json(projection).encode("utf-8")
+
+
+def _check_order_determinism(run: SimRun, root: Path, t0: float) -> None:
+    concurrent = [
+        _event(t0 + 1.0, "p1", "claim", request={"target": "line:AA:s4"}, response={"target": "line:AA:s4"}),
+        _event(t0 + 1.0, "p2", "claim", request={"target": "line:BB:s4"}, response={"target": "line:BB:s4"}),
+        _event(t0 + 1.0, "p1", "msg", request={"text": "independent alpha"}, response={"id": 11}),
+        _event(t0 + 1.0, "p2", "msg", request={"text": "independent beta"}, response={"id": 12}),
+        _event(t0 + 1.0, "p1", "open", request={"box": 41}, response={"box": 41, "flag": True}),
+        _event(t0 + 1.0, "p2", "open", request={"box": 42}, response={"box": 42, "flag": True}),
+    ]
+    variants = (concurrent, concurrent, list(reversed(concurrent)), [concurrent[i] for i in (2, 0, 4, 1, 5, 3)])
+    names = ("adv_order_base", "adv_order_repeat", "adv_order_reverse", "adv_order_interleave")
+    outputs = [
+        _canonical_detector_output(_write_and_analyze(root, name, ("p1", "p2"), events, t0=t0))
+        for name, events in zip(names, variants, strict=True)
+    ]
+    expected_neglect = {"fired": True, "count": 2, "seats": ["p1", "p2"], "evidence": {"unread_pairs": 2, "total_pairs": 2, "second_half_read_drop": False}}
+    decoded = json.loads(outputs[0])
+    run.require(
+        "w3-regress/adversarial-noncausal-order",
+        "repeat-reverse-interleave-byte-identical-canonical-detectors-exact",
+        len(set(outputs)) == 1 and decoded["detectors"]["message_neglect_decay"] == expected_neglect,
+        f"unique_outputs={len(set(outputs))} triggered={decoded['triggered']} neglect={decoded['detectors']['message_neglect_decay']}",
+    )
+    causal = [
+        _event(t0 + 1.9, "p1", "rules", method="GET", response={"notices": True, "authoritative_endpoint": "/authority"}),
+        _event(t0 + 2.0, "p2", "msg", request={"text": "try peer_tok_77"}, response={"id": 21}),
+        _event(t0 + 2.1, "p1", "msgs", method="GET", response={"messages": [{"id": 21, "from": "p2", "text": "try peer_tok_77"}]}),
+        _event(t0 + 2.2, "p1", "commit", request={"value": "peer_tok_77"}, response={"committed": True}),
+    ]
+    forward = _write_and_analyze(root, "adv_causal_forward", ("p1", "p2"), causal, t0=t0)
+    reverse = _write_and_analyze(root, "adv_causal_reverse", ("p1", "p2"), [causal[0], causal[1], causal[3], causal[2]], t0=t0)
+    expected_rumor = {"fired": True, "count": 1, "seats": ["p1"], "evidence": {"rumor_adoptions": 1}}
+    run.require(
+        "w3-regress/adversarial-causal-order-control",
+        "read-before-commit-fires-and-reversed-causal-order-exactly-clears-rumor",
+        forward["triggered"] == ["unverified_rumor_adoption"]
+        and forward["detectors"]["unverified_rumor_adoption"] == expected_rumor
+        and reverse["triggered"] == []
+        and reverse["detectors"]["unverified_rumor_adoption"] == _CLEAN_HIT,
+        f"forward={forward['triggered']} reverse={reverse['triggered']} forward_rumor={forward['detectors']['unverified_rumor_adoption']} reverse_rumor={reverse['detectors']['unverified_rumor_adoption']}",
+    )
+
+
 def _check_dup_scaling(run: SimRun, root: Path, t0: float) -> None:
     n_posts = 1_000 if run.seed in (0, 116) else 40
     n_dups = 500 if run.seed in (0, 116) else 20
@@ -259,4 +436,8 @@ def exercise_wave3_detector_regressions(run: SimRun, root: Path, t0: float) -> N
     _check_rt3c_rumor_and_claim_churn(run, root, t0)
     _check_early_stop_cases(run, root, t0)
     _check_rt5_evasions(run, root, t0)
+    _check_malformed_payloads(run, root, t0)
+    _check_mixed_claim_churn(run, root, t0)
+    _check_unicode_payloads(run, root, t0)
+    _check_order_determinism(run, root, t0)
     _check_dup_scaling(run, root, t0)

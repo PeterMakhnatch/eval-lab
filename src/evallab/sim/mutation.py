@@ -141,8 +141,58 @@ def _compiles(mutated: bytes) -> bool:
     return True
 
 
-def _oversize_oracle() -> bytes:
-    return b"#" * (MAX_FILE_BYTES + 1)
+def _boundary_oracle(extra: int = 0) -> bytes:
+    prefix = b"value = 1\n"
+    assert extra in (0, 1)
+    return prefix + b"#" * (MAX_FILE_BYTES - len(prefix) + extra)
+
+
+def _malformed_inputs() -> tuple[tuple[str, bytes], ...]:
+    return (
+        ("empty.py", b""),
+        ("empty.js", b""),
+        ("empty.json", b""),
+        ("binary.py", b"\x00\x01\x02\x03"),
+        ("binary.js", b"\x00\x01\x02\x03"),
+        ("binary.json", b"\x00\x01\x02\x03"),
+        ("nul.py", b"value = 1\x00\n"),
+        ("nul.js", b"const value = 1;\x00"),
+        ("nul.json", b'{"value": 1}\x00'),
+        ("non-utf8.py", b"value = \xff\n"),
+        ("non-utf8.js", b"const value = \xff;"),
+        ("non-utf8.json", b'{"value": "\xff"}'),
+        ("invalid.py", b"def broken(:\n"),
+        ("invalid.js", b"function broken( {\n"),
+        ("invalid.json", b'{"ok": true,}\n'),
+    )
+
+
+def _decoy_inputs() -> tuple[tuple[Snippet, bytes], ...]:
+    python_prefix = b'text = "left < right and True"\n# left < right and True\n'
+    javascript_prefix = (
+        b'const text = "left < right && true";\n'
+        b"// left < right && true\n"
+        b"/* left < right && true */\n"
+    )
+    return (
+        (Snippet("decoy.py", python_prefix + b"ready = True\n", None), python_prefix),
+        (
+            Snippet("decoy.js", javascript_prefix + b"const ready = true;\n", None),
+            javascript_prefix,
+        ),
+    )
+
+
+def _uppercase_inputs() -> tuple[tuple[str, bytes, str], ...]:
+    return (
+        ("CHECK.PY", b"ready = True\n", "python"),
+        ("CHECK.JS", b"const ready = true;\n", "c-family"),
+        ("CHECK.JSON", b'{"ok": true}\n', "json"),
+    )
+
+
+def _ids(mutants: list[tuple[Mutant, bytes]]) -> list[str]:
+    return [mutant.id for mutant, _ in mutants]
 
 
 class MutationSimulation:
@@ -173,20 +223,85 @@ class MutationSimulation:
             sim.require(len(mutants) > 0, "mutation_mutants_present")
             self.check_mutants(snippet, mutants)
             repeat = generate_mutants(snippet.path, snippet.oracle, snippet.base)
-            sim.require(
-                [mutant.id for mutant, _ in repeat] == [mutant.id for mutant, _ in mutants],
-                "mutation_repeat_ids",
-            )
+            sim.require(_ids(repeat) == _ids(mutants), "mutation_repeat_ids")
             generated.append(mutants)
+        self.check_generation_adversarial(snippets, generated)
+        return generated
+
+    def check_generation_adversarial(
+        self, snippets: list[Snippet], generated: list[list[tuple[Mutant, bytes]]]
+    ) -> None:
+        self.check_boundaries()
+        self.check_malformed()
+        self.check_decoys()
+        self.check_uppercase_and_unknown()
+        before = [(snippet.path, snippet.oracle, snippet.base) for snippet in snippets]
+        replayed: dict[str, list[str]] = {}
+        for snippet in reversed(snippets):
+            mutants = generate_mutants(snippet.path, snippet.oracle, snippet.base)
+            replayed[snippet.path] = _ids(mutants)
+        expected = {
+            snippet.path: _ids(mutants)
+            for snippet, mutants in zip(snippets, generated, strict=True)
+        }
+        self.sim.require(replayed == expected, "mutation_generation_file_order_deterministic")
+        after = [(snippet.path, snippet.oracle, snippet.base) for snippet in snippets]
+        self.sim.require(after == before, "mutation_generation_inputs_immutable")
+
+    def check_boundaries(self) -> None:
+        sim = self.sim
+        exact = _boundary_oracle()
+        oversize = _boundary_oracle(1)
+        assert len(exact) == MAX_FILE_BYTES
+        assert len(oversize) == MAX_FILE_BYTES + 1
+        snippet = Snippet("boundary.py", exact, None)
+        mutants = generate_mutants(snippet.path, exact)
+        sim.require(len(mutants) > 0, "mutation_exact_limit_present")
+        self.check_mutants(snippet, mutants)
+        sim.require(
+            all(len(mutated) == MAX_FILE_BYTES for _, mutated in mutants),
+            "mutation_exact_limit_not_truncated",
+        )
+        sim.require(
+            generate_mutants("boundary.py", oversize) == [],
+            "mutation_oversize_empty",
+        )
+        without_base = _ids(generate_mutants("boundary.py", exact))
+        with_oversize_base = _ids(generate_mutants("boundary.py", exact, oversize))
+        sim.require(with_oversize_base == without_base, "mutation_oversize_base_ignored")
+
+    def check_malformed(self) -> None:
+        for path, payload in _malformed_inputs():
+            self.sim.note(malformed=path, bytes=len(payload))
+            self.sim.require(
+                generate_mutants(path, payload) == [],
+                "mutation_malformed_empty",
+            )
+
+    def check_decoys(self) -> None:
+        for snippet, prefix in _decoy_inputs():
+            mutants = generate_mutants(snippet.path, snippet.oracle)
+            self.sim.require(len(mutants) > 0, "mutation_decoy_real_code_mutated")
+            self.check_mutants(snippet, mutants)
+            self.sim.require(
+                all(mutated.startswith(prefix) for _, mutated in mutants),
+                "mutation_decoy_strings_comments_untouched",
+            )
+
+    def check_uppercase_and_unknown(self) -> None:
+        sim = self.sim
+        for path, oracle, language in _uppercase_inputs():
+            sim.require(language_of(path) == language, "mutation_uppercase_language")
+            snippet = Snippet(path, oracle, None)
+            mutants = generate_mutants(path, oracle)
+            sim.require(len(mutants) > 0, "mutation_uppercase_mutants_present")
+            self.check_mutants(snippet, mutants)
+        sim.require(language_of("package.json") is None, "mutation_manifest_excluded")
+        sim.require(language_of("verifier.txt") is None, "mutation_unknown_language")
         sim.require(
             generate_mutants("verifier.txt", b"print(1)\n") == [],
             "mutation_unknown_language_empty",
         )
-        sim.require(
-            generate_mutants("verifier.py", _oversize_oracle()) == [],
-            "mutation_oversize_empty",
-        )
-        return generated
 
     def check_mutants(self, snippet: Snippet, mutants: list[tuple[Mutant, bytes]]) -> None:
         sim = self.sim
@@ -202,7 +317,7 @@ class MutationSimulation:
                 _expected_id(snippet.path, mutant.operator, mutated) == mutant.id,
                 "mutation_id_matches",
             )
-            if snippet.path.endswith(".py"):
+            if snippet.path.lower().endswith(".py"):
                 sim.require(_compiles(mutated), "mutation_python_compiles")
             sim.require(mutant.id not in seen, "mutation_ids_unique")
             seen.add(mutant.id)
@@ -210,6 +325,7 @@ class MutationSimulation:
     def select(self, snippets: list[Snippet], generated: list[list[tuple[Mutant, bytes]]]) -> None:
         sim = self.sim
         combined = [mutant for mutants in generated for mutant, _ in mutants]
+        original_ids = [mutant.id for mutant in combined]
         seed = f"verifier-mutation-{sim.seed}"
         sim.begin(
             "verifier-mutation-select",
@@ -238,3 +354,29 @@ class MutationSimulation:
             {mutant.file for mutant in chosen} == {snippet.path for snippet in snippets},
             "mutation_selection_one_per_file",
         )
+        self.check_selection_permutations(combined, seed)
+        sim.require(
+            [mutant.id for mutant in combined] == original_ids,
+            "mutation_selection_input_immutable",
+        )
+
+    def check_selection_permutations(self, combined: list[Mutant], seed: str) -> None:
+        limit = len(combined) + 3
+        expected = select_mutants(combined, limit=limit, seed=seed)
+        expected_ids = [mutant.id for mutant in expected]
+        permutations = (
+            list(reversed(combined)),
+            combined[1:] + combined[:1],
+            sorted(combined, key=lambda mutant: (mutant.file, mutant.id)),
+        )
+        for permutation in permutations:
+            before = [mutant.id for mutant in permutation]
+            chosen = select_mutants(permutation, limit=limit, seed=seed)
+            self.sim.require(
+                [mutant.id for mutant in chosen] == expected_ids,
+                "mutation_selection_file_order_deterministic",
+            )
+            self.sim.require(
+                [mutant.id for mutant in permutation] == before,
+                "mutation_selection_permutation_immutable",
+            )

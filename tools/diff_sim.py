@@ -22,6 +22,7 @@ from tools._diff_sim_check import SeedRun, Violation, evaluate_bespoke, evaluate
 from tools._diff_sim_check_ww import check_symlink_and_traversal  # noqa: E402
 from tools._diff_sim_gen_bespoke import build_bespoke_trial  # noqa: E402
 from tools._diff_sim_gen_olam import build_olam_trial  # noqa: E402
+from tools._diff_sim_stress import check_stress_parity  # noqa: E402
 
 FIXED_SEEDS = range(128)
 MAX_SEED = 2**64 - 1
@@ -94,12 +95,14 @@ def _execute_single_pass(seed: int) -> tuple[SeedRun, str]:
         bespoke_sum = evaluate_bespoke(run, bespoke_spec)
         sec_sum = check_symlink_and_traversal(run, root, seed, rng)
         adv_sum = check_adversarial_parity(run, root, seed, rng)
+        stress_sum = check_stress_parity(run, root, seed, rng)
     summary_payload: dict[str, Any] = {
         "seed": seed,
         "olam": olam_sum,
         "bespoke": bespoke_sum,
         "sec": sec_sum,
         "adv": adv_sum,
+        "stress": stress_sum,
         "violations": [(v.step, v.invariant) for v in run.violations],
     }
     canon = json.dumps(

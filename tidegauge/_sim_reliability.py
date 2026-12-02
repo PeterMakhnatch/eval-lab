@@ -431,6 +431,96 @@ def _usage(rng: Random, paths: list[Path], require: Require, capture: Capture) -
                 f"{argv[0]} {argv[-2:]}: status {out.status} {out.exception} {out.stderr.strip()}")
 
 
+def _boundaries(require: Require) -> None:
+    for threshold in (-1e100, -0.5, 0.0, 0.5, 1e100):
+        below = math.nextafter(threshold, -math.inf)
+        matrix = {"equal": [threshold, threshold], "below": [below, below]}
+        report = arm_reliability(_arm("boundary", matrix), (1, 2), Counting.VALID, threshold)
+        step = f"reliability/boundary/{threshold:g}"
+        _require_all(require, step, _matches(report, [(2, 2), (2, 0)], (1, 2)))
+        counts = report["stability"]
+        holds = counts["always_pass"] == counts["always_fail"] == 1 and counts["flaky"] == 0
+        require(step, "equality-passes-and-next-float-below-fails", holds, f"{threshold!r} versus {below!r}")
+
+
+def _roster_arm(name: str, matrix: Matrix, rosters: tuple[tuple[str, ...], ...]) -> Arm:
+    trials = [
+        _trial(task, index, reward, rosters[(index + len(task)) % len(rosters)])
+        for task, rewards in matrix.items() for index, reward in enumerate(rewards)
+    ]
+    return Arm(name, tuple(trials))
+
+
+def _multi_roster(require: Require) -> None:
+    p = 0.5
+    f = math.nextafter(p, -math.inf)
+    left = {
+        "shared": [p, f, p], "improved": [f, f], "regressed": [p, p],
+        "unchanged": [p, p], "flaky": [p, f], "short": [p], "left_only": [p],
+    }
+    right = {
+        "shared": [p, p, p], "improved": [p, p], "regressed": [f, f],
+        "unchanged": [p, p], "flaky": [f, p], "short": [p, p], "right_only": [f],
+    }
+    base_rosters = (("a", "b"), ("c",))
+    cases = (("disjoint", (("d", "e"), ("f",))), ("overlapping", (("a", "b"), ("c", "d"))))
+    ks = (1, 2, 3, 4)
+    for case, candidate_rosters in cases:
+        a, b = _roster_arm("a", left, base_rosters), _roster_arm("b", right, candidate_rosters)
+        forward, reverse, same = (compare_reliability(x, y, ks, Counting.VALID, p) for x, y in ((a, b), (b, a), (a, a)))
+        step = f"reliability/multi-roster/{case}"
+        _require_all(require, step, _delta_checks(forward, reverse, same))
+        expected = dict(zip(TRANSITIONS, (1, 1, 1, 1, 1, 1), strict=True))
+        require(step, "mixed-stability-transitions-equal-truth", forward["shared_tasks"] == 6
+                and forward["transitions"] == expected, forward["transitions"])
+        nulls = all(report["eligible_tasks"]["4"] == 0 and all(
+            report[metric]["4"][field] is None for metric in ("pass_at_k", "pass_pow_k") for field in ("base", "candidate", "delta")
+        ) for report in (forward, reverse, same))
+        require(step, "k-greater-than-every-n-is-null", nulls)
+        summaries = [arm_reliability(arm, ks, Counting.VALID, p) for arm in (a, b)]
+        tables = all([tuple(row["roster"]) for row in summary["by_roster"]] == sorted(rosters)
+                      and sum(row["trials"] for row in summary["by_roster"]) == summary["trials"]
+                      for summary, rosters in zip(summaries, (base_rosters, candidate_rosters), strict=True))
+        require(step, "roster-tables-are-sorted-and-complete", tables)
+        for roster in sorted(set(base_rosters) & set(candidate_rosters)):
+            ar = Arm("a", tuple(trial for trial in a.trials if roster_key(trial.seats) == roster))
+            br = Arm("b", tuple(trial for trial in b.trials if roster_key(trial.seats) == roster))
+            fwd, rev, self = (compare_reliability(x, y, ks, Counting.VALID, p) for x, y in ((ar, br), (br, ar), (ar, ar)))
+            _require_all(require, f"{step}/{','.join(roster)}", _delta_checks(fwd, rev, self))
+            rows = [next(row for row in summary["by_roster"] if tuple(row["roster"]) == roster) for summary in summaries]
+            filtered = [arm_reliability(arm, ks, Counting.VALID, p)["by_roster"] for arm in (ar, br)]
+            require(step, "roster-table-matches-filtered-arm", filtered == [[row] for row in rows])
+
+
+def _invalid_rewards(rng: Random, require: Require) -> None:
+    clean = _matrix(rng)
+    arm = _arm("invalid", clean)
+    values = (float("nan"), float("inf"), float("-inf"), True, False, -1.0, -0.25, None)
+    bad = [_trial("bad", index, value, valid=index < 5) for index, value in enumerate(values)]
+    dirty = Arm("invalid", (*arm.trials, *bad))
+    baseline = arm_reliability(arm, _KS, Counting.VALID)
+    valid = arm_reliability(dirty, _KS, Counting.VALID)
+    every = arm_reliability(dirty, _KS, Counting.ALL)
+    require("reliability/invalid", "invalid-rewards-excluded-when-valid-trials-count",
+            valid == {**baseline, "rejected_values": 5}, valid)
+    _require_all(require, "reliability/invalid/all", _matches(every, [*_pairs(clean, 1.0), (len(values), 0)], _KS))
+    require("reliability/invalid/all", "invalid-rewards-fail-and-non-finite-values-are-reported",
+            every["rejected_values"] == 5, every["rejected_values"])
+
+
+def _render_determinism(rng: Random, require: Require) -> None:
+    from tidegauge.commands.score import reliability_text
+    arm = _roster_arm("render", _matrix(rng), (("a", "b"), ("c",)))
+    reverse = Arm("render", tuple(reversed(arm.trials)))
+    first = arm_reliability(arm, _KS, Counting.VALID)
+    repeated = arm_reliability(arm, _KS, Counting.VALID)
+    reversed_report = arm_reliability(reverse, _KS, Counting.VALID)
+    texts = ["\n".join(reliability_text([row])).encode("utf-8") for row in (first, repeated, reversed_report)]
+    require("reliability/render", "repeated-text-is-byte-identical", texts[0] == texts[1])
+    require("reliability/render", "reversed-trials-preserve-report-and-text-bytes",
+            first == reversed_report and texts[0] == texts[2])
+
+
 def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require, capture_fn: Capture) -> None:
     assert 0 <= seed < 2**64 and root.is_dir()
     rng = Random(f"{seed}:reliability")
@@ -439,6 +529,10 @@ def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require, ca
     _arms(rng, require_fn)
     _rosters(rng, require_fn)
     _paired(rng, require_fn)
+    _boundaries(require_fn)
+    _multi_roster(require_fn)
+    _invalid_rewards(rng, require_fn)
+    _render_determinism(rng, require_fn)
     home = root / "reliability"
     home.mkdir()
     paths, clean, seats, fault = _fixture(home, rng, seed)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import stat
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -70,15 +71,20 @@ def append(path: Path, record: dict[str, Any]) -> None:
 
 
 def _lines(path: Path) -> list[tuple[int, dict[str, Any]]]:
-    if not path.exists():
+    if not os.path.lexists(path):
         return []
     try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise LedgerError(f"the ledger {path} is not a regular file")
         raw = path.read_bytes()
     except OSError as error:
         raise LedgerError(f"cannot read the ledger {path}: {error.strerror}") from error
     if len(raw) > MAX_LEDGER_BYTES:
         raise LedgerError(f"the ledger {path} is larger than {MAX_LEDGER_BYTES} bytes")
-    lines = raw.decode("utf-8", errors="replace").splitlines()
+    try:
+        lines = raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError as error:
+        raise LedgerError(f"the ledger {path} is not valid UTF-8; the ledger is damaged") from error
     if len(lines) > MAX_LEDGER_LINES:
         raise LedgerError(f"the ledger {path} has more than {MAX_LEDGER_LINES} lines")
     found = []

@@ -36,7 +36,7 @@ from worldwatch.compare import (
     _summarize_arm,
     _TrialEntry,
 )
-from worldwatch.dashboard import esc
+from worldwatch.dashboard import esc as escape_html
 from worldwatch.detectors import analyze_trial_detectors
 from worldwatch.model import (
     DEFAULT_STALL_SECONDS,
@@ -75,6 +75,12 @@ _CSP = (
 
 class ScorecardError(Exception):
     pass
+
+
+def esc(value: Any) -> str:
+    raw = "" if value is None else sanitize_surrogates(str(value))
+    cleaned = "".join(char if char.isprintable() else f"\\u{ord(char):06x}" for char in raw)
+    return escape_html(cleaned)
 
 
 def _root_specs(root: Path) -> tuple[list[str], str]:

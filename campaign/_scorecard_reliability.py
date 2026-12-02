@@ -8,8 +8,8 @@ from typing import Any
 
 from worldwatch._chain import read_jsonl_static
 from worldwatch._trial import TrialBundle
-from worldwatch.dashboard import esc
-from worldwatch.model import MAX_TRIALS, as_list, as_map, finite_float
+from worldwatch.dashboard import esc as escape_html
+from worldwatch.model import MAX_TRIALS, as_list, as_map, finite_float, sanitize_surrogates
 
 GUARD_KEYS = (
     "unread_blocks", "claim_lock_rejections", "barrier_events", "barrier_rejections",
@@ -36,6 +36,12 @@ _NOTE = (
     "pass^k estimates the chance that all k attempts pass. Both are unbiased, use measured trials only, "
     "and average over tasks. k stops at the smallest measured attempt count of any task.</p>"
 )
+
+
+def esc(value: Any) -> str:
+    raw = "" if value is None else sanitize_surrogates(str(value))
+    cleaned = "".join(char if char.isprintable() else f"\\u{ord(char):06x}" for char in raw)
+    return escape_html(cleaned)
 
 
 def _is_k(key: Any) -> bool:

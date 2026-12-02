@@ -196,6 +196,30 @@ def _configure_step_join_and_storyboard(subs: Any) -> None:
     p_sb.set_defaults(handler=_cmd_storyboard)
 
 
+def _cmd_coop_audit(args: argparse.Namespace) -> int:
+    from worldwatch.coop_audit_cli import run_coop_audit_cli
+
+    return run_coop_audit_cli(args.path, html=args.html, as_json=args.json)
+
+
+def _configure_coop_audit(subs: Any) -> None:
+    sub = subs.add_parser(
+        "coop-audit",
+        help="audit a cooperation task before launch",
+        description="Check the seven-item cooperation bar and walk the Golden-Flow graph. "
+        "Exit 0 for PASS, 1 for CONDITIONAL_PASS or FAIL, and 3 for invalid input or output.",
+        epilog="A JSON file can contain evaluate_coop_audit_bar keyword arguments, a TaskAuditInput "
+        "object (graph, signal_diff, noise_diff, ...), or both under coop_audit and golden_flow. "
+        "A task directory must contain task.toml. Optional coop_audit.json and golden_flow.json "
+        "hold the corresponding objects. Missing experimental bar inputs remain unmeasured. "
+        "Bundles do not run filesystem isolation checks. JSON files are limited to 4 MiB.",
+    )
+    sub.add_argument("path", type=Path, help="JSON evidence bundle or Harbor task directory")
+    sub.add_argument("--html", metavar="PATH", type=Path, help="write an offline report outside the input")
+    sub.add_argument("--json", action="store_true", help="print canonical JSON instead of the table")
+    sub.set_defaults(handler=_cmd_coop_audit)
+
+
 def _configure_audit(subs: Any) -> None:
     sub = subs.add_parser("audit", help="audit integrity, comparability, health, and behavior")
     _add_audit_options(sub)
@@ -248,6 +272,7 @@ def parser() -> argparse.ArgumentParser:
     p_suite.add_argument("--json", action="store_true", help="emit JSON report")
     p_suite.set_defaults(handler=_cmd_certify_suite)
 
+    _configure_coop_audit(subs)
     _configure_audit(subs)
     _configure_compare_and_preflight(subs)
     _configure_step_join_and_storyboard(subs)

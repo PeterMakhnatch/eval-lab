@@ -11,6 +11,7 @@ from worldwatch.dashboard import esc, safe_json_for_html
 from worldwatch.model import DETECTOR_NAMES, as_list, as_map, finite_float
 
 _MAX_HTML_PAIRS = 2_016
+_MAX_HTML_KS = 12
 
 _CSS = """
 :root {
@@ -60,6 +61,7 @@ h2 { margin: 22px 0 10px; font-size: 14px; color: var(--muted); text-transform: 
 .card .label { color: var(--muted); font-size: 11px; text-transform: uppercase; }
 .card .val { font-size: 20px; font-weight: 700; margin-top: 4px; }
 .banner { margin-bottom: 10px; color: var(--warn); }
+.note { margin: 8px 0; color: var(--muted); font-size: 12px; }
 .badge {
   display: inline-block;
   padding: 2px 7px;
@@ -317,6 +319,72 @@ def _render_pairs_table(pairs: list[Mapping[str, Any]]) -> str:
     )
 
 
+def _reliability_ks(arms: list[Mapping[str, Any]]) -> list[int]:
+    ks: set[int] = set()
+    for arm in arms[:256]:
+        for key in as_map(arm.get("pass_at_k")):
+            if isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 6 and str(int(key)) == key:
+                ks.add(int(key))
+    return sorted(ks)
+
+
+def _reliability_arm_rows(arms: list[Mapping[str, Any]], shown: list[int]) -> list[str]:
+    rows: list[str] = []
+    for arm in arms[:256]:
+        p_at, p_pow, gap = as_map(arm.get("pass_at_k")), as_map(arm.get("pass_pow_k")), as_map(arm.get("consistency_gap"))
+        cells = "".join(
+            f'<td class="num">{esc(_fmt_pct(p_at.get(str(k))))} / {esc(_fmt_pct(p_pow.get(str(k))))} / {esc(_fmt_num(gap.get(str(k)), 3))}</td>'
+            if str(k) in p_at
+            else '<td class="num">-</td>'
+            for k in shown
+        )
+        rows.append(
+            f'<tr data-filter="{esc(arm.get("arm"))}"><td>{esc(arm.get("arm"))}</td>'
+            f'<td class="num">{esc(arm.get("min_measured_per_key", 0))}</td>{cells}</tr>'
+        )
+    return rows
+
+
+def _reliability_pair_rows(pairs: list[Mapping[str, Any]], shown: list[int]) -> list[str]:
+    rows: list[str] = []
+    for pair in pairs[:_MAX_HTML_PAIRS]:
+        d_at, d_pow = as_map(pair.get("pass_at_k_deltas")), as_map(pair.get("pass_pow_k_deltas"))
+        if not any(str(k) in d_at for k in shown):
+            continue
+        cells = "".join(
+            f'<td class="num">{esc(_fmt_num(d_at.get(str(k)), 4, signed=True))} / {esc(_fmt_num(d_pow.get(str(k)), 4, signed=True))}</td>'
+            if str(k) in d_at
+            else '<td class="num">-</td>'
+            for k in shown
+        )
+        flt = esc(f"{pair.get('arm_a')} {pair.get('arm_b')}")
+        rows.append(f'<tr data-filter="{flt}"><td>{esc(pair.get("arm_a"))} vs {esc(pair.get("arm_b"))}</td>{cells}</tr>')
+    return rows
+
+
+def _render_reliability_section(arms: list[Mapping[str, Any]], pairs: list[Mapping[str, Any]]) -> str:
+    ks = _reliability_ks(arms)
+    if not ks or ks[-1] < 2:
+        return ""
+    shown = ks[:_MAX_HTML_KS]
+    head = "".join(f'<th class="num">k={esc(k)}</th>' for k in shown)
+    clipped = f" Showing {len(shown)} of {len(ks)} k values." if len(ks) > len(shown) else ""
+    html = (
+        "<h2>Reliability (pass@k / pass^k)</h2>\n"
+        '<div class="note">Cell: pass@k / pass^k / consistency gap. Unbiased estimates per pairing key, '
+        f"averaged over keys with measured trials. Unmeasured trials are excluded, not counted as failures.{esc(clipped)}</div>\n"
+        f'<table><thead><tr><th>Arm</th><th class="num">Min Measured / Key</th>{head}</tr></thead>'
+        f"<tbody>{''.join(_reliability_arm_rows(arms, shown))}</tbody></table>\n"
+    )
+    pair_rows = _reliability_pair_rows(pairs, shown)
+    if pair_rows:
+        html += (
+            '<div class="note">Contrast cell: pass@k delta / pass^k delta (A minus B), for k values present in both arms.</div>\n'
+            f"<table><thead><tr><th>Contrast (A vs B)</th>{head}</tr></thead><tbody>{''.join(pair_rows)}</tbody></table>\n"
+        )
+    return html
+
+
 def render_compare_html(report: Mapping[str, Any]) -> str:
     assert isinstance(report, Mapping)
     safe_blob = safe_json_for_html(report)
@@ -345,6 +413,7 @@ def render_compare_html(report: Mapping[str, Any]) -> str:
         '<div class="toolbar"><input id="ww-compare-filter" type="search" placeholder="Filter arms, contrasts, or detectors..."></div>\n'
         f"<h2>Arms ({len(arms)})</h2>\n"
         f"{_render_arms_table(arms)}\n"
+        f"{_render_reliability_section(arms, pairs)}"
         f"<h2>Pairwise Contrasts ({len(pairs)})</h2>\n"
         f"{_render_pairs_table(pairs)}\n"
         f'<script id="worldwatch-compare" type="application/json">{safe_blob}</script>\n'

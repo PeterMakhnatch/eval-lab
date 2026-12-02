@@ -20,6 +20,7 @@ from worldwatch._compare_arms import (
     _key_from_trial_name as _key_from_trial_name,
 )
 from worldwatch._compare_html import write_compare_html
+from worldwatch._compare_reliability import compare_reliability_deltas, summarize_arm_reliability
 from worldwatch._compare_triad import compute_triad_decomposition, extract_trial_tokens
 from worldwatch._io import discover_trials
 from worldwatch._trial import load_trial_bundle
@@ -134,8 +135,11 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
     det_counts = {d: sum(1 for e in entries if d in e.triggered) for d in DETECTOR_NAMES}
     det_rates = {d: round(det_counts[d] / total, 6) for d in DETECTOR_NAMES}
     grouped: dict[tuple[str, str, str], list[_TrialEntry]] = {}
+    outcomes: dict[tuple[str, str, str], list[bool]] = {}
     for entry in entries:
         grouped.setdefault(entry.key, []).append(entry)
+        if entry.measured and entry.reward is not None:
+            outcomes.setdefault(entry.key, []).append(bool(entry.reward >= _PASS_THRESHOLD))
     exact_groups = {k: tuple(v) for k, v in sorted(grouped.items())}
     summary: dict[str, Any] = {
         "arm": name,
@@ -164,6 +168,7 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
         "detector_counts": det_counts,
         "unique_keys": len(exact_groups),
     }
+    summary.update(summarize_arm_reliability(outcomes, MAX_TRIALS))
     return _ArmEval(summary=summary, entries=entries, by_exact_key=exact_groups)
 
 
@@ -299,6 +304,7 @@ def _compare_pair(left: _ArmEval, right: _ArmEval, *, alpha: float, seed: int) -
     else:
         sf_p, sf_exact, mc_p, a_only, b_only = None, False, None, 0, 0
     ls, rs = left.summary, right.summary
+    at_deltas, pow_deltas = compare_reliability_deltas(ls, rs)
     fisher_p = fisher_exact_two_sided(ls["unmeasured"], ls["measured"], rs["unmeasured"], rs["measured"])
     mc_a, mc_b = finite_float(ls["mean_cost_usd"]), finite_float(rs["mean_cost_usd"])
     tc_a, tc_b = finite_float(ls["total_cost_usd"]), finite_float(rs["total_cost_usd"])
@@ -334,6 +340,8 @@ def _compare_pair(left: _ArmEval, right: _ArmEval, *, alpha: float, seed: int) -
         "reward_per_usd_delta": _delta(ls["reward_per_usd"], rs["reward_per_usd"]),
         "token_delta": _delta(ls["mean_tokens"], rs["mean_tokens"], 3),
         "detector_deltas": det_deltas,
+        "pass_at_k_deltas": at_deltas,
+        "pass_pow_k_deltas": pow_deltas,
     }
 
 

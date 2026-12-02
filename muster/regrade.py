@@ -344,7 +344,11 @@ def _link_problem(
     if hmac_key is None:
         return "has no valid hmac digest" if has_hmac and not _is_digest(event.get("hmac")) else None
     given = event.get("hmac")
-    if not isinstance(given, str) or not hmac.compare_digest(given, events.entry_hmac(digest, hmac_key)):
+    if (
+        not isinstance(given, str)
+        or not _is_digest(given)
+        or not hmac.compare_digest(given, events.entry_hmac(digest, hmac_key))
+    ):
         return "has no valid hmac for the key"
     return None
 
@@ -398,7 +402,9 @@ def check_event_chain(
         if stripped not in (canon_f, canon_t):
             return False, f"line {number} is not in canonical JSON form", len(rows)
         previous = row["entry_hash"]
-    if expected_head is not None and not hmac.compare_digest(previous, expected_head):
+    if expected_head is not None and (
+        not isinstance(expected_head, str) or not expected_head.isascii() or not hmac.compare_digest(previous, expected_head)
+    ):
         return False, "the last line is not the recorded head (lines were removed at the end)", len(rows)
     return True, None, len(rows)
 

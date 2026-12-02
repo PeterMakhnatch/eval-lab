@@ -126,7 +126,7 @@ def read_json(path: Path) -> tuple[Any, str | None]:
     if os.path.islink(path):
         return None, f"{path.name} is a symlink"
     try:
-        return json.loads(path.read_text(encoding="utf-8")), None
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs), None
     except OSError as error:
         return None, f"cannot read {path.name}: {error.strerror or error}"
     except (ValueError, RecursionError) as error:

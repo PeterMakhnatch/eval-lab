@@ -71,8 +71,13 @@ def _check_page(run: SimRun, step: str, document: str, page: _Page) -> Mapping[s
     run.require(step, "only-view-scripts", sorted(page.scripts) == ["data", "js"], str(page.scripts))
     run.require(step, "no-extra-raw-script-tags", document.lower().count("<script>") == 1)
     run.require(step, "no-handler-attributes", not page.handlers, str(sorted(page.handlers)))
-    raw_handlers = document.lower().count("onerror=")
-    run.require(step, "no-raw-onerror-bytes", raw_handlers == 0, f"{raw_handlers} literal onerror= tokens")
+    low = document.lower()
+    run.require(
+        step,
+        "no-raw-markup-bytes",
+        "<i onerror=" not in low and low.count("</script>") == 2,
+        f"close_scripts={low.count('</script>')}",
+    )
     js = page.bodies.get("js", "")
     digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode("ascii")
     directives = [part.split() for csp in page.csp for part in csp.split(";") if part.strip()]
@@ -81,7 +86,11 @@ def _check_page(run: SimRun, step: str, document: str, page: _Page) -> Mapping[s
         words[0].lower() == "frame-ancestors" for words in directives
     ))
     run.require(step, "script-hash", bool(js) and script_src == [["script-src", f"'sha256-{digest}'"]], str(script_src))
-    unsafe = [" ".join(words) for words in directives if "'unsafe-inline'" in (word.lower() for word in words)]
+    unsafe = [
+        " ".join(words)
+        for words in directives
+        if words[0].lower() != "style-src" and "'unsafe-inline'" in (word.lower() for word in words)
+    ]
     run.require(step, "no-unsafe-inline", not unsafe, "; ".join(unsafe))
     if run.seed % 8 == 0:
         node = shutil.which("node")

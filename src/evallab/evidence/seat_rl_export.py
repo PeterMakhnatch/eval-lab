@@ -90,7 +90,6 @@ def _episode_id(trial: NormalizedMultiAgentTrial) -> str:
     }
     return f"episode-{canonical_sha256(identity)[:24]}"
 
-
 def _seed_group(trial_dir: Path) -> str:
     sources: list[dict[str, Any]] = []
     for filename in ("config.json", "result.json"):
@@ -106,7 +105,6 @@ def _seed_group(trial_dir: Path) -> str:
             if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value):
                 return str(value)
     return "0"
-
 
 def _primary_reward(trial: NormalizedMultiAgentTrial, validity: dict[str, Any]) -> float | None:
     raw = validity.get("reward")
@@ -151,6 +149,19 @@ def _play_events(world: WorldEventLog) -> tuple[list[NormalizedWorldEvent], list
         git = [ev for ev in git if ev.ts_epoch is None or ev.ts_epoch <= cutoff]
     return events, git
 
+def _event_before(earlier: NormalizedWorldEvent, later: NormalizedWorldEvent) -> bool:
+    if earlier.ts_epoch is not None and later.ts_epoch is not None and earlier.ts_epoch != later.ts_epoch:
+        return earlier.ts_epoch < later.ts_epoch
+    return happened_before(earlier, later)
+
+def _post_for_fetch(posts: list[NormalizedWorldEvent], group: str, msg_id: str, fetch: NormalizedWorldEvent) -> NormalizedWorldEvent | None:
+    matched: NormalizedWorldEvent | None = None
+    for post in posts:
+        if (log_group(post.source_format) == group and post.msg_id == msg_id
+                and _event_before(post, fetch) and (matched is None or _event_before(matched, post))):
+            matched = post
+    return matched
+
 def _first_fetches(events: list[NormalizedWorldEvent], roster: set[str]) -> dict[tuple[str, str, str], NormalizedWorldEvent]:
     first: dict[tuple[str, str, str], NormalizedWorldEvent] = {}
     for ev in events:
@@ -159,7 +170,7 @@ def _first_fetches(events: list[NormalizedWorldEvent], roster: set[str]) -> dict
         for msg_id in ev.fetched_msg_ids:
             key = (ev.actor, log_group(ev.source_format), msg_id)
             current = first.get(key)
-            if current is None or happened_before(ev, current):
+            if current is None or _event_before(ev, current):
                 first[key] = ev
     return first
 
@@ -304,7 +315,6 @@ def _step_messages(scrubber: _Scrubber, step: NormalizedAtifStep, events: list[N
                                   turn_class=turn_class, unread=unread, flags=flags))
     return rows
 
-
 def _prefix_world_events(state: dict[str, Any], member_id: str,
                          messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     first_action = next((i for i, message in enumerate(messages)
@@ -348,10 +358,9 @@ def _chat_row(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, member: Mem
 
 def _peer_messages(scrubber: _Scrubber, member_id: str, state: dict[str, Any],
                    step_events: dict[tuple[str, int], list[NormalizedWorldEvent]]) -> dict[int, list[dict[str, Any]]]:
-    posts = {(log_group(ev.source_format), ev.msg_id): ev for ev in state["posts"]}
     out: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for (recipient, group, msg_id), fetch in sorted(state["first_fetch"].items()):
-        post = posts.get((group, msg_id))
+        post = _post_for_fetch(state["posts"], group, msg_id, fetch)
         step_id = state["event_to_step"].get((fetch.source_format, fetch.seq))
         if recipient != member_id or post is None or post.actor == recipient or step_id is None:
             continue
@@ -387,10 +396,10 @@ def _member_messages(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, memb
         if not _step_visible(step, member.member_id, state, step_events):
             continue
         key = (member.member_id, step.step_id)
-        messages.extend(peers.get(step.step_id, []))
         messages.extend(_step_messages(scrubber, step, step_events.get(key, []), blind.get(key, set()),
                                        copied.get(member.member_id, set()), trainable_seat,
                                        drop_blind_acts, state["unread"]))
+        messages.extend(peers.get(step.step_id, []))
     assert len(messages) <= 300_000
     trained_steps = {message["step_id"] for message in messages if message["loss_mask"] == 1}
     world_event_seqs = sorted({event.seq for step_id in trained_steps
@@ -398,13 +407,12 @@ def _member_messages(scrubber: _Scrubber, trial: NormalizedMultiAgentTrial, memb
     return messages, world_event_seqs
 
 def _causal_edges(scrubber: _Scrubber, state: dict[str, Any]) -> list[dict[str, Any]]:
-    posts = {(log_group(ev.source_format), ev.msg_id): ev for ev in state["posts"]}
     edges: list[dict[str, Any]] = []
     for (recipient, group, msg_id), fetch in sorted(state["first_fetch"].items()):
-        post = posts.get((group, msg_id))
+        post = _post_for_fetch(state["posts"], group, msg_id, fetch)
         if post is None or post.actor is None or post.actor == recipient:
             continue
-        action = next((ev for ev in state["actions"] if ev.actor == recipient and happened_before(fetch, ev)), None)
+        action = next((ev for ev in state["actions"] if ev.actor == recipient and _event_before(fetch, ev)), None)
         caused = "" if action is None else f"{action.raw_kind}@{action.seq}"
         edges.append({
             "from_seat": scrubber.clean(post.actor, max_chars=256),
@@ -546,7 +554,6 @@ def _write_exports(destination: Path, rows: list[dict[str, Any]], manifest: dict
         from ._seat_rl_html import render_preview
         _atomic_write(html_path.expanduser().resolve(), render_preview(manifest, rows).encode("utf-8"))
     return manifest
-
 
 def export_trials(root: Path, out_dir: Path, *, output_format: str = "chat-masked",
                   min_reward: float = 0.0, allow_failed_reward: bool = False,

@@ -10,6 +10,7 @@ from muster.model import InputError, Problem, SeatTrial
 from muster.render import number, table
 from muster.roster import NOP, ORACLE
 from muster.roster import roster_key as name
+from muster.shapley import compute_shapley, render_shapley_section
 
 REWARD = "reward"
 TIMEOUT = "AgentTimeoutError"
@@ -79,6 +80,7 @@ def analyze(
         "trials": len(trials),
         "rosters": rows,
         "effects": _effects(seats, means, keys, null),
+        "shapley": compute_shapley(seats, means, keys, null),
         "findings": findings,
         "not_checked": skipped,
         "problems": [{"path": _relative(p.path, root), "reason": p.reason} for p in problems],
@@ -339,6 +341,8 @@ def text(report: dict[str, Any]) -> str:
         rows.append([e["key"], e["seat"], tested, number(e["oracle"]), number(e["null"]), effect, e["pairs"]])
     header = ["key", "seat", "under test", "oracle", null, "effect", "pairs"]
     lines.append(table(header, rows, right=range(3, 7)))
+    if report["shapley"]["status"] == "ok":
+        lines += ["", render_shapley_section(report["shapley"])]
     rows = [[finding["severity"], finding["code"], finding["message"]] for finding in report["findings"]]
     lines += ["", "Findings", table(["severity", "code", "finding"], rows) if rows else "none"]
     if report["not_checked"]:

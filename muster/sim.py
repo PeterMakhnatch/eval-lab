@@ -34,6 +34,7 @@ from muster.sim_fixture import (
     write_log,
     write_trial,
 )
+from muster.sim_shapley import check_shapley
 
 _REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 _HMAC_ENV = "MUSTER_SIM_WORLD_HMAC_KEY"
@@ -448,6 +449,7 @@ def _run_seed(seed: int) -> Run:
                     _check_late_actions(run, Random(seed))
             with run.section("chain"):
                 check_chain(run, rng, root)
+            check_shapley(run, rng)
     if seed % _HORDE_PERIOD == 0:
         with run.section("horde"):
             check_horde(run, Random(f"horde/{seed}"))

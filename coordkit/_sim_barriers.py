@@ -5,7 +5,7 @@ import json
 import random
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -393,7 +393,7 @@ def _restart_check(run: SimRun, step: str, root: Path, world: CoordWorld) -> Non
     run.require(step, "restart_log_unchanged", copy.read_bytes() == data and twin.state_digest() == world.state_digest())
 
 
-def _crash_tail(run: SimRun, rng: random.Random, root: Path, world: CoordWorld, events: Sequence[Row]) -> None:
+def _crash_tail(run: SimRun, rng: random.Random, root: Path, world: CoordWorld, events: Sequence[Row], step: str = "gate_wal") -> None:
     assert world.events_path is not None
     data, clock = world.events_path.read_bytes(), VirtualClock()
     lines, at = data.split(b"\n")[:-1], next(index for index, event in enumerate(events) if event["kind"] == "world.notice")
@@ -403,8 +403,8 @@ def _crash_tail(run: SimRun, rng: random.Random, root: Path, world: CoordWorld, 
     for mode, cut in (("clean", head), ("torn", head + rng.randrange(1, full - head))):
         path = root / f"crash_{mode}.jsonl"
         twin = _recovered(path, data[:cut], world, clock)
-        run.require(f"gate_wal.crash_{mode}", "lost_notice_reemitted_byte_exact", path.read_bytes() == data[:full], f"cut={cut} head={head} full={full} kept={len(path.read_bytes())}")
-        run.require(f"gate_wal.crash_{mode}", "recovered_snapshot_equal", twin.state_snapshot() == want)
+        run.require(f"{step}.crash_{mode}", "lost_notice_reemitted_byte_exact", path.read_bytes() == data[:full], f"cut={cut} head={head} full={full} kept={len(path.read_bytes())}")
+        run.require(f"{step}.crash_{mode}", "recovered_snapshot_equal", twin.state_snapshot() == want)
 
 
 def _capped_run(root: Path, name: str, script: Sequence[tuple[str, str, Row]], cap: int | None) -> tuple[CoordWorld, int, list[int]]:
@@ -535,24 +535,33 @@ def _gate_client(port: int, seat: str, peers: Sequence[str], token: str, gate: t
         replies.append(("error", 0, type(exc).__name__))
 
 
-def _gate_http(run: SimRun, rng: random.Random, root: Path) -> None:
-    step, (world, _, _) = "gate_http.serve", _world(rng, root)
-    seats, tokens = list(world.seats), {seat: rng.choice(sorted(token for token, owner in world.tokens.items() if owner == seat)) for seat in world.seats}
-    server, gate, replies = make_server(world, 0, "127.0.0.1"), threading.Barrier(len(seats)), {seat: list[tuple[str, int, Any]]() for seat in seats}
-    runner = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-    clients = [threading.Thread(target=_gate_client, args=(server.server_port, seat, [other for other in seats if other != seat], tokens[seat], gate, replies[seat]), daemon=True) for seat in seats]
+def _serve_clients(world: CoordWorld, spawn: Callable[[int, threading.Barrier], list[threading.Thread]], check: Callable[[], None]) -> tuple[Row, bool]:
+    server, gate = make_server(world, 0, "127.0.0.1"), threading.Barrier(len(world.seats), timeout=HTTP_TIMEOUT_SEC)
+    runner, clients = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True), spawn(server.server_port, gate)
     runner.start()
     try:
         for client in clients:
             client.start()
         for client in clients:
             client.join(timeout=3 * HTTP_TIMEOUT_SEC)
-        _restart_check(run, step, root, world)
+        check()
         closed = close_world(server.server_port)
     finally:
         server.shutdown()
         server.server_close()
         runner.join(timeout=HTTP_TIMEOUT_SEC)
+    return closed, closed.get("closed") is True and world.closed and not runner.is_alive() and not any(client.is_alive() for client in clients)
+
+
+def _gate_http(run: SimRun, rng: random.Random, root: Path) -> None:
+    step, (world, _, _) = "gate_http.serve", _world(rng, root)
+    seats, tokens = list(world.seats), {seat: rng.choice(sorted(token for token, owner in world.tokens.items() if owner == seat)) for seat in world.seats}
+    replies = {seat: list[tuple[str, int, Any]]() for seat in seats}
+
+    def spawn(port: int, gate: threading.Barrier) -> list[threading.Thread]:
+        return [threading.Thread(target=_gate_client, args=(port, seat, [other for other in seats if other != seat], tokens[seat], gate, replies[seat]), daemon=True) for seat in seats]
+
+    closed, clean = _serve_clients(world, spawn, lambda: _restart_check(run, step, root, world))
     tally = Counter(f"{label}:{status}:{flag}" for seat in seats for label, status, flag in replies[seat])
     want = {
         "create:200:None": 1, "create:409:barrier_exists": 2, "open:200:None": 3, "arrive:200:True": 1, "arrive:200:False": 2, "retry:200:True": 1, "retry:200:False": 2,
@@ -561,7 +570,7 @@ def _gate_http(run: SimRun, rng: random.Random, root: Path) -> None:
     run.require(step, "concurrent_replies_exact", dict(tally) == want, str(sorted(tally.items()))[:380])
     flags = [{label: flag for label, _, flag in replies[seat]} for seat in seats]
     run.require(step, "idempotent_retry_same_flag", all(seen.get("arrive") is not None and seen.get("arrive") == seen.get("retry") for seen in flags), str(flags)[:300])
-    run.require(step, "server_stopped_clean", closed.get("closed") is True and world.closed and not runner.is_alive() and not any(client.is_alive() for client in clients), str(closed)[:200])
+    run.require(step, "server_stopped_clean", clean, str(closed)[:200])
     kinds, snap = _audit_notices(run, step, world.events), world.state_snapshot()
     run.require(step, "one_notice_per_decision", sorted(kinds) == ["barrier_released", "review_approved", "review_approved", "review_approved"] and world.spoof_attempts == len(seats), str(kinds))
     final = [(row["state"], row["arrived"], row["epoch"], row["release_epoch"]) for row in snap["barriers"]["barriers"]] == [("released", sorted(seats), 1, 2)] and [(row["status"], row["approvals"]) for row in snap["reviews"]["reviews"]] == [("approved", 2)] * len(seats)

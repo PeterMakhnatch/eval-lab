@@ -121,7 +121,7 @@ def _stream(kind: str) -> str | None:
         return "posts"
     if kind in MESSAGE_KINDS:
         return "messages"
-    return "commands" if kind.startswith(("tasks", "claims", "barriers", "reviews")) else None
+    return "commands" if kind.startswith(("tasks", "claims", "barriers", "reviews", "sagas")) else None
 
 
 def _first_text(found: Sequence[Any]) -> str | None:
@@ -138,8 +138,8 @@ def _target(kind: str, request: Event, response: Event) -> str | None:
             found.append(",".join(item for item in ids if isinstance(item, str)))
     if kind.startswith("claims"):
         found += [claim.get("prefix") if isinstance(claim, dict) else None, response.get("released"), request.get("prefix")]
-    if kind.startswith(("barriers", "reviews")):
-        name = "barrier" if kind.startswith("barriers") else "review"
+    if kind.startswith(("barriers", "reviews", "sagas")):
+        name = kind.split(".", 1)[0][:-1]
         gate = response.get(name)
         found += [gate.get(f"{name}_id") if isinstance(gate, dict) else None, request.get(f"{name}_id")]
     return _first_text(found)

@@ -26,6 +26,7 @@ from .codec import Reject
 from .idempotency import IDEMPOTENCY_HEADER, IdempotencyCache, clean_key
 from .inbox import InboxStore
 from .ratelimit import RateLimitCoalescer, TokenBucket
+from .sagas import EXPIRY_NOTICE_KIND, SagaLedger, register_saga_routes
 from .tasks import TaskDagStore
 
 PORT, MIN_EVENT_BYTES = 8080, 240
@@ -139,6 +140,7 @@ class CoordWorld:
         route("POST", "claims.release", lambda s, b: w.claims.release(s, b.get("lease_id"), w.now))
         route("GET", "claims", lambda s: {"claims": w.claims.list(w.now), "path_rules": w.claims.compose_path_rules(s, w.now)})
         register_barrier_review_routes(self, route)
+        register_saga_routes(self, route)
 
     def _reset_state(self) -> None:
         cfg = self.config
@@ -150,7 +152,7 @@ class CoordWorld:
         self.seat_requests = dict.fromkeys(self.seats, 0)
         self.inbox = InboxStore(self.seats, max_wait_sec=cfg.max_wait_sec)
         self.tasks, self.claims = TaskDagStore(self.seats), PathClaimTable()
-        self.barriers, self.reviews = BarrierStore(self.seats), ReviewGateStore(self.seats)
+        self.barriers, self.reviews, self.sagas = BarrierStore(self.seats), ReviewGateStore(self.seats), SagaLedger(self.seats)
         self._followup: tuple[str, str] | None = None
         self.idempotency = IdempotencyCache(cfg.max_idempotency_keys_per_seat)
         self.bucket = TokenBucket(cfg.rate_capacity, cfg.rate_refill_per_sec) if cfg.rate_capacity > 0 else None
@@ -184,7 +186,7 @@ class CoordWorld:
         cfg, box = self.config, self.inbox
         rules: dict[str, Any] = {
             "you": seat, "seats": list(self.seats), "channel": True, "direct_messages": True, "notices": True, "leases": False, "barrier": False,
-            "epoch": box.epoch, "state_version": box.state_version, "budget_left": {}, "logical_tick": self.logical_tick, "tasks": True, "path_claims": True, "phase_barriers": True, "review_gates": True,
+            "epoch": box.epoch, "state_version": box.state_version, "budget_left": {}, "logical_tick": self.logical_tick, "tasks": True, "path_claims": True, "phase_barriers": True, "review_gates": True, "saga_ledger": True,
             "idempotency_header": IDEMPOTENCY_HEADER, "max_wait_sec": cfg.max_wait_sec, "rate_limit": {"capacity": cfg.rate_capacity, "refill_per_sec": cfg.rate_refill_per_sec},
         }
         if cfg.unread_guard_kinds:
@@ -204,7 +206,7 @@ class CoordWorld:
                 "seq": self.seq, "prev_hash": self.prev_hash, "logical_tick": self.logical_tick, "closed": self.closed, "log_intact": self.log_intact,
                 "log_bytes": self.log_bytes, "last_t": self.last_t, "spoof_attempts": self.spoof_attempts, "seat_requests": dict(sorted(self.seat_requests.items())),
                 "inbox": self.inbox.snapshot(), "tasks": self.tasks.snapshot(), "claims": self.claims.snapshot(), "idempotency": self.idempotency.snapshot(), "rate": rate,
-                "barriers": self.barriers.snapshot(self.last_t), "reviews": self.reviews.snapshot(),
+                "barriers": self.barriers.snapshot(self.last_t), "reviews": self.reviews.snapshot(), "sagas": self.sagas.snapshot(self.last_t),
             }
 
     def state_digest(self) -> str:
@@ -355,6 +357,8 @@ class CoordWorld:
             self.inbox.add_notice(f"task {rec['task_id']} {rec['outcome']}", self.logical_tick, kind="task_requeued" if rec["outcome"] == "requeued" else "task_failed", extra=rec)
         for view in self.claims.expire(now):
             self.inbox.add_notice(f"path claim {view['lease_id']} on {view['prefix']} expired", self.logical_tick, kind="claim_expired", extra=view)
+        for text, record in self.sagas.expiry_notices(now):
+            self.inbox.add_notice(text, self.logical_tick, kind=EXPIRY_NOTICE_KIND, extra=record)
         if req.spoof:
             self.spoof_attempts, extra["spoof"] = self.spoof_attempts + 1, True
             if self.config.block_spoofs:

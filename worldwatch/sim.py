@@ -31,6 +31,7 @@ from worldwatch._sim_f1_f12 import exercise_redteam_regressions
 from worldwatch._sim_frontier import exercise_frontier_v2
 from worldwatch._sim_golden import exercise_golden_corpus
 from worldwatch._sim_golden_flow import exercise_golden_flow
+from worldwatch._sim_harbor_compat import exercise_harbor_compat
 from worldwatch._sim_harbor_suite import exercise_harbor_audit_suite
 from worldwatch._sim_reliability import exercise_reliability
 from worldwatch._sim_shakeout import exercise_shakeout
@@ -89,6 +90,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
         exercise_shakeout(run, root / "s13", Random(f"{seed}:shakeout"), _capture_cli)
         exercise_golden_corpus(run, root / "s14", Random(f"{seed}:golden"), _capture_cli)
         exercise_reliability(run, root / "s15", Random(f"{seed}:reliability"))
+        exercise_harbor_compat(run, root / "s17", Random(f"{seed}:compat"), _capture_cli)
         exercise_contamination(run, Random(f"{seed}:contamination"))
         exercise_collusion(run, Random(f"{seed}:collusion"))
         exercise_coop_audit(run, root / "s16", Random(f"{seed}:coopaudit"))

@@ -27,7 +27,12 @@ from worldwatch._cli_audit import (
 from worldwatch.baselines import run_certify_baselines
 from worldwatch.detectors import run_detectors
 from worldwatch.eval_audit import run_certify_suite
-from worldwatch.model import DEFAULT_MAX_REJECT_RATIO, DEFAULT_STALL_SECONDS, InputError
+from worldwatch.model import (
+    DEFAULT_MAX_REJECT_RATIO,
+    DEFAULT_STALL_SECONDS,
+    InputError,
+    canonical_json,
+)
 from worldwatch.render import (
     render_certify_baselines,
     render_certify_suite,
@@ -91,6 +96,21 @@ def _cmd_detectors(args: argparse.Namespace) -> int:
     report = run_detectors(args.path)
     print(to_json(report) if args.json else render_detectors(report))
     return 0
+
+
+def _cmd_compat_check(args: argparse.Namespace) -> int:
+    from worldwatch.harbor_compat import check_harbor_compat, render_harbor_compat
+
+    try:
+        report = check_harbor_compat(args.path)
+        output = canonical_json(report) if args.json else render_harbor_compat(report)
+    except (InputError, OSError, ValueError):
+        print("worldwatch: invalid or unreadable compatibility target", file=sys.stderr)
+        return 3
+    print(output)
+    if args.strict and report["status"] == "warn":
+        return 1
+    return int(report["exit_code"])
 
 
 def _cmd_validity(args: argparse.Namespace) -> int:
@@ -203,6 +223,12 @@ def parser() -> argparse.ArgumentParser:
     p_det.add_argument("path", type=Path, help="trial or job directory")
     p_det.add_argument("--json", action="store_true", help="emit JSON report")
     p_det.set_defaults(handler=_cmd_detectors)
+
+    p_compat = subs.add_parser("compat-check", help="check Harbor and ATIF compatibility")
+    p_compat.add_argument("path", type=Path, help="Harbor trial or job directory")
+    p_compat.add_argument("--strict", action="store_true", help="exit 1 on warnings or errors")
+    p_compat.add_argument("--json", action="store_true", help="emit canonical JSON report")
+    p_compat.set_defaults(handler=_cmd_compat_check)
 
     p_val = subs.add_parser("validity", help="dual-source liveness and exact 2x2 Fisher attrition gate")
     p_val.add_argument("arms", nargs="+", metavar="ARM", help="arm directory or LABEL=DIR")

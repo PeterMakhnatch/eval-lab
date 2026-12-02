@@ -19,6 +19,7 @@ from muster import events
 from muster.cli import main as muster_main
 from muster.regrade import late_actions
 from muster.regrade import replay as regrade_replay
+from muster.sim_calibration import exercise_calibration
 from muster.sim_chain import check_chain, check_rt3b_hardening
 from muster.sim_fixture import (
     Evidence,
@@ -450,6 +451,7 @@ def _run_seed(seed: int) -> Run:
             with run.section("chain"):
                 check_chain(run, rng, root)
             check_shapley(run, rng)
+            exercise_calibration(run, rng)
     if seed % _HORDE_PERIOD == 0:
         with run.section("horde"):
             check_horde(run, Random(f"horde/{seed}"))

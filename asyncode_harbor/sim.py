@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from asyncode_harbor._sim_dag import exercise_catalog, exercise_dag
+from asyncode_harbor._sim_replan import exercise_replan
 from asyncode_harbor.builder import generate_bundle, task_name
 from asyncode_harbor.schema import fixture_catalog, load_catalog, seat_assignments
 
@@ -366,6 +367,7 @@ def _execute_seed(seed: int) -> dict[str, Any]:
             from asyncode_harbor._sim_adversarial import exercise_adversarial
             exercise_adversarial(report, fixture_catalog().select(), root / "adversarial", rng)
         summary.update(exercise_dag(report, fixture_catalog().select(), rng))
+        summary.update(exercise_replan(report, fixture_catalog().select(), rng))
     except Exception as exc:
         report.check(False, "scenario-completed", f"{type(exc).__name__}: {exc}")
     summary.update(report.summary())
@@ -391,6 +393,10 @@ def run_sim() -> dict[str, Any]:
         "dag_runs": sum(row.get("dag_runs", 0) for row in reports),
         "dag_mutants": sum(row.get("dag_mutants", 0) for row in reports),
         "dag_mutants_caught": sum(row.get("dag_mutants_caught", 0) for row in reports),
+        "replan_walks": sum(row.get("replan_walks", 0) for row in reports),
+        "replan_faults": sum(row.get("replan_faults", 0) for row in reports),
+        "replan_mutants": sum(row.get("replan_mutants", 0) for row in reports),
+        "replan_mutants_caught": sum(row.get("replan_mutants_caught", 0) for row in reports),
         "failure_count": len(failures),
         "failures": failures,
         "seed_reports": reports,

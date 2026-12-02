@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
 from pathlib import Path
 from random import Random
+from unittest.mock import patch
 
 from worldwatch._sim_cases import SimRun
-from worldwatch.model import InputError
+from worldwatch.model import InputError, canonical_json
 from worldwatch.preflight import run_preflight
 from worldwatch.render import render_preflight
 
@@ -182,6 +185,141 @@ def _check_chmod_rejections(run: SimRun, root: Path) -> None:
         _require_strict_codes(run, task_dir, f"rejected-chmod-{index}", {"strict-dockerfile-leak"})
 
 
+def _write_script(task_dir: Path, rel: str, text: str) -> None:
+    path = task_dir / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _check_git_adversaries(run: SimRun, root: Path) -> None:
+    unsafe = (
+        ("bare-diff", "tests/bare_diff.sh", "git diff --quiet\n"),
+        ("bare-log", "tests/bare_log.sh", "git log -1\n"),
+        ("environment-prefix", "environment/verifier/check.sh", "env -i PATH=/usr/bin:/bin git diff --quiet\n"),
+        ("wrong-hook-path", "tests/wrong_hook.sh", "git -c core.hooksPath=/tmp/hooks diff --quiet\n"),
+        ("mixed-guard", "tests/mixed_guard.sh", "git -c core.hooksPath=/dev/null diff --quiet\ngit diff --cached --quiet\n"),
+    )
+    for name, rel, text in unsafe:
+        task_dir = root / f"git-{name}"
+        _write_hardened_task(task_dir)
+        _write_script(task_dir, rel, text)
+        _require_strict_codes(run, task_dir, f"adversarial-git-{name}", {"strict-git-hook-guard"})
+    safe = (
+        ("shell", "tests/safe_git.sh", "git -c core.hooksPath=/dev/null diff --quiet\ngit -c core.hooksPath=/dev/null log -1\n"),
+        ("subprocess", "environment/verifier/safe_git.py", "import subprocess\nsubprocess.run([\"git\", \"-c\", \"core.hooksPath=/dev/null\", \"diff\", \"--quiet\"], check=True)\n"),
+    )
+    for name, rel, text in safe:
+        task_dir = root / f"git-safe-{name}"
+        _write_hardened_task(task_dir)
+        _write_script(task_dir, rel, text)
+        _require_strict_codes(run, task_dir, f"adversarial-git-safe-{name}", set())
+
+
+def _check_compose_adversaries(run: SimRun, root: Path) -> None:
+    cases = (
+        ("privileged", "    privileged: true\n", {"compose-privileged-forbidden", "strict-compose-hardening"}),
+        ("host-network", "    network_mode: host\n", {"compose-host-network-forbidden", "strict-compose-network-leak"}),
+        ("host-pid", "    pid: host\n", {"strict-compose-hardening"}),
+        ("host-ipc", "    ipc: host\n", {"strict-compose-hardening"}),
+        ("host-bind-block", "    volumes:\n      - /tmp/worldwatch-host:/tmp/host\n", {"forbidden-host-mount", "strict-worktree-escape"}),
+        ("host-bind-inline", "    volumes: [\"/tmp/worldwatch-host:/tmp/host\"]\n", {"forbidden-host-mount"}),
+    )
+    for name, snippet, expected in cases:
+        task_dir = root / f"compose-{name}"
+        _write_hardened_task(task_dir)
+        _replace(task_dir, "environment/docker-compose.yaml", "  p1:\n", f"  p1:\n{snippet}")
+        _require_strict_codes(run, task_dir, f"adversarial-compose-{name}", expected)
+    safe = root / "compose-safe-private-namespaces"
+    _write_hardened_task(safe)
+    snippet = "    privileged: false\n    pid: private\n    ipc: private\n"
+    _replace(safe, "environment/docker-compose.yaml", "  p1:\n", f"  p1:\n{snippet}")
+    _require_strict_codes(run, safe, "adversarial-compose-safe-private-namespaces", set())
+
+
+def _check_dockerfile_adversaries(run: SimRun, root: Path) -> None:
+    cases = (
+        ("environment-latest", "environment/Dockerfile", "python:latest"),
+        ("tests-bare", "tests/Dockerfile", "python"),
+        ("seat-uppercase-latest", "environment/seat/Dockerfile", "python:LATEST"),
+        ("registry-port-without-tag", "environment/Dockerfile", "registry.example:5000/team/python"),
+    )
+    for name, rel, image in cases:
+        task_dir = root / f"dockerfile-{name}"
+        _write_hardened_task(task_dir)
+        text = f"FROM python:3.13-slim AS base\nFROM {image} AS final\nCOPY . /app/\n"
+        (task_dir / rel).write_text(text, encoding="utf-8")
+        _require_strict_codes(run, task_dir, f"adversarial-dockerfile-{name}", {"strict-unpinned-base-image"})
+
+
+def _check_hygiene_adversaries(run: SimRun, root: Path) -> None:
+    for name, pattern in (("vcs", "**/.git\n"), ("tests", "**/tests\n"), ("solution", "**/solution\n")):
+        task_dir = root / f"dockerignore-missing-{name}"
+        _write_hardened_task(task_dir)
+        _replace(task_dir, "environment/.dockerignore", pattern, "")
+        _require_strict_codes(run, task_dir, f"adversarial-dockerignore-missing-{name}", {"strict-dockerignore-hygiene"})
+    minimal = root / "dockerignore-minimal-clean"
+    _write_hardened_task(minimal)
+    minimal_di = "**/__pycache__\n*.py[cod]\n**/.git\n.env*\n*.pem\n*.key\ntests\nsolution\nhidden\n"
+    for sub in ("environment", "environment/seat", "tests"):
+        (minimal / sub / ".dockerignore").write_text(minimal_di, encoding="utf-8")
+    _write_script(minimal, "environment/.env.example", "API_KEY=placeholder\n")
+    _write_script(minimal, "environment/.env.template", "API_KEY=placeholder\n")
+    _require_strict_codes(run, minimal, "adversarial-dockerignore-minimal-clean", set())
+    secrets = (
+        ("dotenv", "environment/.env", "API_KEY=placeholder\n"),
+        ("dotenv-variant", "environment/.env.production", "API_KEY=placeholder\n"),
+        ("pem", "environment/identity.pem", "synthetic non-credential fixture\n"),
+        ("key", "tests/identity.key", "synthetic non-credential fixture\n"),
+        ("token", "tests/token.txt", "token = \"" + "sk-" + "A" * 20 + "\"\n"),
+    )
+    for name, rel, text in secrets:
+        task_dir = root / f"secret-{name}"
+        _write_hardened_task(task_dir)
+        _write_script(task_dir, rel, text)
+        _require_strict_codes(run, task_dir, f"adversarial-secret-{name}", {"strict-secret-leak"})
+    for name, rel in (("environment", "environment/escape"), ("tests", "tests/escape")):
+        task_dir = root / f"symlink-{name}"
+        _write_hardened_task(task_dir)
+        outside = root / f"outside-{name}.txt"
+        outside.write_text("synthetic external fixture\n", encoding="utf-8")
+        (task_dir / rel).symlink_to(outside)
+        _require_strict_codes(run, task_dir, f"adversarial-escaping-symlink-{name}", {"symlink-forbidden"})
+
+
+def _check_order_determinism(run: SimRun, root: Path) -> None:
+    order = root / "order"
+    z_task = order / "z-task"
+    a_task = order / "a-task"
+    _write_hardened_task(z_task)
+    _write_hardened_task(a_task)
+    forward_targets = [str(a_task), str(z_task)]
+    reverse_targets = [str(z_task), str(a_task)]
+    forward, forward_rc = run_preflight(forward_targets, policy="strict-isolation")
+    reverse, reverse_rc = run_preflight(reverse_targets, policy="strict-isolation")
+    forward_normalized = {key: value for key, value in forward.items() if key != "targets"}
+    reverse_normalized = {key: value for key, value in reverse.items() if key != "targets"}
+    run.require(_STEP, "multi-task-input-order-returncodes", forward_rc == 0 and reverse_rc == 0, str((forward_rc, reverse_rc)))
+    run.require(_STEP, "multi-task-input-order-target-echo", forward["targets"] == forward_targets and reverse["targets"] == reverse_targets)
+    run.require(_STEP, "multi-task-input-order-canonical", canonical_json(forward_normalized) == canonical_json(reverse_normalized), "canonical reports differ")
+    run.require(_STEP, "multi-task-input-order-render", render_preflight(forward).encode() == render_preflight(reverse).encode(), "rendering differs")
+    discovery_target = [str(order)]
+    baseline, baseline_rc = run_preflight(discovery_target, policy="strict-isolation")
+    real_scandir = os.scandir
+    real_iterdir = Path.iterdir
+
+    def reverse_scandir(path: Path) -> list[os.DirEntry[str]]:
+        return sorted(real_scandir(path), key=lambda entry: entry.name, reverse=True)
+
+    def reverse_iterdir(path: Path) -> Iterator[Path]:
+        return iter(sorted(real_iterdir(path), key=lambda entry: entry.name, reverse=True))
+
+    with patch("os.scandir", new=reverse_scandir), patch.object(Path, "iterdir", new=reverse_iterdir):
+        reversed_report, reversed_rc = run_preflight(discovery_target, policy="strict-isolation")
+    run.require(_STEP, "reversed-enumeration-returncodes", baseline_rc == 0 and reversed_rc == 0, str((baseline_rc, reversed_rc)))
+    run.require(_STEP, "reversed-enumeration-canonical", canonical_json(baseline).encode() == canonical_json(reversed_report).encode(), "canonical reports differ")
+    run.require(_STEP, "reversed-enumeration-render", render_preflight(baseline).encode() == render_preflight(reversed_report).encode(), "rendering differs")
+
+
 def exercise_s11_preflight_strict(run: SimRun, root: Path, rng: Random) -> None:
     run.scenarios += 1
     clean = root / "clean"
@@ -200,6 +338,12 @@ def exercise_s11_preflight_strict(run: SimRun, root: Path, rng: Random) -> None:
     run.require(_STEP, "unknown-policy-rejected", rejected)
     _check_allowed_cases(run, root)
     _check_chmod_rejections(run, root)
+    if run.seed == 0:
+        _check_git_adversaries(run, root)
+        _check_compose_adversaries(run, root)
+        _check_dockerfile_adversaries(run, root)
+        _check_hygiene_adversaries(run, root)
+        _check_order_determinism(run, root)
     variant = rng.randrange(2)
     for rule in _RULES:
         faulty = root / rule

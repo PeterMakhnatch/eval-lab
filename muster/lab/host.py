@@ -322,7 +322,16 @@ def finished(directory: Path) -> dict[str, Any] | None:
         return None
     if record.get("error") is not None or record.get("reward") is None:
         return None
-    return record if (directory / "result.json").is_file() else None
+    result_path = directory / "result.json"
+    if result_path.is_symlink():
+        return None
+    result, result_error = read_json(result_path)
+    if result_error or not isinstance(result, dict):
+        return None
+    events = directory / "verifier" / "events.jsonl"
+    if events.is_symlink() or not events.is_file():
+        return None
+    return record
 
 
 def _park(out: Path, directory: Path) -> Path:

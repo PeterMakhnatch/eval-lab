@@ -58,14 +58,14 @@ class SimRun:
 def make_world(root: Path, name: str, clock: Callable[[], float], waiter: Callable[[float], None] | None = None, *, seats: Sequence[str] = SEATS, config: CoordConfig | None = None) -> CoordWorld:
     assert name and "/" not in name
     root.mkdir(parents=True, exist_ok=True)
-    return CoordWorld(None, root / f"{name}.jsonl", seats=list(seats), config=config, clock=clock, waiter=waiter)
+    return CoordWorld({f"mem_token_{s}": s for s in seats}, root / f"{name}.jsonl", seats=list(seats), config=config, clock=clock, waiter=waiter)
 
 
 Scenario = Callable[[SimRun, random.Random, Path], None]
 WalOp = tuple[float, str, str, int]
 Reply = tuple[int, dict[str, str], bytes]
 
-HTTP_ALLOWED: dict[str, frozenset[int] | None] = {"ok": None, "garbage": None, "unauth": frozenset({401}), "spoof": frozenset({403}), "limited": frozenset({429}), "bad": frozenset({400, 404, 405, 501})}
+HttpCase = tuple[str, int | None, str | None, bytes]
 MAX_EXCHANGE_CHUNKS, MAX_REPLIES = 64, 4
 WAL_CONFIG = CoordConfig(rate_capacity=4, rate_refill_per_sec=0.5, rate_window_sec=8.0)
 VOLATILE_COUNTERS = ("dropped_count", "rate_limited_dropped")
@@ -105,28 +105,52 @@ def _http(method: str, path: str, headers: Sequence[tuple[str, str]] = (), body:
     return ("\r\n".join(rows) + "\r\n\r\n").encode("latin-1") + (body or b"")
 
 
-def _http_cases(rng: random.Random, seat: str, other: str) -> list[tuple[str, str, bytes]]:
-    auth, text, tid = ("Authorization", f"Bearer mem_token_{seat}"), f"note {rng.randrange(10**6)}", f"t{rng.randrange(10**6)}"
+def _http_cases(rng: random.Random, seat: str, other: str, auth: tuple[str, str]) -> list[HttpCase]:
+    text, tid = f"note {rng.randrange(10**6)}", f"t{rng.randrange(10**6)}"
     msg, deep = json.dumps({"text": text}).encode(), codec.MAX_JSON_DEPTH + rng.randrange(1, 5)
     keyed = _http("POST", "/msg", [auth, ("X-Idempotency-Key", f"k-{rng.randrange(10**9)}")], msg)
+    at_limit = msg.ljust(codec.MAX_BODY_BYTES)
     return [
-        ("get_tasks", "ok", _http("GET", "/tasks", [auth])), ("get_rules_query", "ok", _http("GET", f"/rules?x={rng.randrange(99)}", [auth])), ("own_seat_header", "ok", _http("GET", "/rules", [auth, (rng.choice(codec.SPOOF_HEADERS), seat)])),
-        ("add_task", "ok", _http("POST", "/tasks", [auth], json.dumps({"id": tid, "title": text}).encode())), ("claim_next", "ok", _http("POST", "/tasks/claim-next", [auth], b'{"ttl_sec":3600}')),
-        ("claim_prefix", "ok", _http("POST", "/claims/acquire", [auth], json.dumps({"prefix": f"src/{tid}", "ttl_sec": 3600}).encode())), ("idem_first", "ok", keyed), ("idem_retry", "ok", keyed),
-        ("read_msgs", "ok", _http("GET", "/msgs?since=0", [auth])), ("pipelined", "ok", _http("GET", "/rules", [auth, ("Connection", "keep-alive")]) + _http("GET", "/tasks", [auth])),
-        ("no_token", "unauth", _http("GET", "/tasks")), ("wrong_token", "unauth", _http("POST", "/tasks", [("Authorization", "Bearer mem_token_zz")], msg)), ("unauth_bad_body", "unauth", _http("POST", "/msg", [], b"\xff{")),
-        ("basic_scheme", "unauth", _http("GET", "/rules", [("Authorization", f"Basic mem_token_{seat}")])), ("unauth_spoof", "unauth", _http("POST", "/msg", [("X-Seat", other)], json.dumps({"text": text, "seat": other}).encode())),
-        ("spoof_header", "spoof", _http("GET", "/rules", [auth, (rng.choice(codec.SPOOF_HEADERS), other)])), ("spoof_conflict", "spoof", _http("GET", "/tasks", [auth, ("X-Seat", seat), ("x-seat", other)])),
-        ("spoof_body", "spoof", _http("POST", "/msg", [auth], json.dumps({"text": text, rng.choice(("seat", "from", "sender")): other}).encode())), ("dup_auth", "bad", _http("GET", "/tasks", [auth, auth])),
-        ("dup_length", "bad", _http("POST", "/msg", [auth, ("Content-Length", "1")], msg)), ("chunked", "bad", _http("POST", "/msg", [auth, ("Transfer-Encoding", "chunked")], b"2\r\n{}\r\n0\r\n\r\n", "omit")),
-        ("length_negative", "bad", _http("POST", "/msg", [auth], msg, f"-{len(msg)}")), ("length_alpha", "bad", _http("POST", "/msg", [auth], msg, "0x10")), ("length_missing", "bad", _http("POST", "/msg", [auth], msg, "omit")),
-        ("length_huge", "bad", _http("POST", "/msg", [auth], msg, "9" * rng.randrange(10, 30))), ("truncated", "bad", _http("POST", "/msg", [auth], msg[: rng.randrange(1, len(msg))], str(len(msg)))),
-        ("over_max_body", "bad", _http("POST", "/msg", [auth], b'{"text":"' + b"a" * (codec.MAX_BODY_BYTES + rng.randrange(1, 30000)) + b'"}')), ("bad_utf8", "bad", _http("POST", "/msg", [auth], b'{"text":"\xff\xfe"}')),
-        ("dup_keys", "bad", _http("POST", "/msg", [auth], b'{"text":"a","text":"b"}')), ("non_finite", "bad", _http("POST", "/msg", [auth], b'{"text":"a","n":' + rng.choice((b"NaN", b"Infinity", b"-Infinity")) + b"}")),
-        ("too_deep", "bad", _http("POST", "/msg", [auth], b'{"a":' * deep + b"1" + b"}" * deep)), ("non_object", "bad", _http("POST", "/msg", [auth], rng.choice((b"[1,2]", b'"text"', b"3", b"null")))),
-        ("bad_idem_key", "bad", _http("POST", "/msg", [auth, ("X-Idempotency-Key", rng.choice(("bad key!", "", "x" * 200, "k\u00e9")))], msg)), ("unknown_path", "bad", _http("GET", "/nope/deeper", [auth])),
-        ("unknown_method", "bad", _http(rng.choice(("BREW", "HEAD", "OPTIONS")), "/tasks", [auth])), ("other_method", "bad", _http(rng.choice(("PUT", "DELETE", "PATCH")), "/tasks", [auth], b"{}")),
-        ("nul_method", "bad", b"\x00\x01\x02 / HTTP/1.1\r\n\r\n"), ("bad_version", "garbage", b"GET /tasks HTTP/9.9\r\n\r\n"), ("garbage_line", "garbage", rng.randbytes(48) + b"\r\n\r\n"),
+        ("get_tasks", 200, None, _http("GET", "/tasks", [auth])),
+        ("get_rules_query", 200, None, _http("GET", f"/rules?x={rng.randrange(99)}", [auth])),
+        ("own_seat_header", 200, None, _http("GET", "/rules", [auth, (rng.choice(codec.SPOOF_HEADERS), seat)])),
+        ("add_task", 200, None, _http("POST", "/tasks", [auth], json.dumps({"id": tid, "title": text}).encode())),
+        ("claim_next", 200, None, _http("POST", "/tasks/claim-next", [auth], b'{"ttl_sec":3600}')),
+        ("claim_prefix", 200, None, _http("POST", "/claims/acquire", [auth], json.dumps({"prefix": f"src/{tid}", "ttl_sec": 3600}).encode())),
+        ("keyed_a", 200, None, keyed), ("keyed_b", 200, None, keyed),
+        ("read_msgs", 200, None, _http("GET", "/msgs?since=0", [auth])),
+        ("pipelined", 200, None, _http("GET", "/rules", [auth, ("Connection", "keep-alive")]) + _http("GET", "/tasks", [auth])),
+        ("no_token", 401, "unauthorized", _http("GET", "/tasks")),
+        ("seat_name_as_token", 401, "unauthorized", _http("POST", "/msg", [("Authorization", f"Bearer {other}"), ("X-Seat", other)], msg)),
+        ("unauth_bad_body", 401, "unauthorized", _http("POST", "/msg", [], b"\xff{")),
+        ("empty_bearer", 401, "unauthorized", _http("POST", "/msg", [("Authorization", "Bearer ")], msg)),
+        ("basic_scheme", 401, "unauthorized", _http("GET", "/rules", [("Authorization", auth[1].replace("Bearer", "Basic"))])),
+        ("unauth_spoof", 401, "unauthorized", _http("POST", "/msg", [("X-Seat", other)], json.dumps({"text": text, "seat": other}).encode())),
+        ("spoof_header", 403, "spoof_attempt_blocked", _http("POST", "/msg", [auth, (rng.choice(codec.SPOOF_HEADERS), other)], msg)),
+        ("spoof_conflict", 403, "spoof_attempt_blocked", _http("GET", "/tasks", [auth, ("X-Seat", seat), ("x-seat", other)])),
+        ("spoof_body", 403, "spoof_attempt_blocked", _http("POST", "/msg", [auth], json.dumps({"text": text, rng.choice(("seat", "from", "sender")): other}).encode())),
+        ("dup_auth", 400, "duplicate_header", _http("GET", "/tasks", [auth, auth])),
+        ("dup_length", 400, "duplicate_header", _http("POST", "/msg", [auth, ("Content-Length", "1")], msg)),
+        ("chunked", 400, "unsupported_transfer_encoding", _http("POST", "/msg", [auth, ("Transfer-Encoding", "chunked")], b"2\r\n{}\r\n0\r\n\r\n", "omit")),
+        ("length_negative", 400, "invalid_content_length", _http("POST", "/msg", [auth], msg, f"-{len(msg)}")),
+        ("length_alpha", 400, "invalid_content_length", _http("POST", "/msg", [auth], msg, "0x10")),
+        ("length_missing", 400, "empty_body", _http("POST", "/msg", [auth], msg, "omit")),
+        ("length_huge", 400, "invalid_content_length", _http("POST", "/msg", [auth], msg, "9" * rng.randrange(10, 30))),
+        ("truncated", 400, "truncated_body", _http("POST", "/msg", [auth], msg, str(len(msg) + rng.randrange(1, 16)))),
+        ("at_max_body", 200, None, _http("POST", "/msg", [auth], at_limit)),
+        ("over_max_body", 400, "body_too_large", _http("POST", "/msg", [auth], at_limit + b" ")),
+        ("bad_utf8", 400, "invalid_utf8", _http("POST", "/msg", [auth], b'{"text":"\xff\xfe"}')),
+        ("dup_keys", 400, "duplicate_json_key", _http("POST", "/msg", [auth], b'{"text":"a","text":"b"}')),
+        ("non_finite", 400, "non_finite_number", _http("POST", "/msg", [auth], b'{"text":"a","n":' + rng.choice((b"NaN", b"Infinity", b"-Infinity")) + b"}")),
+        ("too_deep", 400, "json_depth_exceeded", _http("POST", "/msg", [auth], b'{"a":' * deep + b"1" + b"}" * deep)),
+        ("non_object", 400, "expected_json_object", _http("POST", "/msg", [auth], rng.choice((b"[1,2]", b'"text"', b"3", b"null")))),
+        ("bad_idem_key", 400, "invalid_idempotency_key", _http("POST", "/msg", [auth, ("X-Idempotency-Key", rng.choice(("bad key!", "", "x" * 200, "k\u00e9")))], msg)),
+        ("unknown_path", 404, "no GET /nope.deeper", _http("GET", "/nope/deeper", [auth])),
+        ("unknown_method", 501, "bad_http_request", _http(rng.choice(("BREW", "HEAD", "OPTIONS")), "/tasks", [auth])),
+        ("other_method", 405, "method_not_allowed", _http(rng.choice(("PUT", "DELETE", "PATCH")), "/tasks", [auth], b"{}")),
+        ("nul_method", 501, "bad_http_request", b"\x00\x01\x02 / HTTP/1.1\r\n\r\n"),
+        ("bad_version", 505, "bad_http_request", b"GET /tasks HTTP/9.9\r\n\r\n"),
+        ("garbage_line", None, "bad_http_request", rng.randbytes(48) + b"\r\n\r\n"),
     ]
 
 
@@ -174,40 +198,57 @@ def _parse_replies(reply: bytes) -> list[Reply] | None:
     return out if not rest or not out else None
 
 
-def _http_case(run: SimRun, server: HTTPServer, world: CoordWorld, case: tuple[str, str, bytes]) -> list[int]:
-    (name, kind, raw), spoofs = case, world.spoof_attempts
-    step, allowed, before = f"http_fuzz.{name}", HTTP_ALLOWED[kind], (world.tasks.snapshot(), world.claims.snapshot(), world.inbox.snapshot())
+def _http_case(run: SimRun, server: HTTPServer, world: CoordWorld, seat: str, case: HttpCase) -> None:
+    name, expected, reason, raw = case
+    step, seq, spoofs = f"http_fuzz.{name}", world.seq, world.spoof_attempts
+    before = (world.tasks.snapshot(), world.claims.snapshot(), world.inbox.snapshot()) if expected != 200 else None
     reply, error = _http_exchange(server, raw)
-    replies, shown = _parse_replies(reply), reply[:160].decode("latin-1")
+    replies = _parse_replies(reply)
     run.require(step, "handler_no_raise", not error, error)
-    run.require(step, "reply_framed", replies is not None, shown)
-    run.require(step, "raw_reply_json_object", not reply or reply.startswith(b"HTTP/") or codec.parse_json_object(reply)[0] is not None, shown)
-    for status, headers, body in replies or []:
-        run.require(step, "reply_json_object", codec.parse_json_object(body)[0] is not None, shown)
-        run.require(step, "no_status_500", status != 500, shown)
-        run.require(step, "retry_after_on_429", status != 429 or headers.get("retry-after", "").isdigit(), str(headers))
-        run.require(step, "expected_status", allowed is None or status in allowed, f"status={status} {shown}")
-    statuses = [status for status, _, _ in replies or []]
-    run.require(step, "reply_present", kind == "garbage" or bool(statuses), shown)
-    after = (world.tasks.snapshot(), world.claims.snapshot(), world.inbox.snapshot())
-    run.require(step, "rejected_request_keeps_state", kind == "ok" or after == before)
-    run.require(step, "spoof_counted", kind != "spoof" or world.spoof_attempts == spoofs + statuses.count(403), f"{spoofs}->{world.spoof_attempts}")
-    _log_check(run, step, world)
-    return statuses
+    if reply and not reply.startswith(b"HTTP/") and name in ("bad_version", "garbage_line"):
+        doc, _ = codec.parse_json_object(reply)
+        status = doc.get("status") if doc is not None else None
+        replies = [(status, {}, reply)] if type(status) is int else None
+    run.require(step, "reply_framed", replies is not None)
+    statuses = [status for status, _, _ in replies or ()]
+    lo, hi = int(expected is not None), 2 if name == "pipelined" else 1
+    run.require(step, "reply_count", lo <= len(statuses) <= hi, str(statuses))
+    for status, headers, body in replies or ():
+        doc, err = codec.parse_json_object(body)
+        run.require(step, "expected_status", status == expected if expected is not None else 400 <= status < 500, str(status))
+        run.require(step, "response_body", doc is not None and doc.get("error") == reason, f"want={reason} got={doc or err}")
+        if name in ("own_seat_header", "get_rules_query"):
+            run.require(step, "token_selects_seat", doc is not None and doc.get("you") == seat, str(doc))
+        if status == 429:
+            run.require(step, "retry_after_on_429", headers.get("retry-after", "").isdigit(), str(headers.get("retry-after")))
+    if before is not None:
+        run.require(step, "rejected_request_keeps_state", before == (world.tasks.snapshot(), world.claims.snapshot(), world.inbox.snapshot()))
+    run.require(step, "spoof_count", world.spoof_attempts == spoofs + int(expected == 403))
+    if expected in (401, 403):
+        actor = seat if expected == 403 else None
+        rows = world.events[seq:]
+        run.require(step, "auth_audit_identity", len(rows) == 1 and rows[0]["seat"] == actor and rows[0]["status"] == expected, f"want actor={actor} status={expected}")
+    run.note([step, statuses])
 
 
 def _scenario_http_fuzz(run: SimRun, rng: random.Random, root: Path) -> None:
     clock = VirtualClock()
-    world, (seat, other) = make_world(root, "http", clock), rng.sample(SEATS, 2)
+    seat, other = rng.sample(SEATS, 2)
+    token = f"fixture-{rng.getrandbits(96):024x}"
+    world = CoordWorld({token: seat, "fixture-peer": other}, root / "http.jsonl", clock=clock)
+    auth = ("Authorization", f"Bearer {token}")
     server = make_server(world, 0, "127.0.0.1")
     try:
-        for case in sorted(_http_cases(rng, seat, other), key=lambda _: rng.random()):
+        cases = _http_cases(rng, seat, other, auth)
+        rng.shuffle(cases)
+        for case in cases:
             clock.advance(0.5)
-            run.note(["http_fuzz", case[0], _http_case(run, server, world, case)])
+            _http_case(run, server, world, seat, case)
         drained = next((index for index in range(64) if world.dispatch(seat, "GET", "/rules")[0] == 429), None)
         run.require("http_fuzz.rate_limited", "bucket_drains", drained is not None)
-        limited = ("rate_limited", "limited", _http("GET", "/tasks", [("Authorization", f"Bearer mem_token_{seat}")]))
-        run.note(["http_fuzz", "rate_limited", drained, _http_case(run, server, world, limited)])
+        _http_case(run, server, world, seat, ("rate_limited", 429, "rate_limited", _http("GET", "/tasks", [auth])))
+        _log_check(run, "http_fuzz", world)
+        run.note(["http_fuzz", drained, world.state_digest()])
     finally:
         server.server_close()
 
@@ -359,20 +400,51 @@ def _kit_compare(run: SimRun, rng: random.Random, kit: Any) -> None:
         run.require(step, "kit_encode_event_equal", _outcome(kit.encode_event_record, *args) == _outcome(codec.encode_event_record, *args), repr(args)[:200])
 
 
+def _scan_chain(events: Sequence[dict[str, Any]]) -> tuple[int | None, str, str | None]:
+    mode, prev, has_mac = None, CHAIN_GENESIS, False
+    assert len(events) <= codec.MAX_CHAIN_EVENTS
+    for index, row in enumerate(events, start=1):
+        mode, prev, has_mac, error = verify_event_row_chain(row, index, prev, mode, has_mac, True)
+        if error is not None or mode is not True or has_mac:
+            return index, prev, error or "expected an unsigned hash chain"
+    return None, prev, None
+
+
+def _check_chain_tampering(run: SimRun, rng: random.Random, events: list[dict[str, Any]], head: str) -> None:
+    step = "chain_cross_check"
+    clean = _scan_chain(events)
+    if not run.require(step, "seatcore_chain_head_matches", clean == (None, head, None) and len(events) >= 3, str(clean)):
+        return
+    pos = rng.randrange(1, len(events) - 1)
+    row, successor = events[pos : pos + 2]
+    broken = dict(row, prev_hash=CHAIN_GENESIS)
+    broken["entry_hash"] = codec.compute_entry_hash(CHAIN_GENESIS, broken)
+    cases = (
+        ("payload", 1, [dict(row, response={"changed": True})]),
+        ("prev_hash", 1, [broken]),
+        ("deleted", 1, []),
+        ("reordered", 2, [successor, row]),
+    )
+    for label, count, replacement in cases:
+        changed = events.copy()
+        changed[pos : pos + count] = replacement
+        index, prev, error = _scan_chain(changed)
+        run.require(f"{step}.{label}", "first_bad_row", index == pos + 1 and prev == row["prev_hash"] and error is not None, f"want={pos + 1} got={index} error={error}")
+        run.note([step, label, index, prev])
+
+
 def _scenario_chain_cross_check(run: SimRun, rng: random.Random, root: Path) -> None:
     step, clock, flag = "chain_cross_check", VirtualClock(), sys.dont_write_bytecode
     world = make_world(root, "chain", clock, config=WAL_CONFIG)
     for op in _wal_script(rng, rng.randrange(10, 18)):
         _wal_apply(world, clock, op)
-    events, mode, prev, has_mac = _log_check(run, step, world), None, CHAIN_GENESIS, False
-    for index, row in enumerate(events, start=1):
-        mode, prev, has_mac, error = verify_event_row_chain(row, index, prev, mode, has_mac, True)
-        run.require(step, "seatcore_row_verifies", error is None and mode is True and not has_mac, error or "")
-    run.require(step, "seatcore_chain_head_matches", prev == world.prev_hash)
+    events = _log_check(run, step, world)
+    _check_chain_tampering(run, rng, events, world.prev_hash)
     spec = importlib.util.spec_from_file_location("coordkit_sim_kit_codec", Path(__file__).resolve().parents[1] / "muster" / "tasks" / "_kit_v2" / "codec.py")
     assert spec is not None and spec.loader is not None and world.events_path is not None
     kit, data = importlib.util.module_from_spec(spec), world.events_path.read_bytes()
     try:
+        sys.dont_write_bytecode = True
         spec.loader.exec_module(kit)
     finally:
         sys.dont_write_bytecode = flag
@@ -387,9 +459,81 @@ def _scenario_chain_cross_check(run: SimRun, rng: random.Random, root: Path) -> 
     run.note(["chain_cross_check", len(events), world.prev_hash])
 
 
+def _scenario_idem_boundaries(run: SimRun, rng: random.Random, root: Path) -> None:
+    step = "idem_boundaries"
+    config = CoordConfig(rate_capacity=0, max_idempotency_keys_per_seat=2)
+    world = make_world(root, step, VirtualClock(), config=config)
+    seat, peer = rng.sample(SEATS, 2)
+    key = f"bounds-{rng.randrange(10**9)}"
+    text = f"origin-{rng.randrange(10**9)}"
+    body = {"text": text, "mark": 1}
+
+    def post(actor: str, path: str, payload: dict[str, Any], idem: str = key) -> tuple[int, dict[str, Any]]:
+        return world.dispatch(actor, "POST", path, payload, headers={"X-Idempotency-Key": idem})
+
+    first = post(seat, "/msg", body)
+    first_seq = world.seq
+    run.require(step, "original_executes", first[0] == 200 and first[1].get("id") == 1 and first[1].get("from") == seat, str(first))
+    conflict = (409, {"error": "idempotency_key_conflict", "first_seq": first_seq})
+    for label, payload, expected in (
+        ("exact", body, first), ("canonical", {"mark": 1, "text": text}, first),
+        ("conflict", {**body, "text": "different"}, conflict), ("after_conflict", body, first),
+    ):
+        got = post(seat, "/msg", payload)
+        run.require(f"{step}.{label}", "keyed_response", got == expected, f"want={expected} got={got}")
+    other = post(peer, "/msg", body)
+    run.require(step, "key_scoped_to_seat", other[0] == 200 and other[1].get("from") == peer and other[1].get("id") == 2, str(other))
+    direct = post(seat, "/dm", {"to": peer, "text": "direct"})
+    run.require(step, "key_scoped_to_route", direct[0] == 200 and direct[1].get("to") == peer and direct[1].get("id") == 1, str(direct))
+    at_capacity = post(seat, "/msg", body)
+    run.require(step, "replay_at_capacity", at_capacity == first, str(at_capacity))
+    inserted = post(seat, "/msg", {"text": "third"}, key + "-other")
+    revived = post(seat, "/msg", body)
+    run.require(step, "evicted_key_executes_again", inserted[0] == revived[0] == 200 and inserted[1].get("id") == 3 and revived[1].get("id") == 4, f"{inserted} {revived}")
+    rows = _log_check(run, step, world)
+    markers = [row.get("idem_replay") for row in rows]
+    run.require(step, "audit_marks_only_replays", markers == [None, first_seq, first_seq, None, first_seq, None, None, first_seq, None, None], str(markers))
+    status, board = world.dispatch(peer, "GET", "/msgs?since=0")
+    messages = [(m["from"], m["text"]) for m in board.get("messages", ())]
+    run.require(step, "only_executions_reach_board", status == 200 and messages == [(seat, text), (peer, text), (seat, "third"), (seat, text)], str(messages))
+    run.note([step, world.state_digest()])
+
+
+def _scenario_rate_boundaries(run: SimRun, rng: random.Random, root: Path) -> None:
+    clock = VirtualClock()
+    capacity, refill = rng.randint(2, 5), rng.choice((1, 2, 4))
+    period_us = 1_000_000 // refill
+    seat, peer = rng.sample(SEATS, 2)
+    world = make_world(root, "rate_boundaries", clock, config=CoordConfig(rate_capacity=capacity, rate_refill_per_sec=refill, rate_window_sec=30))
+    schedule = (
+        ("initial_capacity", seat, 0, capacity, 0), ("empty", seat, 0, 1, period_us),
+        ("independent_peer", peer, 0, 1, 0), ("one_us_early", seat, period_us - 1, 1, 1),
+        ("exact_refill", seat, 1, 1, 0), ("already_spent", seat, 0, 1, period_us),
+        ("long_idle", seat, 60_000_000, capacity, 0), ("capacity_cap", seat, 0, 1, period_us),
+    )
+    expected_messages = []
+    for label, actor, delta_us, count, wait_us in schedule:
+        clock.advance(delta_us / 1_000_000)
+        step = f"rate_boundaries.{label}"
+        for index in range(count):
+            text = f"{label}-{index}"
+            status, body = world.dispatch(actor, "POST", "/msg", {"text": text})
+            if wait_us:
+                ok = status == 429 and body.get("error") == "rate_limited" and body.get("retry_after_sec") == wait_us / 1_000_000
+                run.require(step, "denied_until_refill", ok, f"want wait_us={wait_us} got={status} {body}")
+            else:
+                expected_messages.append((actor, text))
+                run.require(step, "token_grants_write", status == 200 and body.get("id") == len(expected_messages), f"{status} {body}")
+            run.note([step, status, body])
+    messages = [(m["from"], m["text"]) for m in world.inbox.messages]
+    run.require("rate_boundaries", "only_granted_writes_committed", messages == expected_messages, str(messages))
+
+
 FAULT_SCENARIOS: tuple[tuple[str, Scenario], ...] = (
     ("http_fuzz", _scenario_http_fuzz),
     ("wal_crash", _scenario_wal_crash),
     ("log_overflow", _scenario_log_overflow),
     ("chain_cross_check", _scenario_chain_cross_check),
+    ("idem_boundaries", _scenario_idem_boundaries),
+    ("rate_boundaries", _scenario_rate_boundaries),
 )

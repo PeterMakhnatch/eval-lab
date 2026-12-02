@@ -1,13 +1,29 @@
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 from random import Random
 from typing import Any
+from unittest.mock import patch
 
+from evallab.evidence._forensics_join import extract_timed_atif_file_reads
 from evallab.evidence.multiagent_adapter import read_multiagent_trial
-from evallab.evidence.seat_cda import TrialCdaReport, analyze_cda
-from evallab.evidence.seat_forensics import TrialForensicsReport, analyze_forensics
+from evallab.evidence.seat_cda import JobCdaReport, TrialCdaReport, analyze_cda, format_cda_json
+from evallab.evidence.seat_forensics import (
+    JobForensicsReport,
+    TrialForensicsReport,
+    analyze_forensics,
+    format_forensics_json,
+)
+from evallab.evidence.seat_html_report import render_seat_html_report
+from evallab.evidence.seat_unified_bridge import (
+    analyze_unified_bridge,
+    format_bridge_json,
+    render_bridge_html,
+)
 from evallab.evidence.world_events import load_world_events
 from evallab.sim._multiagent_bridge import (
     check_direct_audit_invariants,
@@ -15,6 +31,7 @@ from evallab.sim._multiagent_bridge import (
 )
 from evallab.sim.engine import Simulation
 from evallab.sim.multiagent_gen import write_json
+from seatcore.cooperbench import load_cooperbench_bundle
 from worldwatch.sim_fixture import encode_jsonl, iso_at, write_atif, write_bespoke_trial
 
 
@@ -26,7 +43,7 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 def _patch(file: str, marker: str) -> str:
     return (
         f"diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n"
-        f"@@ -10,2 +10,2 @@\n context\n+{marker}\n tail\n"
+        f"@@ -10,2 +10,2 @@\n context\n-old\n+{marker}\n"
     )
 
 
@@ -47,19 +64,9 @@ def _cooper_result(mode: str, seats: tuple[str, ...], t0: float) -> dict[str, An
             {
                 "seat": seat,
                 "under_test": True,
-                "agent_info": {
-                    "name": "terminus-2",
-                    "model_info": {"name": "sim/gpt-test"},
-                },
-                "agent_result": {
-                    "n_input_tokens": 200,
-                    "n_output_tokens": 30,
-                    "cost_usd": 0.02,
-                },
-                "agent_execution": {
-                    "started_at": iso_at(t0),
-                    "finished_at": iso_at(t0 + 30.0),
-                },
+                "agent_info": {"name": "terminus-2", "model_info": {"name": "sim/gpt-test"}},
+                "agent_result": {"n_input_tokens": 200, "n_output_tokens": 30, "cost_usd": 0.02},
+                "agent_execution": {"started_at": iso_at(t0), "finished_at": iso_at(t0 + 30.0)},
                 "exception_info": None,
             }
             for seat in seats
@@ -81,12 +88,8 @@ def _cooper_details(
         "patch_files": patch_files,
         "dropped_files": {seat: [] for seat in seats},
         "apply_ok": {seat: True for seat in seats},
-        "messages_sent": {
-            seat: int(mode == "talk" and seat in ("agent1", "agent3")) for seat in seats
-        },
-        "messages_received": {
-            seat: int(mode == "talk" and seat in ("agent1", "agent2")) for seat in seats
-        },
+        "messages_sent": {seat: int(mode == "talk" and seat in ("agent1", "agent3")) for seat in seats},
+        "messages_received": {seat: int(mode == "talk" and seat in ("agent1", "agent2")) for seat in seats},
         "events_capped": False,
     }
 
@@ -131,13 +134,7 @@ def _atif_step(step_id: int, t0: float, keys: str, content: str) -> dict[str, An
         "source": "agent",
         "timestamp": iso_at(t0),
         "llm_call_count": 1,
-        "tool_calls": [
-            {
-                "tool_call_id": f"c{step_id}",
-                "function_name": "bash",
-                "arguments": {"keystrokes": keys},
-            }
-        ],
+        "tool_calls": [{"tool_call_id": f"c{step_id}", "function_name": "bash", "arguments": {"keystrokes": keys}}],
         "observation": {"results": [{"source_call_id": f"c{step_id}", "content": content}]},
     }
 
@@ -168,11 +165,7 @@ def _write_talk_atif(trial: Path, seats: tuple[str, ...], t0: float, token: str)
             "session_id": f"sess-{seat}",
             "agent": {"name": "terminus-2", "version": "1.0", "model_name": "sim/gpt-test"},
             "steps": steps,
-            "final_metrics": {
-                "total_prompt_tokens": 200,
-                "total_completion_tokens": 30,
-                "total_cost_usd": 0.02,
-            },
+            "final_metrics": {"total_prompt_tokens": 200, "total_completion_tokens": 30, "total_cost_usd": 0.02},
         }
         write_json(trial / "seats" / seat / "agent" / "trajectory.json", doc)
 
@@ -181,21 +174,13 @@ def _write_cooper_trial(root: Path, mode: str, rng: Random, t0: float) -> Path:
     assert mode in ("talk", "silent", "solo", "refusal")
     trial = root / mode
     declared_mode = "silent" if mode == "refusal" else mode
-    seats = (
-        ("agent1", "agent2", "agent3")
-        if mode == "talk"
-        else (("agent1",) if mode == "solo" else ("agent1", "agent2"))
-    )
+    seats = ("agent1",) if mode == "solo" else ("agent1", "agent2")
+    patch_files = {seat: [f"src/{seat}_feature.py"] for seat in seats}
+    if mode == "talk":
+        seats = ("agent1", "agent2", "agent3")
+        targets = ("src/feature_one.py", "src/click/core.py", "src/feature_three.py")
+        patch_files = {seat: [target] for seat, target in zip(seats, targets, strict=True)}
     token = f"seed-{rng.randrange(1_000_000):06d}"
-    patch_files = (
-        {
-            "agent1": ["src/feature_one.py"],
-            "agent2": ["src/click/core.py"],
-            "agent3": ["src/feature_three.py"],
-        }
-        if mode == "talk"
-        else {seat: [f"src/{seat}_feature.py"] for seat in seats}
-    )
     write_json(trial / "result.json", _cooper_result(mode, seats, t0))
     write_json(trial / "config.json", {
         "task": {"path": "cooperbench/click"},
@@ -449,6 +434,127 @@ def _check_holdout(sim: Simulation, trial_dir: Path) -> None:
     )
 
 
+_SHARED_FILE = "src/shared.py"
+
+
+def _check_patch_inputs(sim: Simulation, trial: Path, marker: str, t0: float) -> None:
+    outside = trial.parent.parent / "outside.json"
+    write_json(outside, {"event": marker, "id": marker, "from": "agent1", "to": "agent2", "content": marker})
+    outside.with_suffix(".patch").write_text(_patch(f"{marker}.py", marker), encoding="utf-8")
+    dangling = outside.with_suffix(".missing")
+    patches = trial / "verifier/patches"
+    for path, target in (
+        (trial / "trial-events.jsonl", outside), (trial / "lock.json", dangling),
+        (trial / "verifier/messages.jsonl", outside), (trial / "verifier/seat-attribution.json", dangling),
+        (patches / "linked.patch", outside.with_suffix(".patch")), (patches / "dangling.patch", dangling),
+    ):
+        path.unlink(missing_ok=True)
+        path.symlink_to(target)
+    left, right = patches / "agent1.patch", patches / "agent2.patch"
+    left.write_bytes(b"")
+    right.unlink()
+    (patches / "malformed.patch").write_text("+++ b/bogus.py\n@@ invalid @@\n+ignored\n", encoding="utf-8")
+    bundle = load_cooperbench_bundle(trial)
+    sim.require(bundle["hunks"] == {"agent1": {}, "malformed": {}} and not bundle["hunk_overlaps"], "cooper_patch_absence")
+    sim.require(not bundle["messages"] and bundle["attribution"] is None, "cooper_verifier_links_ignored")
+    sim.require(not _world_for(trial).lifecycle_events, "cooper_trial_link_ignored")
+    left.write_text(_patch(_SHARED_FILE, "peer") + _patch("../../outside.json", "inert"), encoding="utf-8")
+    right.write_text(_patch(_SHARED_FILE, "self"), encoding="utf-8")
+    seats = ("agent1", "agent2")
+    details = _cooper_details("silent", seats, {seat: [_SHARED_FILE] for seat in seats})
+    write_json(trial / "verifier/details.json", details)
+    writes = [e for e in _world_for(trial).events if e.kind == "artifact_write"]
+    overlap = [{"file": _SHARED_FILE, "seats": ["agent1", "agent2"], "ranges": [[10, 12], [10, 12]]}]
+    sim.require([(e.actor, e.files, e.detail["hunk_overlaps"]) for e in writes] == [
+        (seat, [_SHARED_FILE], overlap) for seat in ("agent1", "agent2")
+    ], "cooper_overlapping_writes_only")
+    sim.require([e.ts_epoch for e in writes] == [t0 + 6, t0 + 10], "cooper_peer_then_self_write")
+
+
+def _write_race(trial: Path, t0: float, stale: bool) -> None:
+    result = _cooper_result("silent", ("agent1", "agent2"), t0)
+    rewards = {"reward": float("nan"), "bad": float("-inf")}
+    result["verifier_result"]["rewards"] = rewards
+    result["seat_results"][0]["agent_result"]["cost_usd"] = float("inf")
+    write_json(trial / "result.json", result)
+    write_json(trial / "verifier/reward.json", rewards)
+    for seat, steps in (
+        ("agent1", [_atif_step(1, t0 + 6, f"echo peer > {_SHARED_FILE}\n", "written")]),
+        ("agent2", [_atif_step(1, t0 + (2 if stale else 8), f"cat {_SHARED_FILE}\n", "old" if stale else "peer"),
+                    _atif_step(2, t0 + 10, f"echo self > {_SHARED_FILE}\n", "written")]),
+    ):
+        path = trial / "seats" / seat / "agent/trajectory.json"
+        doc = json.loads(path.read_bytes())
+        if seat == "agent1":
+            doc["final_metrics"]["total_cost_usd"] = float("nan")
+        write_json(path, dict(doc, steps=steps))
+
+
+class _Entries(Iterator[os.DirEntry[str]], AbstractContextManager):
+    def __init__(self, entries: list[os.DirEntry[str]]) -> None:
+        self.entries = iter(entries)
+
+    def __next__(self) -> os.DirEntry[str]:
+        return next(self.entries)
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+def _snapshot(sim: Simulation, root: Path, reverse: bool, stale: bool) -> tuple[tuple[bytes, ...], int]:
+    scandir, iterdir = os.scandir, Path.iterdir
+
+    def scan(path: Path) -> _Entries:
+        with scandir(path) as entries:
+            return _Entries(sorted(entries, key=lambda entry: entry.name, reverse=reverse))
+
+    def children(path: Path) -> Iterator[Path]:
+        return iter(sorted(iterdir(path), reverse=reverse))
+
+    with patch.object(os, "scandir", scan), patch.object(Path, "iterdir", children):
+        f, c, b = analyze_forensics(root), analyze_cda(root), analyze_unified_bridge(root)
+        texts = (format_forensics_json(f), format_cda_json(c), format_bridge_json(b),
+                 render_bridge_html(b), render_seat_html_report(root))
+    assert isinstance(f, JobForensicsReport) and isinstance(c, JobCdaReport)
+    sim.require(f.n_trials == c.n_trials == b.n_trials == 4, "cooper_four_reports")
+    cda_fields = {"messages_posted", "messages_fetched", "avoided_duplicate_targets", "triggered_actions",
+                  "ignored_messages", "sender_causal_credit", "guard_impact"}
+    for fr, cd, row in zip(f.trials, c.trials, b.trials, strict=True):
+        sim.require(fr.trial_name == cd.trial_name == row.trial_name, "cooper_report_identity")
+        sim.require(row.forensics_funnel == fr.funnel.model_dump() and row.forensics_collisions == fr.collisions.model_dump(), "cooper_forensics_parity")
+        messages = 2 if row.trial_name == "cooper-talk" else 0
+        sim.require(row.cda == cd.model_dump(include=cda_fields), "cooper_cda_parity")
+        sim.require(fr.funnel.messages_posted == cd.messages_posted == cd.messages_fetched == messages, "cooper_message_counts")
+        regression = row.trial_name == "cooper-solo"
+        sim.require(row.detectors_counts.get("interface_mismatch_commit", 0) == int(regression), "cooper_regression_trial")
+        if row.trial_name == "cooper-silent":
+            sim.require(row.reward is None and not row.rewards and fr.rewards is None, "cooper_nonfinite_rewards")
+            sim.require(row.total_cost_usd is fr.total_cost_usd is None and row.known_cost_usd == fr.known_cost_usd == 0.02, "cooper_nonfinite_cost")
+            sim.require(fr.collisions.shared_files == {_SHARED_FILE: ["agent1", "agent2"]}, "cooper_shared_file_conflict")
+            sim.require(fr.failure_mode_counts.get("destructive_collision", 0) == int(stale), "cooper_stale_collision")
+    sim.require([x["code"] for x in b.tidegauge_audit.findings] == ["audit-input-error"], "cooper_unsafe_tree_audit")
+    sim.require(b.forensics.stale_read_write_races == f.collisions.stale_read_write_races, "cooper_race_rollup")
+    return tuple(text.encode("utf-8") for text in texts), f.collisions.stale_read_write_races
+
+
+def _check_adversarial(sim: Simulation, trial: Path, t0: float) -> None:
+    marker, stale = f"COOPER_SIM_CANARY_{sim.seed:016x}", sim.seed % 8 == 0
+    with patch("subprocess.run", side_effect=AssertionError("nested subprocess")) as run:
+        _write_race(trial, t0, stale)
+        reads = extract_timed_atif_file_reads(read_multiagent_trial(trial).member_steps)
+        read_offset = 2 if stale else 8
+        sim.require(reads == [(t0 + read_offset, "agent2", _SHARED_FILE)], "cooper_read_time")
+        _check_patch_inputs(sim, trial, marker, t0)
+        forward, races = _snapshot(sim, trial.parent, reverse=False, stale=stale)
+        backward, _ = _snapshot(sim, trial.parent, reverse=True, stale=stale)
+    sim.require(not run.called, "cooper_no_subprocess")
+    sim.require(all(marker.encode() not in data for data in forward), "cooper_no_canary_in_reports")
+    sim.require(forward == backward, "cooper_filesystem_order_identical")
+    sim.note(cooper_read_offset=read_offset, peer_write_offset=6, own_write_offset=10,
+             expected_stale_races=int(stale), reported_stale_races=races)
+    sim.require(races == int(stale), "cooper_stale_read_before_peer_write")
+
+
 def check_cooperbridge_invariants(
     sim: Simulation, root: Path, rng: Random, t0: float, scratch: Path
 ) -> None:
@@ -465,3 +571,4 @@ def check_cooperbridge_invariants(
     _check_holdout(sim, _write_holdout_trial(bespoke_root, t0))
     check_direct_audit_invariants(sim, cooper_root)
     check_seat_audit_cli_invariants(sim, cooper_root, scratch)
+    _check_adversarial(sim, trials["silent"], t0)

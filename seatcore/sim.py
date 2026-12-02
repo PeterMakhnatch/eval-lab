@@ -17,6 +17,7 @@ from seatcore._sim_safety_cassette import (
     SAFETY_CASSETTE_SEEDS,
     exercise_safety_cassette,
 )
+from seatcore._sim_sampler_replay import check_sampler_replay_suite
 from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 from seatcore.chain import (
     GENESIS_HASH,
@@ -357,6 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         exercise_safety_cassette(seed)
     check_counterfactual_suite()
     check_containment_suite()
+    check_sampler_replay_suite()
     harness_summary = check_harness_config()
     print(
         "seatcore.sim check: 12 scenario groups passed; 9 new groups replayed on 3 seeds; "

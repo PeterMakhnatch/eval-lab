@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import math
 import os
 import statistics
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import AbstractContextManager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 from typing import Any, Protocol
+from unittest.mock import patch
 
 from muster import cli
 from muster.commands import timeline as timeline_command
@@ -85,7 +88,11 @@ def write_trial(directory: Path, real: tuple[str, ...], events: list[dict[str, A
 def command(*args: str) -> tuple[int, str, str]:
     stdout, stderr = io.StringIO(), io.StringIO()
     with redirect_stdout(stdout), redirect_stderr(stderr):
-        status = cli.main(["timeline", *args])
+        try:
+            status = cli.main(["timeline", *args])
+        except SystemExit as exit_status:
+            assert isinstance(exit_status.code, int)
+            status = exit_status.code
     return status, stdout.getvalue(), stderr.getvalue()
 
 
@@ -160,8 +167,9 @@ def _check_acts(sim: Measured, step: str, events: list[dict[str, Any]], real: tu
         bursts = [groups[key] for key in sorted(key for key in groups if key is not None)]
         sim.require(step, "bursts-partition", bursts == [run for run in runs if len(run) >= 2]
                     and groups.get(None, []) == [run[0] for run in runs if len(run) == 1], seat)
-        lengths = {row["burst_len"] for row in rows if row["seat"] == seat and row["burst"] is not None}
-        sim.require(step, "burst-length", all(length >= 2 for length in lengths))
+        lengths = {seq: len(run) if len(run) >= 2 else None for run in runs for seq in run}
+        sim.require(step, "burst-length", all(row["burst_len"] == lengths.get(row["seq"])
+                                              for row in rows if row["seat"] == seat), seat)
 
 
 def _check_stale(sim: Measured, directory: Path, real: tuple[str, ...], events: list[dict[str, Any]]) -> None:
@@ -180,6 +188,8 @@ def _check_stale(sim: Measured, directory: Path, real: tuple[str, ...], events: 
         expected = brute_seat(events, row["seat"], acts)
         sim.require("timeline/stale", "seat-recount", row == expected, f"{row} != {expected}")
     sim.require("timeline/stale", "seat-rows", [row["seat"] for row in report["seats"]] == list(real))
+    scripted = sorted({e["seat"] for e in events if e["seat"] is not None and e["seat"] not in real})
+    sim.require("timeline/stale", "seat-roles", report["real"] == list(real) and report["scripted"] == scripted)
     sim.require("timeline/stale", "json-text-same", timeline_command.stale_text(report) == text)
     sim.require("timeline/stale", "same-output", command(str(directory), "--stale") == (0, text, ""))
 
@@ -206,24 +216,87 @@ def _check_events(sim: Measured, rng: Random, directory: Path, events: list[dict
                                              and row["at"] >= 0 for row in rows))
 
 
-def _broken(sim: Measured, root: Path, real: tuple[str, ...], events: list[dict[str, Any]]) -> None:
-    status, _, error = command(str(root / "absent"))
-    sim.require("timeline/errors", "no-host-json", status == 2 and "no host.json" in error)
+def _input_case(sim: Measured, root: Path, args: argparse.Namespace, name: str,
+                expected: str | list[tuple[int, float, float]]) -> None:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        status = timeline_command.run(args)
+    text, error = stdout.getvalue().replace(str(root), "<root>"), stderr.getvalue().replace(str(root), "<root>")
+    if isinstance(expected, str):
+        holds = status == 2 and not text and error.startswith(f"muster: timeline: {expected}")
+    else:
+        try:
+            actual = [(row["seq"], row["t"], row["at"]) for row in map(json.loads, text.splitlines())]
+            holds = status == 0 and not error and actual == expected
+        except (ValueError, KeyError, TypeError):
+            holds = False
+    detail = "" if holds else f"expected={expected!r} status={status} output={text!r} error={error!r}"
+    sim.require("timeline/errors", name, holds, detail)
+
+
+def _broken(sim: Measured, root: Path, rng: Random) -> None:
     bare = root / "bare"
-    log = write_trial(bare, real, events, {})
+    parser = argparse.ArgumentParser()
+    timeline_command.configure(parser)
+    args = parser.parse_args([str(bare), "--json"])
+    site = "<root>/bare"
+    _input_case(sim, root, args, "no-host-json", f"{site}: no host.json")
+    seat = f"p{rng.randint(1, _MAX_SEATS)}"
+    high = _START + rng.randint(1, 1000) / 8
+    boundary = high - 0.5
+    seqs = (-rng.randint(3, 100), -2, -1, rng.randint(0, 100))
+    times = (high - 2.0, high, high - 0.25, boundary)
+    events = [_event(rng, seq, t, [seat]) for seq, t in zip(seqs, times, strict=True)]
+    log = write_trial(bare, (seat,), events, {})
     log.unlink()
-    status, _, error = command(str(bare))
-    sim.require("timeline/errors", "no-event-log", status == 2 and "no event log" in error)
-    if len(events) < 2:
-        return
+    _input_case(sim, root, args, "no-event-log", f"{site}: no event log")
+    inside, beyond = math.nextafter(boundary, math.inf), math.nextafter(boundary, -math.inf)
+    generator_floor = high - _MAX_DROP_SEC
+    for name, moment in (("generator-inside", math.nextafter(generator_floor, math.inf)),
+                         ("generator-beyond", math.nextafter(generator_floor, -math.inf)),
+                         ("clock-inside", inside), ("clock-equal", boundary)):
+        events[-1]["t"] = moment
+        log.write_text(_log_text(events), encoding="utf-8")
+        accepted = [(seq, t, at) for seq, t, at in zip(seqs, (*times[:-1], moment), (0.0, 2.0, 2.0, 2.0), strict=True)]
+        _input_case(sim, root, args, name, accepted)
+    line_site = f"{site}/verifier/events.jsonl"
+    expected = [(seq, t, at) for seq, t, at in zip(seqs, times, (0.0, 2.0, 2.0, 2.0), strict=True)]
+    last = events[-1]
+    faults = [("clock-beyond", {**last, "t": beyond}, f"t {beyond} is more than 0.5 s below an earlier t {high}"),
+              ("seq-duplicate", {**last, "seq": seqs[-2]}, f"seq {seqs[-2]} is not above"),
+              ("seq-regression", {**last, "seq": seqs[0] - 1}, f"seq {seqs[0] - 1} is not above")]
+    for field, name, value in (("seq", "float", float(seqs[-1])), ("seq", "string", str(seqs[-1])),
+                               ("seq", "bool", True), ("t", "nan", math.nan), ("t", "inf", math.inf),
+                               ("t", "negative-inf", -math.inf), ("t", "string", str(boundary)), ("t", "bool", False)):
+        faults.append((f"{field}-{name}", {**last, field: value}, f"'{field}'"))
+    for field in ("seq", "t", "seat", "kind", "method", "ok", "status"):
+        faults.append((f"missing-{field}", {k: v for k, v in last.items() if k != field}, f"'{field}'"))
+    for name, event, reason in faults:
+        log.write_text(_log_text([*events[:-1], event]), encoding="utf-8")
+        _input_case(sim, root, args, name, f"{line_site}:4: {reason}")
     lines = _log_text(events).splitlines(keepends=True)
-    changes = {"malformed": (1, "{not json\n"),
-               "seq": (1, json.dumps({**events[1], "seq": events[0]["seq"]}) + "\n"),
-               "time": (1, json.dumps({**events[1], "t": _clocks(events)[0] - 1.0}) + "\n")}
-    for name, (index, line) in changes.items():
-        log.write_text("".join([*lines[:index], line, *lines[index + 1:]]), encoding="utf-8")
-        status, _, error = command(str(bare))
-        sim.require("timeline/errors", f"{name}-line", status == 2 and f"{log}:{index + 1}:" in error, error)
+    for name, text, number in (("malformed", lines[0] + "{not json\n" + "".join(lines[2:]), 2),
+                               ("non-object", lines[0] + "[]\n" + "".join(lines[2:]), 2),
+                               ("torn-final", "".join(lines)[:-2], 4)):
+        log.write_text(text, encoding="utf-8")
+        _input_case(sim, root, args, name, f"{line_site}:{number}: malformed event line")
+    log.write_text("".join(lines)[:-1], encoding="utf-8")
+    _input_case(sim, root, args, "complete-final-no-newline", expected)
+    host = bare / "host.json"
+    host_text = host.read_text(encoding="utf-8")
+    host.write_text(json.dumps({**json.loads(host_text), "seats": []}), encoding="utf-8")
+    _input_case(sim, root, args, "empty-seats", f"{site}/host.json: no 'seats' list")
+    host.write_text(host_text, encoding="utf-8")
+    for path, reason in ((host, "no host.json"), (log, "no event log")):
+        target = path.with_name(path.name + ".target")
+        path.rename(target)
+        path.symlink_to(target.name)
+        _input_case(sim, root, args, f"symlink-{path.name}", expected)
+        path.unlink()
+        path.symlink_to(target.name + ".absent")
+        _input_case(sim, root, args, f"dangling-{path.name}", f"{site}: {reason}")
+        path.unlink()
+        target.rename(path)
 
 
 def _scenario(sim: Measured, seed: int, root: Path) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
@@ -255,6 +328,56 @@ def _brute_group(items: list[tuple[float | None, list[dict[str, Any]]]]) -> dict
             "reward_mean": statistics.fmean(rewards) if rewards else None, "no_reward": len(items) - len(rewards)}
 
 
+def _cli_edges(sim: Measured, directory: Path, real: tuple[str, ...], events: list[dict[str, Any]]) -> None:
+    step, path = "timeline/options", str(directory)
+    status, raw, error = command(path, "--json")
+    roles = [(row["seq"], row["role"]) for row in map(json.loads, raw.splitlines())]
+    expected = [(e["seq"], "world" if e["seat"] is None else "real" if e["seat"] in real else "scripted")
+                for e in events]
+    sim.require(step, "interleaved-roles", (status, error, roles) == (0, "", expected), str(roles))
+    status, wide, error = command(path, "--width", "1000000")
+    lines = wide.splitlines()
+    sim.require(step, "wide-retains-payload", status == 0 and not error and len(lines) == 1 + len(events)
+                and all(line.endswith(json.dumps(e["response"])) for line, e in zip(lines[1:], events, strict=False)))
+    if not lines:
+        return
+    narrow = [lines[0][:40], *(line[:39] + "~" for line in lines[1:])]
+    sim.require(step, "minimum-width", command(path, "--width", "40") == (0, "\n".join(narrow) + "\n", ""))
+    status, text, error = command(path, "--width", "39")
+    sim.require(step, "below-minimum-width", status == 2 and not text and "--width" in error and "40" in error)
+    backwards = ("--from", str(events[-1]["seq"]), "--to", str(events[0]["seq"]))
+    for name, flags in (("backwards", backwards), ("absent-seat", ("--seat", "absent"))):
+        sim.require(step, name + "-json", command(path, *flags, "--json") == (0, "", ""))
+        sim.require(step, name + "-text", command(path, *flags) == (0, lines[0] + "\n", ""))
+    status, raw, error = command(path, "--stale", "--seat", "absent", "--json")
+    report = json.loads(raw) if status == 0 else {}
+    sim.require(step, "absent-stale-seat", not error and report.get("acts") == [] and report.get("seats") == [])
+    for name, flags, option in (("stale-range", backwards, "--from"),
+                                ("summary-seat", ("--summary", "--seat", "absent"), "--seat")):
+        status, text, error = command(path, "--stale", *flags)
+        sim.require(step, name, status == 2 and not text and option in error)
+
+
+def _edge_trial(sim: Measured, rng: Random, directory: Path) -> list[dict[str, Any]]:
+    idle, worker, blind, scripted, unknown = rng.sample([f"p{n}" for n in range(9)], 5)
+    real = (idle, worker, blind)
+    schedule = ((idle, "GET", True), (worker, "GET", True), (blind, "POST", True), (scripted, "PUT", True),
+                (unknown, "POST", False), (None, "DELETE", True), (worker, "POST", True), (worker, "GET", False),
+                (blind, "POST", False), (worker, "POST", True))
+    events = []
+    seq = rng.randint(1, 30)
+    for index, (seat, method, ok) in enumerate(schedule):
+        seq += rng.randint(1, 3)
+        events.append({"seq": seq, "t": _START + index / 4, "seat": seat, "method": method, "ok": ok,
+                       "kind": _kind(rng, seat, method), "status": 200 if ok else 409,
+                       "response": "x" * 256 + str(seq)})
+    write_trial(directory, real, events, {"family": "edges"})
+    _check_stale(sim, directory, real, events)
+    _cli_edges(sim, directory, real, events)
+    acts = brute_acts(events, real)
+    return [brute_seat(events, seat, acts) for seat in real]
+
+
 def _summary_tree(rng: Random, base: Path) -> dict[tuple[str, str, str], list]:
     expected: dict[tuple[str, str, str], list] = {}
     for number in range(rng.randint(2, 6)):
@@ -267,13 +390,67 @@ def _summary_tree(rng: Random, base: Path) -> dict[tuple[str, str, str], list]:
         expected.setdefault(key, []).append((reward, [brute_seat(events, seat, acts) for seat in real]))
     write_trial(base / "_lost" / "t", ("p1",), [], {"family": "lost"})
     write_trial(base / "x" / "_incomplete" / "t", ("p1",), [], {"family": "incomplete"})
-    (base / "y" / "broken").mkdir(parents=True)
-    (base / "y" / "broken" / "host.json").write_text(json.dumps({"family": "depot"}), encoding="utf-8")
+    for name in ("broken", "broken-z"):
+        broken = base / "y" / name
+        broken.mkdir(parents=True)
+        (broken / "host.json").write_text(json.dumps({"family": "depot"}), encoding="utf-8")
     return expected
+
+
+class _Scan(AbstractContextManager["_Scan"], Iterator[os.DirEntry[str]]):
+    def __init__(self, entries: Iterator[os.DirEntry[str]]) -> None:
+        self.entries = entries
+
+    def __next__(self) -> os.DirEntry[str]:
+        return next(self.entries)
+
+    def close(self) -> None:
+        self.entries = iter(())
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def _summary_order(sim: Measured, base: Path, reverse: bool, text: str, raw: str) -> None:
+    scan, iterdir = os.scandir, Path.iterdir
+    seen: list[str] = []
+
+    def visit(path: Path, entries: list[os.DirEntry[str]]) -> Iterator[os.DirEntry[str]]:
+        for entry in entries:
+            if path == base / "y" and entry.name in ("broken", "broken-z"):
+                seen.append(entry.name)
+            yield entry
+
+    def scandir(path: Any = ".") -> Any:
+        if isinstance(path, (str, Path)) and Path(path).is_relative_to(base):
+            directory = Path(path)
+            with scan(directory) as entries:
+                return _Scan(visit(directory, sorted(entries, key=lambda entry: entry.name, reverse=reverse)))
+        return scan(path)
+
+    def paths(path: Path) -> Iterator[Path]:
+        if not path.is_relative_to(base):
+            yield from iterdir(path)
+            return
+        with scandir(path) as entries:
+            for entry in entries:
+                yield path / entry.name
+
+    want = ["broken-z", "broken"] if reverse else ["broken", "broken-z"]
+    with patch.object(os, "scandir", scandir), patch.object(Path, "iterdir", paths):
+        for suffix, output in (((), text), (("--json",), raw)):
+            seen.clear()
+            got = command(str(base), "--stale", "--summary", *suffix)
+            step = f"timeline/summary-order/{'desc' if reverse else 'asc'}/{'json' if suffix else 'text'}"
+            sim.require(step, "enumeration", seen == want, f"{seen} != {want}")
+            same = got == (0, output, "")
+            detail = "" if same else f"expected={output!r}; got={got!r}".replace(str(base), "<root>")
+            sim.require(step, "same-output", same, detail)
 
 
 def _summary(sim: Measured, rng: Random, base: Path) -> None:
     expected = _summary_tree(rng, base)
+    expected[("edges", "-", "-")] = [(None, _edge_trial(sim, rng, base / "edges"))]
     status, text, _ = command(str(base), "--stale", "--summary")
     status_json, raw, _ = command(str(base), "--stale", "--summary", "--json")
     sim.require("timeline/summary", "exit-0", status == 0 and status_json == 0)
@@ -281,8 +458,10 @@ def _summary(sim: Measured, rng: Random, base: Path) -> None:
         return
     report = json.loads(raw)
     trials = sum(len(items) for items in expected.values())
-    sim.require("timeline/summary", "walk", report["trials"] == trials + 1 and len(report["skipped"]) == 1
-                and report["skipped"][0]["trial"].endswith("broken"), str(report["skipped"]))
+    skipped = [item["trial"] for item in report["skipped"]]
+    sim.require("timeline/summary", "walk", report["trials"] == trials + 2
+                and skipped == [str(base / "y" / name) for name in ("broken", "broken-z")],
+                str(skipped).replace(str(base), "<root>"))
     keys = [(row["family"], row["condition"], row["agent"]) for row in report["groups"]]
     sim.require("timeline/summary", "sorted-groups", keys == sorted(expected))
     for row in report["groups"]:
@@ -291,6 +470,8 @@ def _summary(sim: Measured, rng: Random, base: Path) -> None:
         sim.require("timeline/summary", "group-recount", same, f"{row} != {want}")
     sim.require("timeline/summary", "sums", sum(row["trials"] for row in report["groups"]) == trials)
     sim.require("timeline/summary", "json-text-same", timeline_command.summary_text(report) == text)
+    for reverse in (False, True):
+        _summary_order(sim, base, reverse, text, raw)
 
 
 def _fixture(sim: Measured, root: Path) -> None:
@@ -323,8 +504,8 @@ def _covers(name: str, real: tuple[str, ...], events: list[dict[str, Any]]) -> b
 def check(sim: Measured) -> None:
     with sim.measure("timeline"), TemporaryDirectory(prefix="muster-timeline-sim-") as folder:
         root = Path(os.path.realpath(folder))
-        real, events = _scenario(sim, sim.seed, root)
-        _broken(sim, root, real, events)
+        _scenario(sim, sim.seed, root)
+        _broken(sim, root, Random(f"timeline/errors/{sim.seed}"))
         _summary(sim, Random(sim.seed ^ 0x7111), root / "runs")
         if sim.seed != 0:
             return

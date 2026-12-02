@@ -87,12 +87,17 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
+def _reward(value: Any) -> float | None:
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
+
+
 def _rewards(result: Mapping[str, Any]) -> dict[str, float]:
     verifier = _mapping(result.get("verifier_result"))
     raw = verifier.get("rewards")
     if not isinstance(raw, Mapping):
         raw = {"reward": verifier.get("reward")}
-    return {str(k): n for k, v in raw.items() if (n := _number(v)) is not None and n != -1.0}
+    return {str(k): n for k, v in raw.items() if (n := _reward(v)) is not None}
 
 
 def _primary(rewards: Mapping[str, float], reward_key: str | None) -> float | None:
@@ -358,12 +363,12 @@ def _file_rewards(path: Path) -> dict[str, float]:
         with contextlib.suppress(OSError, ValueError, RecursionError):
             doc = _read_json(rjson)
             if isinstance(doc, Mapping):
-                return {str(k): n for k, v in doc.items() if (n := _number(v)) is not None and n != -1.0}
-            if (num := _number(doc)) is not None and num != -1.0:
+                return {str(k): n for k, v in doc.items() if (n := _reward(v)) is not None}
+            if (num := _reward(doc)) is not None:
                 return {"reward": num}
     if (rtxt := _rfile(path, "verifier", "reward.txt")) and (txt := _read_small_text(rtxt)):
         with contextlib.suppress(ValueError):
-            if (num := _number(float(txt.strip()))) is not None and num != -1.0:
+            if (num := _reward(float(txt.strip()))) is not None:
                 return {"reward": num}
     return {}
 

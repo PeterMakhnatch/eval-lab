@@ -108,7 +108,8 @@ def _atif(root: Path, relative: str, problems: list[dict[str, Any]], cache: dict
     return cache[relative]
 def _child_refs(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     found = []
-    for step in data.get("steps") or []:
+    steps = data.get("steps")
+    for step in steps if isinstance(steps, list) else []:
         if not isinstance(step, Mapping):
             continue
         observation = _mapping(step.get("observation"))

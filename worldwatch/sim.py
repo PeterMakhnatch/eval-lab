@@ -25,6 +25,7 @@ from worldwatch._sim_cases import (
 )
 from worldwatch._sim_collusion import exercise_collusion
 from worldwatch._sim_contamination import exercise_contamination
+from worldwatch._sim_coop_audit import exercise_coop_audit
 from worldwatch._sim_cooper_audit import exercise_cooper_audit
 from worldwatch._sim_f1_f12 import exercise_redteam_regressions
 from worldwatch._sim_frontier import exercise_frontier_v2
@@ -89,6 +90,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
         exercise_reliability(run, root / "s15", Random(f"{seed}:reliability"))
         exercise_contamination(run, Random(f"{seed}:contamination"))
         exercise_collusion(run, Random(f"{seed}:collusion"))
+        exercise_coop_audit(run, root / "s16", Random(f"{seed}:coopaudit"))
     digest = hashlib.sha256(canonical_json(run.digest_items).encode("utf-8")).hexdigest()
     return run, digest
 

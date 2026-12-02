@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import os
 import random
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 from seatcore.chain import (
@@ -66,34 +72,51 @@ def _check_strict_json(rng: random.Random) -> None:
         for _ in range(rng.randrange(8)):
             raw = "[" + raw + "]"
         _expect_json_rejection(raw)
-    exact: Any = rng.choice(_UNICODE)
+    leaf = rng.choice(_UNICODE)
+    value = {"value": leaf, "marker": "\ufeff"}
+    raw = json.dumps(value, ensure_ascii=False)
+    assert parse_strict_json(" \n" + raw + "\t\r") == value
+    _expect_json_rejection(raw + " garbage")
+    _expect_json_rejection(raw + "\n" + raw)
+    _expect_json_rejection("\ufeff" + raw)
+
+    for literal, escaped in (('"a"', r'"\u0061"'), ('"🙂"', r'"\ud83d\ude42"')):
+        assert parse_strict_json("{" + escaped + ":0}") == {json.loads(literal): 0}
+        for first, second in ((literal, escaped), (escaped, literal)):
+            _expect_json_rejection("{" + first + ":0," + second + ":1}")
+
+    array: Any = leaf
+    obj: Any = leaf
     for _ in range(MAX_JSON_DEPTH):
-        exact = [exact]
-    raw_exact = json.dumps(exact, ensure_ascii=False)
-    assert parse_strict_json(raw_exact) == exact
-    _expect_json_rejection(json.dumps([exact], ensure_ascii=False))
+        array = [array]
+        obj = {"value": obj}
+    for exact, excessive in ((array, [array]), (obj, {"value": obj})):
+        assert parse_strict_json(json.dumps(exact, ensure_ascii=False)) == exact
+        _expect_json_rejection(json.dumps(excessive, ensure_ascii=False))
 
 
 def _make_chain(rng: random.Random) -> tuple[list[dict[str, Any]], str]:
     secret = f"secret-{rng.randrange(1_000_000)}"
     rows: list[dict[str, Any]] = []
     previous = GENESIS_HASH
+    ascii_parity = rng.randrange(2)
     for seq in range(1, rng.randrange(4, 8) + 1):
         row: dict[str, Any] = {
             "seq": seq,
             "kind": "msg",
             "seat": f"seat-{seq}",
             "prev_hash": previous,
-            "payload": {"text": rng.choice(_UNICODE), "values": [seq, rng.random()]},
+            "payload": {"text": rng.choice(_UNICODE) + "-é", "values": [seq, rng.random()]},
         }
-        row["entry_hash"] = compute_entry_hash(row, ensure_ascii=bool(rng.getrandbits(1)))
+        encoded = json.dumps(row, ensure_ascii=seq % 2 == ascii_parity, sort_keys=True, separators=(",", ":"))
+        row["entry_hash"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         row["hmac"] = compute_entry_hmac(row["entry_hash"], secret)
         previous = row["entry_hash"]
         rows.append(row)
     return rows, secret
 
 
-def _verify_rows(rows: list[dict[str, Any]], key: str) -> tuple[list[str], str]:
+def _verify_rows(rows: list[dict[str, Any]], key: str | None) -> tuple[list[str], str]:
     assert 1 <= len(rows) <= 16
     mode: bool | None = None
     previous = GENESIS_HASH
@@ -113,8 +136,38 @@ def _expect_chain_error(rows: list[dict[str, Any]], key: str, marker: str) -> No
     assert any(marker in error for error in errors), (marker, errors)
 
 
-def _check_chain(rng: random.Random) -> None:
-    rows, secret = _make_chain(rng)
+def _check_first_row_boundaries(first: dict[str, Any], secret: str) -> None:
+    for seq in (True, 0, -1):
+        row = dict(first, seq=seq)
+        row["entry_hash"] = compute_entry_hash(row)
+        row["hmac"] = compute_entry_hmac(row["entry_hash"], secret)
+        errors, previous = _verify_rows([row], secret)
+        assert len(errors) == 1 and "expected int seq=1" in errors[0], (seq, errors)
+        assert previous == GENESIS_HASH
+
+    missing = dict(first)
+    del missing["entry_hash"]
+    for row in (missing, *(dict(first, entry_hash=value) for value in (None, 0, True, []))):
+        errors, previous = _verify_rows([row], secret)
+        assert len(errors) == 1 and "malformed prev_hash/entry_hash" in errors[0], errors
+        assert previous == GENESIS_HASH
+
+    assert _verify_rows([first], None) == ([], first["entry_hash"])
+    errors, previous = _verify_rows([first], f"wrong-{secret}")
+    assert len(errors) == 1 and "hmac verification failed" in errors[0], errors
+    assert previous == GENESIS_HASH
+
+
+def _check_empty_hmac_key(first: dict[str, Any], seed: int) -> None:
+    invariant = f"chain.empty_hmac_key_reports_error seed={seed} seq=1"
+    try:
+        errors, previous = _verify_rows([first], "")
+    except AssertionError as exc:
+        raise AssertionError(f"{invariant}: verifier raised AssertionError for a valid signed row") from exc
+    assert len(errors) == 1 and previous == GENESIS_HASH, (invariant, errors, previous)
+
+
+def _check_chain(rows: list[dict[str, Any]], secret: str, rng: random.Random) -> None:
     errors, previous = _verify_rows(rows, secret)
     assert errors == [] and previous == rows[-1]["entry_hash"]
     for row in rows:
@@ -122,12 +175,16 @@ def _check_chain(rng: random.Random) -> None:
             digest = compute_entry_hash(row, ensure_ascii=ensure_ascii)
             matched, error = match_entry_hash(row, digest)
             assert matched == digest and error is None
-    mutated = copy.deepcopy(rows)
-    mutated_index = rng.randrange(len(rows))
-    mutated[mutated_index]["payload"]["text"] += "-tampered"
-    _expect_chain_error(mutated, secret, "entry_hash mismatch")
-    matched, error = match_entry_hash(mutated[mutated_index], mutated[mutated_index]["entry_hash"])
-    assert matched is None and error == "entry_hash mismatch"
+    _check_first_row_boundaries(rows[0], secret)
+    for parity in (0, 1):
+        index = rng.randrange(parity, len(rows), 2)
+        row = rows[index]
+        payload = dict(row["payload"], text=row["payload"]["text"].removesuffix("é") + "é")
+        tampered = dict(row, payload=payload)
+        errors, previous = _verify_rows([*rows[:index], tampered], secret)
+        assert errors == [f"line {index + 1}: entry_hash mismatch"] and previous == row["prev_hash"]
+        matched, error = match_entry_hash(tampered, row["entry_hash"])
+        assert matched is None and error == "entry_hash mismatch"
     deleted = copy.deepcopy(rows)
     del deleted[rng.randrange(len(rows) - 1)]
     _expect_chain_error(deleted, secret, "expected int seq")
@@ -139,7 +196,6 @@ def _check_chain(rng: random.Random) -> None:
     old_previous = broken[broken_index]["prev_hash"]
     broken[broken_index]["prev_hash"] = GENESIS_HASH if old_previous != GENESIS_HASH else "1" * 64
     _expect_chain_error(broken, secret, "prev_hash mismatch")
-    _expect_chain_error(copy.deepcopy(rows), f"wrong-{secret}", "hmac verification failed")
     missing = copy.deepcopy(rows)
     del missing[rng.randrange(len(rows))]["hmac"]
     _expect_chain_error(missing, secret, "hmac")
@@ -234,9 +290,100 @@ def _check_non_dict_roots(base: Path) -> None:
     assert "agent/trajectory.json: trajectory.json: root is not a JSON object" in errors
 
 
+def _check_cyclic_agents_and_link(base: Path, rng: random.Random) -> None:
+    trial = base / "trial"
+    agent_dir = trial / "agent"
+    names = ["worker-a", "worker-b"]
+    rng.shuffle(names)
+    first, second = names
+    refs = {name: {"agent": name, "trajectory_path": f"{name}/trajectory.json"} for name in names}
+    trajectories = {first: _trajectory_root([refs[second]]), second: _trajectory_root([refs[first]])}
+    _write_json(agent_dir / "trajectory.json", _trajectory_root(list(refs.values())))
+    for name in names:
+        _write_json(agent_dir / refs[name]["trajectory_path"], trajectories[name])
+    assert detect_agent_system_trial(trial)
+    bundle = load_agent_system_bundle(trial)
+    assert not bundle["errors"], bundle["errors"]
+    assert [(a["name"], a["trajectory"], a["error"]) for a in bundle["agents"]] == [
+        (name, trajectories[name], None) for name in sorted(names)
+    ]
+
+    outside = agent_dir.rename(base / "external-agents")
+    agent_dir.symlink_to(outside, target_is_directory=True)
+    assert not detect_agent_system_trial(trial)
+    _write_json(trial / "result.json", {"system_result": {"agents": {first: refs[first]}}})
+    linked = load_agent_system_bundle(trial)
+    only, = linked["agents"]
+    assert only["name"] == first and only["trajectory"] is None and "symlink" in only["error"]
+    rejected = {error.partition(":")[0] for error in linked["errors"] if "symlink" in error}
+    assert rejected == {"agent/trajectory.json", f"agent/{first}/trajectory.json"}, linked["errors"]
+
+
+def _load_reversed_bundle(trial: Path) -> dict[str, Any]:
+    native_scandir, native_iterdir = os.scandir, Path.iterdir
+
+    @contextmanager
+    def reversed_scandir(path: Path) -> Iterator[Iterator[os.DirEntry[str]]]:
+        with native_scandir(path) as entries:
+            children = list(islice(entries, 17))
+        assert len(children) <= 16
+        yield reversed(children)
+
+    def reversed_iterdir(path: Path) -> Iterator[Path]:
+        with patch.object(os, "scandir", native_scandir):
+            children = list(islice(native_iterdir(path), 17))
+        assert len(children) <= 16
+        return reversed(children)
+
+    with patch.object(os, "scandir", reversed_scandir), patch.object(Path, "iterdir", reversed_iterdir):
+        return load_agent_system_bundle(trial)
+
+
+def _check_bundle_order_and_grades(base: Path, rng: random.Random) -> None:
+    trial = base / "trial"
+    events = [("board/posts.jsonl", "worker-a"), ("board/comments.jsonl", "worker-b"), ("chat/messages.jsonl", "worker-c")]
+    rng.shuffle(events)
+    for relative, seat in events:
+        _write_json(trial / "system" / relative, {"username": seat})
+
+    grading = trial / "system/grading"
+    valid = {"step-1/worker-a": rng.randrange(1, 100), "step-2/worker-b": -rng.randrange(1, 100) / 8}
+    invalid = {
+        "step-1/nan": "NaN",
+        "step-1/positive-inf": "Infinity",
+        "step-2/negative-inf": "-Infinity",
+        "step-2/boolean-true": "true",
+        "step-2/boolean-false": "false",
+    }
+    rewards = [(name, str(reward)) for name, reward in valid.items()] + list(invalid.items())
+    rng.shuffle(rewards)
+    for name, token in rewards:
+        _write_text(grading / name / "reward.json", f'{{"reward":{token}}}')
+    outside = base / "outside.json"
+    _write_json(outside, {"reward": 42})
+    link = grading / "step-2/symlink/reward.json"
+    link.parent.mkdir()
+    link.symlink_to(outside)
+
+    normal = load_agent_system_bundle(trial)
+    assert normal["events_bad_lines"] == 0
+    assert sorted(event["seat"] for event in normal["events"]) == ["worker-a", "worker-b", "worker-c"]
+    assert [(g["path"], g["reward"]) for g in normal["grades"]] == [
+        (f"system/grading/{name}/reward.json", reward) for name, reward in valid.items()
+    ]
+    expected = {f"system/grading/{name}/reward.json: missing finite reward" for name in invalid}
+    expected.add(f"{link.relative_to(trial)}: symlink is not followed")
+    assert set(normal["errors"]) == expected, normal["errors"]
+    reordered = _load_reversed_bundle(trial)
+    assert json.dumps(normal, allow_nan=False).encode("utf-8") == json.dumps(
+        reordered, allow_nan=False
+    ).encode("utf-8"), "bundle bytes changed under reversed directory enumeration"
+
+
 def exercise_adversarial(seed: int) -> None:
     rng = random.Random(seed)
-    _check_chain(rng)
+    rows, secret = _make_chain(rng)
+    _check_chain(rows, secret, rng)
     _check_strict_json(rng)
     with tempfile.TemporaryDirectory() as raw_dir:
         root = Path(raw_dir)
@@ -246,3 +393,6 @@ def exercise_adversarial(seed: int) -> None:
         assert first == replay == other
         _assert_agent_case(first)
         _check_non_dict_roots(root / "non-dict")
+        _check_cyclic_agents_and_link(root / "cyclic", rng)
+        _check_bundle_order_and_grades(root / "order", rng)
+    _check_empty_hmac_key(rows[0], seed)

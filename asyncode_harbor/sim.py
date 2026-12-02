@@ -360,7 +360,10 @@ def _execute_seed(seed: int) -> dict[str, Any]:
     try:
         summary.update(_check_ingestion(report))
         with TemporaryDirectory(prefix="asyncode-harbor-sim-") as temporary:
-            _generate_and_check(report, Path(temporary), rng)
+            root = Path(temporary)
+            _generate_and_check(report, root, rng)
+            from asyncode_harbor._sim_adversarial import exercise_adversarial
+            exercise_adversarial(report, fixture_catalog().select(), root / "adversarial", rng)
     except Exception as exc:
         report.check(False, "scenario-completed", f"{type(exc).__name__}: {exc}")
     summary.update(report.summary())
@@ -392,3 +395,7 @@ def main() -> int:
     report = run_sim()
     print(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False))
     return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -64,7 +64,7 @@ def _refresh_barrier_expiry(state: dict[str, Any], stamp: float | None) -> None:
     expires_at = state["expires_at"]
     if expires_at is None and state["created_at"] is not None:
         expires_at = state["created_at"] + state["ttl_sec"]
-    if stamp is not None and expires_at is not None and stamp > expires_at:
+    if stamp is not None and expires_at is not None and stamp >= expires_at:
         state["expired"] = True
 
 

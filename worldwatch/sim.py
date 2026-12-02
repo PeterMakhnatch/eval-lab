@@ -23,6 +23,7 @@ from worldwatch._sim_cases import (
     exercise_tripwires_xss_and_stop,
     exercise_validity_and_baselines,
 )
+from worldwatch._sim_collusion import exercise_collusion
 from worldwatch._sim_contamination import exercise_contamination
 from worldwatch._sim_cooper_audit import exercise_cooper_audit
 from worldwatch._sim_f1_f12 import exercise_redteam_regressions
@@ -87,6 +88,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
         exercise_golden_corpus(run, root / "s14", Random(f"{seed}:golden"), _capture_cli)
         exercise_reliability(run, root / "s15", Random(f"{seed}:reliability"))
         exercise_contamination(run, Random(f"{seed}:contamination"))
+        exercise_collusion(run, Random(f"{seed}:collusion"))
     digest = hashlib.sha256(canonical_json(run.digest_items).encode("utf-8")).hexdigest()
     return run, digest
 

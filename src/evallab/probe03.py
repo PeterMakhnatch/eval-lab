@@ -38,8 +38,18 @@ def normalize_reward(value: Any) -> tuple[float | None, bool]:
     return reward, reward != -1
 
 
+def _within_trial(trial_dir: Path, path: Path) -> bool:
+    try:
+        root = trial_dir.resolve()
+        target = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target.is_relative_to(root)
+
+
 def read_reward(trial_dir: Path) -> tuple[float | None, bool, str]:
-    result = _read_json(trial_dir / "result.json")
+    result_path = trial_dir / "result.json"
+    result = _read_json(result_path) if _within_trial(trial_dir, result_path) else {}
     verifier = result.get("verifier_result")
     verifier = verifier if isinstance(verifier, dict) else {}
     rewards = verifier.get("rewards")
@@ -48,12 +58,17 @@ def read_reward(trial_dir: Path) -> tuple[float | None, bool, str]:
         value, scored = normalize_reward(rewards.get("reward"))
         return value, scored, "verifier_result"
     reward_json = trial_dir / "verifier" / "reward.json"
-    if reward_json.is_file():
-        if result.get("exception_info"):
-            return None, False, "exception_no_captured_reward"
-        value, scored = normalize_reward(_read_json(reward_json).get("reward"))
-        return value, scored, "reward.json"
+    if reward_json.is_symlink() or reward_json.is_file():
+        if not _within_trial(trial_dir, reward_json):
+            return None, False, "escaping_symlink"
+        if reward_json.is_file():
+            if result.get("exception_info"):
+                return None, False, "exception_no_captured_reward"
+            value, scored = normalize_reward(_read_json(reward_json).get("reward"))
+            return value, scored, "reward.json"
     reward_txt = trial_dir / "verifier" / "reward.txt"
+    if (reward_txt.is_symlink() or reward_txt.is_file()) and not _within_trial(trial_dir, reward_txt):
+        return None, False, "escaping_symlink"
     try:
         reward = float(reward_txt.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):

@@ -333,7 +333,13 @@ class RewardSimulation:
         sim.require(_file_state(result_path, reward_path, canary) == before, "reward_files_input_immutable")
         sim.require(not rewards and observation is None and assessment is None, "reward_files_result_unmeasured")
         if case.escaping:
-            return value is None and not scored and file_rewards is None and file_error is not None
+            return (
+                value is None
+                and not scored
+                and file_rewards is None
+                and file_error is not None
+                and reward_report.reward_file(directory) is None
+            )
         expected_scored = case.reward is not None and case.reward != -1
         sim.require(
             _same_value(value, case.reward) and scored == expected_scored,

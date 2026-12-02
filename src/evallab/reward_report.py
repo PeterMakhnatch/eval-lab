@@ -18,9 +18,21 @@ def ctrf_counts(trial_dir: Path) -> dict[str, int] | None:
     return {"tests": tests, "passed": passed, "failed": failed, "skipped": skipped}
 
 
-def reward_file(trial_dir: Path) -> float | None:
+def _within_trial(trial_dir: Path, path: Path) -> bool:
     try:
-        text = (trial_dir / "verifier" / "reward.txt").read_text(encoding="utf-8").strip()
+        root = trial_dir.resolve()
+        target = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target.is_relative_to(root)
+
+
+def reward_file(trial_dir: Path) -> float | None:
+    path = trial_dir / "verifier" / "reward.txt"
+    if not _within_trial(trial_dir, path):
+        return None
+    try:
+        text = path.read_text(encoding="utf-8").strip()
         reward = float(text)
     except (OSError, ValueError, OverflowError):
         return None

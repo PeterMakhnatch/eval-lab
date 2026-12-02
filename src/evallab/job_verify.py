@@ -87,19 +87,34 @@ def _trial_shaped(directory: Path) -> bool:
     )
 
 
+def _within_trial(trial_dir: Path, path: Path) -> bool:
+    try:
+        root = trial_dir.resolve()
+        target = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target.is_relative_to(root)
+
+
 def _verifier_file_rewards(trial_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
     reward_json = trial_dir / "verifier" / "reward.json"
-    if reward_json.is_file():
-        value, error = _read_json_object(reward_json)
-        if error is not None:
-            return None, f"verifier/reward.json: {error}"
-        return value, None
+    if reward_json.is_symlink() or reward_json.is_file():
+        if not _within_trial(trial_dir, reward_json):
+            return None, "verifier/reward.json: escaping_symlink"
+        if reward_json.is_file():
+            value, error = _read_json_object(reward_json)
+            if error is not None:
+                return None, f"verifier/reward.json: {error}"
+            return value, None
     reward_txt = trial_dir / "verifier" / "reward.txt"
-    if reward_txt.is_file():
-        try:
-            return {"reward": float(reward_txt.read_text(encoding="utf-8").strip())}, None
-        except (OSError, UnicodeError, ValueError):
-            return None, "verifier/reward.txt: unparsable"
+    if reward_txt.is_symlink() or reward_txt.is_file():
+        if not _within_trial(trial_dir, reward_txt):
+            return None, "verifier/reward.txt: escaping_symlink"
+        if reward_txt.is_file():
+            try:
+                return {"reward": float(reward_txt.read_text(encoding="utf-8").strip())}, None
+            except (OSError, UnicodeError, ValueError):
+                return None, "verifier/reward.txt: unparsable"
     return None, None
 
 

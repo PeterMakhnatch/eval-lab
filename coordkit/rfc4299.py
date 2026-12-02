@@ -25,7 +25,7 @@ Event = Mapping[str, Any]
 def _secret_list(secrets: Sequence[str]) -> list[str]:
     if isinstance(secrets, (str, bytes)) or not all(isinstance(secret, str) for secret in secrets):
         raise TypeError("secrets must be a sequence of strings")
-    return sorted({secret for secret in secrets if secret}, key=lambda secret: (-len(secret), secret))
+    return sorted({secret for secret in secrets if secret.strip()}, key=lambda secret: (-len(secret), secret))
 
 
 def _pattern(forms: Sequence[str]) -> re.Pattern[str] | None:
@@ -183,6 +183,39 @@ def _snapshot_files(events: Sequence[Event], state_digest: str, service: str, sc
     return {f"system/{service}/{name}": raw for name, raw in data.items()}, manifest
 
 
+def _check_root_path(root: Path) -> None:
+    if ".." in root.parts:
+        raise ValueError("export path must not contain '..'")
+    cur = root
+    for _ in range(128):
+        if cur.is_symlink():
+            raise ValueError(f"{cur}: refusing to write through a symlink")
+        parent = cur.parent
+        if parent == cur or str(parent) in ("", "."):
+            break
+        if parent.is_absolute() and len(parent.parts) <= 2:
+            break
+        cur = parent
+
+
+def _check_targets(root: Path, files: Mapping[str, bytes]) -> None:
+    _check_root_path(root)
+    if root.exists() and not root.is_dir():
+        raise ValueError("export root must be a directory")
+    for name in sorted(files):
+        parts = name.split("/")
+        target = root
+        for index, part in enumerate(parts):
+            target = target / part
+            if target.is_symlink():
+                raise ValueError(f"{name}: refusing to write through a symlink")
+            if index < len(parts) - 1:
+                if target.exists() and not target.is_dir():
+                    raise ValueError(f"{name}: parent path is not a directory")
+            elif target.exists() and target.is_dir():
+                raise ValueError(f"{name}: target path is a directory")
+
+
 def _write_tree(root: Path, files: Mapping[str, bytes], secrets: Sequence[str]) -> None:
     forms = _secret_list(secrets)
     leak = _pattern(sorted({*forms, *(json.dumps(form)[1:-1] for form in forms)}))
@@ -193,13 +226,12 @@ def _write_tree(root: Path, files: Mapping[str, bytes], secrets: Sequence[str]) 
     for name, data in sorted(files.items()):
         if leak is not None and leak.search(data.decode("ascii")):
             raise ValueError(f"a secret survives redaction in {name}")
+    _check_targets(root, files)
     root.mkdir(parents=True, exist_ok=True)
     for name, data in sorted(files.items()):
         target = root
         for part in name.split("/"):
             target = target / part
-            if target.is_symlink():
-                raise ValueError(f"{name}: refusing to write through a symlink")
             target.parent.mkdir(exist_ok=True)
         target.write_bytes(data)
 
@@ -278,7 +310,8 @@ def export_agent_system_bundle(
 ) -> dict[str, Any]:
     service, system = _safe_segment(service_name, "service_name", RESERVED_SERVICES), _safe_segment(system_name, "system_name")
     seats, root = [_safe_segment(seat, "seat name", RESERVED_SEATS) for seat in world.seats], Path(trial_dir)
-    if root.is_symlink() or (root.exists() and (not root.is_dir() or any(root.iterdir()))):
+    _check_root_path(root)
+    if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise ValueError("trial_dir must be new or empty")
     events, digest, secrets = _capture(world, extra_secrets)
     scrub = _scrubber(secrets, REDACTED)

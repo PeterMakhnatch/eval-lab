@@ -299,7 +299,7 @@ def _check_hostile_section(run: Checks) -> None:
     safe &= "k=2: n/a / n/a / n/a" in section and "k=1: -0.2500" in section and "(3 more k values in JSON)" in section
     run.step = "reliability/hostile-section"
     run.check(safe, "reliability-html-escapes-hostile-input", f"section chars {len(section)}")
-    run.check("$" not in section and "cost\\&#36;" in section, "reliability-html-no-backslash-dollar", f"section chars {len(section)}")
+    run.check("$" not in section and "\\$" not in section and "cost&#36;" in section, "reliability-html-no-backslash-dollar", f"section chars {len(section)}")
 
 
 def _check_determinism(run: Checks, output: Path, html_path: Path, first: dict[str, Any], first_html: bytes) -> None:

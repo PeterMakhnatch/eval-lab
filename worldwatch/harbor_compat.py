@@ -519,7 +519,12 @@ def check_harbor_compat(target: Path) -> dict[str, Any]:
     target = Path(target)
     if ".." in target.parts:
         raise InputError("parent traversal is not supported")
-    audit = _Audit(target.absolute())
+    raw = target.absolute()
+    try:
+        root = raw.parent.resolve(strict=True) / raw.name if raw.name else raw
+    except (OSError, RuntimeError):
+        raise InputError("cannot access compatibility target") from None
+    audit = _Audit(root)
     try:
         with _parent(audit.root) as fd:
             mode = os.stat(audit.root.name or ".", dir_fd=fd, follow_symlinks=False).st_mode

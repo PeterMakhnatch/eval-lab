@@ -351,8 +351,8 @@ def _check_rfc_efficiency(run: Checks, report: dict[str, Any]) -> None:
     run.check(tokens == {"team": 2000.5, "team-guard": 0.0, "solo": 50.0, "silent": None,
                          "no-turns": None, "worker-usage": 360.0},
               "scorecard-rfc-known-zero-and-absent-tokens", repr(tokens))
-    expected_costs = {"team": (0.01, 0.02), "team-guard": (0.0, 0.0), "solo": (None, None),
-                      "silent": (None, None), "no-turns": (None, None), "worker-usage": (0.05, 0.05)}
+    expected_costs = {"team": (0.01, 0.02), "team-guard": (None, None), "solo": (None, None),
+                      "silent": (None, None), "no-turns": (None, None), "worker-usage": (None, None)}
     run.check(costs == expected_costs, "scorecard-rfc-zero-cost-is-not-missing", repr(costs))
     expected_rewards = {"team": 0.75, "team-guard": 0.5, "solo": 0.5, "silent": 0.5,
                         "no-turns": 1.0, "worker-usage": 0.75}

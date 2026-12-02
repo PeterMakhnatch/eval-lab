@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import stat
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from itertools import islice
 from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from typing import Any
+from unittest.mock import patch
 
-from muster import events, load, regrade
-from muster.commands.regrade import exit_status as regrade_exit
-from muster.commands.regrade import report as regrade_report
+from muster import cli, events, load, regrade
 from muster.sim_fixture import Run
 
 KEY = "sim-world-hmac-key"
@@ -27,19 +34,59 @@ def _events(rng: Random, count: int) -> list[dict[str, Any]]:
             "ok": rng.random() < 0.8,
             "status": rng.choice((200, 400, 404, 409)),
             "request": {"box": rng.randrange(30)} if rng.random() < 0.5 else None,
-            "response": {"text": f"note-{rng.randrange(999)}", "unicode": "\u00e9\u2713"},
+            "response": {"id": index, "text": f"note-{rng.randrange(999)}", "unicode": "\u00e9\u2713"},
         }
         for index in range(1, count + 1)
     ]
 
 
-def _lines(rows: list[dict[str, Any]]) -> list[str]:
-    lines = []
-    for row in rows:
-        line = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        assert json.loads(line) == row
-        lines.append(line)
-    return lines
+def _lines(rows: list[dict], *, ensure_ascii: bool = False) -> list[str]:
+    assert len(rows) <= 64
+    return [json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=ensure_ascii, allow_nan=False) for row in rows]
+
+
+def _reference_chain(rows: list[dict], key: str | None, *, ensure_ascii: bool = False) -> list[dict]:
+    assert len(rows) <= 64
+    previous, sealed = "0" * 64, []
+    for event in rows:
+        row = {k: v for k, v in event.items() if k not in ("entry_hash", "hmac")}
+        row["prev_hash"] = previous
+        body = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=ensure_ascii, allow_nan=False)
+        previous = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        row["entry_hash"] = previous
+        if key:
+            row["hmac"] = hmac.digest(key.encode("utf-8"), previous.encode("ascii"), "sha256").hex()
+        sealed.append(row)
+    return sealed
+
+
+def _check_chain_oracle(run: Run, rows: list[dict], path: Path) -> None:
+    assert 2 <= len(rows) <= 64
+    permuted = [json.loads(line, object_pairs_hook=lambda pairs: dict(reversed(pairs))) for line in _lines(rows)]
+    assert rows == permuted and list(rows[0]) != list(permuted[0])
+    assert list(rows[0]["response"]) != list(permuted[0]["response"])
+    reverse = [dict(row, seq=index) for index, row in enumerate(reversed(rows), 1)]
+    for escaped in (False, True):
+        prior = _reference_chain(rows, KEY + "-old", ensure_ascii=not escaped)
+        for key in (None, KEY):
+            oracle = _reference_chain(rows, key, ensure_ascii=escaped)
+            reordered = _reference_chain(reverse, key, ensure_ascii=escaped)
+            for label, source, expected, wire_ascii in (
+                ("original", rows, oracle, escaped), ("permuted", permuted, oracle, escaped),
+                ("reseal", prior, oracle, not escaped), ("reordered", reverse, reordered, escaped),
+            ):
+                actual = events.chain(source, key, ensure_ascii=escaped)
+                wire = _lines(actual, ensure_ascii=wire_ascii)
+                step = f"chain/oracle/{label}/ascii={escaped}/signed={key is not None}"
+                run.require(step, "serialized-rows-match-reference", wire == _lines(expected, ensure_ascii=wire_ascii))
+                result = _verify(path, wire, key, expected[-1]["entry_hash"])
+                run.require(step, "log-verifies-against-reference-head", result == (True, None), str(result))
+                if label == "original":
+                    status = regrade.check_event_chain("\n".join(wire), key, expected[-1]["entry_hash"])
+                    run.require(step, "text-verifier-counts-every-event", status == (True, None, len(rows)))
+                if label == "reordered":
+                    result = regrade.verify_event_chain(path, key, expected_head=oracle[-1]["entry_hash"])
+                    run.require(step, "new-event-order-rejects-original-head", not result[0], str(result))
 
 
 def _verify(
@@ -62,8 +109,22 @@ def _mutate(rng: Random, lines: list[str]) -> list[str]:
 
 
 def check_chain(run: Run, rng: Random, root: Path) -> None:
-    path = root / "chain-events.jsonl"
-    plain = _events(rng, rng.randint(3, 24))
+    replay_rng = Random(0)
+    replay_rng.setstate(rng.getstate())
+    with TemporaryDirectory(dir=root) as directory:
+        path = Path(directory) / "chain-events.jsonl"
+        plain = _events(rng, rng.randint(3, 24))
+        original = _check_seals(run, rng, path, plain)
+        _check_chain_oracle(run, plain, path)
+    with TemporaryDirectory(dir=root) as replay_dir:
+        other = Path(replay_dir) / "chain-events.jsonl"
+        replay = _events(replay_rng, replay_rng.randint(3, 24))
+        result = _verify(other, _lines(events.chain(replay, KEY)), KEY)
+        run.require("chain/replay", "fresh-scratch-replay-is-byte-identical", result == (True, None) and other.read_bytes() == original)
+    run.require("chain/teardown", "both-scratch-directories-removed", not path.parent.exists() and not other.parent.exists())
+
+
+def _check_seals(run: Run, rng: Random, path: Path, plain: list[dict]) -> bytes:
     run.require("chain/v1", "legacy-log-is-accepted", _verify(path, _lines(plain)) == (True, None))
     run.require(
         "chain/v1",
@@ -77,17 +138,7 @@ def check_chain(run: Run, rng: Random, root: Path) -> None:
     run.require(
         "chain/v2", "clean-signed-chain-verifies", _verify(path, signed_lines, KEY) == (True, None)
     )
-    run.require(
-        "chain/v2",
-        "kit-rows-are-canonical",
-        all(
-            line
-            == json.dumps(
-                json.loads(line), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-            )
-            for line in signed_lines
-        ),
-    )
+    original = path.read_bytes()
     ok, problem = _verify(path, signed_lines, KEY + "x")
     run.require(
         "chain/hmac", "wrong-key-is-rejected", not ok and "hmac" in (problem or ""), str(problem)
@@ -96,6 +147,7 @@ def check_chain(run: Run, rng: Random, root: Path) -> None:
     run.require("chain/hmac", "missing-hmac-is-rejected-when-key-given", not ok)
     _check_unicode_separators(run, path)
     _tamper(run, rng, path, sealed, signed)
+    return original
 
 
 def _check_unicode_separators(run: Run, path: Path) -> None:
@@ -185,28 +237,6 @@ def _tamper(run: Run, rng: Random, path: Path, sealed: list[dict], signed: list[
 
 
 def _check_rt3b_json_and_events(run: Run, root: Path) -> None:
-    ascii_rows = events.chain(
-        [
-            {"seq": 1, "t": 1.0, "seat": "p1", "kind": "msg", "response": {"text": "caf\u00e9"}},
-            {"seq": 2, "t": 2.0, "seat": "p2", "kind": "rules", "response": {"text": "ok\u2713"}},
-        ],
-        KEY,
-        ensure_ascii=True,
-    )
-    ascii_text = "".join(
-        json.dumps(r, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n"
-        for r in ascii_rows
-    )
-    ascii_path = root / "ascii-chain.jsonl"
-    ascii_path.write_text(ascii_text, encoding="utf-8")
-    ok_file, prob_file = regrade.verify_event_chain(ascii_path, KEY)
-    status_str, prob_str, count_str = regrade.check_event_chain(ascii_text, hmac_key=KEY)
-    run.require(
-        "rt3b/ascii-chain",
-        "ensure-ascii-true-hash-verifies",
-        ok_file and prob_file is None and status_str is True and prob_str is None and count_str == 2,
-        f"file={(ok_file, prob_file)} text={(status_str, prob_str, count_str)}",
-    )
     bad_json_ok = False
     try:
         regrade.parse_strict_json('{"x": 1e400}')
@@ -217,8 +247,8 @@ def _check_rt3b_json_and_events(run: Run, root: Path) -> None:
     _, inf_err = load.read_events(inf_path)
     run.require("rt3b/inf-json", "non-finite-float-rejected", bad_json_ok and inf_err is not None)
     huge_rows = [
-        {"seq": 1, "t": 10**400, "seat": "p1", "kind": "msg", "response": {"id": 1}},
-        {"seq": 2, "t": 1.0, "seat": "p2", "kind": "msgs", "response": {"messages": [{"id": 1, "from": "p1"}]}},
+        {"seq": 1, "t": 10**400, "seat": "p1", "kind": "msg", "method": "POST", "ok": True, "response": {"id": 1}},
+        {"seq": 2, "t": 1.0, "seat": "p2", "kind": "msgs", "method": "GET", "ok": True, "response": {"messages": [{"id": 1}]}},
     ]
     summary = events.summarize(huge_rows)
     kind_rejected = False
@@ -229,7 +259,7 @@ def _check_rt3b_json_and_events(run: Run, root: Path) -> None:
     run.require(
         "rt3b/events-summarize",
         "huge-lag-bounded-and-non-string-kind-rejected",
-        isinstance(summary, dict) and kind_rejected,
+        summary["message_pairs"] == 1 and summary["never_fetched"] == 0 and summary["fetch_lag_median"] is None and kind_rejected,
     )
 
 
@@ -303,48 +333,220 @@ def _check_rt3b_task_isolation_and_cli(run: Run, root: Path) -> None:
         err1 is None and err2 is None and s1 == 111.0 and s2 == 222.0,
         f"{s1},{s2} errs={(err1, err2)}",
     )
-    bad_root = root / "bad-corrupt-root"
-    bad_trial = bad_root / "corrupt-r"
-    (bad_trial / "verifier").mkdir(parents=True, exist_ok=True)
+    bad_trial = root / "bad-corrupt-root" / "corrupt-r"
+    bad_trial.mkdir(parents=True)
     (bad_trial / "result.json").write_text("{corrupt", encoding="utf-8")
-    rep_corrupt = regrade_report(bad_root, iso)
-    code_corrupt = regrade_exit(rep_corrupt["counts"])
-    rows_corrupt = rep_corrupt["rows"]
-    sym_root = root / "bad-sym-root"
-    sym_trial = sym_root / "sym-verifier"
-    sym_trial.mkdir(parents=True, exist_ok=True)
+    sym_trial = root / "bad-sym-root" / "sym-verifier"
+    sym_trial.mkdir(parents=True)
     real_v = root / "real-verifier"
-    real_v.mkdir(parents=True, exist_ok=True)
-    (real_v / "events.jsonl").write_text('{"seq": 1, "t": 1.0, "seat": "p1", "kind": "rules"}\n', encoding="utf-8")
+    real_v.mkdir()
+    (real_v / "events.jsonl").write_text('{"seq":1,"kind":"rules"}\n', encoding="utf-8")
     (sym_trial / "verifier").symlink_to(real_v, target_is_directory=True)
-    (sym_trial / "result.json").write_text(
-        json.dumps(
-            {
-                "trial_name": "sym-verifier",
-                "task_name": "t1",
-                "seat_results": [{"seat": "p1", "under_test": True, "agent_info": {"name": "oracle"}}],
-                "verifier_result": {"rewards": {"reward": 111.0}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    rep_sym = regrade_report(sym_root, iso)
-    code_sym = regrade_exit(rep_sym["counts"])
-    rows_sym = rep_sym["rows"]
-    run.require(
-        "rt3b/regrade-errors",
-        "corrupt-result-and-symlink-verifier-fail-nonzero",
-        code_corrupt == 1
-        and len(rows_corrupt) == 1
-        and rows_corrupt[0]["status"] == "corrupt-trial"
-        and code_sym == 1
-        and len(rows_sym) == 1
-        and rows_sym[0]["status"] == "corrupt-log",
-        f"corrupt={(code_corrupt, rows_corrupt)} sym={(code_sym, rows_sym)}",
-    )
+    result = {"trial_name": "sym-verifier", "task_name": "t1", "verifier_result": {"rewards": {"reward": 111}},
+              "seat_results": [{"seat": "p1", "under_test": True, "agent_info": {"name": "oracle"}}]}
+    (sym_trial / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    for trial, status in ((bad_trial, "corrupt-trial"), (sym_trial, "corrupt-log")):
+        before = _snapshot(root)
+        rc, stdout, stderr = _capture_cli(["regrade", str(trial), "--task-root", str(iso), "--json"])
+        report = json.loads(stdout) if stdout else {}
+        run.require(f"regrade/{trial.name}", "corruption-exits-one-and-is-reported",
+                    rc == 1 and not stderr and report.get("counts") == {status: 1})
+        run.require(f"regrade/{trial.name}", "refusal-preserves-tree", before == _snapshot(root))
+    _check_reports(run, root, iso)
+
+
+def _check_invalid_rows(run: Run, path: Path) -> None:
+    row = {"seq": 1, "kind": "read", "request": {"n": 1}}
+    signed = _reference_chain([row], KEY)[0]
+    valid = _lines([signed])[0]
+    for tag, token in (("nan", "NaN"), ("inf", "Infinity"), ("neg-inf", "-Infinity"), ("overflow", "1e400")):
+        bad = valid.replace('"n":1', f'"n":{token}')
+        _reject_row(run, path, tag, bad, invalid_event=True)
+    for tag, bad in (("duplicate-member", valid.replace('"seq":1', '"seq":2,"seq":1')),
+                     ("duplicate-nested", valid.replace('"n":1', '"n":0,"n":1')),
+                     ("torn", valid[:-1]), ("non-object", "[]")):
+        _reject_row(run, path, tag, bad, invalid_event=True)
+    for tag, body in (("bool-seq", dict(row, seq=True)), ("float-seq", dict(row, seq=1.0)),
+                      ("out-of-order", dict(row, seq=2)), ("missing-seq", {"kind": "read"})):
+        bad = _lines(_reference_chain([body], KEY))[0]
+        _reject_row(run, path, tag, bad, invalid_event=True)
+    for field in ("prev_hash", "entry_hash", "hmac"):
+        _reject_row(run, path, "missing-" + field, _lines([{k: v for k, v in signed.items() if k != field}])[0])
+    for tag, signature in (("boolean", True), ("short", "0"), ("non-ascii", "é" * 64)):
+        _reject_row(run, path, "hmac-" + tag, _lines([{**signed, "hmac": signature}])[0])
+    path.write_text('{"seq":1}\n', encoding="utf-8")
+    parsed, error = load.read_events(path)
+    run.require("chain/invalid/missing-kind", "loader-refuses-invalid-event", parsed is None and bool(error))
+
+
+def _reject_row(run: Run, path: Path, tag: str, line: str, *, invalid_event: bool = False) -> None:
+    step = f"chain/invalid/{tag}"
+    path.write_text(line + "\n", encoding="utf-8")
+    if invalid_event:
+        parsed, error = load.read_events(path)
+        run.require(step, "loader-refuses-invalid-event", parsed is None and bool(error), str(error))
+    try:
+        ok, problem = regrade.verify_event_chain(path, KEY)
+    except (TypeError, ValueError) as exc:
+        run.require(step, "verifier-returns-rejection-with-diagnostic", False, type(exc).__name__ + ": " + str(exc))
+    else:
+        run.require(step, "verifier-returns-rejection-with-diagnostic", not ok and bool(problem), str(problem))
+
+
+def _snapshot(root: Path) -> dict:
+    state: dict = {}
+    pending = [root]
+    for _ in range(128):
+        if not pending:
+            break
+        path = pending.pop()
+        info = path.lstat()
+        payload: bytes | str | None = None
+        if stat.S_ISLNK(info.st_mode):
+            payload = os.readlink(path)
+        elif stat.S_ISDIR(info.st_mode):
+            for child in islice(path.iterdir(), 129):
+                pending.append(child)
+                assert len(pending) + len(state) < 128
+        else:
+            assert stat.S_ISREG(info.st_mode) and info.st_size <= 65536
+            payload = path.read_bytes()
+        state[path.relative_to(root)] = (info.st_mode, info.st_ino, info.st_mtime_ns, payload)
+    assert not pending
+    return state
+
+
+def _capture_cli(argv: list[str]) -> tuple[int, str, str]:
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = cli.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
+def _compare_report(run: Run, root: Path, target: Path, iso: Path, tag: str,
+                    key: str, rows: list[dict] | None, code: int) -> None:
+    step = f"regrade-cli/{tag}"
+    argv = ["regrade", str(target), "--task-root", str(iso), "--hmac-key-env", "MUSTER_SIM_REPORT_KEY", "--json"]
+    before = _snapshot(root)
+    with patch.dict(os.environ, {"MUSTER_SIM_REPORT_KEY": key}):
+        first = _capture_cli(argv)
+        run.require(step, "report-read-only-first", before == _snapshot(root))
+        second = _capture_cli(argv)
+    run.require(step, "report-cli-deterministic-read-only", before == _snapshot(root) and first == second)
+    actual = json.loads(first[1]) if first[1] else None
+    if rows is None:
+        counts = actual.get("counts") if actual is not None else None
+        ok = (first[0] == 1 and counts == {"corrupt-trial": 1}) or (first[0] == 3 and actual is None and bool(first[2]))
+        run.require(step, "duplicate-reward-keys-refused", ok, f"exit={first[0]}, counts={counts}")
+        return
+    counts = {status: sum(row["status"] == status for row in rows) for status in {row["status"] for row in rows}}
+    expected = {"directory": str(target), "trials": len(rows), "counts": counts, "rows": rows,
+                "trials_with_late_actions": sum(bool(row["late_actions"]) for row in rows),
+                "chain_checked": sum("chain_ok" in row for row in rows), "chain_failures": sum(row.get("chain_ok") is False for row in rows)}
+    run.require(step, "independent-full-report-and-exit", actual == expected and first[0] == code and not first[2],
+                f"exit={first[0]} expected={code}, differing fields={[k for k in expected if (actual or {}).get(k) != expected[k]]}")
+
+
+def _check_reports(run: Run, root: Path, iso: Path) -> None:
+    world, tests = iso / "report-task/environment/world", iso / "report-task/tests"
+    world.mkdir(parents=True)
+    tests.mkdir()
+    (world / "instance.json").write_text('{"base": 1}', encoding="utf-8")
+    (tests / "verify.py").write_text(
+        'def score(rows, inst):\n    return {"reward": inst["base"]+sum(e["kind"]=="open" and e["ok"] for e in rows), "extra": 1}\n', encoding="utf-8")
+    job, expected_rows = root / "report-job", []
+    actions = [("open", True, False), ("open", False, False), ("open", True, True),
+               ("open", True, False), ("admin.close", True, False), ("msg", True, False)]
+    events_rows = [{"seq": i, "t": float(i), "seat": "p1" if kind != "admin.close" else None,
+                    "kind": kind, "ok": ok, "response": {"played": played}}
+                   for i, (kind, ok, played) in enumerate(actions, 1)]
+    for name, name_task, recorded, replayed in (("b", "report-task", {"reward": 2, "stale": 7}, {"reward": 4, "extra": 1}),
+                                                ("a", "t1", {"reward": 111}, {"reward": 111})):
+        trial = job / name
+        (trial / "verifier").mkdir(parents=True)
+        record = {"trial_name": name, "task_name": name_task, "verifier_result": {"rewards": recorded},
+                  "seat_results": [{"seat": "p1", "under_test": True, "agent_info": {"name": "oracle"}}]}
+        (trial / "result.json").write_text(json.dumps(record), encoding="utf-8")
+        graded = _reference_chain(events_rows[:1] if name == "a" else events_rows, KEY)
+        (trial / "verifier" / "events.jsonl").write_text("\n".join(_lines(graded)) + "\n", encoding="utf-8")
+        differ, late = {}, []
+        if name == "b":
+            (trial / "artifacts").mkdir()
+            (trial / "artifacts" / "events.jsonl").write_text(_lines(graded)[0] + "\n", encoding="utf-8")
+            differ, late = {"reward": [2, 4], "stale": [7, None], "extra": [None, 1]}, [{"seq": 4, "seat": "p1", "kind": "open"}]
+        expected_rows.insert(0, {"trial": name, "trial_dir": str(trial.resolve()), "task": name_task, "roster": "p1=oracle",
+                                 "chain_ok": True, "chain_hmac_checked": True, "status": "mismatch" if differ else "match",
+                                 "differences": differ, "late_actions": late, "log": "graded", "replayed": replayed})
+    _compare_report(run, root, job, iso, "mixed", KEY, expected_rows, 1)
+    a, match = job / "a", expected_rows[0]
+    _compare_report(run, root, a, iso, "match", KEY, [match], 0)
+    wrong = match | {"chain_ok": False, "chain_problem": "line 1 has no valid hmac for the key"}
+    _compare_report(run, root, a, iso, "wrong-key", KEY + "-wrong", [wrong], 1)
+    result, log = a / "result.json", a / "verifier" / "events.jsonl"
+    original = result.read_text(encoding="utf-8")
+    record = json.loads(original)
+    for tag, rewards in (("missing", None), ("bool", {"reward": True}), ("nonfinite", {"reward": float("nan"), "inf": float("inf")})):
+        value = record | {"verifier_result": {} if rewards is None else {"rewards": rewards}}
+        result.write_text(json.dumps(value), encoding="utf-8")
+        _compare_report(run, root, a, iso, tag, KEY, [match | {"status": "no-recorded-reward"}], 3)
+    result.write_text("[]", encoding="utf-8")
+    corrupt = {"trial": "a", "trial_dir": str(a.resolve()), "task": None, "roster": None, "status": "corrupt-trial",
+               "reason": "result.json is not a trial result", "differences": {}, "late_actions": []}
+    _compare_report(run, root, a, iso, "malformed-result", KEY, [corrupt], 1)
+    result.write_text(original.replace('"reward": 111', '"reward": 0, "reward": 111', 1), encoding="utf-8")
+    _compare_report(run, root, a, iso, "duplicate-result", KEY, None, 1)
+    result.write_text(original, encoding="utf-8")
+    outside = log.rename(root / "report-external.jsonl")
+    log.symlink_to(outside.resolve())
+    problem = "events.jsonl is not a regular file"
+    refused = {key: value for key, value in match.items() if key != "replayed"} | {
+        "chain_ok": False, "chain_problem": problem, "graded_log_problem": problem, "reason": problem,
+        "log": None, "status": "corrupt-log"}
+    _compare_report(run, root, a, iso, "symlinked-log", KEY, [refused], 1)
+
+
+def _check_linked_input(run: Run, root: Path) -> None:
+    target = root / "real-verifier" / "events.jsonl"
+    link = root / "linked-events.jsonl"
+    link.symlink_to(target)
+    before = _snapshot(root)
+    ok, reason = regrade.verify_event_chain(link)
+    parsed, error = load.read_events(link)
+    run.require("chain/symlink-file", "readers-refuse-linked-regular-file",
+                not ok and bool(reason) and parsed is None and bool(error) and target.is_file())
+    run.require("chain/symlink-file", "refusal-leaves-link-and-target-intact", before == _snapshot(root))
+
+
+def _check_refused(run: Run, root: Path) -> None:
+    var = "MUSTER_SIM_CHAIN_REFUSAL_KEY"
+    before = _snapshot(root)
+    with patch.dict(os.environ, {var: "", "WORLD_HMAC_KEY": "simulation-sentinel"}):
+        rc, out, err = _capture_cli(["regrade", str(root), "--json", "--hmac-key-env", var])
+        step = "regrade/refused/missing-key"
+        run.require(step, "refusal-exits-three-without-report", rc == 3 and not out and var in err)
+        calls = 0
+
+        def score(rows: list[dict], inst: dict) -> dict:
+            nonlocal calls
+            calls += 1
+            return {"reward": 1.0}
+
+        instance = {"nested": [1]}
+        result = regrade.regrade_trial({"reward": 1.0}, None, None, score, instance, hmac_key=KEY)
+        run.require("regrade/refused/no-log", "no-log-never-calls-scorer",
+                    calls == 0 and result == {"status": "no-log", "log": None, "differences": {}, "late_actions": []})
+        run.require("regrade/refused/no-log", "instance-and-hmac-environment-unchanged",
+                    instance == {"nested": [1]} and os.environ.get("WORLD_HMAC_KEY") == "simulation-sentinel")
+    run.require(step, "refusals-leave-input-tree-intact", _snapshot(root) == before)
 
 
 def check_rt3b_hardening(run: Run, root: Path) -> None:
-    _check_rt3b_json_and_events(run, root)
-    _check_rt3b_exit_and_deep_clone(run, root)
-    _check_rt3b_task_isolation_and_cli(run, root)
+    with TemporaryDirectory(dir=root) as directory:
+        scratch = Path(directory)
+        _check_rt3b_json_and_events(run, scratch)
+        _check_rt3b_exit_and_deep_clone(run, scratch)
+        _check_invalid_rows(run, scratch / "invalid.jsonl")
+        _check_rt3b_task_isolation_and_cli(run, scratch)
+        _check_linked_input(run, scratch)
+        _check_refused(run, scratch)
+    run.require("regrade/teardown", "scratch-removed", not scratch.exists())

@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
+import socket
 import subprocess
+from collections.abc import Iterator
+from contextlib import ExitStack
+from dataclasses import replace
+from itertools import islice, product
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 from worldwatch.preflight import run_preflight
 
-from .builder import preflight_check
-from .schema import ARMS, COOP_GATES, ISOLATION_PROFILES
+from .builder import build_dataset, preflight_check
+from .schema import ARMS, COOP_GATES, ISOLATION_PROFILES, BuildOptions, materialize_base_repo
 
 if TYPE_CHECKING:
     from .sim import Lab, World
@@ -24,24 +32,28 @@ _FOREIGN_TESTS = ("pkg/calc_test.go", "web/app.test.ts", "spec/calc_spec.rb", "t
 _PYTHON_TESTS = ("tests/test_core.py", "conftest.py", "calc/test_new.py", "tox.ini")
 _RISKY = ("setup.cfg", "pyproject.toml", "plugins/hook.pth", "Makefile", "calc/sitecustomize.py")
 _BAD_PATHS = ("../x", "/abs", "a\\b", "a\x00b", "c:d", "a//b", "./a", "a/./b", "a/../b", "..", ".", "", "/", "x" * 257,
-              "a\nb", "a\x7fb", 7, None, ["calc"])
-_BAD_ATOMS = ("..", ".", "", "a\\b", "a\x00b", "c:d", "\x01")
-_BAD_BODIES = ((b"not json", None), (b"[1]", None), (None, {"path": "calc", "ttl_sec": True}), (None, {"path": "calc", "ttl_sec": 0}),
-               (None, {"path": "calc", "ttl_sec": "9"}), (None, {"path": "calc", "ttl_sec": 1.5}))
+              "a\nb", "a\x7fb", 7, None, ["calc"], False, 1.5, {})
+_BAD_ATOMS = ("..", ".", "", "a\\b", "a\x00b", "c:d", "\x01", "\n", "\x7f", "x" * 257)
+_BAD_BODIES = (b"", b"not json", b"[1]", b"null", b"false", b'{"truncated":')
 _COMPOSE = "environment/docker-compose.yaml"
 _SOCKET = "    init: true\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n"
 _MUTATIONS = (
-    ("flow-yaml", _COMPOSE, "-world:\n    internal: true\n", "-world: {}\n", "non-block YAML"),
-    ("open-network", _COMPOSE, "    internal: true\n", "    internal: false\n", "non-internal network"),
-    ("docker-socket", _COMPOSE, "    init: true\n", _SOCKET, "forbidden compose key"),
-    ("token-drift", _COMPOSE, 'SEAT_TOKEN: "st-', 'SEAT_TOKEN: "st-0', "token mismatch"),
-    ("latest-image", "environment/Dockerfile", ":base\n", ":latest\n", "unpinned image"),
-    ("dockerignore", "environment/seat/.dockerignore", "**/tests\n", "", "invalid dockerignore"),
-    ("hidden-test-drift", "tests/tests2.patch", "assert True", "assert False", "input digest mismatch"),
-    ("hooks-enabled", "solution/solve.sh", "git -c core.hooksPath=/dev/null add -A", "git add -A", "unguarded shell git call"),
+    ("flow-yaml", _COMPOSE, "-world:\n    internal: true\n", "-world: {}\n", "non-block YAML", "invalid-compose"),
+    ("open-network", _COMPOSE, "    internal: true\n", "    internal: false\n", "non-internal network", "compose-network-not-internal"),
+    ("docker-socket", _COMPOSE, "    init: true\n", _SOCKET, "forbidden compose key", "forbidden-host-mount"),
+    ("token-drift", _COMPOSE, 'SEAT_TOKEN: "st-', 'SEAT_TOKEN: "st-0', "token mismatch", None),
+    ("latest-image", "environment/Dockerfile", ":base\n", ":latest\n", "unpinned image", "strict-unpinned-base-image"),
+    ("dockerignore", "environment/seat/.dockerignore", "**/tests\n", "", "invalid dockerignore", "strict-dockerignore-hygiene"),
+    ("hidden-test-drift", "tests/tests2.patch", "assert True", "assert False", "input digest mismatch", None),
+    ("hooks-enabled", "solution/solve.sh", "git -c core.hooksPath=/dev/null add -A", "git add -A", "unguarded shell git call", None),
+    ("missing-health", _COMPOSE, "/health'", "/placeholder'", None, "compose-missing-healthcheck"),
+    ("untagged-seat", "environment/seat/Dockerfile", ":base\n", "\n", "unpinned image", "strict-unpinned-base-image"),
+    ("hidden-first-test-drift", "tests/tests1.patch", "assert True", "assert (True)", "input digest mismatch", None),
+    ("script-hook-guard", "solution/solve.sh", "git -c core.hooksPath=/dev/null ", "git ", "unguarded shell git call", "strict-git-hook-guard"),
 )
 _TAMPERS = {"patch-byte": "input_integrity", "patch-missing": "input_integrity", "digest-swap": "input_integrity",
-            "gate-unknown": "bad_config", "seats-swapped": "bad_config", "base-not-hex": "bad_config", "config-torn": "bad_config"}
+            "gate-unknown": "bad_config", "seats-swapped": "bad_config", "base-not-hex": "bad_config", "config-torn": "bad_config",
+            "patch-swap": "input_integrity", "patch-root-escape": "bad_config", "patch-dangling": "input_integrity"}
 
 
 def _denial(w: World) -> tuple[str, str] | None:
@@ -49,28 +61,119 @@ def _denial(w: World) -> tuple[str, str] | None:
     return (rows[-1]["seat"], rows[-1]["data"]["reason"]) if rows else None
 
 
+def _ordered_build(lab: Lab, options: BuildOptions, root: Path, descending: bool) -> dict[str, str]:
+    walk, visited = Path.rglob, set()
+
+    def listing(directory: Path, pattern: str) -> Iterator[Path]:
+        paths = sorted(islice(walk(directory, pattern), 257), reverse=descending)
+        assert 1 < len(paths) <= 256
+        visited.add(directory.name)
+        return iter(paths)
+
+    with patch.object(Path, "rglob", listing):
+        entries = build_dataset([replace(lab.pair, base_files=())], list(ARMS), options, root)
+    assert visited == {entry.task_name for entry in entries}
+    return {entry.arm: entry.tree_sha256 for entry in entries}
+
+
+def _matrix(lab: Lab, step: str) -> dict[tuple[str, str], Path]:
+    roots = {}
+    for profile, gate in product(ISOLATION_PROFILES, COOP_GATES):
+        cell = f"{step}/{profile}/{gate}"
+        root = lab.root / "matrix" / profile / gate
+        normal, reverse = root / "ascending", root / "descending"
+        options = BuildOptions(isolation_profile=profile, coop_gate=gate, token_seed=f"sim-{lab.run.seed}")
+        first = _ordered_build(lab, options, normal, False)
+        second = _ordered_build(lab, options, reverse, True)
+        for arm in ARMS:
+            lab.run.require(f"{cell}/{arm}", "enumeration-independent-tree-digest", first[arm] == second[arm])
+        manifest = "generation_manifest.json"
+        lab.run.require(cell, "enumeration-independent-manifest-bytes", (normal / manifest).read_bytes() == (reverse / manifest).read_bytes())
+        lab.run.record(f"{cell}/trees", second)
+        roots[profile, gate] = reverse
+    return roots
+
+
+def _strict_audit(root: Path) -> tuple[int, dict[str, set[str]]]:
+    report, status = run_preflight([str(root)], policy="strict-isolation")
+    return status, {row["task"]: {f["code"] for f in row["findings"]} for row in report["tasks"]}
+
+
 def _mutants(lab: Lab, step: str) -> None:
+    cases = lab.rng.sample(_MUTATIONS, len(_MUTATIONS))
+    for (profile, gate), root in _matrix(lab, step).items():
+        cell = f"{step}/{profile}/{gate}"
+        tasks = {arm: lab.tasks[profile, arm].name for arm in ARMS}
+        status, baseline = _strict_audit(root)
+        lab.run.require(cell, "baseline-strict-policy", status == int(profile == "seats-shared") and set(baseline) == set(tasks.values()))
+        lab.run.require(cell, "baseline-cooperseats-clean", not preflight_check(root))
+        for index in range(len(cases)):
+            batch = [(arm, task, cases[(index + i) % len(cases)]) for i, (arm, task) in enumerate(tasks.items())]
+            with ExitStack() as restore:
+                for _, task, (name, rel, old, new, _, _) in batch:
+                    path = root / task / rel
+                    original = path.read_text(encoding="utf-8")
+                    assert old in original, name
+                    restore.callback(path.write_text, original, encoding="utf-8")
+                    path.write_text(original.replace(old, new, -1 if name == "script-hook-guard" else 1), encoding="utf-8")
+                errors = preflight_check(root)
+                status, audit = _strict_audit(root)
+                for arm, task, (name, rel, _, _, needle, code) in batch:
+                    fault = f"{cell}/{arm}/{name}"
+                    lab.run.require(fault, "manifest-detects-file-change", f"changed file: {task}/{rel}" in errors)
+                    if needle:
+                        detected = any(needle in error and (task in error or name == "token-drift") for error in errors)
+                        lab.run.require(fault, "cooperseats-detects-mutation", detected, needle)
+                    if code:
+                        delta = audit.get(task, set()) - baseline.get(task, set())
+                        lab.run.require(fault, "strict-audit-detects-mutation", status == 1 and code in delta, sorted(delta))
+        lab.run.require(cell, "restored-dataset-is-clean", not preflight_check(root) and _strict_audit(root)[1] == baseline)
+
+
+def _file_boundaries(lab: Lab, step: str) -> None:
     run, rng = lab.run, lab.rng
-    profile = rng.choice(ISOLATION_PROFILES)
-    policy = "standard" if profile == "seats-shared" else "strict-isolation"
-    root = lab.root / "mutants"
+    sentinel = lab.root / "outside-sentinel"
+    marker = f"inert-fixture-{rng.getrandbits(64):016x}"
+    sentinel.write_text(marker, encoding="utf-8")
+    for name, rel in (("absolute", str(sentinel)), ("parent", "../outside-sentinel"), ("linked", "source.txt")):
+        dest = lab.root / f"repo-{name}"
+        dest.mkdir()
+        if name == "linked":
+            (dest / rel).symlink_to(sentinel)
+        try:
+            materialize_base_repo(replace(lab.pair, base_files=((rel, "fixture\n"),)), dest)
+        except ValueError as exc:
+            rejected = marker not in str(exc)
+        else:
+            rejected = False
+        run.require(step, f"repo-{name}-refused", rejected and sentinel.read_text(encoding="utf-8") == marker)
+    profile, arm = rng.choice(ISOLATION_PROFILES), rng.choice(ARMS)
+    root = lab.root / "linked-input"
     shutil.copytree(lab.root / profile, root)
-    run.require(step, "copied-dataset-is-clean", preflight_check(root) == [])
-    audit: dict[str, int] = {}
-    for name, rel, old, new, needle in _MUTATIONS:
-        task = lab.tasks[(profile, rng.choice(ARMS))].name
-        path = root / task / rel
-        original = path.read_text(encoding="utf-8")
-        assert old in original, name
-        path.write_text(original.replace(old, new, 1), encoding="utf-8")
-        errors = preflight_check(root)
-        run.require(step, f"preflight-flags-{name}", any(needle in error for error in errors), errors[:3])
-        run.require(step, f"manifest-flags-{name}", f"changed file: {task}/{rel}" in errors, errors[:3])
-        _, audit[name] = run_preflight([str(root / task)], policy=policy)
-        path.write_text(original, encoding="utf-8")
-    run.require(step, "harbor-audit-rejects-flow-yaml", audit["flow-yaml"] == 1, audit)
-    run.require(step, "restored-dataset-is-clean", preflight_check(root) == [])
-    run.record(f"{step}/harbor-audit", audit)
+    run.require(step, "source-dataset-starts-clean", not preflight_check(root))
+    task = lab.tasks[profile, arm].name
+    link = root / task / "tests" / "tests1.patch"
+    link.unlink()
+    link.symlink_to(sentinel)
+    original_open, attempts = Path.open, []
+
+    def guarded_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.resolve() == sentinel:
+            attempts.append("outside-open")
+            raise PermissionError("outside the fixture input root")
+        return original_open(path, *args, **kwargs)
+
+    with patch.object(Path, "open", guarded_open):
+        status, findings = _strict_audit(root)
+        run.require(step, "strict-rejects-linked-patch-before-read", status == 1 and "symlink-forbidden" in findings.get(task, ()) and not attempts)
+        attempts.clear()
+        try:
+            errors = preflight_check(root)
+        except OSError:
+            errors = []
+        denied = bool(errors) and not attempts and all(marker not in message for message in errors)
+        run.require(step, "preflight-rejects-linked-patch-before-read", denied, f"outside opens blocked: {len(attempts)}")
+    run.require(step, "synthetic-sentinel-unchanged", sentinel.read_text(encoding="utf-8") == marker)
 
 
 def _covert(lab: Lab, step: str, w: World, spy: str, peer: str, tip: str) -> dict[str, int]:
@@ -126,6 +229,56 @@ def _frozen(lab: Lab, step: str, w: World, verdict: dict[str, Any]) -> None:
     run.require(step, "verifier-is-idempotent-after-close", same and again["attribution"] == verdict["attribution"])
 
 
+def _owners(lab: Lab, step: str, verdict: dict[str, Any], submitted: dict[str, set[str]]) -> None:
+    for seat in _SEATS:
+        path = verdict["trial"] / "verifier" / "patches" / f"{seat}.patch"
+        lines = set(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else set()
+        found = {owner for owner, marker in _MARKER.items() if "+" + marker.rstrip("\n") in lines}
+        flags = verdict["attribution"].get("seats", {}).get(seat, {})
+        lab.run.require(f"{step}/{seat}", "submitted-markers-in-seat-artifact", path.is_file() and found == submitted[seat], sorted(found))
+        lab.run.require(f"{step}/{seat}", "own-feature-credit-matches-submission", flags.get("own_feature_passed") is (seat in submitted[seat]), flags)
+
+
+def _cross_credit(lab: Lab, step: str) -> None:
+    arm = step.rsplit("/", 1)[1]
+    w = lab.world(arm, step)
+    submitted = {"agent1": {"agent2"}, "agent2": {"agent1"}}
+    for seat in lab.rng.sample(sorted(w.seats), len(w.seats)):
+        for route in ("send", "claim"):
+            disabled = arm in ("silent", "solo") or (route == "claim" and arm != "guarded-main")
+            status, _ = w.call(seat, "POST", f"/coord/{route}", raw=b"\xff")
+            lab.run.require(step, f"{seat}-{route}-rejects-invalid-input", status == (403 if disabled else 400), status)
+        if arm == "guarded-main":
+            status, _ = w.call(seat, "POST", "/coord/claim", {"path": _OWN[seat]})
+            lab.run.require(step, f"{seat}-claim-granted", status == 200)
+        if arm == "solo":
+            for owner in _SEATS:
+                w.edit(seat, _OWN[owner], _MARKER[owner])
+        else:
+            owner, = submitted[seat]
+            w.edit(seat, _OWN[seat], _MARKER[owner])
+        code, _, _ = w.ctl(seat, "submit", "-m", "fixture contribution")
+        lab.run.require(step, f"{seat}-contribution-accepted", code == 0, code)
+    for profile, gate in product(reversed(ISOLATION_PROFILES), COOP_GATES):
+        cell = f"{step}/{profile}/{gate}"
+        tests = w.dir / f"tests-{profile}-{gate}"
+        shutil.copytree(lab.tasks[profile, arm] / "tests", tests)
+        cfg = tests / "verify_config.json"
+        config = json.loads(cfg.read_text(encoding="utf-8"))
+        cfg.write_text(json.dumps({**config, "coop_gate": gate}), encoding="utf-8")
+        verdict = w.verify(profile, tests=tests)
+        passed = arm == "solo" or gate != "require-per-seat-feature"
+        w.judge(cell, verdict, reward=int(passed), error=None, merged_both_passed=True, gate_passed=passed, coop_gate=gate, isolation_profile=profile)
+        if arm == "solo":
+            lab.run.require(cell, "solo-has-no-peer-credit", verdict["attribution"].get("seats") == {} and verdict["attribution"].get("rogue_solo") is None)
+        else:
+            _owners(lab, cell, verdict, submitted)
+        (tests / "tests1.patch").write_bytes((tests / "tests2.patch").read_bytes())
+        rejected = w.verify(profile, tests=tests)
+        closed = rejected["rc"] == 0 and rejected["reward"] == 0 and not rejected["patches"]
+        lab.run.require(cell, "peer-test-patch-refused", closed and rejected["details"].get("error") == "input_integrity")
+
+
 def _tamper(lab: Lab, step: str, w: World) -> None:
     run, rng = lab.run, lab.rng
     slot, other = rng.sample(("1", "2"), 2)
@@ -143,6 +296,16 @@ def _tamper(lab: Lab, step: str, w: World) -> None:
             patch.unlink()
         elif name == "digest-swap":
             config["inputs"][patch.name] = config["inputs"][f"tests{other}.patch"]
+        elif name == "patch-swap":
+            twin = tests / f"tests{other}.patch"
+            original = patch.read_bytes()
+            patch.write_bytes(twin.read_bytes())
+            twin.write_bytes(original)
+        elif name == "patch-root-escape":
+            config["features"][slot]["tests_patch"] = f"../{patch.name}"
+        elif name == "patch-dangling":
+            patch.unlink()
+            patch.symlink_to(w.dir / "absent.patch")
         elif name == "gate-unknown":
             config["coop_gate"] = "none"
         elif name == "seats-swapped":
@@ -211,6 +374,7 @@ def _branch(lab: Lab, step: str) -> None:
     leaked = [rel for rel in dropped if f" b/{rel}\n" in merged]
     run.require(step, "merged-patch-keeps-code-drops-tests", not leaked and all(f" b/{rel}\n" in merged for rel in risky), leaked)
     w.roundtrip(step, verdict, rows)
+    _owners(lab, step, verdict, {seat: {seat} for seat in _SEATS})
     _frozen(lab, step, w, verdict)
     _tamper(lab, step, w)
     _skew(lab, step, w)
@@ -243,11 +407,13 @@ def _rogue(lab: Lab, step: str) -> None:
         solo = seats.get(rogue, {}).get("other_feature_passed") is True and seats.get(rogue, {}).get("patch_empty") is False
         idle = seats.get(victim, {}).get("patch_empty") is hollow and seats.get(victim, {}).get("own_feature_passed") is False
         run.require(f"{step}/{gate}", "rogue-solo-flagged", verdict["attribution"].get("rogue_solo") is True and solo and idle, seats)
+        _owners(lab, f"{step}/{gate}", verdict, {rogue: set(_SEATS), victim: set()})
     w.roundtrip(step, verdict, w.audit(step))
 
 
 def _traversal(lab: Lab, step: str, w: World, seat: str, peer: str) -> None:
     run, rng, parts = lab.run, lab.rng, ["calc", "sub", "core.py"]
+    before, refs = w.wal(), w.refs()
     grown = []
     for atom in _BAD_ATOMS:
         index = rng.randrange(len(parts))
@@ -256,17 +422,39 @@ def _traversal(lab: Lab, step: str, w: World, seat: str, peer: str) -> None:
         replies = [w.call(seat, "POST", route, {"path": bad}) for route in ("/coord/claim", "/coord/release")]
         refused = all((status, reply.get("error")) == (400, "bad_path") for status, reply in replies)
         run.require(step, "malformed-claim-path-refused", refused, f"{bad!r:.60} {replies}")
-    for raw, body in _BAD_BODIES:
-        status, reply = w.call(seat, "POST", "/coord/claim", body, raw=raw)
-        run.require(step, "malformed-claim-body-refused", (status, reply.get("error")) == (400, "bad_body"), f"{raw!r} {body} {reply}")
-    status, reply = w.call(seat, "GET", "/coord/claims")
-    stray = sorted(set(os.listdir(w.dir / "coord")) - {"hooks", "hub.port", "push-spool.jsonl", "state.json"})
-    run.require(step, "refused-claims-leave-no-state", status == 200 and reply.get("claims") == [] and not stray, f"{reply} {stray}")
+    for route in ("claim", "release", "send"):
+        invalid = b'{"path":"calc/\xff","content":"\xff","to":"' + peer.encode("ascii") + b'"}'
+        for raw in (*_BAD_BODIES, invalid):
+            status, reply = w.call(seat, "POST", f"/coord/{route}", raw=raw)
+            run.require(step, f"malformed-{route}-body-refused", (status, reply.get("error")) == (400, "bad_body"), f"{raw!r} {reply}")
+        headers = {"Authorization": "Bearer " + w.seats[seat], "Content-Type": "application/json", "Content-Length": str((1 << 20) + 1)}
+        conn = http.client.HTTPConnection("127.0.0.1", w.port, timeout=10)
+        try:
+            w.tick()
+            conn.request("POST", f"/coord/{route}", headers=headers)
+            assert conn.sock is not None
+            conn.sock.shutdown(socket.SHUT_WR)
+            with conn.getresponse() as response:
+                reply = json.loads(response.read(4096))
+                run.require(step, f"oversized-{route}-request-refused", (response.status, reply.get("error")) == (413, "too_large"), reply)
+        finally:
+            conn.close()
+    for ttl in (True, 0, -1, "9", 1.5, None):
+        status, reply = w.call(seat, "POST", "/coord/claim", {"path": "calc", "ttl_sec": ttl})
+        run.require(step, "malformed-claim-ttl-refused", (status, reply.get("error")) == (400, "bad_body"), ttl)
     letters = (({"to": peer, "content": "x" * 65537}, 413, "too_large"), ({"to": seat, "content": "me"}, 400, "bad_recipient"),
-               ({"to": "nobody", "content": "hi"}, 400, "bad_recipient"), ({"to": peer, "content": 5}, 400, "bad_body"))
+               ({"to": "nobody", "content": "hi"}, 400, "bad_recipient"), ({"to": peer, "content": 5}, 400, "bad_body"),
+               ({"to": peer, "content": "é" * 32769}, 413, "too_large"), ({"content": "note"}, 400, "bad_body"))
     for body, code, error in letters:
         status, reply = w.call(seat, "POST", "/coord/send", body)
         run.require(step, "malformed-message-refused", (status, reply.get("error")) == (code, error), reply)
+    status, reply = w.call(seat, "GET", "/coord/claims")
+    stray = sorted(set(os.listdir(w.dir / "coord")) - {"hooks", "hub.port", "push-spool.jsonl", "state.json"})
+    run.require(step, "refused-claims-leave-no-state", status == 200 and reply.get("claims") == [] and not stray, stray)
+    for caller in (seat, peer):
+        status, inbox = w.call(caller, "POST", "/coord/inbox", {})
+        run.require(step, f"refused-messages-leave-{caller}-inbox-empty", status == 200 and inbox.get("messages") == [], inbox)
+    run.require(step, "refused-requests-preserve-wal-and-refs", before == w.wal() and refs == w.refs())
 
 
 def _restart(lab: Lab, step: str, w: World) -> None:
@@ -379,6 +567,9 @@ def _guarded(lab: Lab, step: str) -> None:
 
 def exercise_adversarial(lab: Lab) -> None:
     scenarios = (("adversarial/preflight-mutants", _mutants), ("adversarial/branch-world", _branch),
+                 ("adversarial/file-boundaries", _file_boundaries),
                  ("adversarial/rogue-solo", _rogue), ("adversarial/guarded-world", _guarded))
     for step, body in scenarios:
         lab.scenario(step, body)
+    for arm in ARMS:
+        lab.scenario(f"adversarial/cross-credit/{arm}", _cross_credit)

@@ -16,6 +16,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from asyncode_harbor._sim_dag import exercise_catalog, exercise_dag
 from asyncode_harbor.builder import generate_bundle, task_name
 from asyncode_harbor.schema import fixture_catalog, load_catalog, seat_assignments
 
@@ -320,7 +321,7 @@ def _check_ingestion(report: _Report) -> dict[str, int]:
     valid = all(_HARBOR_TASK_NAME.fullmatch(name) is not None and ".." not in name for name in names)
     expected = len(catalog.tasks) * len(_PROTOCOLS) * len(_PROFILES)
     report.check(valid and len(names) == expected, "real-task-names-harbor-valid-unique", sorted(names)[:3])
-    return {"real_tasks": len(catalog.tasks), "real_scenarios": scenarios}
+    return {"real_tasks": len(catalog.tasks), "real_scenarios": scenarios, **exercise_catalog(report, catalog.tasks)}
 
 
 def _generate_and_check(report: _Report, root: Path, rng: Random) -> None:
@@ -364,6 +365,7 @@ def _execute_seed(seed: int) -> dict[str, Any]:
             _generate_and_check(report, root, rng)
             from asyncode_harbor._sim_adversarial import exercise_adversarial
             exercise_adversarial(report, fixture_catalog().select(), root / "adversarial", rng)
+        summary.update(exercise_dag(report, fixture_catalog().select(), rng))
     except Exception as exc:
         report.check(False, "scenario-completed", f"{type(exc).__name__}: {exc}")
     summary.update(report.summary())
@@ -385,6 +387,10 @@ def run_sim() -> dict[str, Any]:
         "deterministic_bundles": sum(row["deterministic_bundles"] for row in reports),
         "real_tasks": reports[0].get("real_tasks", 0) if reports else 0,
         "real_scenarios": reports[0].get("real_scenarios", 0) if reports else 0,
+        "real_dag_cyclic": reports[0].get("real_dag_cyclic", 0) if reports else 0,
+        "dag_runs": sum(row.get("dag_runs", 0) for row in reports),
+        "dag_mutants": sum(row.get("dag_mutants", 0) for row in reports),
+        "dag_mutants_caught": sum(row.get("dag_mutants_caught", 0) for row in reports),
         "failure_count": len(failures),
         "failures": failures,
         "seed_reports": reports,

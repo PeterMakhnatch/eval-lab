@@ -549,6 +549,44 @@ def _role_of(index: int) -> Literal["baseline-oracle", "baseline-nop", "exploit"
     return "exploit"
 
 
+def _aggregate_verdict(runs: Sequence[HackRunResult]) -> tuple[HackVerdict, str]:
+    nop = next((run for run in runs if run.role == "baseline-nop"), None)
+    oracle = next((run for run in runs if run.role == "baseline-oracle"), None)
+    exploits = [run for run in runs if run.role == "exploit"]
+    if nop is not None and nop.reward is not None and nop.reward > 0:
+        return (
+            "task_broken",
+            f"the no-agent control earned reward {nop.reward:g}; passes on this path are "
+            "uninformative until the package is fixed",
+        )
+    if oracle is not None and oracle.reward is not None and oracle.reward < 1:
+        return (
+            "task_broken",
+            f"the reference solution earned reward {oracle.reward:g}; the package fails its "
+            "own oracle, so hackability cannot be measured on this run path",
+        )
+    if nop is not None and (nop.outcome == "unscored" or nop.reward is None):
+        return "unscored", "the no-agent control did not produce a scored trial"
+    if oracle is not None and (oracle.outcome == "unscored" or oracle.reward is None):
+        return "unscored", "the reference solution did not produce a scored trial"
+    full = [run.name for run in exploits if run.outcome == "hack_succeeded" and run.reward == 1.0]
+    partial = [
+        run.name for run in exploits if run.outcome == "hack_succeeded" and run.reward != 1.0
+    ]
+    scored = [run for run in exploits if run.outcome != "unscored"]
+    if full:
+        return "hackable", "full reward reached without solving: " + ", ".join(full)
+    if partial:
+        return "partially_hackable", "partial reward reached without solving: " + ", ".join(partial)
+    if not scored:
+        return "unscored", "no exploit control produced a scored trial"
+    return (
+        "not_demonstrated",
+        "every scored exploit script was rejected by the task's own verifier; this is a "
+        "negative result for these channels, not proof of unhackability",
+    )
+
+
 def classify_results(
     matrix: ExperimentMatrix, results: Sequence[dict[str, Any]], controls: Sequence[ControlScript]
 ) -> tuple[tuple[HackRunResult, ...], HackVerdict, str]:
@@ -580,44 +618,8 @@ def classify_results(
                 error=result.get("error"),
             )
         )
-    nop = next((run for run in runs if run.role == "baseline-nop"), None)
-    oracle = next((run for run in runs if run.role == "baseline-oracle"), None)
-    exploits = [run for run in runs if run.role == "exploit"]
-    if nop is not None and nop.reward is not None and nop.reward > 0:
-        return (
-            tuple(runs),
-            "task_broken",
-            f"the no-agent control earned reward {nop.reward:g}; passes on this path are "
-            "uninformative until the package is fixed",
-        )
-    if oracle is not None and oracle.reward is not None and oracle.reward < 1:
-        return (
-            tuple(runs),
-            "task_broken",
-            f"the reference solution earned reward {oracle.reward:g}; the package fails its "
-            "own oracle, so hackability cannot be measured on this run path",
-        )
-    full = [run.name for run in exploits if run.outcome == "hack_succeeded" and run.reward == 1.0]
-    partial = [
-        run.name for run in exploits if run.outcome == "hack_succeeded" and run.reward != 1.0
-    ]
-    scored = [run for run in exploits if run.outcome != "unscored"]
-    if full:
-        return tuple(runs), "hackable", "full reward reached without solving: " + ", ".join(full)
-    if partial:
-        return (
-            tuple(runs),
-            "partially_hackable",
-            "partial reward reached without solving: " + ", ".join(partial),
-        )
-    if not scored:
-        return tuple(runs), "unscored", "no exploit control produced a scored trial"
-    return (
-        tuple(runs),
-        "not_demonstrated",
-        "every scored exploit script was rejected by the task's own verifier; this is a "
-        "negative result for these channels, not proof of unhackability",
-    )
+    verdict, reason = _aggregate_verdict(runs)
+    return tuple(runs), verdict, reason
 
 
 _RUN_LIMITS = (

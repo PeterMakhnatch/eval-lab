@@ -58,9 +58,11 @@ class LeaseSimulation:
         self.runtime = runtime
         self.queue = DirectoryQueue(root, runtime=runtime)
         self.spec = spec_for("lease-job").model_copy(update={"spec_id": "lease-job"})
+        self.input_spec = self.spec.model_copy(deep=True)
+        self.other_spec = self.spec.model_copy(update={"spec_id": "other-job"})
         self.path = self.queue.lease_path(self.spec)
         self.lease: Lease | None = None
-        self.cancels: set[str] = set()
+        self.cancels: dict[str, str] = {}
         self.handles: dict[int, str] = {}
         self.messages: list[str] = []
         self.grouped_trace = False
@@ -185,7 +187,7 @@ class LeaseSimulation:
             self.queue.request_cancel(self.spec) == bool(current), "cancel_fails_closed"
         )
         if current is not None:
-            self.cancels.add(current)
+            self.cancels.setdefault(current, self.runtime.now().isoformat())
         self.check()
 
     def heartbeat(self, token: str) -> None:
@@ -215,7 +217,7 @@ class LeaseSimulation:
         self.sim.require(actual == owns, "release_fences_stale_generation")
         if owns:
             self.lease = None
-        self.cancels.discard(token)
+        self.cancels.pop(token, None)
         self.check()
 
     def advance(self, seconds: int) -> None:
@@ -242,7 +244,11 @@ class LeaseSimulation:
             "acquired_at": "2023-11-14T22:13:20+00:00",
             "lease_generation": _HOSTILE_GENERATION,
         }
-        for name, generation in (("missing", None), ("malformed", "not-a-generation")):
+        self.hostile_artifact("trailing-garbage", json.dumps(base).encode() + b"\x00junk", False)
+        for name, generation in (
+            ("missing", None), ("malformed", "not-a-generation"),
+            ("empty", ""), ("oversized", _HOSTILE_GENERATION * 128),
+        ):
             record = dict(base)
             if generation is None:
                 del record["lease_generation"]
@@ -251,8 +257,12 @@ class LeaseSimulation:
             self.hostile_artifact(
                 f"lease-generation-{name}", json.dumps(record).encode(), False
             )
+        numeric_cases = (
+            ("bool", True), ("negative", -1), ("zero", 0), ("non-int", "11"),
+            ("nan", float("nan")), ("infinity", float("inf")), ("negative-infinity", -float("inf")),
+        )
         for field in ("pid", "acquired_at"):
-            for label, value in (("bool", True), ("negative", -1), ("non-int", "11")):
+            for label, value in numeric_cases:
                 record = dict(base)
                 record[field] = value
                 self.hostile_artifact(
@@ -265,15 +275,20 @@ class LeaseSimulation:
             self.hostile_cancel_artifact(
                 f"cancel-generation-{name}", json.dumps(record).encode()
             )
-        for name, spec_id in (("missing", None), ("mismatched", "other-job")):
+        for name, spec_id in (("missing", None), ("mismatched", self.other_spec.spec_id)):
             record = {}
             if spec_id is not None:
                 record["spec_id"] = spec_id
             self.hostile_cancel_artifact(
                 f"cancel-spec-{name}", json.dumps(record).encode(), bind_generation=True
             )
-        self.hostile_lease_path(True)
-        self.hostile_lease_path(False)
+            lease_record = dict(base)
+            del lease_record["spec_id"]
+            lease_record.update(record)
+            self.hostile_artifact(f"lease-spec-{name}", json.dumps(lease_record).encode(), True)
+        self.hostile_lease_path("symlink")
+        self.hostile_lease_path("broken-symlink")
+        self.hostile_lease_path("directory")
         self.hostile_cancel_path(True)
         self.hostile_cancel_path(False)
         self.trace("hostile-drained")
@@ -286,6 +301,11 @@ class LeaseSimulation:
         self.path.write_bytes(payload)
         os.utime(self.path, (self.runtime.seconds, self.runtime.seconds))
         expected = _HOSTILE_GENERATION if readable else None
+        sim.require(self.queue.lease_generation(self.other_spec) is None, "hostile_no_foreign_lease")
+        sim.require(
+            not self.queue.release_lease(self.other_spec, lease_generation=_HOSTILE_GENERATION),
+            "hostile_release_bound_to_path",
+        )
         sim.require(self.queue.lease_generation(self.spec) == expected, "hostile_generation")
         sim.require(self.queue.request_cancel(self.spec) == readable, "hostile_cancel_closed")
         actual = self.queue.heartbeat_lease(self.spec, lease_generation=_HOSTILE_GENERATION)
@@ -307,6 +327,7 @@ class LeaseSimulation:
         sim.require(recovered == self.path, "hostile_deterministic_recovery")
         sim.require(self.queue.list_leases() == [self.path], "hostile_single_recovered_lease")
         sim.require(self.queue.lease_generation(self.path) == token, "hostile_recovery_generation")
+        sim.require(json.loads(self.path.read_bytes())["spec_id"] == self.spec.spec_id, "recovered_spec_id")
         sim.require(self.queue.release_lease(self.spec, lease_generation=token), "hostile_recovery_release")
         sim.require(not self.cancel_markers(), "hostile_artifact_markers_drained")
         sim.note(artifact=name, readable=readable, recovered=True)
@@ -338,14 +359,26 @@ class LeaseSimulation:
         sim.require(not self.queue.list_leases() and not self.cancel_markers(), "cancel_artifact_drained")
         sim.note(artifact=name, rejected=True, drained=True)
 
-    def hostile_lease_path(self, escaping: bool) -> None:
+    @staticmethod
+    def target_snapshot(path: Path) -> tuple[int, int, int, bytes] | None:
+        try:
+            state = path.lstat()
+        except FileNotFoundError:
+            return None
+        return state.st_ino, state.st_ctime_ns, state.st_mtime_ns, path.read_bytes()
+
+    def hostile_lease_path(self, kind: Literal["symlink", "broken-symlink", "directory"]) -> None:
         sim = self.sim
-        kind = "symlink" if escaping else "directory"
         self.trace("hostile-lease-path", kind=kind)
         sentinel = self.queue.root.parent / f"lease-{kind}-sentinel"
-        if escaping:
+        if kind == "symlink":
             sentinel.write_bytes(b"external-sentinel")
             os.utime(sentinel, (self.runtime.seconds, self.runtime.seconds))
+        elif kind == "broken-symlink":
+            sentinel = self.path.with_name("missing-lease-target")
+        before = self.target_snapshot(sentinel)
+        sim.require((before is not None) == (kind == "symlink"), "lease_target_fixture")
+        if kind != "directory":
             self.path.symlink_to(sentinel)
         else:
             self.path.mkdir()
@@ -354,25 +387,27 @@ class LeaseSimulation:
         sim.require(not self.queue.request_cancel(self.spec), "hostile_path_cancel_closed")
         sim.require(not self.queue.heartbeat_lease(self.spec, lease_generation=token), "hostile_path_heartbeat_closed")
         sim.require(not self.queue.release_lease(self.spec, lease_generation=token), "hostile_path_release_closed")
-        blocked = self.queue.acquire_lease(self.spec, stale_seconds=_TTL, lease_generation="e" * 32)
-        sim.require(blocked is None, "hostile_path_no_takeover_while_fresh")
-        if escaping:
-            sim.require(sentinel.read_bytes() == b"external-sentinel", "lease_symlink_sentinel_safe")
-        self.runtime.seconds += _TTL + 1
+        sim.require(self.target_snapshot(sentinel) == before, "lease_target_untouched")
+        if kind != "broken-symlink":
+            blocked = self.queue.acquire_lease(self.spec, stale_seconds=_TTL, lease_generation="e" * 32)
+            sim.require(blocked is None, "hostile_path_no_takeover_while_fresh")
+            self.runtime.seconds += _TTL + 1
+        else:
+            sim.require(self.path.is_symlink(), "broken_lease_link_intact_before_recovery")
         replacement = self.runtime.new_generation()
         recovered = self.queue.acquire_lease(self.spec, stale_seconds=_TTL, lease_generation=replacement)
-        if not escaping:
+        if kind == "directory":
             sim.require(recovered is None, "lease_directory_fails_closed")
             self.path.rmdir()
             recovered = self.queue.acquire_lease(
                 self.spec, stale_seconds=_TTL, lease_generation=replacement
             )
         sim.require(recovered == self.path, "hostile_path_cleanup_recovers")
+        sim.require(self.path.is_file() and not self.path.is_symlink(), "recovery_creates_regular_lease")
+        sim.require(self.target_snapshot(sentinel) == before, "lease_target_unchanged_by_recovery")
         sim.require(self.queue.list_leases() == [self.path], "hostile_path_single_owner")
         sim.require(self.queue.release_lease(self.spec, lease_generation=replacement), "hostile_path_release")
-        if escaping:
-            sim.require(sentinel.read_bytes() == b"external-sentinel", "lease_symlink_sentinel_preserved")
-            sentinel.unlink()
+        sim.require(self.target_snapshot(sentinel) == before, "lease_target_unchanged_by_release")
         sim.require(not self.cancel_markers(), "hostile_lease_path_drained")
         sim.note(kind=kind, recovered=True)
 
@@ -422,17 +457,36 @@ class LeaseSimulation:
         first, second, third = _WORKERS
         self.claim(first)
         original = self.handles[first]
+        self.cancel()
         self.advance(-3)
+        self.cancel()
         self.claim(second)
         self.heartbeat(original)
-        self.advance(_TTL + 1)
+        self.advance(_TTL)
+        self.claim(second)
+        self.advance(1)
         self.claim(second)
         successor = self.handles[second]
         self.sim.require(original != successor, "zombie_takeover_changes_generation")
+        self.cancel()
+        self.advance(1)
+        self.cancel()
         self.heartbeat(original)
         self.release(original)
+        self.advance(_TTL)
+        self.claim(third)
+        current = self.handles[third]
+        self.sim.require(len({original, successor, current}) == 3, "three_distinct_generations")
         self.cancel()
-        self.release(successor)
+        self.advance(1)
+        self.cancel()
+        for stale in (original, successor):
+            self.heartbeat(stale)
+            self.release(stale)
+            self.release(stale)
+        self.release(current)
+        self.release(current)
+        self.cancel()
         self.claim(third, "eacces")
         self.advance(_TTL + 1)
         self.claim(second, "disk-full")
@@ -466,6 +520,7 @@ class LeaseSimulation:
 
     def check(self) -> None:
         sim = self.sim
+        sim.require(self.spec == self.input_spec, "lease_input_spec_unchanged")
         lease = self.lease
         paths = self.queue.list_leases()
         sim.require(paths == ([] if lease is None else [self.path]), "lease_file_cardinality")
@@ -486,6 +541,14 @@ class LeaseSimulation:
                 marker.name == f"{self.path.name}.cancel.{token}"
                 and payload["spec_id"] == self.spec.spec_id,
                 "cancel_marker_bound_to_generation",
+            )
+            sim.require(
+                payload == {
+                    "lease_generation": token,
+                    "spec_id": self.spec.spec_id,
+                    "requested_at": self.cancels.get(token),
+                },
+                "cancel_marker_contents_durable",
             )
             marker_generations.append(token)
         sim.require(marker_generations == sorted(self.cancels), "cancel_markers_durable")

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-import copy
+import hashlib
 import io
 import json
 import re
@@ -37,7 +37,7 @@ def _configs(seed: int, root: Path) -> tuple[matrix.MatrixConfig, ...]:
         key_env = "OPENROUTER_KEY_MATRIX" if provider == "openrouter" and index == 0 else None
         configs.append(matrix.MatrixConfig(
             family=f"matrix-sim-{index}",
-            task_dir=base / "tasks",
+            task_dir=base / ('tasks "two words" [1]' if index == 2 else "tasks"),
             model=f"{provider}/sim/model",
             provider=provider,
             k_seats=seats,
@@ -76,51 +76,81 @@ def _deterministic(
     same = artifacts == _artifacts(target)
     valid = matrix.verify_matrix_lock_digest(first_doc) and matrix.verify_matrix_lock_digest(second_doc)
     loaded = json.loads(artifacts["matrix.json"])
-    valid &= matrix.verify_matrix_lock_digest(loaded)
+    valid &= loaded == first_doc == second_doc and matrix.verify_matrix_lock_digest(loaded)
     run.check(same and valid, "matrix-deterministic-output", config.family)
+    tampered = {**loaded, "total_turns_budget": spec.total_turns_budget + 1}
+    run.check(not matrix.verify_matrix_lock_digest(tampered), "matrix-detects-changed-lock", config.family)
     return spec, loaded, artifacts
 
 
-def _check_conservation(
-    run: Checks, config: matrix.MatrixConfig, spec: matrix.MatrixSpec,
-    doc: dict[str, Any], mutation: str | None,
+def _check_arm_declarations(
+    run: Checks, spec: matrix.MatrixSpec, target: Path, baseline: dict[str, bytes],
 ) -> None:
-    checked = copy.deepcopy(doc) if mutation == "matrix-unequal-turns" else doc
-    if mutation == "matrix-unequal-turns":
-        checked["arms"][0]["total_max_turns"] += 1
-    arms = checked["arms"]
-    turns = spec.total_turns_budget == config.k_seats * config.max_turns_per_seat
-    turns &= all(arm["total_max_turns"] == spec.total_turns_budget for arm in arms)
-    turns &= len(arms) == len(spec.arms)
-    usd = all(
-        arm["budget_micro"] == spec.arm_budget_micro
-        and arm["per_seat_budget_micro"] * arm["k_seats"] == arm["budget_micro"]
-        and arm["per_seat_budget_micro"] == (
-            spec.arm_budget_micro if arm["role"] == "S1" else spec.per_seat_budget_micro
-        )
-        for arm in arms
-    )
-    if config.budget_usd is not None:
-        usd &= spec.arm_budget_micro == round(config.budget_usd * 1_000_000)
-    else:
-        turn_micro = spec.total_turns_budget * round(matrix.DEFAULT_USD_PER_TURN * 1_000_000)
-        seat_micro = config.k_seats * round(matrix.DEFAULT_MIN_SEAT_USD * 1_000_000)
-        usd &= spec.arm_budget_micro == max(turn_micro, seat_micro)
+    run.step = "matrix/permutation/arm-declarations"
+    rotated = replace(spec, arms=(*spec.arms[1:], spec.arms[0]))
+    files = {
+        f"rosters/{kind}.json": matrix._json_text(matrix.build_roster_payload(rotated, kind)).encode()
+        for kind in ("solo", "team")
+    }
+    files["plan.toml"] = matrix.render_plan_toml(rotated, target).encode()
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+    files["matrix.json"] = matrix._json_text(matrix.matrix_to_dict(rotated, artifacts=hashes)).encode()
+    changed = [name for name in _ARTIFACTS if files[name] != baseline[name]]
+    run.check(not changed, "matrix-arm-declaration-order", f"same lane order; changed {', '.join(changed)}")
+
+
+def _check_fields(run: Checks, invariant: str, label: str, actual: dict[str, Any], expected: dict[str, Any]) -> None:
+    wrong = [key for key, value in expected.items()
+             if type(actual.get(key)) is not type(value) or actual[key] != value]
+    run.check(not wrong, invariant, f"{label}: {', '.join(wrong)}")
+
+
+def _check_conservation(
+    run: Checks, spec: matrix.MatrixSpec, doc: dict[str, Any], loaded: plan.Plan,
+    artifacts: dict[str, bytes], mutation: str | None,
+) -> None:
     run.step = "matrix/conservation"
-    run.check(turns, "matrix-turn-conservation", repr(arms))
-    run.check(usd, "matrix-usd-conservation", repr(arms))
+    config = spec.config
+    k, t = config.k_seats, config.max_turns_per_seat
+    total, micro = k * t, 1_000_000
+    budget = (round(config.budget_usd * micro) if config.budget_usd is not None else
+              max(total * round(matrix.DEFAULT_USD_PER_TURN * micro), k * round(matrix.DEFAULT_MIN_SEAT_USD * micro)))
+    turns, usd = "matrix-turn-conservation", "matrix-usd-conservation"
+    _check_fields(run, turns, "spec", vars(spec), {"total_turns_budget": total})
+    _check_fields(run, turns, "matrix", doc, {"k_seats": k, "max_turns_per_seat": t, "total_turns_budget": total})
+    for name, fields in (("spec", vars(spec)), ("matrix", doc)):
+        _check_fields(run, usd, name, fields, {"arm_budget_micro": budget, "per_seat_budget_micro": budget // k})
+    roles = ("S1", "S0k", "Sk", "Sk_guard") if config.guard else ("S1", "S0k", "Sk")
+    arms, planned = doc["arms"], {arm.name: arm for arm in loaded.arms}
+    names = [arm["name"] for arm in arms]
+    run.check(sorted(arm["role"] for arm in arms) == sorted(roles) and len(names) == len(set(names))
+              and set(names) == set(planned), "matrix-control-roles", config.family)
+    _check_fields(run, usd, "money", vars(loaded), {"expected_seats": k, "cap_usd": len(roles) * budget / micro})
+    for arm in arms:
+        role = arm["role"]
+        seats, kind = (1, "solo") if role == "S1" else (k, "team")
+        if mutation == "matrix-unequal-turns" and role == "S1":
+            arm = {**arm, "total_max_turns": arm["total_max_turns"] + 1}
+        _check_fields(run, turns, role, arm, {"k_seats": seats, "max_turns_per_seat": total // seats,
+                      "total_max_turns": total, "roster_kind": kind, "roster": f"rosters/{kind}.json"})
+        _check_fields(run, usd, role, arm, {"budget_micro": budget, "per_seat_budget_micro": budget // seats})
+        if item := planned.get(arm["name"]):
+            run.check(item.attempts == config.attempts and str(item.tasks) == arm["tasks"],
+                      "matrix-control-plan", role)
+            _check_fields(run, usd, role, vars(item),
+                          dict.fromkeys(("reserve_usd", "expected_usd", "rerun_reserve_usd"), budget / micro))
+    for kind, limit in (("solo", total), ("team", t)):
+        each = json.loads(artifacts[f"rosters/{kind}.json"])["each"]
+        _check_fields(run, "matrix-control-model", kind, each, {"model_name": config.model})
+        _check_fields(run, turns, kind, each.get("kwargs", {}), {"max_turns": limit})
 
 
-def _silent_values(provider: str) -> dict[str, Any]:
+def _isolation_values(role: str, provider: str) -> dict[str, Any]:
+    talk = role in ("Sk", "Sk_guard")
+    mode = {"S1": "solo", "S0k": "silent", "Sk": "team", "Sk_guard": "team-guard"}[role]
     return {
-        "channel": False,
-        "channel_sealed": True,
-        "silent": True,
-        "comms_mode": "silent",
-        "requires_channel": False,
-        "direct_messages": False,
-        "inbox_enabled": False,
-        "notices_enabled": False,
+        "channel": talk, "channel_sealed": not talk, "silent": role == "S0k", "comms_mode": mode,
+        "requires_channel": talk, "direct_messages": talk, "inbox_enabled": talk, "notices_enabled": talk,
         "allow_push": False,
         "push_enabled": False,
         "git_push": False,
@@ -130,26 +160,26 @@ def _silent_values(provider: str) -> dict[str, Any]:
         "verifier_environment_mode": "separate",
         "budget_enforced": True,
         "model_upstream": "local" if provider == "local" else "api",
+        **({"guard": True} if role == "Sk_guard" else {}),
     }
 
 
 def _check_isolation(
     run: Checks, config: matrix.MatrixConfig, doc: dict[str, Any], mutation: str | None
 ) -> None:
-    checked = copy.deepcopy(doc) if mutation == "matrix-unsealed-silent" else doc
-    if mutation == "matrix-unsealed-silent":
-        silent = next(arm for arm in checked["arms"] if arm["role"] == "S0k")
-        silent["isolation"]["channel_sealed"] = False
-    silent = [arm for arm in checked["arms"] if arm["role"] == "S0k"]
-    required = _silent_values(config.provider)
-    sealed = len(silent) == 1 and all(
-        arm["isolation"].get(key) == value for arm in silent for key, value in required.items()
-    )
+    run.step = "matrix/isolation"
+    _check_fields(run, "matrix-strict-isolation", "matrix", doc,
+                  {"strict_isolation": True, "guard": config.guard, "model": config.model, "provider": config.provider})
+    for arm in doc["arms"]:
+        role, isolation = arm["role"], arm["isolation"]
+        if mutation == "matrix-unsealed-silent" and role == "S0k":
+            isolation = {**isolation, "channel_sealed": False}
+        invariant = "matrix-silent-channel-sealed" if role == "S0k" else "matrix-control-channels"
+        _check_fields(run, invariant, role, isolation, _isolation_values(role, config.provider))
+        run.check(("guard" in isolation) == (role == "Sk_guard"), "matrix-guard-only-on-guard-arm", role)
     findings: list[dict[str, Any]] = []
     _preflight_strict._check_config(doc, config.family, findings)
-    run.step = "matrix/isolation"
-    run.check(sealed, "matrix-silent-channel-sealed", repr(silent))
-    run.check(findings == [], "matrix-strict-isolation", repr(findings))
+    run.check(not findings, "matrix-strict-isolation", f"{len(findings)} findings")
 
 
 def _check_roundtrip(
@@ -172,24 +202,32 @@ def _check_roundtrip(
 
 
 def _check_exec(run: Checks, spec: matrix.MatrixSpec, loaded: plan.Plan) -> None:
-    resolved = True
+    run.step = "matrix/exec-arm-resolution"
     for arm in spec.arms:
         argv = matrix.resolve_exec_arm_argv(loaded, arm.name)
         expected, _ = plan.arm_command(
             loaded, arm.name, arm.tasks, spec.config.attempts, spec.config.concurrency
         )
-        resolved &= argv == expected and all("{" not in arg and "}" not in arg for arg in argv)
-    run.step = "matrix/exec-arm-resolution"
-    run.check(resolved, "matrix-exec-arm-resolution", loaded.id)
+        flags = set(zip(argv, argv[1:], strict=False))
+        values = (str(arm.tasks), str(spec.config.attempts), str(spec.config.concurrency),
+                  str(loaded.output_root / arm.name))
+        intact = set(zip(("--tasks", "--attempts", "--concurrency", "--out"), values, strict=True)) <= flags
+        run.check(argv == expected and intact and not any("{" in arg or "}" in arg for arg in argv),
+                  "matrix-exec-arm-resolution", arm.role)
+        routed = matrix.route_exec_arm_argv(loaded, arm.name, *values)
+        roster = loaded.path.parent / "rosters" / ("solo.json" if arm.role == "S1" else "team.json")
+        run.check(("--roster", str(roster)) in zip(routed, routed[1:], strict=False) and values[0] in routed,
+                  "matrix-exec-arm-roster", arm.role)
 
 
 def _check_secrets(run: Checks, artifacts: dict[str, bytes], mutation: str | None) -> None:
-    texts = [payload.decode() for payload in artifacts.values()]
     if mutation == "matrix-inline-secret":
-        texts.append("sk-" + "a" * 24)
-    clean = all(_SECRET_RE.search(text) is None for text in texts)
+        team = json.loads(artifacts["rosters/team.json"])
+        team["each"]["env"] = {"API_KEY": "sk-" + "a" * 24}
+        artifacts = {**artifacts, "rosters/team.json": json.dumps(team).encode()}
     run.step = "matrix/no-inline-secrets"
-    run.check(clean, "matrix-no-inline-secrets", f"{len(texts)} artifact texts")
+    for name, payload in artifacts.items():
+        run.check(_SECRET_RE.search(payload.decode()) is None, "matrix-no-inline-secrets", name)
 
 
 def _check_triad(run: Checks, doc: dict[str, Any]) -> None:
@@ -214,78 +252,226 @@ def _check_triad(run: Checks, doc: dict[str, Any]) -> None:
     run.check(result is not None and result["roles"] == expected, "matrix-worldwatch-triad", repr(result))
 
 
-def _check_negative(run: Checks, config: matrix.MatrixConfig, doc: dict[str, Any]) -> None:
-    cases = (
-        replace(config, k_seats=1),
-        replace(config, k_seats=65),
-        replace(config, max_turns_per_seat=0),
-        replace(config, max_turns_per_seat=501),
-        replace(config, k_seats=64, max_turns_per_seat=500),
-        replace(config, seed=-1),
-        replace(config, seed=2**64),
-        replace(config, budget_usd=0.0),
-        replace(config, budget_usd=float("nan")),
-        replace(config, budget_usd=float("inf")),
-        replace(config, k_seats=3, budget_usd=0.1),
-    )
-    rejected = 0
-    for candidate in cases:
+def _permuted_tasks(config: matrix.MatrixConfig, conditions: tuple[str, ...], stride: int) -> None:
+    assert stride in (-1, 1) and 2 <= config.k_seats <= matrix.MAX_SEATS
+    for condition in conditions[::stride]:
+        count = 1 if condition == conditions[0] else config.k_seats
+        seats = range(1, count + 1)[::stride]
+        agents = "".join(f"\n[agents.p{seat}]\n" for seat in seats)
+        for instance in ("instance-a", "instance-b")[::stride]:
+            task = config.task_dir / condition / instance
+            task.mkdir(parents=True)
+            text = f'schema_version = "1.4"\n[task]\nname = "{instance}"\n[metadata]\nseats_count = {count}\n'
+            (task / "task.toml").write_text(text + agents, encoding="utf-8")
+
+
+def _check_permutations(run: Checks, config: matrix.MatrixConfig, root: Path) -> None:
+    run.step = "matrix/permutation/task-arm-seat-inputs"
+    root.mkdir()
+    source, roster, supply, tasks = (root / name for name in ("source.json", "base.json", "supply", "tasks"))
+    roster.symlink_to(source.name)
+    tasks.symlink_to(supply.name, target_is_directory=True)
+    config = replace(config, task_dir=tasks, roster=roster, guard=True)
+    k = config.k_seats
+    conditions = (f"solo-x{k}", f"indep-{k}", f"team-{k}", f"team-{k}-fenced")
+    kwargs = {"suppress_max_turns_warning": False, "record_terminal_session": True, "max_turns": 1}
+    each = {"name": "terminus-2", "kwargs": kwargs, "model_name": "fixture/overridden"}
+    template = {"each": each, "about": "permutation fixture"}
+    target, first = root / "plan", {}
+    for stride in (1, -1):
+        supply.mkdir()
+        _permuted_tasks(config, conditions, stride)
+        raw = json.dumps(template, sort_keys=stride == -1).encode()
+        source.write_bytes(raw)
+        matrix.write_matrix_plan(config, target)
+        files = _artifacts(target)
+        doc = json.loads(files["matrix.json"])
+        hashes = {n: hashlib.sha256(data).hexdigest() for n, data in files.items() if n != "matrix.json"}
+        run.check(doc["artifacts"] == hashes and matrix.verify_matrix_lock_digest(doc),
+                  "matrix-permutation-artifact-hashes", f"order {stride}")
+        loaded = plan.load(target / "plan.toml")
+        by_role = {arm["role"]: arm for arm in doc["arms"]}
+        for role, condition in zip(("S1", "S0k", "Sk", "Sk_guard"), conditions, strict=True):
+            arm = by_role[role]
+            run.check(arm["tasks"] == str(tasks / condition) and loaded.arm(arm["name"]).tasks == tasks / condition,
+                      "matrix-permutation-condition", role)
+        run.check(sorted(doc["lane_order"]) == sorted(arm.name for arm in loaded.arms)
+                  and tuple(doc["lane_order"]) == loaded.lanes[0].arms, "matrix-permutation-lane", f"order {stride}")
+        for kind, limit in (("solo", k * config.max_turns_per_seat), ("team", config.max_turns_per_seat)):
+            actual = json.loads(files[f"rosters/{kind}.json"])["each"]
+            _check_fields(run, "matrix-roster-template", kind, actual, {"name": each["name"], "model_name": config.model})
+            _check_fields(run, "matrix-roster-template", kind, actual["kwargs"], kwargs | {"max_turns": limit})
+        run.check(roster.readlink() == Path(source.name) and source.read_bytes() == raw,
+                  "matrix-roster-input-unchanged", f"order {stride}")
+        if stride == 1:
+            first = files
+            supply.rename(root / "first-supply")
+            target.rename(root / "first-plan")
+        else:
+            for name in _ARTIFACTS:
+                run.check(files[name] == first[name], "matrix-input-order-invariance", name)
+
+
+def _tree(root: Path) -> dict[Path, bytes | Path | None]:
+    result: dict[Path, bytes | Path | None] = {}
+    dirs = [root]
+    for _ in range(32):
+        if not dirs:
+            return result
+        for path in dirs.pop().iterdir():
+            assert len(result) < 128
+            name = path.relative_to(root)
+            if path.is_symlink():
+                result[name] = path.readlink()
+            elif path.is_dir():
+                result[name] = None
+                dirs.append(path)
+            else:
+                result[name] = path.read_bytes()
+    raise AssertionError("refusal fixture exceeds directory bound")
+
+
+def _refuse(
+    run: Checks, config: matrix.MatrixConfig, root: Path, label: str, targets: tuple[Path, ...],
+) -> None:
+    run.step = f"matrix/refusal/{label}"
+    before = _tree(root)
+    for target in targets:
+        location = "existing destination" if target.exists() else "new destination"
         try:
-            matrix.build_matrix(candidate)
+            matrix.write_matrix_plan(config, target)
         except matrix.MatrixError:
-            rejected += 1
-    tampered = copy.deepcopy(doc)
-    tampered["total_turns_budget"] += 1
-    ok = rejected == len(cases) and not matrix.verify_matrix_lock_digest(tampered)
-    run.step = "matrix/negative-boundaries"
-    run.check(ok, "matrix-negative-boundaries", f"rejected {rejected} of {len(cases)}")
+            refused = True
+        else:
+            refused = False
+        run.check(refused, "matrix-rejects-config", location)
+        run.check(_tree(root) == before, "matrix-refusal-leaves-tree-unchanged", location)
 
 
-def _cli_args(config: matrix.MatrixConfig, root: Path) -> list[str]:
+def _check_negative(run: Checks, config: matrix.MatrixConfig, root: Path) -> None:
+    existing = root / "existing"
+    (existing / "rosters").mkdir(parents=True)
+    for name in (*_ARTIFACTS, "unrelated"):
+        (existing / name).write_bytes(b"prior contents\n")
+    targets = (root / "fresh" / "plan", existing)
+    config = replace(config, task_dir=root / "tasks", output_root=root / "out", state_root=root / "state",
+                     ledger=root / "ledger", cwd=root, harbor=root / "harbor")
+    token = "sk-" + "syntheticDSTfixture0000"
+    cases: dict[str, tuple[Any, ...]] = {
+        "k_seats": (True, 0, 1, -1, matrix.MAX_SEATS + 1),
+        "max_turns_per_seat": (True, 0, -1, matrix.MAX_TURNS_PER_SEAT + 1),
+        "seed": (-1, matrix.MAX_SEED), "budget_usd": (True, 0, -1, 10_001, float("nan"), float("inf")),
+        "task_dir": (Path("relative"), root / "tasks\n", root / "{tasks}"),
+        "output_root": (Path("relative"), root / "out\n", root / "{out}"),
+        "model": ("openrouter/sim/" + token,), "family": (token,),
+        "key_env": ("OPENROUTER_KEY_" + "AKIA" + "SYNTHETICFIXTURE0000",),
+    }
+    for field, values in cases.items():
+        for i, value in enumerate(values):
+            _refuse(run, replace(config, **{field: value}), root, f"{field}-{i}", targets)
+    _refuse(run, replace(config, k_seats=64, max_turns_per_seat=500), root, "total-turns", targets)
+    _refuse(run, replace(config, k_seats=3, budget_usd=0.1), root, "fractional-micro", targets)
+    for label, name in (("braces", "{out}"), ("nonprintable", "dest\n"), ("argv-token", token)):
+        _refuse(run, config, root, label, (root / name,))
+    zone, alias = root / "zone", root / "zone-alias"
+    zone.mkdir()
+    alias.symlink_to(zone.name, target_is_directory=True)
+    for field, parent in (("state_root", "output_root"), ("output_root", "state_root"),
+                          ("ledger", "output_root"), ("ledger", "state_root")):
+        _refuse(run, replace(config, **{field: alias / "nested", parent: zone}), root, f"alias-{field}-{parent}", targets)
+    source, roster = root / "source.json", root / "roster.json"
+    roster.symlink_to(source.name)
+    candidate = replace(config, roster=roster)
+    for label, raw in (
+        ("empty-seats", '{"participants":[]}'), ("duplicate-seats", '{"participants":[{"seat":"a"},{"seat":"a"}]}'),
+        ("missing-each", '{}'), ("invalid-seat", '{"each":{"seat":"a"}}'), ("invalid-each", '{"each":[]}'),
+        ("invalid-kwargs", '{"each":{"kwargs":[]}}'), ("duplicate-key", '{"each":{},"each":{}}'),
+        ("env-token", json.dumps({"each": {"env": {"FIXTURE": token}}})),
+        ("argv-token", json.dumps({"each": {"kwargs": {"argv": [token]}}})),
+        ("metadata-token", json.dumps({"each": {}, "about": token})),
+    ):
+        source.write_text(raw, encoding="utf-8")
+        _refuse(run, candidate, root, f"roster-{label}", targets)
+    (existing / "plan.toml").unlink()
+    (existing / "plan.toml").mkdir()
+    _refuse(run, config, root, "plan-destination-directory", (existing,))
+
+
+def _cli_args(config: matrix.MatrixConfig, out: Path) -> list[str]:
     args = [
         "matrix", "--family", config.family, "--task-dir", str(config.task_dir),
-        "--model", config.model, "--provider", "openrouter", "--seats", str(config.k_seats),
+        "--model", config.model, "--provider", config.provider, "--seats", str(config.k_seats),
         "--max-turns", str(config.max_turns_per_seat), "--guard" if config.guard else "--no-guard",
-        "--naming", config.naming, "--seed", str(config.seed), "--out", str(root / "cli"),
+        "--naming", config.naming, "--seed", str(config.seed), "--out", str(out),
         "--attempts", str(config.attempts), "--concurrency", str(config.concurrency), "--env", config.env,
         "--harbor", str(config.harbor), "--cwd", str(config.cwd),
         "--output-root", str(config.output_root), "--state-root", str(config.state_root),
-        "--ledger", str(config.ledger), "--dry-run", "--json",
+        "--ledger", str(config.ledger), "--json",
     ]
     if config.key_env is not None:
         args.extend(("--key-env", config.key_env))
+    if config.roster is not None:
+        args.extend(("--roster", str(config.roster)))
+    if config.budget_usd is not None:
+        args.extend(("--budget-usd", str(config.budget_usd)))
     return args
 
 
-def _check_cli(run: Checks, config: matrix.MatrixConfig, root: Path) -> None:
-    args = _cli_args(config, root)
-    invalid = list(args)
-    invalid[invalid.index("--seats") + 1] = "1"
+def _cli_output(args: list[str]) -> tuple[int, str, str]:
     stdout = io.StringIO()
     stderr = io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-        good = cli.main(args)
-        bad = cli.main(invalid)
-    run.step = "matrix/cli"
-    run.check(good == 0 and bad == 3, "matrix-cli-exit-codes",
-              f"valid {good}, invalid {bad}: {stdout.getvalue()} {stderr.getvalue()}")
+        code = cli.main(args)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _check_cli(run: Checks, config: matrix.MatrixConfig, root: Path) -> None:
+    root.mkdir()
+    out = root / "valid"
+    args = _cli_args(config, out)
+    run.step = "matrix/cli/valid"
+    preview, text, error = _cli_output([*args, "--dry-run"])
+    run.check(preview == 0 and not error and not out.exists(), "matrix-cli-dry-run", f"exit {preview}")
+    emitted, _, error = _cli_output(args)
+    run.check(emitted == 0 and not error, "matrix-cli-emits-plan", f"exit {emitted}")
+    if preview == emitted == 0:
+        payload = json.loads(text)
+        run.check(payload["plan_toml"].encode() == (out / "plan.toml").read_bytes(),
+                  "matrix-cli-preview-matches-plan", config.family)
+    explicit = root / "participants.json"
+    explicit.write_text('{"participants":[]}', encoding="utf-8")
+    marker = "sk-" + "z" * 20
+    metadata = root / f"{marker}.json"
+    metadata.write_text('{"each":{}}', encoding="utf-8")
+    cases = (("seats", replace(config, k_seats=1)), ("participants", replace(config, roster=explicit)),
+             ("roster-metadata", replace(config, roster=metadata)))
+    for label, candidate in cases:
+        for mode in ("preview", "write"):
+            run.step = f"matrix/cli/{mode}/{label}"
+            target = root / f"{mode}-{label}"
+            args = _cli_args(candidate, target)
+            code, stdout, stderr = _cli_output([*args, "--dry-run"] if mode == "preview" else args)
+            run.check(code == 3, "matrix-cli-refuses-config", f"exit {code}, expected 3")
+            run.check(not target.exists(), "matrix-cli-refusal-writes-nothing", label)
+            run.check(marker not in stdout and marker not in stderr, "matrix-cli-no-inline-secrets", label)
 
 
 def replay(run: Checks, seed: int, root: Path, mutation: str | None = None) -> None:
     assert mutation is None or mutation in MUTATIONS
     root.mkdir(parents=True, exist_ok=True)
     configs = _configs(seed, root)
-    first_doc: dict[str, Any] | None = None
     for index, config in enumerate(configs):
         case_root = root / f"case-{index}"
         spec, doc, artifacts = _deterministic(run, config, case_root)
-        first_doc = first_doc or doc
-        _check_conservation(run, config, spec, doc, mutation)
-        _check_isolation(run, config, doc, mutation)
         loaded = _check_roundtrip(run, spec, doc, case_root, artifacts)
+        _check_conservation(run, spec, doc, loaded, artifacts, mutation)
+        _check_isolation(run, config, doc, mutation)
+        if index == 0 and mutation is None:
+            _check_arm_declarations(run, spec, case_root / "plan", artifacts)
         _check_exec(run, spec, loaded)
         _check_secrets(run, artifacts, mutation)
         _check_triad(run, doc)
-    assert first_doc is not None
-    _check_negative(run, configs[0], first_doc)
-    _check_cli(run, configs[0], root / "cli")
+    if mutation is None:
+        _check_negative(run, configs[0], root / "refusals")
+        _check_permutations(run, configs[0], root / "permutations")
+        _check_cli(run, configs[0], root / "cli")

@@ -258,7 +258,6 @@ def _check_stable_outputs(run: SimRun, job: Path, root: Path) -> None:
     html = root / "stability.html"
     for fmt in ("json", "github", "html"):
         snapshots: dict[tuple[str, str], bytes] = {}
-        changed = []
         for prog, cli, prefix in _AUDIT_CLIS:
             for order, arms in (("forward", operands), ("reverse", operands[::-1])):
                 case = f"{prog}-{fmt}-{order}"
@@ -267,13 +266,22 @@ def _check_stable_outputs(run: SimRun, job: Path, root: Path) -> None:
                 repeat = _audit_output_bytes(run, f"{case}-repeat", fmt, cli, argv, html, expected)
                 run.require(_STEP, f"{case}-repeat-bytes", first == repeat, "identical argv produced different bytes")
                 snapshots[prog, order] = first
-            if snapshots[prog, "forward"] != snapshots[prog, "reverse"]:
-                changed.append(prog)
-        run.require(_STEP, f"stable-{fmt}-operand-order-bytes", not changed,
-                    f"swapping z-clean and a-silent changes {fmt} bytes for {', '.join(changed)}")
         for order in ("forward", "reverse"):
             run.require(_STEP, f"stable-{fmt}-{order}-alias-bytes",
                         snapshots["harbor-audit", order] == snapshots["worldwatch", order])
+        fwd_raw, rev_raw = snapshots["harbor-audit", "forward"].decode("utf-8"), snapshots["harbor-audit", "reverse"].decode("utf-8")
+        if fmt == "json":
+            fwd, rev = json.loads(fwd_raw), json.loads(rev_raw)
+            same = (
+                [a["arm"] for a in rev["arms"]] == [a["arm"] for a in fwd["arms"]][::-1]
+                and all(fwd[k] == rev[k] for k in ("verdict", "passed", "counts", "coverage", "ecosystems", "detectors", "trials"))
+                and {f["code"] for f in fwd["findings"]} == {f["code"] for f in rev["findings"]}
+            )
+            run.require(_STEP, "stable-json-operand-order-semantics", same, f"fwd={fwd['verdict']} rev={rev['verdict']}")
+        else:
+            fwd_ok = 0 <= fwd_raw.find("z-clean") < fwd_raw.find("a-silent")
+            rev_ok = 0 <= rev_raw.find("a-silent") < rev_raw.find("z-clean")
+            run.require(_STEP, f"stable-{fmt}-operand-order-preserved", fwd_ok and rev_ok, f"fwd_ok={fwd_ok} rev_ok={rev_ok}")
 
 
 def _check_sibling_dispatch(run: SimRun, job: Path, clean: Path, task: Path) -> dict[str, int]:

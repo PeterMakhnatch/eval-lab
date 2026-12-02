@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from seatcore._sim_adversarial import exercise_adversarial
+from seatcore._sim_counterfactual import check_counterfactual_suite
 from seatcore._sim_safety_cassette import (
     SAFETY_CASSETTE_GROUPS,
     SAFETY_CASSETTE_SEEDS,
@@ -352,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         exercise_adversarial(seed)
     for seed in SAFETY_CASSETTE_SEEDS:
         exercise_safety_cassette(seed)
+    check_counterfactual_suite()
     print(
         "seatcore.sim check: 12 scenario groups passed; 9 new groups replayed on 3 seeds; "
         f"{SAFETY_CASSETTE_GROUPS} safety and cassette groups replayed on {len(SAFETY_CASSETTE_SEEDS)} seeds."

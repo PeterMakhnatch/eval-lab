@@ -373,5 +373,11 @@ def bundle_payload(task: Task, scenario: Scenario) -> dict:
     if scenario not in task.scenarios:
         raise ValueError("scenario does not belong to task")
     task_data = {key: value for key, value in asdict(task).items() if key != "scenarios"}
+    scenario_data = asdict(scenario)
+    if scenario.concurrent_execution:
+        scenario_data["assignments"] = sorted(
+            scenario_data["assignments"],
+            key=lambda item: (item["agent_id"], item["subproblem_id"], item["role"]),
+        )
     return json.loads(json.dumps({"schema_version": "asyncode-harbor-config-v1", "task": task_data,
-                                  "scenario": asdict(scenario)}, allow_nan=False))
+                                  "scenario": scenario_data}, allow_nan=False))

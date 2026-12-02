@@ -164,6 +164,7 @@ class HubState:
         self.lock = threading.RLock()
         self.completed = set()
         self.messages = []
+        self.seen_nonces = set()
         self.closed = False
         self.restore()
     def restore(self):
@@ -176,6 +177,8 @@ class HubState:
                 event = decode_json(line.encode("utf-8"))
                 if event.get("type") == "message":
                     self.messages.append(event)
+                    if isinstance(event.get("nonce"), str) and event["nonce"]:
+                        self.seen_nonces.add((event.get("sender"), event["nonce"]))
                 elif event.get("type") == "checkpoint" and event.get("completed") is True:
                     self.completed.add(event.get("agent_id"))
                 elif event.get("type") == "close":
@@ -290,14 +293,24 @@ class Handler(BaseHTTPRequestHandler):
             self.fail(error)
     def send_message(self, body, seat):
         sender, recipient, content = body.get("sender"), body.get("recipient"), body.get("content")
+        nonce = body.get("nonce")
         if not all(isinstance(value, str) and value for value in (sender, recipient)) or not isinstance(content, str):
             raise RequestError(400, "sender, recipient, and content required")
+        if nonce is not None and (not isinstance(nonce, str) or not nonce or len(nonce) > 128):
+            raise RequestError(400, "invalid nonce")
         if sender != seat:
             raise RequestError(403, "seat_mismatch")
         if not allowed_send(self.server.state.config, sender, recipient, self.server.state.completed):
             raise RequestError(403, "message forbidden")
-        event = append_event(self.server.state.log_dir, {"type": "message", "sender": sender, "recipient": recipient, "content": content})
+        if nonce is not None and (sender, nonce) in self.server.state.seen_nonces:
+            raise RequestError(409, "duplicate_nonce")
+        record = {"type": "message", "sender": sender, "recipient": recipient, "content": content}
+        if nonce is not None:
+            record["nonce"] = nonce
+        event = append_event(self.server.state.log_dir, record)
         self.server.state.messages.append(event)
+        if nonce is not None:
+            self.server.state.seen_nonces.add((sender, nonce))
         return {"event": event}
     def checkpoint(self, body, seat):
         agent_id = body.get("agent_id")

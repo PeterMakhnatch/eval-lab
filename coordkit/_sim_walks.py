@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import random
 import re
 from collections import Counter
 from collections.abc import Callable
 from fractions import Fraction
+from itertools import product
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import claims
 from ._sim_faults import SEATS, Scenario, SimRun, make_world
 from .codec import parse_events_jsonl
+from .deadlock import find_cycles
 from .idempotency import IDEMPOTENCY_HEADER
-from .server import CoordConfig
+from .rfc4299 import export_system_snapshot
+from .server import CoordConfig, CoordWorld
 from .shakeout import VirtualClock
 from .tasks import STATES, TTL_DEFAULT_SEC, TTL_MAX_SEC, TTL_MIN_SEC
 
@@ -32,6 +38,10 @@ FAULT_NEEDS = {"unknown": ["ghost"], "dup_need": ["d0", "d0"], "over_needs": [f"
 HOSTILE: tuple[tuple[Any, str], ...] = tuple((raw, "invalid_prefix") for raw in ("", "/abs", "../x", "a/../b", "./a", "a/./b", "a\\b", "c:x", "q" * 300, "a//b", 7, None, ".", "/", "   ")) + (("a\x00b", "unsafe_json_value"),)
 GOOD_KEYS, BAD_KEYS = tuple(f"key-{index}" for index in range(6)), ("bad key", "", "x" * 129, ["a", "b"])
 Outcome = tuple[str | None, int, dict[str, Any], Any, str]
+
+
+def _json_bytes(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 class _Ctx:
@@ -65,7 +75,10 @@ class _Ctx:
 
     def finish(self) -> None:
         self.check_log(self.name)
-        self.run.note({"scenario": self.name, "statuses": self.statuses, "digest": self.world.state_digest()})
+        expected = hashlib.sha256(_json_bytes(self.world.state_snapshot())).hexdigest()
+        digest = self.world.state_digest()
+        self.run.require(self.name, "snapshot_sha256_matches", digest == expected, f"got={digest} expected={expected}")
+        self.run.note({"scenario": self.name, "statuses": self.statuses, "digest": digest})
 
 
 def _ask(rng: random.Random) -> Any:
@@ -429,4 +442,132 @@ def _rate_walk(run: SimRun, rng: random.Random, root: Path) -> None:
     storm.finish()
 
 
-CORE_SCENARIOS: tuple[tuple[str, Scenario], ...] = (("tasks_walk", _tasks_walk), ("claims_walk", _claims_walk), ("idempotency_walk", _idempotency_walk), ("rate_walk", _rate_walk))
+def _rejection_atomicity(run: SimRun, rng: random.Random, root: Path) -> None:
+    ctx, (owner, peer) = _Ctx(run, root, "rejection_atomicity"), rng.sample(SEATS, 2)
+    for path, body in (
+        ("/tasks", {"id": "t"}), ("/tasks/claim", {"task_id": "t"}), ("/claims/acquire", {"prefix": "src"}),
+        ("/barriers/create", {"barrier_id": "b", "required_seats": [owner]}), ("/barriers/arrive", {"barrier_id": "b"}),
+        ("/reviews/open", {"review_id": "r", "artifact_id": "art", "digest": "v1", "eligible_reviewers": [peer]}),
+        ("/sagas/begin", {"saga_id": "s", "participants": [owner]}),
+        ("/sagas/reserve", {"saga_id": "s", "step_id": "one", "resource": "res", "fence_epoch": 1}),
+        ("/msg", {"text": "saved"}),
+    ):
+        status, out = ctx.req("setup", owner, "POST", path, body, "saved")
+        run.require(f"{ctx.name}.setup", "fixture_accepted", status == 200, f"{path}: {out}")
+    stores = ("tasks", "claims", "inbox", "idempotency", "rate", "barriers", "reviews", "sagas")
+    baseline = ctx.world.state_snapshot()
+    frozen = {name: _json_bytes(baseline[name]) for name in stores}
+    cases: list[tuple[str, str, dict[str, Any], str]] = [
+        (owner, "/claims/release", {"lease_id": True}, "invalid_lease_id"),
+        (owner, "/tasks", {"tasks": [{"id": "fresh"}, {"id": "x" * 65}]}, "invalid_task_spec"),
+        (owner, "/tasks/complete", {"task_id": "t", "lease_id": 1, "result": "é" * 1000}, "invalid_result"),
+        (owner, "/msg", {"text": "x" * 2001}, "invalid_text"),
+        (peer, "/dm", {"to": owner, "text": "x" * 16384}, "body_too_large"),
+        (owner, "/barriers/create", {"barrier_id": "new", "quorum": True}, "invalid_quorum"),
+        (peer, "/reviews/vote", {"review_id": "r", "revision": True, "decision": "approve"}, "invalid_revision"),
+        (owner, "/sagas/commit", {"saga_id": "s", "fence_epoch": True}, "invalid_fence_epoch"),
+    ]
+    cases.extend((owner, "/claims/renew", {"lease_id": 1, "ttl_sec": ttl}, "non_finite_number") for ttl in (math.nan, math.inf, -math.inf))
+    rng.shuffle(cases)
+    for index, (actor, path, body, error) in enumerate(cases, 1):
+        phase = f"reject.{index}.{error}"
+        status, out = ctx.req(phase, actor, "POST", path, body, "new-key")
+        step, after = f"{ctx.name}.{phase}", ctx.world.state_snapshot()
+        run.require(step, "rejected_as_specified", status == 400 and out.get("error") == error, f"{path}: {status} {out}")
+        changed = [name for name in stores if _json_bytes(after[name]) != frozen[name]]
+        run.require(step, "rejected_stores_unchanged", not changed, f"{path}: changed={changed}")
+        run.require(step, "one_audit_event_per_rejection", after["seq"] == baseline["seq"] + index and after["logical_tick"] == baseline["logical_tick"] + index)
+    ctx.finish()
+
+
+def _export_containment(run: SimRun, rng: random.Random, root: Path) -> None:
+    with TemporaryDirectory(dir=root) as tmp:
+        scope = Path(tmp)
+        ctx = _Ctx(run, scope, "export_containment")
+        text = f"fixture-{rng.getrandbits(32):08x}"
+        run.require(ctx.name, "post_accepted", ctx.req("seed", rng.choice(SEATS), "POST", "/msg", {"text": text})[0] == 200)
+        wal = ctx.world.events_path
+        assert wal is not None
+        before = ctx.world.state_digest(), _json_bytes(ctx.world.events), wal.read_bytes()
+        for label, service in (("control", "coordkit"), ("component", "coordkit"), ("filename", "coordkit"), ("segment", "nested/../svc")):
+            dest, step = scope / label, f"{ctx.name}.{label}"
+            fixture, service_dir = dest / "fixture", dest / "system" / "coordkit"
+            if label in ("component", "filename"):
+                fixture.mkdir(parents=True)
+                marker = fixture / "posts.jsonl"
+                marker.write_bytes(b"untouched")
+                link = service_dir if label == "component" else service_dir / "posts.jsonl"
+                link.parent.mkdir(parents=True)
+                link.symlink_to(fixture if label == "component" else marker, target_is_directory=label == "component")
+            try:
+                manifest = export_system_snapshot(ctx.world, dest, service_name=service, extra_secrets=(text,))
+            except ValueError as exc:
+                run.require(step, "valid_export_accepted", label != "control", str(exc))
+            else:
+                run.require(step, "unsafe_export_refused", label == "control")
+                if label == "control":
+                    posts = (service_dir / "posts.jsonl").read_bytes()
+                    run.require(step, "control_matches_source", manifest["world_state_digest"] == f"sha256:{before[0]}" and text.encode() not in posts and b"[REDACTED]" in posts)
+            if label in ("component", "filename"):
+                run.require(step, "fixture_unchanged", link.is_symlink() and tuple(fixture.iterdir()) == (marker,) and marker.read_bytes() == b"untouched")
+            if label == "segment":
+                run.require(step, "invalid_segment_writes_nothing", not dest.exists())
+            run.require(step, "export_is_read_only", before == (ctx.world.state_digest(), _json_bytes(ctx.world.events), wal.read_bytes()))
+        ctx.finish()
+
+
+def _cycle_order(run: SimRun, rng: random.Random, root: Path) -> None:
+    nodes = rng.sample([f"s{i:02d}" for i in range(15)], 15)
+    hub, layers = nodes[0], [nodes[i:i + 2] for i in range(1, 15, 2)]
+    graph = {node: sorted(targets) for layer, targets in zip([[hub], *layers], [*layers, [hub]], strict=True) for node in layer}
+    expected: list[tuple[str, ...]] = []
+    for path in product(*layers):
+        cycle = (hub, *path)
+        start = cycle.index(min(cycle))
+        expected.append(cycle[start:] + cycle[:start])
+    expected.sort()
+    for phase in ("cyclic", "acyclic"):
+        if phase == "acyclic":
+            for node in layers[-1]:
+                graph[node] = []
+            expected = []
+        for limit in (1, 64, 128):
+            step = f"cycle_order.{phase}.{limit}"
+            found = find_cycles(graph, limit)
+            run.require(step, "cycle_prefix_matches_oracle", found == expected[:limit], f"found={len(found)} expected={len(expected[:limit])}")
+            run.require(step, "map_order_changes_nothing", found == find_cycles(dict(reversed(graph.items())), limit))
+            run.note([step, hashlib.sha256(_json_bytes(found)).hexdigest()])
+
+
+def _delivery_walk(run: SimRun, rng: random.Random, root: Path) -> None:
+    faults = rng.sample(["lost_request", "lost_reply"] * 3, 6)
+    plan = [(fault, *rng.sample(SEATS, 2), f"café-{rng.getrandbits(32):08x}") for fault in faults]
+    traces = []
+    for mode in ("live", "restart"):
+        ctx = _Ctx(run, root, "delivery_walk", file=mode)
+        wal = ctx.world.events_path
+        assert wal is not None
+        messages, tick = [], 1
+        for index, (fault, sender, recipient, text) in enumerate(plan, 1):
+            phase, key = f"{mode}.{index}.{fault}", f"dm-{index}"
+            step = f"{ctx.name}.{phase}"
+            if fault == "lost_reply":
+                ctx.req(phase, sender, "POST", "/dm", {"to": recipient, "text": text}, key)
+            if mode == "restart":
+                original = wal.read_bytes()
+                ctx.world = CoordWorld.recover_from_log(wal, seats=SEATS, config=QUIET, clock=ctx.clock)
+                run.require(step, "recovery_preserves_wal", wal.read_bytes() == original)
+            messages.append({"id": index, "from": sender, "to": recipient, "text": text, "epoch": 1, "logical_tick": tick})
+            reply = ctx.req(phase, sender, "POST", "/dm", {"text": text, "to": recipient}, key)
+            run.require(step, "retry_returns_original_receipt", reply == (200, messages[-1]), str(reply))
+            run.require(step, "one_delivery_per_key", ctx.world.inbox.snapshot()["dms"] == messages)
+            tick += 1 + (fault == "lost_reply")
+        traces.append((wal.read_bytes(), ctx.world.state_digest()))
+        ctx.finish()
+    run.require("delivery_walk.replay", "restart_matches_uninterrupted", traces[0] == traces[1])
+
+
+CORE_SCENARIOS: tuple[tuple[str, Scenario], ...] = (
+    ("tasks_walk", _tasks_walk), ("claims_walk", _claims_walk), ("idempotency_walk", _idempotency_walk), ("rate_walk", _rate_walk),
+    ("rejection_atomicity", _rejection_atomicity), ("export_containment", _export_containment), ("cycle_order", _cycle_order), ("delivery_walk", _delivery_walk),
+)

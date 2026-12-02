@@ -4,12 +4,13 @@ import errno
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Any, Literal
 
 from evallab.execution_contracts import new_ulid
 from evallab.queue import QueueRuntime
@@ -146,10 +147,44 @@ class RunResult:
         return hashlib.sha256(self.trace).hexdigest()
 
 
+def _jsonable(value: Any) -> Any:
+    return sorted(value) if isinstance(value, (set, frozenset)) else repr(value)
+
+
+def state_digest(*values: Any) -> str:
+    try:
+        text = json.dumps(
+            values, sort_keys=True, ensure_ascii=True, allow_nan=True, default=_jsonable
+        )
+    except (TypeError, ValueError, RecursionError):
+        text = repr(values)
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def raises(error: type[BaseException], call: Callable[..., Any], *args: Any) -> bool:
+    try:
+        call(*args)
+    except error:
+        return True
+    return False
+
+
+def _run_multiagent(sim: Simulation, root: Path) -> None:
+    from evallab.sim.credit_rl import CreditRlSimulation
+    from evallab.sim.multiagent import MultiAgentSimulation
+    from evallab.sim.rl_gate import RlGateSimulation
+
+    sim.subsystem = "multiagent-forensics"
+    MultiAgentSimulation(sim, root / "multiagent").run()
+    sim.subsystem = "multiagent-credit-rl"
+    CreditRlSimulation(sim, root / "credit_rl").run()
+    sim.subsystem = "multiagent-rl-gate"
+    RlGateSimulation(sim, root / "rl_gate").run()
+
+
 def run(seed: int) -> RunResult:
     from evallab.sim.anatomy import AnatomySimulation
     from evallab.sim.atif import AtifSimulation
-    from evallab.sim.credit_rl import CreditRlSimulation
     from evallab.sim.execution import ExecutionSimulation
     from evallab.sim.hack import HackSimulation
     from evallab.sim.hypotheses import HypothesisSimulation
@@ -157,7 +192,6 @@ def run(seed: int) -> RunResult:
     from evallab.sim.leases import LeaseSimulation
     from evallab.sim.lint import LintSimulation
     from evallab.sim.mechanics import MechanicsSimulation
-    from evallab.sim.multiagent import MultiAgentSimulation
     from evallab.sim.mutation import MutationSimulation
     from evallab.sim.overlap import OverlapSimulation
     from evallab.sim.protected import ProtectedPathSimulation
@@ -202,10 +236,7 @@ def run(seed: int) -> RunResult:
             HypothesisSimulation(sim, root / "hypotheses").run()
             sim.subsystem = "atif-projection"
             AtifSimulation(sim, root / "atif").run()
-            sim.subsystem = "multiagent-forensics"
-            MultiAgentSimulation(sim, root / "multiagent").run()
-            sim.subsystem = "multiagent-credit-rl"
-            CreditRlSimulation(sim, root / "credit_rl").run()
+            _run_multiagent(sim, root)
         except InvariantViolation as exc:
             failure = exc
         except (Exception, ProcessCrash) as exc:

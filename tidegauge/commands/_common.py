@@ -8,9 +8,11 @@ from tidegauge import render
 from tidegauge.health import STALL_SECONDS
 from tidegauge.load import load_arms, rekey, split_arms
 from tidegauge.model import METRICS, Arm, Counting
+from tidegauge.reliability import parse_pass_ks, require_threshold
 
 NAME_WIDTH = 44
 MAX_STALL_SECONDS = 86_400.0
+PassRule = tuple[tuple[int, ...], float]
 
 
 def stall_seconds(text: str) -> float:
@@ -65,6 +67,36 @@ def add_task_key(parser: argparse.ArgumentParser) -> None:
         "'^(.*)-(?:solo|talk)$' gives schedule-009-solo and schedule-009-talk the key schedule-009. "
         "A trial whose name does not match keeps its key",
     )
+
+
+def add_reliability(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--pass-k",
+        metavar="K[,K...]",
+        help="also report pass@k and pass^k of the reward for each K, as in 1,2,3. pass@k: at least 1 of k "
+        "trials of a task passes. pass^k: all k trials pass. A task with fewer than k counted trials is left out",
+    )
+    parser.add_argument(
+        "--pass-threshold",
+        type=float,
+        metavar="X",
+        help="with --pass-k: a trial passes when its reward is at least X (default: 1)",
+    )
+
+
+def pass_rule(args: argparse.Namespace) -> PassRule | None:
+    if args.pass_k is None:
+        if args.pass_threshold is not None:
+            raise ValueError("--pass-threshold needs --pass-k")
+        return None
+    if args.metric != "reward":
+        raise ValueError("--pass-k uses the reward. Remove --metric, or choose the reward with --reward-key")
+    threshold = 1.0 if args.pass_threshold is None else args.pass_threshold
+    return parse_pass_ks(args.pass_k), require_threshold(threshold)
+
+
+def pass_text(threshold: float) -> str:
+    return f"reliability: a trial passes when its reward is at least {threshold:g}"
 
 
 def task_pattern(text: str | None) -> re.Pattern[str] | None:

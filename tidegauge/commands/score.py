@@ -8,14 +8,18 @@ from tidegauge.commands._common import (
     NAME_WIDTH,
     add_arms,
     add_common,
+    add_reliability,
     counting_text,
     findings_text,
     load,
     other,
+    pass_rule,
+    pass_text,
     scope_text,
     value_format,
 )
 from tidegauge.model import Arm, Counting
+from tidegauge.reliability import arm_reliability
 
 DESCRIPTION = """``tidegauge score``: the score of each arm with both of its error bars."""
 HELP = "score each arm, with rerun and task error bars"
@@ -24,6 +28,7 @@ HELP = "score each arm, with rerun and task error bars"
 def configure(parser: argparse.ArgumentParser) -> None:
     add_arms(parser)
     add_common(parser)
+    add_reliability(parser)
 
 
 def arm_report(arm: Arm, metric: str, counting: Counting, level: float) -> dict:
@@ -123,10 +128,62 @@ def text(report: dict) -> str:
     listing = findings_text(report["findings"])
     if listing:
         out += ["", "audit:", listing]
+    if "reliability" in report:
+        out += ["", *reliability_text(report["reliability"])]
     return "\n".join(out)
 
 
+def _reliability_rows(label: str, row: dict) -> list[list]:
+    return [
+        ["" if index else label, k, tasks, render.pct(row["pass_at_k"][k]), render.pct(row["pass_pow_k"][k])]
+        for index, (k, tasks) in enumerate(row["eligible_tasks"].items())
+    ]
+
+
+def reliability_text(arms: list[dict]) -> list[str]:
+    assert arms
+    by_k, stability, seated = [], [], []
+    for a in arms:
+        name = render.shorten(a["name"], NAME_WIDTH)
+        counts = a["stability"]
+        by_k += _reliability_rows(name, a)
+        stability.append(
+            [name, a["total_tasks"], counts["always_pass"], counts["flaky"], counts["always_fail"], counts["insufficient"]]
+        )
+        rosters = a["by_roster"]
+        if len(rosters) > 1 or (rosters and rosters[0]["trials"] != a["trials"]):
+            for roster in rosters:
+                seated += _reliability_rows(f"{name} · {','.join(roster['roster'])}", roster)
+    out = [
+        pass_text(arms[0]["threshold"]),
+        "",
+        render.table(["arm", "k", "eligible", "pass@k", "pass^k"], by_k, right=(1, 2, 3, 4)),
+        "",
+        render.table(
+            ["arm", "tasks", "always pass", "flaky", "always fail", "1 trial"], stability, right=(1, 2, 3, 4, 5)
+        ),
+    ]
+    if seated:
+        out += ["", render.table(["arm · seats", "k", "eligible", "pass@k", "pass^k"], seated, right=(1, 2, 3, 4))]
+    rejected = sum(a["rejected_values"] for a in arms)
+    if rejected:
+        out += ["", f"{render.count(rejected, 'reward')} that are not finite numbers do not count as a pass"]
+    return [
+        *out,
+        "",
+        "pass@k    chance that at least 1 of k trials of a task passes",
+        "pass^k    chance that all k trials of a task pass",
+        "eligible  tasks with k or more counted trials; only these tasks are in the row",
+        "flaky     tasks with 2 or more counted trials where some pass and some fail",
+    ]
+
+
 def run(args: argparse.Namespace) -> int:
-    report = build(load(args), args.metric, args.counting, args.level)
+    passes = pass_rule(args)
+    arms = load(args)
+    report = build(arms, args.metric, args.counting, args.level)
+    if passes is not None:
+        ks, threshold = passes
+        report["reliability"] = [arm_reliability(arm, ks, args.counting, threshold) for arm in arms]
     print(render.to_json(report) if args.json else text(report))
     return 0

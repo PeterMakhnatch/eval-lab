@@ -7,16 +7,20 @@ from tidegauge import render, stats
 from tidegauge.audit import audit_arm, audit_pair
 from tidegauge.commands._common import (
     add_common,
+    add_reliability,
     counting_text,
     detectable_text,
     findings_text,
     is_rate,
     load,
     other,
+    pass_rule,
+    pass_text,
     scope_text,
     value_format,
 )
 from tidegauge.model import Arm, Counting
+from tidegauge.reliability import compare_reliability
 
 DESCRIPTION = """``tidegauge compare``: is the difference between 2 arms real?"""
 HELP = "compare a candidate arm with a baseline arm, task by task"
@@ -27,6 +31,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "paths", nargs=2, metavar="PATH", help="baseline first, then candidate. Use NAME=PATH to name an arm"
     )
     add_common(parser)
+    add_reliability(parser)
     parser.add_argument(
         "--alpha", type=float, default=0.05, help="significance level of the verdicts (default: 0.05)"
     )
@@ -207,11 +212,45 @@ def text(report: dict, *, show_tasks: bool = False) -> str:
     listing = findings_text(report["findings"])
     if listing:
         out += ["", "audit:", listing]
+    if "reliability" in report:
+        out += ["", *_reliability_text(report["reliability"])]
     return "\n".join(out)
 
 
+def _reliability_text(reliability: dict) -> list[str]:
+    def cells(row: dict) -> list[str]:
+        change = "n/a" if row["delta"] is None else f"{render.pts(row['delta'])} pts"
+        return [render.pct(row["base"]), render.pct(row["candidate"]), change]
+
+    rows = [
+        [k, tasks, *cells(reliability["pass_at_k"][k]), *cells(reliability["pass_pow_k"][k])]
+        for k, tasks in reliability["eligible_tasks"].items()
+    ]
+    moves = reliability["transitions"]
+    headers = ["k", "eligible", "pass@k baseline", "candidate", "difference", "pass^k baseline", "candidate", "difference"]
+    out = [
+        pass_text(reliability["threshold"]),
+        "",
+        render.table(headers, rows, right=tuple(range(len(headers)))),
+        "",
+        f"stability of {render.count(reliability['shared_tasks'], 'shared task')}: {moves['stabilized']} stabilized "
+        f"(flaky to always pass), {moves['improved']} improved, {moves['still_flaky']} still flaky, "
+        f"{moves['unchanged']} unchanged, {moves['regressed']} regressed, {moves['insufficient']} with 1 trial in an arm",
+        "pass@k: at least 1 of k trials of a task passes. pass^k: all k trials pass",
+        "eligible: shared tasks with k or more counted trials in both arms; only these tasks are in the row",
+    ]
+    rejected = sum(reliability["rejected_values"].values())
+    if rejected:
+        out.append(f"{render.count(rejected, 'reward')} that are not finite numbers do not count as a pass")
+    return out
+
+
 def run(args: argparse.Namespace) -> int:
+    passes = pass_rule(args)
     a, b = load(args)
     report = build(a, b, args.metric, args.counting, args.level, args.alpha)
+    if passes is not None:
+        ks, threshold = passes
+        report["reliability"] = compare_reliability(a, b, ks, args.counting, threshold)
     print(render.to_json(report) if args.json else text(report, show_tasks=args.tasks))
     return 0

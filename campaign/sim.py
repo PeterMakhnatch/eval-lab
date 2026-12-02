@@ -29,6 +29,7 @@ from campaign import (
     sim_keyenv,
     sim_matrix,
     sim_scorecard,
+    sim_scorecard_reliability,
     sim_spend,
 )
 from campaign.plan import RERUN_TAG, Plan, PlanError, base_arm, load, parse, sha256_file
@@ -79,7 +80,7 @@ _DEFAULT_HUNT_SEED = 1_124_007
 _RESERVE_UNION_SEED = 1_124_008
 _MUTATION_SEED = 1_124_009
 _SEEDED_BUGS = (sim_spend.MUTATIONS | sim_cost.MUTATIONS | sim_keyenv.MUTATIONS
-                | sim_admission.MUTATIONS | sim_matrix.MUTATIONS)
+                | sim_admission.MUTATIONS | sim_matrix.MUTATIONS | sim_scorecard_reliability.MUTATIONS)
 _MAX_HUNT_SEEDS = 1_000_000
 _MAX_STEPS = 4000
 _MAX_RESUMES = 12
@@ -1133,6 +1134,8 @@ def _run_seed(seed: int) -> Run:
             sim_matrix.replay(run, seed, root / "matrix")
         if seed == _SCORECARD_SEED:
             sim_scorecard.replay(run, seed, root / "scorecard")
+        if sim_scorecard_reliability.selects(seed):
+            sim_scorecard_reliability.replay(run, seed, root / "reliability")
         if seed == 0:
             _check_ledger_void_and_orphan_settle(run, root)
             sim_hardening.replay(run, root / "hardening", sim.plan())
@@ -1167,7 +1170,8 @@ def _signature(failure: Violation | Regression) -> tuple[str, str, str]:
 def _check() -> int:
     started = time.monotonic()
     rows = _regressions()
-    seeds = list(dict.fromkeys((*(row["seed"] for row in rows), *_FIXED_SEEDS, _MATRIX_SEED)))
+    seeds = list(dict.fromkeys((*(row["seed"] for row in rows), *_FIXED_SEEDS, _MATRIX_SEED,
+                                *sim_scorecard_reliability.SEEDS)))
     known = {_signature(row) for row in rows if row["known"]}
     shown: set[tuple[str, str, str]] = set()
     checks = unexpected = expected = 0
@@ -1204,6 +1208,8 @@ def _mutate(names: list[str], seed: int) -> int:
                 sim_admission.replay(run, seed, path / "admission", name)
             elif name in sim_matrix.MUTATIONS:
                 sim_matrix.replay(run, seed, path / "matrix", name)
+            elif name in sim_scorecard_reliability.MUTATIONS:
+                sim_scorecard_reliability.replay(run, seed, path / "reliability", name)
             else:
                 sim_spend.scenario(run, seed, path / "spend", name)
         fired = sorted({failure.invariant for failure in run.failures})

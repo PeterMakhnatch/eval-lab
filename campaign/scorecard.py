@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from campaign._scorecard_metrics import Usage, trial_metrics
+from campaign._scorecard_reliability import (
+    orient_reliability_deltas,
+    reliability_section_html,
+    summarize_agent_system_guard,
+)
 from seatcore.agent_system import detect_agent_system_trial
 from seatcore.chain import canonical_json
 from worldwatch._chain import (
@@ -48,6 +53,10 @@ from worldwatch.validity import classify_trial_validity
 _MAX_ARMS = 64
 _PASS_COMPARISONS = ("S0k_vs_S1", "Sk_vs_S1", "Sk_vs_S0k", "Sk_guard_vs_Sk")
 _COORDINATION_DETECTORS = ("dup_unseen", "batch_blind_act")
+_GUARD_EVENT_KEYS = (
+    "unread_blocks", "claim_lock_rejections", "barrier_events", "barrier_rejections",
+    "review_events", "review_rejections",
+)
 
 _CSS = """
 :root{--bg:#0b0f17;--panel:#131a26;--border:#29384c;--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--ok:#34d399;--bad:#fb7185}
@@ -172,8 +181,7 @@ def _trial_entry(bundle: TrialBundle, tokens: int | None, cost: float | None) ->
 
 
 def _event_log(trial_dir: Path, ecosystem: str) -> Path | None:
-    if ecosystem == "agent_system":
-        return None
+    assert ecosystem != "agent_system"
     if ecosystem == "bespoke":
         return find_bespoke_board_log(trial_dir)
     if ecosystem == "cooperbench":
@@ -192,6 +200,16 @@ def _guard_trial(trial_dir: Path, ecosystem: str) -> tuple[int, int, bool, bool]
         unread += kind == "guard_unread_block"
         denied += kind == "guard_claim_denied"
     return unread, denied, chain_ok is True, chain_ok is False
+
+
+def _guard_counts(bundle: TrialBundle) -> dict[str, int]:
+    if bundle.ecosystem == "agent_system":
+        return summarize_agent_system_guard(bundle)
+    unread, denied, verified, tampered = _guard_trial(bundle.path, bundle.ecosystem)
+    return {
+        "unread_blocks": unread, "claim_lock_rejections": denied,
+        "chain_verified": int(verified), "chain_tampered": int(tampered),
+    }
 
 
 def _validity(arm: Mapping[str, Any]) -> dict[str, int]:
@@ -216,7 +234,7 @@ def _score_arm(name: str, path: Path) -> _ArmEval:
     entries: list[_TrialEntry] = []
     systems: list[dict[str, Any]] = []
     budget = _Budget()
-    unread = denied = verified = tampered = 0
+    guard: Counter[str] = Counter()
     for trial_dir, ecosystem in trials:
         if ecosystem in ("bespoke", "olam") and (
             os.path.lexists(trial_dir / "system") or os.path.lexists(trial_dir / "agent/trajectory.json")
@@ -229,11 +247,7 @@ def _score_arm(name: str, path: Path) -> _ArmEval:
         budget.observe(usage, turns, seconds)
         if ecosystem == "agent_system":
             systems.append(_system_record(bundle, entry, usage, turns, seconds))
-        u, d, v, t = _guard_trial(trial_dir, ecosystem)
-        unread += u
-        denied += d
-        verified += v
-        tampered += t
+        guard.update(_guard_counts(bundle))
     entries.sort(key=lambda item: (item.key, item.trial, item.path))
     evaluated = _summarize_arm(name, path, tuple(entries))
     arm = evaluated.summary
@@ -249,11 +263,10 @@ def _score_arm(name: str, path: Path) -> _ArmEval:
         "guard": {
             "dup_unseen": int(detectors.get("dup_unseen") or 0),
             "batch_blind_act": int(detectors.get("batch_blind_act") or 0),
-            "unread_blocks": unread,
-            "claim_lock_rejections": denied,
-            "hash_chain_verified": verified,
-            "hash_chain_tampered": tampered,
-            "hash_chain_verification_rate": round(verified / total, 6) if verified and total else 0.0,
+            **{key: guard[key] for key in _GUARD_EVENT_KEYS},
+            "hash_chain_verified": guard["chain_verified"],
+            "hash_chain_tampered": guard["chain_tampered"],
+            "hash_chain_verification_rate": round(guard["chain_verified"] / total, 6) if guard["chain_verified"] and total else 0.0,
         },
     })
     return evaluated
@@ -309,6 +322,7 @@ def _comparison(pair: Mapping[str, Any], reverse: bool) -> dict[str, Any]:
     a_only = int(pair.get("discordant_a_only") or 0)
     b_only = int(pair.get("discordant_b_only") or 0)
     wins, losses = (b_only, a_only) if reverse else (a_only, b_only)
+    at_deltas, pow_deltas = orient_reliability_deltas(pair, reverse)
     return {
         "arm_a": pair.get("arm_b") if reverse else pair.get("arm_a"),
         "arm_b": pair.get("arm_a") if reverse else pair.get("arm_b"),
@@ -321,6 +335,8 @@ def _comparison(pair: Mapping[str, Any], reverse: bool) -> dict[str, Any]:
         "net_win_rate": round((wins - losses) / n, 6) if n else None,
         "cost_delta_usd": _oriented_number(pair.get("cost_delta_usd"), reverse),
         "reward_per_usd_delta": _oriented_number(pair.get("reward_per_usd_delta"), reverse),
+        "pass_at_k_deltas": at_deltas,
+        "pass_pow_k_deltas": pow_deltas,
     }
 
 
@@ -455,8 +471,9 @@ def _guard_table(arms: Sequence[Mapping[str, Any]]) -> str:
     for arm in arms:
         guard = as_map(arm.get("guard"))
         cells = tuple(f'<td class="num">{esc(guard.get(key))}</td>' for key in ("dup_unseen", "batch_blind_act", "unread_blocks", "claim_lock_rejections", "hash_chain_verified", "hash_chain_tampered", "hash_chain_verification_rate"))
-        rows.append(_filter_row((arm.get("arm"), arm.get("role")), (f"<td>{esc(arm.get('arm'))}</td><td>{esc(arm.get('role') or 'unclassified')}</td>", *cells)))
-    head = "<tr><th>Arm</th><th>Role</th><th>Duplicate unseen</th><th>Batch blind act</th><th>Unread blocks</th><th>Claim lock rejections</th><th>Chains verified</th><th>Chains tampered</th><th>Verification rate</th></tr>"
+        gates = tuple(f'<td class="num">{esc(guard.get(f"{gate}_events"))} ({esc(guard.get(f"{gate}_rejections"))})</td>' for gate in ("barrier", "review"))
+        rows.append(_filter_row((arm.get("arm"), arm.get("role")), (f"<td>{esc(arm.get('arm'))}</td><td>{esc(arm.get('role') or 'unclassified')}</td>", *cells, *gates)))
+    head = "<tr><th>Arm</th><th>Role</th><th>Duplicate unseen</th><th>Batch blind act</th><th>Unread blocks</th><th>Claim lock rejections</th><th>Chains verified</th><th>Chains tampered</th><th>Verification rate</th><th>Barrier events (rejected)</th><th>Review events (rejected)</th></tr>"
     return f"<table><thead>{head}</thead><tbody>{''.join(rows)}</tbody></table>"
 
 
@@ -483,6 +500,7 @@ def render_scorecard_html(report: Mapping[str, Any]) -> str:
         f"<h2>Arm scorecard</h2><div style=\"overflow-x:auto\">{_arm_table(arms)}</div>"
         '<p class="meta">Turns / minute uses trials with observed turns and a positive execution duration. '
         'Reward / 100k tokens uses measured trials with a known token total. Each rate divides sums over the same trials.</p>'
-        f"{_system_table(arms)}<h2>Role comparisons</h2>{_comparison_table(comparisons)}<h2>Guard impact and chain integrity</h2>{_guard_table(arms)}"
+        f"{_system_table(arms)}<h2>Role comparisons</h2>{_comparison_table(comparisons)}{reliability_section_html(arms, comparisons)}"
+        f"<h2>Guard impact and chain integrity</h2>{_guard_table(arms)}"
         f'<script id="campaign-scorecard" type="application/json">{_json_blob(report)}</script><script>{_JS}</script></body></html>'
     )

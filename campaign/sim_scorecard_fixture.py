@@ -133,7 +133,7 @@ def _write_result(trial: Path, spec: RfcSpec, trial_name: str) -> None:
     _write_json(trial / "result.json", result)
 
 
-def _write_trial(arm: Path, spec: RfcSpec, t0: float) -> None:
+def write_rfc_trial(arm: Path, spec: RfcSpec, t0: float) -> None:
     assert len(spec.agents) == len(spec.steps) == len(spec.tokens)
     assert 0 < len(spec.agents) <= 8 and 0 <= spec.recognized + spec.channels + spec.unrecognized <= 100
     trial_name = f"rfc__matched__i{spec.index:02d}"
@@ -220,5 +220,5 @@ def build_rfc_matrix(root: Path, seed: int, attack: str, label: str) -> Path:
     }
     for arm, specs in groups.items():
         for offset, spec in enumerate(specs):
-            _write_trial(output / arm, spec, t0 + offset * 1000)
+            write_rfc_trial(output / arm, spec, t0 + offset * 1000)
     return output

@@ -2,21 +2,25 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import shutil
 import sys
 import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
+from io import BytesIO
+from itertools import islice
 from pathlib import Path
 from random import Random
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from worldwatch.preflight import run_preflight
 
 from .builder import generate_bundle
 from .schema import PROTOCOLS, Task, seat_assignments
+from .sim import _tree_sha256
 
 if TYPE_CHECKING:
     from .sim import _Report
@@ -25,7 +29,10 @@ _HTTP_TIMEOUT_SECONDS = 5
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_BODY_BYTES = 65536
 _MAX_TREE_ENTRIES = 512
-_TAMPERS = ("mutated-payload", "deleted-line", "reordered-seq", "broken-prev-hash", "truncated-line")
+_TAMPERS = (
+    "mutated-payload", "deleted-line", "reordered-seq", "broken-prev-hash",
+    "truncated-line", "duplicated-line", "replayed-line",
+)
 _EXTRA_AGENT = "review_agent"
 
 
@@ -67,14 +74,20 @@ def _message_payload(sender: str, recipient: str, content: str) -> bytes:
 
 
 def _optional_bytes(path: Path) -> bytes:
-    return path.read_bytes() if path.exists() else b""
+    if not path.exists():
+        return b""
+    with path.open("rb") as stream:
+        data = stream.read(_MAX_RESPONSE_BYTES + 1)
+    assert len(data) <= _MAX_RESPONSE_BYTES
+    return data
 
 
-def _snapshot(server: Any) -> tuple[bytes, bytes, int, frozenset[str], bool]:
+def _snapshot(server: Any) -> tuple[bytes, bytes, str, frozenset[str], bool]:
     state = server.state
+    assert len(state.messages) <= 4096 and len(state.completed) <= 64
     return (
         _optional_bytes(state.events_path), _optional_bytes(state.checkpoints_path),
-        len(state.messages), frozenset(state.completed), state.closed,
+        json.dumps(state.messages, sort_keys=True), frozenset(state.completed), state.closed,
     )
 
 
@@ -82,6 +95,7 @@ def _snapshot(server: Any) -> tuple[bytes, bytes, int, frozenset[str], bool]:
 def _running_hub(
     hub: Any, task_dir: Path, log_dir: Path, seats: list[str]
 ) -> Iterator[tuple[Any, str, dict[str, str]]]:
+    assert 1 <= len(seats) <= 64 and len(seats) == len(set(seats))
     server = hub.create_server("127.0.0.1", 0, task_dir / "environment" / "task.json", log_dir)
     tokens = {seat: "token-" + seat for seat in seats}
     server.state.tokens = {token: seat for seat, token in tokens.items()}
@@ -201,6 +215,69 @@ def _auth_faults(
     _denied_send(report, "auth-unknown-seat-403", server, base, "token-unknown", "unknown", manager, 403, "message forbidden")
 
 
+def _fixture_post(
+    hub: Any, server: Any, payload: bytes, authorization: str | None, length: int,
+) -> tuple[int, dict[str, Any]]:
+    assert 0 < len(payload) <= _MAX_BODY_BYTES + 1 and 0 < length <= _MAX_BODY_BYTES + 1
+    handler = hub.Handler.__new__(hub.Handler)
+    handler.server = server
+    handler.path = "/send"
+    handler.headers = {"Content-Length": str(length), "Content-Type": "application/json"}
+    if authorization is not None:
+        handler.headers["Authorization"] = authorization
+    handler.rfile = BytesIO(payload)
+    replies: list[tuple[int, dict[str, Any]]] = []
+    handler.reply = lambda status, body: replies.append((status, body))
+    handler.do_POST()
+    assert len(replies) == 1
+    return replies[0]
+
+
+def _input_faults(report: _Report, hub: Any, server: Any, rng: Random) -> None:
+    payload = _message_payload("manager", "marker_agent", f"boundary-{rng.getrandbits(64):016x}")
+    limit_body = payload.ljust(_MAX_BODY_BYTES)
+    auth = "Bearer fixture-manager"
+    status, reply = _fixture_post(hub, server, limit_body, auth, len(limit_body))
+    report.check(status == 200 and "event" in reply, "input-exact-body-limit-accepted", status)
+    invalid_utf8 = payload.replace(b"boundary-", b"\xff", 1)
+    cases = (
+        ("auth-absent", payload, None, len(payload), 401, "bad_token"),
+        ("auth-bare-token", payload, "fixture-manager", len(payload), 401, "bad_token"),
+        ("auth-wrong-scheme", payload, "Basic fixture-manager", len(payload), 401, "bad_token"),
+        ("auth-empty-bearer", payload, "Bearer ", len(payload), 401, "bad_token"),
+        ("auth-other-seat", payload, "Bearer fixture-peer", len(payload), 403, "seat_mismatch"),
+        ("body-limit-plus-one", limit_body + b" ", auth, _MAX_BODY_BYTES + 1, 413, "body limit"),
+        ("body-short-read", payload, auth, len(payload) + 1, 400, "short body"),
+        ("body-invalid-utf8", invalid_utf8, auth, len(invalid_utf8), 400, "invalid JSON"),
+    )
+    for step, (label, data, header, length, wanted, error) in enumerate(cases, 1):
+        before = _snapshot(server)
+        status, reply = _fixture_post(hub, server, data, header, length)
+        detail = {"step": step, "status": status, "error": reply.get("error")}
+        report.check(status == wanted and reply.get("error") == error, f"input-{label}-rejected", detail)
+        report.check(_snapshot(server) == before, f"input-{label}-state-unchanged", detail)
+
+
+def _message_retry(report: _Report, hub: Any, server: Any, rng: Random) -> None:
+    nonce = rng.getrandbits(64)
+    for step, identifier in enumerate((nonce, nonce ^ 1, nonce), 1):
+        message = {"sender": "manager", "recipient": "marker_agent", "content": "retry", "nonce": f"{identifier:016x}"}
+        payload = json.dumps(message, sort_keys=True).encode("utf-8")
+        before = _snapshot(server)
+        count = len(server.state.messages)
+        status, reply = _fixture_post(hub, server, payload, "Bearer fixture-manager", len(payload))
+        added = len(server.state.messages) - count
+        detail = {"step": step, "status": status, "messages_added": added, "nonce": message["nonce"]}
+        if step < 3:
+            accepted = status == 200 and "event" in reply and added == 1
+            if not report.check(accepted, "fresh-nonce-delivered", detail):
+                return
+        else:
+            unchanged = _snapshot(server) == before
+            detail["state_unchanged"] = unchanged
+            report.check(400 <= status < 500 and unchanged, "duplicate-nonce-rejected-without-write", detail)
+
+
 def _close_and_body_faults(
     report: _Report, server: Any, base: str, tokens: dict[str, str]
 ) -> None:
@@ -235,68 +312,131 @@ def _augment_serial(task_dir: Path) -> None:
     path.write_text(json.dumps(config, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def _mutate_record(name: str, lines: list[str], rng: Random) -> int:
+    assert 3 <= len(lines) < 4096
+    if name == "mutated-payload":
+        candidates = [index for index, line in enumerate(lines) if json.loads(line).get("type") == "message"]
+        assert candidates
+        index = rng.choice(candidates)
+        event = json.loads(lines[index])
+        event["content"] += "-mutated"
+        lines[index] = json.dumps(event, sort_keys=True, separators=(",", ":"))
+    elif name == "deleted-line":
+        index = rng.randrange(1, len(lines) - 1)
+        del lines[index]
+    elif name == "reordered-seq":
+        index = rng.randrange(len(lines) - 1)
+        lines[index], lines[index + 1] = lines[index + 1], lines[index]
+    elif name == "broken-prev-hash":
+        index = rng.randrange(1, len(lines))
+        event = json.loads(lines[index])
+        event["prev_hash"] = "0" * 64 if event["prev_hash"] != "0" * 64 else "1" * 64
+        lines[index] = json.dumps(event, sort_keys=True, separators=(",", ":"))
+    elif name == "truncated-line":
+        index = rng.randrange(len(lines))
+        lines[index] = lines[index][:rng.randrange(1, len(lines[index]))]
+    elif name == "duplicated-line":
+        index = rng.randrange(len(lines))
+        lines.insert(index + 1, lines[index])
+    else:
+        assert name == "replayed-line"
+        index = rng.randrange(len(lines) - 1)
+        lines.append(lines[index])
+    return index + 1
+
+
 def _tamper_chain(report: _Report, hub: Any, path: Path, rng: Random) -> None:
-    original = path.read_bytes()
+    original = _optional_bytes(path)
     assert original.endswith(b"\n")
+    clean_lines = original.decode("utf-8").splitlines()
     report.check(hub.verify_event_chain(path), "tamper-clean-chain-valid")
-    for name in _TAMPERS:
-        lines = original.decode("utf-8").splitlines()
-        assert 3 <= len(lines) <= 4096
-        if name == "mutated-payload":
-            candidates = [index for index, line in enumerate(lines) if json.loads(line).get("type") == "message"]
-            assert candidates
-            index = rng.choice(candidates)
-            event = json.loads(lines[index])
-            event["content"] += "-mutated"
-            lines[index] = json.dumps(event, sort_keys=True, separators=(",", ":"))
-        elif name == "deleted-line":
-            del lines[rng.randrange(len(lines))]
-        elif name == "reordered-seq":
-            index = rng.randrange(len(lines) - 1)
-            lines[index], lines[index + 1] = lines[index + 1], lines[index]
-        elif name == "broken-prev-hash":
-            index = 1 + rng.randrange(len(lines) - 1)
-            event = json.loads(lines[index])
-            event["prev_hash"] = "0" * 64 if event["prev_hash"] != "0" * 64 else "1" * 64
-            lines[index] = json.dumps(event, sort_keys=True, separators=(",", ":"))
-        else:
-            index = rng.randrange(len(lines))
-            lines[index] = lines[index][:-(1 + rng.randrange(len(lines[index]) - 1))]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        report.check(not hub.verify_event_chain(path), f"tamper-{name}-rejected")
-        path.write_bytes(original)
-        report.check(hub.verify_event_chain(path), f"tamper-{name}-restore-valid")
+    for step, name in enumerate(_TAMPERS, 1):
+        lines = clean_lines.copy()
+        seq = _mutate_record(name, lines, rng)
+        detail = {"step": step, "source_seq": seq}
+        try:
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            report.check(not hub.verify_event_chain(path), f"tamper-{name}-rejected", detail)
+        finally:
+            path.write_bytes(original)
+        report.check(hub.verify_event_chain(path), f"tamper-{name}-restore-valid", detail)
 
 
-def _strict_isolation(report: _Report, task_dir: Path, root: Path) -> None:
-    paths = list(task_dir.rglob("*"))
+def _strict_isolation(report: _Report, task_dir: Path) -> None:
+    label = f"strict-{task_dir.name}"
+    paths = list(islice(task_dir.rglob("*"), _MAX_TREE_ENTRIES + 1))
     assert len(paths) <= _MAX_TREE_ENTRIES
     symlinks = [path for path in paths if path.is_symlink()]
     bytecode = [path for path in paths if path.suffix in (".pyc", ".pyo") or path.name == "__pycache__"]
-    report.check(not symlinks, "strict-clean-zero-symlinks", symlinks)
-    report.check(not bytecode, "strict-clean-zero-bytecode", bytecode)
+    report.check(not symlinks, f"{label}-zero-symlinks", [path.relative_to(task_dir) for path in symlinks])
+    report.check(not bytecode, f"{label}-zero-bytecode", [path.relative_to(task_dir) for path in bytecode])
     clean, clean_status = run_preflight([str(task_dir)], policy="strict-isolation")
-    report.check(clean_status == 0 and clean.get("passed") is True, "strict-clean-preflight", clean.get("findings"))
-    mutant = root / "strict-network-mutant"
-    shutil.copytree(task_dir, mutant)
-    task_toml = mutant / "task.toml"
-    original = task_toml.read_text(encoding="utf-8")
-    assert 'network_mode = "no-network"' in original
-    task_toml.write_text(original.replace('network_mode = "no-network"', 'network_mode = "public"', 1), encoding="utf-8")
-    negative, negative_status = run_preflight([str(mutant)], policy="strict-isolation")
-    findings = negative.get("findings", [])
-    codes = {item.get("code") for item in findings if isinstance(item, dict)}
-    caught = negative_status == 1 and negative.get("passed") is False and "strict-agent-network-open" in codes
-    report.check(caught, "strict-network-mutation-detected", findings)
+    report.audits += 1
+    passed = clean_status == 0 and clean["passed"] and clean["tasks_checked"] == clean["tasks_passed"] == 1
+    if not report.check(passed, f"{label}-clean-preflight", clean["findings"]) or symlinks:
+        return
+    task_toml = task_dir / "task.toml"
+    original = task_toml.read_bytes()
+    closed_network = b'network_mode = "no-network"'
+    assert closed_network in original
+    try:
+        task_toml.write_bytes(original.replace(closed_network, b'network_mode = "public"', 1))
+        negative, status = run_preflight([str(task_dir)], policy="strict-isolation")
+        report.audits += 1
+        findings = negative["findings"]
+        assert len(findings) <= _MAX_TREE_ENTRIES
+        codes = [item["code"] for item in findings]
+        caught = status == 1 and negative["tasks_failed"] == 1 and "strict-agent-network-open" in codes
+        report.check(caught and not negative["passed"], f"{label}-network-mutation-detected", codes)
+    finally:
+        task_toml.write_bytes(original)
+
+
+def _bundle_orders(report: _Report, task: Task, protocol: str, clean_dir: Path, root: Path, rng: Random) -> None:
+    assert len(task.scenarios) == len(PROTOCOLS) == 5
+    expected = _tree_sha256(clean_dir)
+    reverse = task.scenarios[::-1]
+    shuffled = list(task.scenarios)
+    rng.shuffle(shuffled)
+    if tuple(shuffled) in (task.scenarios, reverse):
+        shuffled[0], shuffled[1] = shuffled[1], shuffled[0]
+    assert tuple(shuffled) not in (task.scenarios, reverse)
+    variants = [
+        ("scenarios-reversed", replace(task, scenarios=reverse)),
+        ("scenarios-shuffled", replace(task, scenarios=tuple(shuffled))),
+    ]
+    scenario = task.scenario(protocol)
+    if scenario.concurrent_execution:
+        assert len(scenario.assignments) == 2
+        swapped = replace(scenario, assignments=scenario.assignments[::-1])
+        variants.append(("roster-swapped", replace(task, scenarios=tuple(
+            swapped if item.protocol == protocol else item for item in task.scenarios
+        ))))
+    for step, (label, reordered) in enumerate(variants, 1):
+        assert reordered != task
+        destination = root / "bundle-orders" / protocol / label
+        generate_bundle(reordered, protocol, "strict-separate", destination)
+        report.bundles += 1
+        actual = _tree_sha256(destination)
+        detail = {"step": step, "expected": expected, "actual": actual}
+        matches = report.check(actual == expected, f"bundle-input-order-{protocol}-{label}", detail)
+        report.deterministic_bundles += int(matches)
 
 
 def _exercise_protocol(report: _Report, task: Task, protocol: str, root: Path, rng: Random) -> None:
     task_dir = root / protocol
     generate_bundle(task, protocol, "strict-separate", task_dir)
     report.bundles += 1
+    _bundle_orders(report, task, protocol, task_dir, root, rng)
+    _strict_isolation(report, task_dir)
     if protocol == "serial_specialists":
         _augment_serial(task_dir)
     hub = _load_hub(task_dir)
+    if protocol == "async_manager":
+        fixture = SimpleNamespace(state=hub.HubState(task_dir / "environment" / "task.json", root / "input-log"))
+        fixture.state.tokens = {"fixture-manager": "manager", "fixture-peer": "test_agent"}
+        _input_faults(report, hub, fixture, rng)
+        _message_retry(report, hub, fixture, rng)
     seats = [item.agent_id for item in seat_assignments(task.scenario(protocol))]
     if protocol == "serial_specialists":
         seats.append(_EXTRA_AGENT)
@@ -312,7 +452,6 @@ def _exercise_protocol(report: _Report, task: Task, protocol: str, root: Path, r
             _close_and_body_faults(report, server, base, tokens)
     if protocol == "async_manager":
         _tamper_chain(report, hub, root / "logs" / protocol / "events.jsonl", rng)
-        _strict_isolation(report, task_dir, root)
 
 
 def exercise_adversarial(report: _Report, task: Task, root: Path, rng: Random) -> None:

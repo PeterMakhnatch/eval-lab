@@ -9,6 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from seatcore._sim_adversarial import exercise_adversarial
+from seatcore._sim_safety_cassette import (
+    SAFETY_CASSETTE_GROUPS,
+    SAFETY_CASSETTE_SEEDS,
+    exercise_safety_cassette,
+)
 from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 from seatcore.chain import (
     GENESIS_HASH,
@@ -345,7 +350,12 @@ def main(argv: list[str] | None = None) -> int:
         _check_agent_system(seed)
         _check_symlink_fail_closed(seed)
         exercise_adversarial(seed)
-    print("seatcore.sim check: 12 scenario groups passed; 9 new groups replayed on 3 seeds.")
+    for seed in SAFETY_CASSETTE_SEEDS:
+        exercise_safety_cassette(seed)
+    print(
+        "seatcore.sim check: 12 scenario groups passed; 9 new groups replayed on 3 seeds; "
+        f"{SAFETY_CASSETTE_GROUPS} safety and cassette groups replayed on {len(SAFETY_CASSETTE_SEEDS)} seeds."
+    )
     return 0
 
 

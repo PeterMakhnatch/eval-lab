@@ -422,8 +422,9 @@ def _score_bounds(arm: Arm, require: Require) -> None:
         ci, se, mean = score[f"ci_{question}"], score[f"se_{question}"], score["score"]
         step = f"adversarial/stats/{arm.name}/{question}"
         _require(require, step, "finite-unit-standard-error", _probability(se), se)
-        bounded = ci is not None and len(ci) == 2 and all(map(_probability, ci)) and ci[0] <= mean <= ci[1]
-        _require(require, step, "binary-score-interval-within-unit-range", bounded, (mean, ci))
+        finite_ci = ci is not None and len(ci) == 2 and all(type(v) in (float, int) and math.isfinite(v) for v in ci)
+        symmetric = finite_ci and ci[0] <= mean <= ci[1] and math.isclose(mean - ci[0], ci[1] - mean, rel_tol=1e-9, abs_tol=1e-12)
+        _require(require, step, "binary-score-interval-contains-mean", _probability(mean) and symmetric, (mean, ci))
 
 
 def _fixed_cohort(seed: int, template: Trial, require: Require) -> None:

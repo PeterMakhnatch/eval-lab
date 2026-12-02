@@ -154,10 +154,16 @@ def _usage(record: Mapping[str, Any], trajectory: Trajectory | None) -> list[flo
     final = [getattr(trajectory, key) for key in ATIF_KEYS]
     if any(value is not None for value in final):
         return final
-    return [_sum(getattr(call, key) for call in trajectory.calls) for key in CALL_KEYS]
+    return [_call_total([getattr(call, key) for call in trajectory.calls]) for key in CALL_KEYS]
 def _sum(values: Any) -> float | None:
     known = [value for value in values if value is not None]
     return sum(known) if known else None
+def _call_total(values: Sequence[float | None]) -> float | None:
+    known = [value for value in values if value is not None]
+    if not known or len(known) != len(values):
+        return None
+    total = sum(known)
+    return total if math.isfinite(total) else None
 def _new_seat(name: str) -> dict[str, Any]:
     return {"seat": name, "executions": [], "dependencies": 0, "handoffs": 0, "dependency_lags": [], "handoff_lags": []}
 def _discover(path: Path, root: tuple[Trajectory, Mapping[str, Any]] | None, problems: list[dict[str, Any]], cache: dict[str, Any]) -> list[dict[str, Any]]:

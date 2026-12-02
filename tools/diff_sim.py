@@ -17,6 +17,7 @@ if str(_REPO_ROOT) not in sys.path:
 if str(_REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src"))
 
+from tools._diff_sim_adversarial import check_adversarial_parity  # noqa: E402
 from tools._diff_sim_check import SeedRun, Violation, evaluate_bespoke, evaluate_olam  # noqa: E402
 from tools._diff_sim_check_ww import check_symlink_and_traversal  # noqa: E402
 from tools._diff_sim_gen_bespoke import build_bespoke_trial  # noqa: E402
@@ -92,11 +93,13 @@ def _execute_single_pass(seed: int) -> tuple[SeedRun, str]:
         olam_sum = evaluate_olam(run, olam_spec)
         bespoke_sum = evaluate_bespoke(run, bespoke_spec)
         sec_sum = check_symlink_and_traversal(run, root, seed, rng)
+        adv_sum = check_adversarial_parity(run, root, seed, rng)
     summary_payload: dict[str, Any] = {
         "seed": seed,
         "olam": olam_sum,
         "bespoke": bespoke_sum,
         "sec": sec_sum,
+        "adv": adv_sum,
         "violations": [(v.step, v.invariant) for v in run.violations],
     }
     canon = json.dumps(

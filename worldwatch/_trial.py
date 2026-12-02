@@ -245,7 +245,7 @@ def _extract_rewards(trial_dir: Path, result: Mapping[str, Any]) -> tuple[dict[s
         if num is not None and not (key == "reward" and num == -1.0 and result.get("reward_valid") is False):
             rewards[str(key)] = num
     primary = rewards.get("reward")
-    if primary is None and len(rewards) == 1:
+    if primary is None and "reward" not in raw and len(rewards) == 1:
         primary = next(iter(rewards.values()))
     stored_valid = result.get("reward_valid")
     if stored_valid is False or not rewards or primary is None or primary == -1.0:

@@ -199,6 +199,7 @@ def _load_arms(targets: list[str], split: bool, stall_seconds: float, seed: int)
             raise InputError(f"arm {spec.label!r} needs at least 2 trials, found {len(spec.trials)}")
         facts = sorted((_load_facts(trial_dir, eco, stall_seconds) for trial_dir, eco in spec.trials), key=_sort_key)
         arms.append(_Arm(spec.label, spec.path, tuple(facts)))
+    arms.sort(key=lambda arm: (arm.label, str(arm.path)))
     assert arms[0].label != arms[1].label
     return arms[0], arms[1]
 

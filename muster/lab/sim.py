@@ -20,6 +20,7 @@ from muster import render
 from muster.commands import card as card_command
 from muster.lab import api, card, cardfile, contrast, episode, finding, search, sim_tools, toy
 from muster.lab.schedule import Bursty, RoundRobin, Scripted, Seeded, parse
+from muster.lab.sim_adversarial import check as adversarial_check
 from muster.lab.sim_holdout import check as holdout_check
 from muster.lab.sim_host import run as run_host
 from muster.lab.sim_timeline import check as timeline_check
@@ -425,6 +426,7 @@ def _run_seed(seed: int) -> Simulation:
     holdout_check(simulation)
     timeline_check(simulation)
     run_host(simulation, seed)
+    adversarial_check(simulation, seed)
     return simulation
 
 

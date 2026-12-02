@@ -12,7 +12,7 @@ _TASKS = Path(__file__).resolve().parents[1] / "tasks"
 _NAMES = count()
 
 
-class LabError(Exception):
+class LabError(ValueError):
     pass
 
 

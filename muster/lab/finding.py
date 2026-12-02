@@ -79,8 +79,14 @@ def _file_policy(base: Path, name: str) -> api.Policy:
     path, separator, function = name.removeprefix("file:").rpartition(":")
     if not separator or not path or not function or Path(path).is_absolute():
         raise load.LabError(f"expected file:relative_path:policy_name, got {name!r}")
-    source = base / path
-    if source.suffix != ".py" or not source.is_file() or not function.isidentifier():
+    try:
+        root = base.resolve()
+        source = (root / path).resolve()
+        contained = source.is_relative_to(root)
+        regular = source.is_file()
+    except (OSError, ValueError) as error:
+        raise load.LabError(f"invalid policy module or name: {name!r}") from error
+    if not contained or source.suffix != ".py" or not regular or not function.isidentifier():
         raise load.LabError(f"invalid policy module or name: {name!r}")
     try:
         module = load.module(source, "finding_policy")

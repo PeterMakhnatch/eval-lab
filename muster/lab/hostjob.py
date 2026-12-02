@@ -30,7 +30,9 @@ def now() -> str:
 
 def write_json(path: Path, value: Any) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    data = json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n"
+    with temporary.open("x", encoding="utf-8") as writer:
+        writer.write(data)
     os.replace(temporary, path)
 
 
@@ -139,6 +141,8 @@ def result(trial: Trial, agent: Agent, record: dict[str, Any]) -> dict[str, Any]
 def _seat_files(task: Path, seat: str, home: Path) -> list[str]:
     folder = task / "environment" / f"seat_{seat}"
     dockerfile = folder / "Dockerfile"
+    if dockerfile.is_symlink():
+        raise ValueError(f"{seat}: packaged Dockerfile must not be a symlink")
     if not dockerfile.is_file():
         return []
     copies = [line.strip() for line in dockerfile.read_text().splitlines()
@@ -189,7 +193,7 @@ def prepare_seats(trial: Trial, directory: Path, home_root: Path, homes: dict[st
 
 def _masked_copy(source: Path, target: Path, tokens: list[str]) -> None:
     secrets = [token.encode() for token in tokens if token]
-    with source.open("rb") as reader, target.open("wb") as writer:
+    with source.open("rb") as reader, target.open("xb") as writer:
         for line in reader:
             for secret in secrets:
                 line = line.replace(secret, MASK)
@@ -218,8 +222,15 @@ def _copy_one(source: Path, home: Path, target: Path, tokens: list[str], copy: d
         if copy["files"] >= MAX_HOME_FILES or copy["bytes"] + size > MAX_HOME_BYTES:
             copy["truncated"] = True
             return
-        destination = target / source.relative_to(home)
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        relative = source.relative_to(home)
+        destination = target / relative
+        parent = target
+        for part in relative.parts[:-1]:
+            parent = parent / part
+            if parent.is_symlink():
+                copy["truncated"] = True
+                return
+            parent.mkdir(exist_ok=True)
         _masked_copy(source, destination, tokens)
     except OSError:
         copy["truncated"] = True
@@ -237,6 +248,8 @@ def _remove(path: Path) -> bool:
 
 
 def collect_home(home: Path, target: Path, tokens: list[str]) -> dict[str, Any]:
+    if home.is_symlink() or target.is_symlink():
+        raise ValueError("home collection roots must not be symlinks")
     target.mkdir(parents=True, exist_ok=True)
     copy: dict[str, Any] = {"files": 0, "bytes": 0, "truncated": False, "removed": False}
     visited = 0

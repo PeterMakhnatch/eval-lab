@@ -69,6 +69,8 @@ class Options:
 
     def __post_init__(self) -> None:
         assert 1 <= len(self.policies) <= MAX_POLICIES
+        assert all(type(value) is int for value in
+                   (self.cohorts, self.built_over, self.max_tries, self.first))
         assert 1 <= self.cohorts <= MAX_COHORTS
         assert self.cohorts <= self.max_tries <= MAX_TRIES
         assert SUFFIX_TEXT.fullmatch(self.suffix) and 1 <= self.first <= MAX_FIRST
@@ -158,9 +160,16 @@ def _files(source: Path, skip: tuple[str, ...]) -> list[Path]:
     found: list[Path] = []
     for folder, directories, files in os.walk(source):
         top = Path(folder) == source
+        for name in directories:
+            if (Path(folder) / name).is_symlink():
+                raise UsageError(f"symlinked source directory: {Path(folder) / name}")
         directories[:] = sorted(name for name in directories
                                 if name != "__pycache__" and not (top and name in skip))
-        found.extend(Path(folder) / name for name in files)
+        for name in files:
+            path = Path(folder) / name
+            if path.is_symlink() or not path.is_file():
+                raise UsageError(f"non-regular source file: {path}")
+            found.append(path)
         assert len(found) <= MAX_FILES, f"too many files under {source}"
     return sorted(found)
 

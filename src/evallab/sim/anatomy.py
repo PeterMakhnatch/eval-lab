@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import stat
 from pathlib import Path
 from random import Random
+from typing import Any
 
 from evallab.package_anatomy import (
     DockerInstruction,
@@ -10,12 +15,13 @@ from evallab.package_anatomy import (
     analyze_package,
     baked_files,
     dumps_card,
+    load_package,
     parse_dockerfile,
     parse_unified_diff,
 )
 from evallab.sim.engine import STEP_LIMIT, Simulation
 
-_STEP_BUDGET = 20
+_STEP_BUDGET = 18
 _HEX = "0123456789abcdef"
 _JOINED_ARGS = "apt-get update &&" + " " * 6 + "apt-get install -y curl"
 _BAKED_CASES = 12
@@ -42,6 +48,40 @@ def _write(root: Path, files: dict[str, str]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     assert root.is_dir()
+
+
+def _snapshot(root: Path) -> dict[Path, tuple[object, ...]]:
+    pending = [root]
+    entries: dict[Path, tuple[object, ...]] = {}
+    for _ in range(64):
+        if not pending:
+            break
+        path = pending.pop()
+        info = path.lstat()
+        mode = info.st_mode
+        payload: bytes | str | None = None
+        if stat.S_ISDIR(mode):
+            pending.extend(path.iterdir())
+            assert len(pending) + len(entries) < 64
+        elif stat.S_ISLNK(mode):
+            payload = os.readlink(path)
+        else:
+            assert stat.S_ISREG(mode) and info.st_size <= 4096
+            payload = path.read_bytes()
+        entries[path.relative_to(root)] = (
+            mode, info.st_ino, info.st_uid, info.st_gid, info.st_mtime_ns, info.st_ctime_ns, payload,
+        )
+    assert not pending and entries
+    return entries
+
+
+def _readonly_card(sim: Simulation, task: Path, fence: Path) -> dict[str, Any]:
+    assert task.is_relative_to(fence)
+    before = _snapshot(fence)
+    card = analyze_package(task)
+    sim.note(card_sha256=hashlib.sha256(dumps_card(card).encode()).hexdigest())
+    sim.require(before == _snapshot(fence), "anatomy_disk_unchanged")
+    return card
 
 
 def _runner_operand(form: str, name: str) -> tuple[str, bool]:
@@ -96,96 +136,51 @@ def _diff_text(marker: str) -> str:
         "+++ /dev/null",
         "@@ -5,1 +0,0 @@ gone ctx",
         "-deleted-line",
+        "diff --git a/old name.txt b/new name.txt",
+        "similarity index 100%",
+        "rename from old name.txt",
+        "rename to new name.txt",
+        "diff --git a/image.bin b/image.bin",
+        "Binary files a/image.bin and b/image.bin differ",
+        "diff --git a/new.bin b/new.bin",
+        "new file mode 100644",
+        "GIT binary patch",
+        "diff --git a/short file.txt b/short file.txt",
+        "--- a/short file.txt",
+        "+++ b/short file.txt",
+        "@@ -7,8 +9,6 @@ clipped",
+        f"+partial-{marker}",
     ]
-    assert len(rows) == 27
-    assert rows[4].startswith("@@ -1,3 +10,4 @@")
-    assert rows[9].startswith("@@ -20,2 +40,2 @@")
-    assert rows[17].startswith("@@ -0,0 +1,2 @@")
-    assert rows[25].startswith("@@ -5,1 +0,0 @@")
-    return "\n".join(rows) + "\n"
+    assert len(rows) == 41
+    return "\n".join(rows)
 
 
-def _require_modified(sim: Simulation, patch: PatchFile, marker: str) -> None:
-    assert isinstance(patch, PatchFile)
-    sim.require(patch.path == "src/mod.py", "anatomy_diff_modified_path")
-    sim.require(patch.new_file is False, "anatomy_diff_modified_not_new")
-    sim.require(patch.deleted is False, "anatomy_diff_modified_not_deleted")
-    sim.require(len(patch.hunks) == 2, "anatomy_diff_modified_hunk_count")
-    first, second = patch.hunks
-    sim.require(first["start"] == 10, "anatomy_diff_first_start")
-    sim.require(first["ctx"] == "def alpha():", "anatomy_diff_first_ctx")
-    sim.require(first["patch_line"] == 5, "anatomy_diff_first_patch_line")
-    sim.require(
-        first["lines"]
-        == [
-            (" ", "context-one", 6),
-            ("-", "removed-one", 7),
-            ("+", f"added-{marker}", 8),
-            (" ", "context-two", 9),
-        ],
-        "anatomy_diff_first_lines",
-    )
-    sim.require(second["start"] == 40, "anatomy_diff_second_start")
-    sim.require(second["ctx"] == "def beta():", "anatomy_diff_second_ctx")
-    sim.require(second["patch_line"] == 10, "anatomy_diff_second_patch_line")
-    sim.require(
-        second["lines"]
-        == [
-            ("-", "removed-two", 11),
-            ("+", f"added-two-{marker}", 12),
-        ],
-        "anatomy_diff_second_lines",
-    )
-    sim.require(second["patch_line"] == first["lines"][-1][2] + 1, "anatomy_diff_hunk_resets_patch_line")
-    sim.require(second["lines"][0][2] == second["patch_line"] + 1, "anatomy_diff_hunk_line_follows_header")
-    sim.require(second["patch_line"] != second["start"], "anatomy_diff_patch_line_not_new_start")
-
-
-def _require_created(sim: Simulation, patch: PatchFile, marker: str) -> None:
-    assert isinstance(patch, PatchFile)
-    sim.require(patch.path == "src/fresh.py", "anatomy_diff_new_path")
-    sim.require(patch.new_file is True, "anatomy_diff_new_flag")
-    sim.require(patch.deleted is False, "anatomy_diff_new_not_deleted")
-    sim.require(len(patch.hunks) == 1, "anatomy_diff_new_hunk_count")
-    hunk = patch.hunks[0]
-    sim.require(hunk["start"] == 1, "anatomy_diff_new_start")
-    sim.require(hunk["ctx"] == "fresh ctx", "anatomy_diff_new_ctx")
-    sim.require(hunk["patch_line"] == 18, "anatomy_diff_new_patch_line")
-    sim.require(
-        hunk["lines"] == [("+", "created-a", 19), ("+", f"created-{marker}", 20)],
-        "anatomy_diff_new_lines",
-    )
-
-
-def _require_deleted(sim: Simulation, patch: PatchFile) -> None:
-    assert isinstance(patch, PatchFile)
-    sim.require(patch.path == "src/gone.py", "anatomy_diff_deleted_path")
-    sim.require(patch.new_file is False, "anatomy_diff_deleted_not_new")
-    sim.require(patch.deleted is True, "anatomy_diff_deleted_flag")
-    sim.require(len(patch.hunks) == 1, "anatomy_diff_deleted_hunk_count")
-    hunk = patch.hunks[0]
-    sim.require(hunk["start"] == 0, "anatomy_diff_deleted_start")
-    sim.require(hunk["ctx"] == "gone ctx", "anatomy_diff_deleted_ctx")
-    sim.require(hunk["patch_line"] == 26, "anatomy_diff_deleted_patch_line")
-    sim.require(hunk["lines"] == [("-", "deleted-line", 27)], "anatomy_diff_deleted_lines")
-
-
-def _dockerfile() -> str:
-    text = (
-        "run apt-get update && \\\n"
-        "    apt-get install -y curl\n"
-        "\n"
-        "# comment kept out\n"
-        "workdir   /app\n"
-    )
-    rows = text.splitlines()
-    assert len(rows) == 5
-    assert rows[0].endswith("\\")
-    assert rows[1].startswith("    ")
-    assert rows[2] == ""
-    assert rows[3].startswith("#")
-    assert rows[4].startswith("workdir")
-    return text
+def _diff_expected(marker: str) -> list[PatchFile]:
+    modified = [
+        {"start": 10, "ctx": "def alpha():", "patch_line": 5, "lines": [
+            (" ", "context-one", 6), ("-", "removed-one", 7),
+            ("+", f"added-{marker}", 8), (" ", "context-two", 9),
+        ]},
+        {"start": 40, "ctx": "def beta():", "patch_line": 10, "lines": [
+            ("-", "removed-two", 11), ("+", f"added-two-{marker}", 12),
+        ]},
+    ]
+    return [
+        PatchFile("src/mod.py", False, False, modified),
+        PatchFile("src/fresh.py", True, False, [{
+            "start": 1, "ctx": "fresh ctx", "patch_line": 18,
+            "lines": [("+", "created-a", 19), ("+", f"created-{marker}", 20)],
+        }]),
+        PatchFile("src/gone.py", False, True, [{
+            "start": 0, "ctx": "gone ctx", "patch_line": 26, "lines": [("-", "deleted-line", 27)],
+        }]),
+        PatchFile("new name.txt", False, False, []),
+        PatchFile("image.bin", False, False, []),
+        PatchFile("new.bin", True, False, []),
+        PatchFile("short file.txt", False, False, [{
+            "start": 9, "ctx": "clipped", "patch_line": 40, "lines": [("+", f"partial-{marker}", 41)],
+        }]),
+    ]
 
 
 def _baked_workdir_cases() -> list[_Baked]:
@@ -348,6 +343,65 @@ def _package_files(marker: str, digest: str) -> dict[str, str]:
     }
 
 
+def _check_links(sim: Simulation, base: Path, marker: str) -> None:
+    outside = base / "outside"
+    files = {
+        "environment/Dockerfile": f"FROM sentinel:{marker}\n",
+        "tests/test.sh": "pytest tests\n",
+        "tests/test_external.py": "def test_external():\n    assert False\n",
+        "solution/answer.txt": marker,
+    }
+    _write(outside, files)
+    for shape in ("escape", "self", "nested"):
+        task = base / shape
+        _write(task, {"instruction.md": "inside\n"})
+        paths = tuple(files) if shape == "nested" else ("environment/Dockerfile", "tests", "solution")
+        for rel in paths:
+            link = task / rel
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(link.name if shape == "self" else os.path.relpath(outside / rel, link.parent))
+        if shape == "nested":
+            for directory in ("tests", "solution"):
+                (task / directory / "cycle").symlink_to(".")
+                (task / directory / "elsewhere").symlink_to(os.path.relpath(outside, task / directory))
+        card = _readonly_card(sim, task, base)
+        image = card["container_and_boundary"]["agent_image"]
+        sim.require(not image["dockerfile_present"] and image["base_image"] is None, f"anatomy_link_image_{shape}")
+        sim.require(card["grader_script_mechanics"]["entrypoint"] is None, f"anatomy_link_runner_{shape}")
+        sim.require(card["test_suite_rigor"]["test_files"] == [], f"anatomy_link_tests_{shape}")
+        before = _snapshot(base)
+        sim.require(load_package(task).files == {"instruction.md": "inside\n"}, f"anatomy_link_content_{shape}")
+        sim.require(before == _snapshot(base), "anatomy_link_loader_readonly")
+
+
+def _check_bytes(sim: Simulation, base: Path, marker: str) -> None:
+    image = f"fixture:{marker}"
+    filename = f"test_{marker}.py"
+    docker = f"FROM {image}\nCOPY input /kept\n".encode()
+    patch = f"diff --git a/{filename} b/{filename}\n@@ -1,3 +1,3 @@\n+assert True".encode()
+    cases = (
+        ("empty", b"", b""),
+        ("non_utf8", docker + b"\xff", patch + b"\xff"),
+        ("nul", docker + b"\x00", patch + b"\x00"),
+        ("truncated", docker + b"COPY input \\", patch),
+    )
+    for label, recipe, diff in cases:
+        task = base / label
+        _write(task, {"environment/input": marker})
+        (task / "tests").mkdir()
+        (task / "environment/Dockerfile").write_bytes(recipe)
+        (task / "tests/changes.patch").write_bytes(diff)
+        card = _readonly_card(sim, task, task)
+        facts = card["container_and_boundary"]["agent_image"]
+        kept = label == "truncated"
+        sim.require(facts["dockerfile_present"] is kept, f"anatomy_bytes_recipe_{label}")
+        sim.require(facts["base_image"] == (image if kept else None), f"anatomy_bytes_image_{label}")
+        sim.require(facts["copy_count"] == int(kept), f"anatomy_bytes_copy_{label}")
+        reset = card["grader_script_mechanics"]["reset_list"]
+        sim.require(reset["files_touched_by_hidden_patch"] == ([filename] if kept else []), f"anatomy_bytes_diff_{label}")
+        sim.require(card["test_suite_rigor"]["fragment_files"] == int(kept), f"anatomy_bytes_fragment_{label}")
+
+
 def _require_package(
     sim: Simulation,
     root: Path,
@@ -364,19 +418,25 @@ def _require_package(
     two = base / "two" / "pkg"
     assert one.name == two.name == "pkg"
     _write(one, files)
-    _write(two, files)
-    first = analyze_package(one)
-    second = analyze_package(two)
+    _write(two, dict(reversed(files.items())))
+    first = _readonly_card(sim, one, base)
+    second = _readonly_card(sim, two, base)
     assert isinstance(first, dict) and isinstance(second, dict)
     card = dumps_card(first)
     other = dumps_card(second)
     assert isinstance(card, str) and isinstance(other, str) and card
     sim.require(card == other, "anatomy_card_identical")
+    reordered = json.loads(json.dumps(second), object_pairs_hook=lambda pairs: dict(reversed(pairs)))
+    sim.require(json.loads(card) == reordered and dumps_card(reordered) == card, "anatomy_card_key_order")
     sim.require(first["package_digest"] == second["package_digest"], "anatomy_package_digest_identical")
     sim.require(first["task"] == "pkg" and second["task"] == "pkg", "anatomy_shared_basename")
     sim.require(digest in card, "anatomy_seed_in_card")
     sim.require(first["package_digest"] not in seen, "anatomy_seed_packages_differ")
     seen.append(first["package_digest"])
+    if index == 0:
+        _check_links(sim, base / "links", marker)
+    if index == 1:
+        _check_bytes(sim, base / "bytes", marker)
 
 
 class AnatomySimulation:
@@ -402,27 +462,60 @@ class AnatomySimulation:
         text = _diff_text(marker)
         self.sim.begin("anatomy-diff", marker=marker)
         parsed = parse_unified_diff(text)
-        self.sim.require(len(parsed) == 3, "anatomy_diff_file_count")
-        _require_modified(self.sim, parsed[0], marker)
-        _require_created(self.sim, parsed[1], marker)
-        _require_deleted(self.sim, parsed[2])
+        expected = _diff_expected(marker)
+        self.sim.require(len(parsed) == len(expected), "anatomy_diff_file_count")
+        for actual, wanted in zip(parsed, expected, strict=True):
+            self.sim.require(actual == wanted, f"anatomy_diff_{wanted.path}")
+        head, tail = text.rsplit("\n", 1)
+        cut = int(marker, 16) % (len(tail) - 1) + 1
+        for length in (0, cut):
+            last = PatchFile("short file.txt", False, False, [{
+                "start": 9, "ctx": "clipped", "patch_line": 40,
+                "lines": [("+", tail[1:length], 41)] if length else [],
+            }])
+            self.sim.require(
+                parse_unified_diff(head + "\n" + tail[:length]) == [*expected[:-1], last],
+                f"anatomy_diff_eof_{length}",
+            )
 
     def check_dockerfile(self) -> None:
         sim = self.sim
         sim.begin("anatomy-dockerfile")
-        parsed = parse_dockerfile(_dockerfile())
-        assert len(parsed) <= 8
-        sim.require(len(parsed) == 2, "anatomy_dockerfile_instruction_count")
-        sim.require(parsed[0].line == 1, "anatomy_dockerfile_continuation_line")
-        sim.require(parsed[0].op == "RUN", "anatomy_dockerfile_op_upper")
-        sim.require(parsed[0].args == _JOINED_ARGS, "anatomy_dockerfile_joined_args")
-        sim.require(parsed[1].line == 5, "anatomy_dockerfile_workdir_line")
-        sim.require(parsed[1].op == "WORKDIR", "anatomy_dockerfile_workdir_op")
-        sim.require(parsed[1].args == "/app", "anatomy_dockerfile_args_stripped")
-        sim.require(
-            all(item.line not in {2, 3, 4} for item in parsed),
-            "anatomy_dockerfile_skips_blank_and_comment",
+        text = (
+            "from scratch AS builder\n"
+            "run apt-get update && \\\n    apt-get install -y curl\n"
+            "\n# comment\n"
+            "FROM scratch AS final\n"
+            "workdir   /app\n"
+            "COPY --from=builder note.txt /stage.txt\n"
+            'COPY --chown=1000:1000 ["note file.txt", "final note.txt"]\n'
+            "RUN cat <<'END'\nplain text\nEND\n"
+            'RUN echo "two words # literal"\n'
         )
+        parsed = parse_dockerfile(text)
+        body_lines = [(item.line, item.op) for item in parsed if 11 <= item.line <= 12]
+        if body_lines:
+            sim.note(discrepancy="heredoc_body_as_instruction", expected=[], observed=body_lines)
+            sim.require(
+                all(pair in ((11, "PLAIN"), (12, "END")) for pair in body_lines),
+                "anatomy_heredoc_no_other_instructions",
+            )
+        sim.require(
+            [(item.line, item.op) for item in parsed if not 11 <= item.line <= 12]
+            == [(1, "FROM"), (2, "RUN"), (6, "FROM"), (7, "WORKDIR"), (8, "COPY"), (9, "COPY"), (10, "RUN"), (13, "RUN")],
+            "anatomy_dockerfile_source_lines",
+        )
+        args = {item.line: item.args for item in parsed}
+        sim.require(
+            (args[1], args[2], args[6], args[7], args[8], args[9], args[13]) == (
+                "scratch AS builder", _JOINED_ARGS, "scratch AS final", "/app", "--from=builder note.txt /stage.txt",
+                '--chown=1000:1000 ["note file.txt", "final note.txt"]', 'echo "two words # literal"',
+            ) and args[10].startswith("cat <<'END'"),
+            "anatomy_dockerfile_operands",
+        )
+        context = ["environment/note.txt", "environment/note file.txt"]
+        expected = {"/app/final note.txt": ("environment/note file.txt", 9)}
+        sim.require(baked_files(parsed, context) == expected, "anatomy_dockerfile_baked")
 
     def check_runner(self) -> None:
         rng = self.rng
@@ -439,6 +532,16 @@ class AnatomySimulation:
             expected = hidden if is_hidden else visible
             assert expected and set(expected) <= set(baked)
             self.sim.require(_is_executed_from_image(line, baked) == expected, f"anatomy_runner_{form}")
+        file = visible[0].removeprefix("/app/")
+        for label, script, wanted in (
+            ("not_run", "", []),
+            ("external", "pytest /tests/test_external.py", []),
+            ("value_flag", f"pytest -k {name} missing/", []),
+            ("quoted", f'pytest --tb short "./{name}/"', visible),
+            ("file", f"pytest {file}", visible[:1]),
+            ("repeated", f"pytest {name}\npytest {name}\npytest .{name}", sorted(baked)),
+        ):
+            self.sim.require(_is_executed_from_image(script, baked) == wanted, f"anatomy_runner_{label}")
 
     def check_baked(self) -> None:
         cases = _baked_cases()

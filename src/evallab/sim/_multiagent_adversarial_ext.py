@@ -6,9 +6,10 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
-from evallab.evidence._multiagent_io import MemberRecord, MemberUsage, sanitize_json_value
+from evallab.evidence._multiagent_io import MemberRecord, MemberUsage
 from evallab.evidence.multiagent_adapter import NormalizedMultiAgentTrial, read_multiagent_trial
 from evallab.evidence.seat_failure_modes import detect_failure_episodes
+from evallab.evidence.seat_forensics import analyze_normalized_trial
 from evallab.evidence.seat_herding import compute_herding_metrics
 from evallab.evidence.seat_rl_export import export_trials
 from evallab.evidence.seat_task_lint import (
@@ -24,7 +25,8 @@ from evallab.evidence.seat_unified_bridge import (
 )
 from evallab.evidence.world_events import NormalizedWorldEvent, WorldEventLog, load_world_events
 from evallab.sim.engine import Simulation
-from worldwatch.sim_fixture import write_olam_trial
+from seatcore.chain import compute_entry_hash
+from worldwatch.sim_fixture import encode_jsonl, seal_chain, write_olam_trial
 
 
 def _write_json(path: Path, value: Any) -> None:
@@ -33,9 +35,8 @@ def _write_json(path: Path, value: Any) -> None:
 
 
 def _canonical_bytes(value: Any) -> bytes:
-    clean = sanitize_json_value(value, max_nodes=1_000_000, strict_cap=True)
     return json.dumps(
-        clean, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
     ).encode("utf-8")
 
 
@@ -44,6 +45,10 @@ def _make_trial(root: Path, name: str, t0: float) -> Path:
     write_olam_trial(
         trial, trial_name=name, seats=("p1", "p2"), reward=0.75, t0=t0, duration_s=20.0
     )
+    result_path = trial / "result.json"
+    result = json.loads(result_path.read_bytes())
+    result["id"] = name
+    _write_json(result_path, result)
     return trial
 
 
@@ -57,59 +62,104 @@ def _make_escape_task(task: Path, canary: Path) -> None:
     )
     (task / "instructions/p2.md").write_text("Open one box.\n", encoding="utf-8")
     (task / "instructions/p1.md").symlink_to(canary)
-    (task / "escape.json").symlink_to(canary)
     test_sh = task / "tests/test.sh"
-    test_sh.write_text("#!/bin/sh\nprintf '{\"reward\": 1}\\n' > reward.json\n", encoding="utf-8")
+    test_sh.write_text("printf '{\"reward\": 1}\\n' > reward.json\n", encoding="utf-8")
     test_sh.chmod(0o755)
+
+
+def _check_linked_inputs(
+    sim: Simulation, trial: Path, outside: Path, secret: str, *, broken: bool, link_atif: bool
+) -> None:
+    agent = trial / "seats/p1/agent"
+    oracle = agent / "oracle.txt"
+    oracle.write_text(secret, encoding="utf-8")
+    reward = trial / "verifier/reward.json"
+    _write_json(reward, {"reward": 0.75, secret: 1.0})
+    lifecycle = trial / "trial-events.jsonl"
+    lifecycle.write_bytes(encode_jsonl([{"event": secret}]))
+    paths = [oracle, reward, lifecycle]
+    if link_atif:
+        trajectory = agent / "trajectory.json"
+        doc = json.loads(trajectory.read_bytes())
+        doc["steps"][0]["message"] = secret
+        _write_json(trajectory, doc)
+        paths.append(trajectory)
+    control = read_multiagent_trial(trial)
+    sim.require(control.members[0].oracle_log_present and control.reward_file_mismatch,
+                "adv_regular_log_and_reward_read")
+    sim.require([ev.raw_kind for ev in load_world_events(trial).lifecycle_events] == [secret],
+                "adv_regular_lifecycle_read")
+    if link_atif:
+        sim.require(control.member_steps["p1"][0].message == secret, "adv_regular_atif_read")
+    outside.mkdir()
+    assert not outside.resolve().is_relative_to(trial.resolve())
+    for path in paths:
+        target = outside / path.name
+        if broken:
+            path.unlink()
+        else:
+            path.rename(target)
+        path.symlink_to(target.resolve())
+        assert path.is_symlink() and path.exists() != broken
+    adapted = read_multiagent_trial(trial)
+    members = {member.member_id: member for member in adapted.members}
+    sim.require(not members["p1"].oracle_log_present, "adv_linked_agent_log_absent")
+    sim.require(adapted.rewards == {"reward": 0.75} and not adapted.reward_file_mismatch,
+                "adv_linked_reward_not_used")
+    sim.require(members["p2"].trajectory_status == "present" and bool(adapted.member_steps["p2"]),
+                "adv_unaffected_peer_trajectory")
+    sim.require(members["p1"].trajectory_status == ("missing" if link_atif else "present")
+                and bool(adapted.member_steps["p1"]) != link_atif, "adv_linked_trajectory_status")
+    world = load_world_events(trial)
+    sim.require(not world.trial_events_present and not world.lifecycle_events and bool(world.events),
+                "adv_linked_lifecycle_ignored")
+    for report in (adapted, world):
+        sim.require(secret.encode() not in _canonical_bytes(report.model_dump(mode="json")),
+                    "adv_normalized_no_canary")
 
 
 def _check_escape_containment(
     sim: Simulation, root: Path, t0: float, canary: Path, canary_secret: str
 ) -> None:
     sim.begin("multiagent_adv_escape_containment")
-    trial = _make_trial(root, "escape_trial", t0)
-    relative_links = (
-        "seats/p1/escape.json",
-        "seats/p1/agent/escape.json",
-        "verifier/escape.json",
-        "agent/escape.json",
-    )
-    for relative in relative_links:
-        link = trial / relative
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(canary)
-        sim.require(link.is_symlink() and link.resolve() == canary.resolve(), "adv_escape_link")
+    trials = root / "trials"
+    expected = {}
+    for mode in ("escape", "broken"):
+        for link_atif in (False, True):
+            name = f"{mode}_{'trajectory' if link_atif else 'logs'}"
+            trial = _make_trial(trials, name, t0)
+            _check_linked_inputs(sim, trial, root / name, canary_secret,
+                                 broken=mode == "broken", link_atif=link_atif)
+            expected[name] = ["missing_trajectory"] if link_atif else []
     task = root / "task"
     _make_escape_task(task, canary)
-    for link in (task / "escape.json", task / "instructions/p1.md"):
-        sim.require(link.is_symlink() and link.resolve() == canary.resolve(), "adv_task_escape_link")
-    sim.require(not canary.resolve().is_relative_to(trial.resolve()), "adv_canary_outside_trial")
-    sim.require(not canary.resolve().is_relative_to(task.resolve()), "adv_canary_outside_task")
-    adapted = read_multiagent_trial(trial)
+    assert not canary.resolve().is_relative_to(task.resolve())
     lint = lint_task_dir(task)
-    bridge = analyze_unified_bridge(trial, include_regrade=False)
-    manifest = export_trials(trial, root / "rl", html_path=root / "rl.html")
-    sim.require(any(f.code == "unsafe_path_escape" for f in lint.findings), "adv_lint_escape")
-    sim.require(not lint.passed and bridge.n_trials == 1, "adv_escape_reports_retain_contract")
-    funnel = manifest["admission_drop_funnel"]
-    sim.require(isinstance(funnel, dict) and funnel["admitted"] == 1, "adv_escape_rl_admitted")
-    lint_json = format_task_lint_json(lint)
-    bridge_json = format_bridge_json(bridge)
-    bridge_md = render_bridge_text(bridge)
-    (root / "lint.json").write_text(lint_json, encoding="utf-8")
-    (root / "bridge.json").write_text(bridge_json, encoding="utf-8")
-    (root / "bridge.md").write_text(bridge_md, encoding="utf-8")
+    bridge = analyze_unified_bridge(trials, include_regrade=False)
+    manifest = export_trials(trials, root / "rl", html_path=root / "rl.html")
+    sim.require(any(f.code == "unsafe_path_escape" and f.path == "instructions/p1.md"
+                    for f in lint.findings), "adv_lint_escape")
+    sim.require(not lint.passed and bridge.n_trials == len(expected), "adv_escape_reports")
+    records = manifest["trials"]
+    sim.require(isinstance(records, list) and {
+        r["trial"]: (r["admitted"], r["reasons"]) for r in records
+    } == {name: (not reasons, reasons) for name, reasons in expected.items()}, "adv_escape_admission")
+    rows = [json.loads(line) for line in (root / "rl/trajectories.jsonl").read_bytes().splitlines()]
+    sim.require(len(rows) == 4 and {(r["episode_id"], r["seat_id"]) for r in rows} == {
+        (name, seat) for name, reasons in expected.items() if not reasons for seat in ("p1", "p2")
+    }, "adv_escape_exported_seats")
+    outputs = {
+        "lint.json": format_task_lint_json(lint), "lint.txt": render_task_lint_text(lint),
+        "bridge.json": format_bridge_json(bridge), "bridge.md": render_bridge_text(bridge),
+    }
+    for name, text in outputs.items():
+        (root / name).write_text(text, encoding="utf-8")
     write_bridge_html(bridge, root / "bridge.html")
-    objects = (adapted.model_dump(mode="json"), lint.model_dump(mode="json"),
-               bridge.model_dump(mode="json"), manifest)
-    for value in objects:
-        sim.require(canary_secret.encode() not in _canonical_bytes(value), "adv_returned_no_canary")
-    for text in (lint_json, render_task_lint_text(lint), bridge_json, bridge_md):
-        sim.require(canary_secret not in text, "adv_serialized_no_canary")
-    output_files = tuple(root / name for name in ("lint.json", "bridge.json", "bridge.md", "bridge.html", "rl.html"))
-    output_files += (root / "rl/trajectories.jsonl", root / "rl/manifest.json")
-    for path in output_files:
-        sim.require(canary_secret.encode() not in path.read_bytes(), "adv_output_file_no_canary")
+    marker = canary_secret.encode()
+    for value in (lint.model_dump(mode="json"), bridge.model_dump(mode="json"), manifest):
+        sim.require(marker not in _canonical_bytes(value), "adv_returned_no_canary")
+    for name in (*outputs, "bridge.html", "rl.html", "rl/trajectories.jsonl", "rl/manifest.json"):
+        sim.require(marker not in (root / name).read_bytes(), f"adv_output_no_canary:{name}")
 
 
 def _write_scalar_poison(trial: Path) -> None:
@@ -174,8 +224,55 @@ def _exercise_normalized(
     return metrics.model_dump(mode="json"), counts
 
 
+def _check_bespoke_boundaries(sim: Simulation, trial: Path) -> None:
+    cases = {
+        "true": (True, None), "false": (False, None), "nan": (float("nan"), None),
+        "pos_inf": (float("inf"), None), "neg_inf": (float("-inf"), None),
+        "negative": (-1, None), "zero": (0, 0), "three": (3, 3),
+    }
+    usage_fields = ("n_input_tokens", "n_cache_tokens", "n_output_tokens", "cost_usd")
+    duration_fields = ("mark_s", "elapsed_s", "verifier_s")
+    alias = "a" * 128
+    names = {"zero": alias, "negative": alias + "x", "true": "shared", "false": "shared",
+             "three": "zero", "nan": False, "pos_inf": [], "neg_inf": "bad\nname", "bad/slot": "orphan"}
+    marks: list[Any] = [
+        {"mark": key, **dict.fromkeys(duration_fields, raw)} for key, (raw, _) in cases.items()
+    ]
+    marks.extend([None] * (499 - len(marks)))
+    marks.extend(({"mark": "at_limit"}, {"mark": "over_limit"}))
+    meta = {"agents": {key: dict.fromkeys(usage_fields, raw) for key, (raw, _) in cases.items()},
+            "agent_names": names, "marks": marks}
+    _write_json(trial / "result.json", {"agent_result": {"metadata": meta}})
+    posts = [{"event": "send", "agent": alias, "to": ["shared", "orphan"]},
+             {"event": "send", "agent": "shared", "to": alias}]
+    (trial / "board-events.jsonl").write_bytes(encode_jsonl(posts))
+    adapted = read_multiagent_trial(trial)
+    members = {member.member_id: member for member in adapted.members}
+    sim.require(set(members) == set(cases) and adapted.member_aliases == {alias: "zero"},
+                "adv_alias_roster_and_bounds")
+    sim.require({"alias_collision:shared", "alias_collision:zero"} <= set(adapted.anomalies),
+                "adv_ambiguous_alias_reported")
+    sim.require([mark.mark for mark in adapted.grade_marks] == [*cases, "at_limit"],
+                "adv_mark_list_boundary")
+    for mark, (key, (_, expected)) in zip(adapted.grade_marks[:-1], cases.items(), strict=True):
+        usage = members[key].usage
+        sim.require((usage.n_input_tokens, usage.n_cache_tokens, usage.n_output_tokens, usage.cost_usd)
+                    == (expected,) * 4, f"adv_usage_boundary:{key}")
+        sim.require(usage.cost_status == ("missing" if expected is None else "recorded"),
+                    f"adv_cost_boundary:{key}")
+        sim.require((mark.mark_s, mark.elapsed_s, mark.verifier_s) == (expected,) * 3,
+                    f"adv_duration_boundary:{key}")
+    sim.require(adapted.known_cost_usd == 3 and adapted.total_cost_usd is None
+                and not adapted.cost_complete, "adv_partial_billing_not_zero")
+    world = load_world_events(trial, roster=list(members), member_aliases=adapted.member_aliases)
+    sim.require([(e.actor, e.recipients) for e in world.events] == [
+        ("zero", ["shared", "orphan"]), ("shared", ["zero"])
+    ], "adv_alias_message_attribution")
+
+
 def _check_poison_inputs(sim: Simulation, root: Path, t0: float) -> None:
     sim.begin("multiagent_adv_poison_inputs")
+    _check_bespoke_boundaries(sim, root / "bespoke_boundaries")
     for index, value in enumerate(([], 123, None)):
         trial = root / f"non_dict_{index}"
         trial.mkdir()
@@ -229,13 +326,63 @@ def _check_poison_inputs(sim: Simulation, root: Path, t0: float) -> None:
     )
 
 
-def _mutate_temporal_log(trial: Path) -> None:
+def _check_clock_and_claim(sim: Simulation, trial: Path) -> None:
     path = trial / "verifier/events.jsonl"
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    assert len(rows) == 3
-    rows[0]["t"], rows[1]["t"] = rows[1]["t"], rows[0]["t"]
-    rows[1]["seq"] = rows[0]["seq"]
-    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
+    first, second, close = [json.loads(line) for line in path.read_bytes().splitlines()]
+    late = {**first, "t": first["t"]}
+    first["t"] = close["t"] + 10.0
+    adapted = read_multiagent_trial(trial)
+    for claim in ("p2", "p1"):
+        second["request"]["seat"] = claim
+        path.write_bytes(encode_jsonl(seal_chain([first, second, close, late])))
+        world = load_world_events(trial, roster=["p1", "p2"])
+        sim.require(not world.parse_errors and len(world.events) == 4
+                    and all(ev.detail.get("hash_chain_valid") is True for ev in world.events),
+                    "adv_signed_clock_skew")
+        sim.require(world.end_of_play_seq == 3 and [(ev.seq, ev.phase) for ev in world.events] == [
+            (1, "play"), (2, "play"), (3, "lifecycle"), (4, "post_play")
+        ], "adv_sequence_not_wall_clock")
+        ev = world.events[1]
+        sim.require((ev.actor, ev.claimed_actor, ev.authenticated) == ("p2", claim, True),
+                    "adv_seat_claim_not_identity")
+        report = analyze_normalized_trial(adapted, world)
+        episodes = [(ep.event_seq, ep.actor, ep.peer_actor) for ep in report.failure_episodes
+                    if ep.kind == "unauthenticated_author_spoof"]
+        sim.require(episodes == ([(2, "p2", "p1")] if claim == "p1" else []), "adv_spoof_attribution")
+        sim.require({k: m.n_actions for k, m in report.members.items()} == {"p1": 1, "p2": 1},
+                    "adv_spoof_and_late_action_not_credited")
+
+
+def _relink(row: dict[str, Any], previous: str) -> dict[str, Any]:
+    changed = {**row, "prev_hash": previous}
+    return {**changed, "entry_hash": compute_entry_hash(changed)}
+
+
+def _check_damaged_chains(sim: Simulation, trials: Path, t0: float) -> set[str]:
+    valid = _make_trial(trials, "valid", t0)
+    relative = "verifier/events.jsonl"
+    first, mid, last = [json.loads(line) for line in (valid / relative).read_bytes().splitlines()]
+    bad_link = _relink(mid, first["prev_hash"])
+    bad_entry = {**mid, "entry_hash": first["entry_hash"]}
+    cases = (
+        ("broken_prev", [first, bad_link, _relink(last, bad_link["entry_hash"])], b"", (), 1),
+        ("broken_entry", [first, bad_entry, _relink(last, bad_entry["entry_hash"])], b"", (), 1),
+        ("duplicate", [first, mid, mid, last], b"", ("invalid_seq",), 2),
+        ("reordered", [first, last, mid], b"", ("invalid_seq",), 1),
+        ("malformed", [first, mid, last], b"[]\n{bad\n", ("invalid_lines=2",), 0),
+    )
+    for name, rows, noise, errors, prefix in cases:
+        trial = _make_trial(trials, name, t0)
+        (trial / relative).write_bytes(encode_jsonl(rows[:1]) + noise + encode_jsonl(rows[1:]))
+        world = load_world_events(trial, roster=["p1", "p2"])
+        sim.require(set(world.parse_errors) == {
+            f"{relative}:{code}" for code in ("broken_hash_chain", *errors)
+        }, f"adv_chain_diagnosis:{name}")
+        sim.require([ev.seq for ev in world.events] == [row["seq"] for row in rows],
+                    f"adv_chain_evidence_order:{name}")
+        sim.require(all(ev.detail.get("hash_chain_valid") is (i < prefix)
+                        for i, ev in enumerate(world.events)), f"adv_chain_trust_prefix:{name}")
+    return {name for name, *_ in cases}
 
 
 def _rl_export_digest(root: Path, out: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
@@ -250,22 +397,17 @@ def _rl_export_digest(root: Path, out: Path) -> tuple[dict[str, Any], list[dict[
 def _check_temporal_exports(sim: Simulation, root: Path, t0: float) -> None:
     sim.begin("multiagent_adv_temporal_exports")
     trials = root / "trials"
-    _make_trial(trials, "valid", t0)
-    poison = _make_trial(trials, "temporal_poison", t0 + 100.0)
-    _mutate_temporal_log(poison)
-    world = load_world_events(poison, roster=["p1", "p2"])
-    sim.require(any("invalid_seq" in error for error in world.parse_errors), "adv_duplicate_seq_rejected")
-    sim.require(len(world.events) == 3, "adv_temporal_event_count")
-    sim.require(world.events[0].seq == world.events[1].seq, "adv_duplicate_seq_injected")
-    first_ts, second_ts = world.events[0].ts_epoch, world.events[1].ts_epoch
-    sim.require(first_ts is not None and second_ts is not None and first_ts > second_ts, "adv_out_of_order_injected")
+    _check_clock_and_claim(sim, _make_trial(root, "skew", t0))
+    corrupt = _check_damaged_chains(sim, trials, t0)
     bridge1 = analyze_unified_bridge(trials, include_regrade=False)
     bridge2 = analyze_unified_bridge(trials, include_regrade=False)
     json1, json2 = format_bridge_json(bridge1), format_bridge_json(bridge2)
     hash1 = hashlib.sha256(_canonical_bytes(bridge1.model_dump(mode="json"))).hexdigest()
     hash2 = hashlib.sha256(_canonical_bytes(json.loads(json2))).hexdigest()
     sim.require(json1 == json2 and hash1 == hash2, "adv_bridge_two_pass_canonical_hash")
-    sim.require(bridge1.n_trials == 2 and bridge2.n_trials == 2, "adv_bridge_summary_coverage")
+    sim.require({r.trial_name: r.ww_chain_ok for r in bridge1.trials}
+                == {"valid": True, **dict.fromkeys(corrupt, False)}, "adv_bridge_chain_verdicts")
+    sim.require(bridge1.n_trials == bridge2.n_trials == 1 + len(corrupt), "adv_bridge_summary_coverage")
     manifest1, rows1, rl_hash1 = _rl_export_digest(trials, root / "rl_first")
     manifest2, rows2, rl_hash2 = _rl_export_digest(trials, root / "rl_second")
     sim.require(bool(rows1) and rows1 == rows2 and rl_hash1 == rl_hash2, "adv_rl_two_pass_canonical_hash")
@@ -273,9 +415,12 @@ def _check_temporal_exports(sim: Simulation, root: Path, t0: float) -> None:
     records = manifest1["trials"]
     admitted = [record for record in records if record["admitted"] is True]
     rejected = [record for record in records if record["admitted"] is False]
-    sim.require(len(records) == 2 and len(admitted) == 1, "adv_valid_rl_accepted")
-    sim.require(len(rejected) == 1, "adv_poison_rl_rejected")
-    sim.require("unmeasured:corrupt-world-log" in rejected[0]["reasons"], "adv_poison_rl_reason")
+    sim.require([r["trial"] for r in admitted] == ["valid"]
+                and [r["episode_id"] for r in rows1] == ["valid"], "adv_valid_rl_accepted")
+    sim.require(len(records) == 1 + len(corrupt) and {r["trial"] for r in rejected} == corrupt,
+                "adv_poison_rl_rejected")
+    sim.require(all(r["reasons"] == ["unmeasured:corrupt-world-log"] for r in rejected),
+                "adv_poison_rl_reason")
     raw1 = (root / "rl_first/trajectories.jsonl").read_bytes()
     raw2 = (root / "rl_second/trajectories.jsonl").read_bytes()
     sim.require(raw1 == raw2, "adv_rl_bytes_deterministic")

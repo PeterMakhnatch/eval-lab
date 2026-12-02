@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from random import Random
 
+from evallab.sim._multiagent_adversarial_ext import check_multiagent_adversarial_ext_invariants
 from evallab.sim._multiagent_bridge import check_unified_bridge_invariants
 from evallab.sim._multiagent_cooperbridge import check_cooperbridge_invariants
 from evallab.sim._multiagent_rl_agent_system import check_agent_system_rl_export_invariants
@@ -103,3 +104,7 @@ class MultiAgentSimulation:
             check_seat_diff_cli_invariants(self.sim, wave3_root / "diff")
         else:
             check_seat_pace_cli_invariants(self.sim, wave3_root / "pace")
+
+        check_multiagent_adversarial_ext_invariants(
+            self.sim, self.root, self.rng, t0, canary, _CANARY_SECRET
+        )

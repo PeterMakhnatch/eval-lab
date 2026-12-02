@@ -303,13 +303,16 @@ class Handler(BaseHTTPRequestHandler):
     def coord(self, method, path):
         route = ROUTES.get((method, path))
         if route is None: return self.reply(404, err("not_found"))
-        sink, auth = io.BytesIO(), self.headers.get("Authorization", "")
+        auths = self.headers.get_all("Authorization") or []
+        sink, auth = io.BytesIO(), auths[0] if len(auths) == 1 else ""
         got = self.read_body(JSON_MAX, sink) if method == "POST" else 0
         seat = seat_for_token(auth[7:]) if auth.startswith("Bearer ") else None
         with LOCK: status, payload = coord_gate(route, method, path, seat, got, sink.getvalue())
         return self.reply(status, payload)
     def basic_seat(self):
-        auth = self.headers.get("Authorization", "")
+        auths = self.headers.get_all("Authorization") or []
+        if len(auths) != 1: return None
+        auth = auths[0]
         try: user, _, token = base64.b64decode(auth[6:], validate=True).decode("utf-8").partition(":")
         except ValueError: return None
         seat = seat_for_token(token) if auth.startswith("Basic ") else None

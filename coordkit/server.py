@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import codec
+from .barriers import BarrierStore, ReviewGateStore, register_barrier_review_routes
 from .claims import PathClaimTable
 from .codec import Reject
 from .idempotency import IDEMPOTENCY_HEADER, IdempotencyCache, clean_key
@@ -137,6 +138,7 @@ class CoordWorld:
         route("POST", "claims.renew", lambda s, b: {"claim": w.claims.renew(s, b.get("lease_id"), w.now, b.get("ttl_sec"))})
         route("POST", "claims.release", lambda s, b: w.claims.release(s, b.get("lease_id"), w.now))
         route("GET", "claims", lambda s: {"claims": w.claims.list(w.now), "path_rules": w.claims.compose_path_rules(s, w.now)})
+        register_barrier_review_routes(self, route)
 
     def _reset_state(self) -> None:
         cfg = self.config
@@ -148,6 +150,8 @@ class CoordWorld:
         self.seat_requests = dict.fromkeys(self.seats, 0)
         self.inbox = InboxStore(self.seats, max_wait_sec=cfg.max_wait_sec)
         self.tasks, self.claims = TaskDagStore(self.seats), PathClaimTable()
+        self.barriers, self.reviews = BarrierStore(self.seats), ReviewGateStore(self.seats)
+        self._followup: tuple[str, str] | None = None
         self.idempotency = IdempotencyCache(cfg.max_idempotency_keys_per_seat)
         self.bucket = TokenBucket(cfg.rate_capacity, cfg.rate_refill_per_sec) if cfg.rate_capacity > 0 else None
         self.coalescer = RateLimitCoalescer(cfg.rate_window_sec)
@@ -180,7 +184,7 @@ class CoordWorld:
         cfg, box = self.config, self.inbox
         rules: dict[str, Any] = {
             "you": seat, "seats": list(self.seats), "channel": True, "direct_messages": True, "notices": True, "leases": False, "barrier": False,
-            "epoch": box.epoch, "state_version": box.state_version, "budget_left": {}, "logical_tick": self.logical_tick, "tasks": True, "path_claims": True,
+            "epoch": box.epoch, "state_version": box.state_version, "budget_left": {}, "logical_tick": self.logical_tick, "tasks": True, "path_claims": True, "phase_barriers": True, "review_gates": True,
             "idempotency_header": IDEMPOTENCY_HEADER, "max_wait_sec": cfg.max_wait_sec, "rate_limit": {"capacity": cfg.rate_capacity, "refill_per_sec": cfg.rate_refill_per_sec},
         }
         if cfg.unread_guard_kinds:
@@ -200,6 +204,7 @@ class CoordWorld:
                 "seq": self.seq, "prev_hash": self.prev_hash, "logical_tick": self.logical_tick, "closed": self.closed, "log_intact": self.log_intact,
                 "log_bytes": self.log_bytes, "last_t": self.last_t, "spoof_attempts": self.spoof_attempts, "seat_requests": dict(sorted(self.seat_requests.items())),
                 "inbox": self.inbox.snapshot(), "tasks": self.tasks.snapshot(), "claims": self.claims.snapshot(), "idempotency": self.idempotency.snapshot(), "rate": rate,
+                "barriers": self.barriers.snapshot(self.last_t), "reviews": self.reviews.snapshot(),
             }
 
     def state_digest(self) -> str:
@@ -213,6 +218,15 @@ class CoordWorld:
             notice = self._notice(_Req("INTERNAL", "world.notice", body={"text": text, "kind": kind}))
             self._settle()
             return notice
+
+    def queue_notice(self, text: str, kind: str) -> None:
+        assert self._in_request and self._followup is None and text and kind
+        self._followup = (text, kind)
+
+    def _emit_followup(self, now: float | None) -> None:
+        queued, self._followup = self._followup, None
+        if queued is not None and self._dirty is None:
+            self._notice(_Req("INTERNAL", "world.notice", body={"text": queued[0], "kind": queued[1]}, now=now))
 
     def _notice(self, req: _Req) -> dict[str, Any] | None:
         body = req.body or {}
@@ -231,6 +245,7 @@ class CoordWorld:
             events, pending = self.events, [(seat, self.coalescer.pending(seat)) for seat in self.seats]
             self._reset_state()
             self._replay(events)
+            self._followup = None
             for seat, count in pending:
                 self.coalescer.set_pending(seat, count)
             self._overflow(_Req("INTERNAL", "world.overflow", now=failed.now))
@@ -254,6 +269,7 @@ class CoordWorld:
             self._long_poll(seat, WAIT_STREAMS[kind], query)
         with self.lock:
             result = self._serve(req)
+            self._emit_followup(req.now)
             self._settle()
         return result
 
@@ -437,7 +453,7 @@ class CoordWorld:
     def _replay(self, events: list[dict[str, Any]]) -> None:
         assert len(events) <= MAX_REPLAY_EVENTS
         for event in events:
-            req = _event_request(event, self.seats)
+            req, self._followup = _event_request(event, self.seats), None
             if req.method != "INTERNAL":
                 self._serve(req)
             elif req.kind == "world.notice":
@@ -463,7 +479,9 @@ class CoordWorld:
         world = context.run(cls, tokens, path, seats=seats, config=config, clock=clock, waiter=waiter)
         with world.lock:
             world._replay(events)
-        assert world.log_bytes == keep and world.seq == len(events)
+            assert world.log_bytes == keep and world.seq == len(events)
+            world._emit_followup(world.last_t)
+            world._settle()
         return world
 
 

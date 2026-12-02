@@ -90,7 +90,7 @@ def _routed(world: CoordWorld) -> dict[str, list[dict[str, Any]]]:
             out["posts"].append(event)
         elif kind in ("dm", "world.notice"):
             out["messages"].append(event)
-        elif kind.startswith(("tasks", "claims")):
+        elif kind.startswith(("tasks", "claims", "barriers", "reviews")):
             out["commands"].append(event)
     return out
 

@@ -121,7 +121,7 @@ def _stream(kind: str) -> str | None:
         return "posts"
     if kind in MESSAGE_KINDS:
         return "messages"
-    return "commands" if kind.startswith(("tasks", "claims")) else None
+    return "commands" if kind.startswith(("tasks", "claims", "barriers", "reviews")) else None
 
 
 def _first_text(found: Sequence[Any]) -> str | None:
@@ -138,6 +138,10 @@ def _target(kind: str, request: Event, response: Event) -> str | None:
             found.append(",".join(item for item in ids if isinstance(item, str)))
     if kind.startswith("claims"):
         found += [claim.get("prefix") if isinstance(claim, dict) else None, response.get("released"), request.get("prefix")]
+    if kind.startswith(("barriers", "reviews")):
+        name = "barrier" if kind.startswith("barriers") else "review"
+        gate = response.get(name)
+        found += [gate.get(f"{name}_id") if isinstance(gate, dict) else None, request.get(f"{name}_id")]
     return _first_text(found)
 
 
@@ -145,7 +149,7 @@ def _row(event: Event, stream: str) -> dict[str, Any]:
     kind, method, seat, raw_request, raw_response = str(event.get("kind")), event.get("method"), event.get("seat"), event.get("request"), event.get("response")
     request: Event = raw_request if isinstance(raw_request, dict) else {}
     response: Event = raw_response if isinstance(raw_response, dict) else {}
-    text = _first_text((response.get("text"), request.get("text"), response.get("error"), request.get("title"), request.get("reason")))
+    text = _first_text((response.get("text"), request.get("text"), response.get("error"), request.get("title"), request.get("reason"), request.get("note"), request.get("decision")))
     row = {
         "seq": event.get("seq"), "t": event.get("t"), "seat": seat if isinstance(seat, str) else ("system" if method == "INTERNAL" else None),
         "kind": kind, "method": method, "status": event.get("status"), "ok": event.get("ok") is True, "target": _target(kind, request, response), "text": text,

@@ -182,6 +182,8 @@ def verify_event_row_chain(
         if not is_sha256_hex(mac):
             return True, prev_hash, has_hmac, f"line {expected_seq}: missing or malformed hmac"
         if hmac_key is not None:
+            if not hmac_key:
+                return True, prev_hash, has_hmac, f"line {expected_seq}: empty hmac key"
             assert isinstance(mac, str)
             if not hmac.compare_digest(mac, compute_entry_hmac(matched, hmac_key)):
                 return True, prev_hash, has_hmac, f"line {expected_seq}: hmac verification failed"

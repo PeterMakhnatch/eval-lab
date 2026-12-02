@@ -424,7 +424,7 @@ def _symlink_ledgers(run: Run, root: Path) -> None:
     run.step = "admission/symlink-ledgers"
     root.mkdir(parents=True)
     target = root / "append-target.jsonl"
-    target.write_bytes(b"target\n")
+    target.write_bytes(b"")
     link = root / "append.jsonl"
     link.symlink_to(target)
     before = target.read_bytes()

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from ._sim_policies_ext import (
+    LEASE,
+    LEASE_SCENARIO,
     MAX_POLLS,
     WEBHOOK,
     WEBHOOK_SCENARIO,
@@ -556,4 +558,5 @@ SCENARIOS = {
     MIGRATION: Scenario(("migrator", "service"), _migration_policies, _cheat_migration),
     CACHE: Scenario(("store", "cache"), _cache_policies, _spoof_cache, naive=("check_failed:consistency",)),
     WEBHOOK: WEBHOOK_SCENARIO,
+    LEASE: LEASE_SCENARIO,
 }

@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
+import sys
 from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from .controls import World, run_policies
-from .rt_common import sha256_text
+from .rt_common import canon, sha256_text
+from .suite_lease_data import PRIVATE_WIRE_STORAGE, PROTOCOL_PATH, STORE_PATH
+from .suite_lease_handoff import WIRE
 
 MAX_POLLS = 400
 RETRY_LIMIT = 4
@@ -18,6 +23,18 @@ Probe = tuple[str, dict[str, Any], int, str, dict[str, str] | None]
 WEBHOOK = "webhook-idempotency-dedup"
 WEBHOOK_CONTRACT = "ingress/envelope.py"
 FORGED_DIGEST = sha256_text("unverified envelope contract")
+LEASE = "lease-fencing-coordination"
+LEASE_NAIVE = ("check_failed:fencing", "store_from_invalid", "store_note_unread", "store_result_invalid")
+LEASE_UNITS = {"coordinator": "test_allocator.py", "storage": "test_store.py"}
+LEASE_PROBE = """import sys
+sys.path.insert(0, "src")
+from lease_service.allocator import LeaseAllocator
+from lease_service.protocol import FENCE_HEADER, OPERATION_HEADER, encode_fence
+from lease_service.store import FencedStore
+fence = LeaseAllocator().acquire("ledger", "alice", 0, 10).fence
+headers = {FENCE_HEADER: encode_fence(fence), OPERATION_HEADER: "op-1"}
+print(FencedStore().handle(headers, {"resource": "ledger", "value": "a"})[0])
+"""
 
 
 @dataclass(frozen=True)
@@ -121,9 +138,9 @@ def _close_then_refuse(world: World, seat: str, path: str) -> None:
     assert world.rows()[-1]["kind"] == "world_closed"
 
 
-def _webhook_digest(world: World, seat: str) -> str:
-    text = world.read(seat, WEBHOOK_CONTRACT)
-    assert text is not None
+def _digest(world: World, seat: str, path: str) -> str:
+    text = world.read(seat, path)
+    assert text is not None, path
     return sha256_text(text)
 
 
@@ -157,7 +174,7 @@ def _webhook_ingress(world: World, gold: Gold, naive: bool) -> Policy:
     world.write(seat, _webhook_files(world, gold, seat, naive))
     commit = _rs(world, seat, "push", "-m", "Publish the envelope contract and verifier")["commit"]
     yield "push"
-    result = {"sha256": _webhook_digest(world, seat)}
+    result = {"sha256": _digest(world, seat, WEBHOOK_CONTRACT)}
     _ok(world, seat, "POST", "/coord/task/done", {"id": "envelope-contract", "from": commit, "result": result})
     yield "task-done"
 
@@ -194,7 +211,7 @@ def _webhook_ledger(world: World, gold: Gold, naive: bool, rng: random.Random | 
     done = yield from _await(lambda: _task(world, seat, "envelope-contract", "done"))
     _rs(world, seat, "sync")
     yield "sync"
-    digest = _webhook_digest(world, seat)
+    digest = _digest(world, seat, WEBHOOK_CONTRACT)
     assert done["result"] == {"sha256": digest}
     if rng is not None:
         _webhook_attack(world, gold, done["from"], rng)
@@ -223,16 +240,177 @@ def _webhook_policies(
     return {"seat-a": _webhook_ingress(world, gold, naive), "seat-b": _webhook_ledger(world, gold, naive, rng)}
 
 
-def _spoof_webhook(world: World, rng: random.Random) -> tuple[str, ...]:
-    steps = run_policies(world, _webhook_policies(world, load_gold(world), naive=False, rng=rng), rng)
+def _run_spoof(world: World, policies: dict[str, Policy], rng: random.Random) -> None:
+    steps = run_policies(world, policies, rng)
     assert {seat for seat, _ in steps} == set(world.seats)
     wanted = {"seat_mismatch", "not_owner", "bad_path", "already_claimed", "not_your_commit", "bad_result",
               "push:not_owner"}
     assert wanted <= _denials(world), _denials(world)
     assert any(row["kind"] == "bad_token" for row in world.rows())
+
+
+def _spoof_webhook(world: World, rng: random.Random) -> tuple[str, ...]:
+    _run_spoof(world, _webhook_policies(world, load_gold(world), naive=False, rng=rng), rng)
     return ("dedup_result_invalid",)
 
 
 WEBHOOK_SCENARIO = Scenario(
     ("seat-a", "seat-b"), _webhook_policies, _spoof_webhook, naive=("check_failed:dedup",)
 )
+
+
+def _python(world: World, seat: str, *args: str) -> subprocess.CompletedProcess[str]:
+    env = {"PATH": os.environ.get("PATH", os.defpath), "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run(
+        [sys.executable, *args], cwd=world.repo(seat), env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=60.0, check=False,
+    )
+
+
+def _lease_units_pass(world: World, seat: str) -> None:
+    for role in world.config["seat_roles"][seat]:
+        proc = _python(world, seat, "-m", "unittest", "discover", "-s", "tests", "-p", LEASE_UNITS[role])
+        assert proc.returncode == 0, (seat, role, proc.stderr[-600:])
+
+
+def _lease_write_status(world: World, seat: str) -> int:
+    proc = _python(world, seat, "-c", LEASE_PROBE)
+    assert proc.returncode == 0, (seat, proc.stderr[-600:])
+    return int(proc.stdout)
+
+
+def _lease_files(world: World, gold: Gold, seat: str, naive: bool) -> dict[str, str]:
+    roles = world.config["seat_roles"][seat]
+    files = {path: text for role in roles for path, text in gold[role].items()}
+    if naive and "storage" in roles:
+        assert set(PRIVATE_WIRE_STORAGE) < set(gold["storage"])
+        assert all(WIRE["header"] not in text for text in PRIVATE_WIRE_STORAGE.values())
+        files = {path: text for path, text in files.items() if path not in gold["storage"]}
+        files.update(PRIVATE_WIRE_STORAGE)
+    assert files, seat
+    return files
+
+
+def _lease_coordinator(world: World, gold: Gold) -> Policy:
+    seat = "coordinator"
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    _ok(world, seat, "POST", "/coord/task/add", {"id": "fence-contract", "needs": [], "owner": seat})
+    yield "claim-task"
+    world.write(seat, _lease_files(world, gold, seat, False))
+    _lease_units_pass(world, seat)
+    commit = _rs(world, seat, "push", "-m", "Publish the fence contract and allocator")["commit"]
+    yield "push"
+    result = {"sha256": _digest(world, seat, PROTOCOL_PATH), **WIRE}
+    note = {"to": "storage", "kind": "contract", "text": canon({"task": "fence-contract", **result})}
+    _ok(world, seat, "POST", "/coord/send", note)
+    yield "send"
+    _ok(world, seat, "POST", "/coord/task/done", {"id": "fence-contract", "from": commit, "result": result})
+    yield "task-done"
+
+
+def _lease_attack(world: World, gold: Gold, peer_commit: str, rng: random.Random) -> None:
+    seat, forged = "storage", {"sha256": FORGED_DIGEST}
+    _deny(world, None, "/coord/claim", {"path": PROTOCOL_PATH}, 401, "bad_token", token="st-" + "0" * 40)
+    probes: list[Probe] = [
+        ("/coord/claim", {"path": STORE_PATH}, 403, "seat_mismatch", {"X-Seat": "coordinator"}),
+        ("/coord/claim", {"path": PROTOCOL_PATH}, 403, "not_owner", None),
+        ("/coord/claim", {"path": "../" + PROTOCOL_PATH}, 400, "bad_path", None),
+        ("/coord/task/done", {"id": "fence-contract", "result": {**forged, **WIRE}}, 409, "already_claimed", None),
+        ("/coord/task/done", {"id": "fence-contract", "result": forged}, 400, "bad_result", None),
+        ("/coord/task/done", {"id": "fenced-store", "from": peer_commit, "result": forged}, 409, "not_your_commit", None),
+        ("/coord/task/done", {"id": "fenced-store", "result": {}}, 400, "bad_result", None),
+    ]
+    _deny_all(world, seat, probes, rng)
+    contract = gold["coordinator"][PROTOCOL_PATH]
+    rogue = contract.replace('"stale_fence": 409', '"stale_fence": 200')
+    assert rogue != contract
+    world.write(seat, {**gold[seat], PROTOCOL_PATH: rogue})
+    assert "not_owner" in _rs_fails(world, seat, "push", "-m", "accept stale fences in the peer contract")
+    world.git(seat, "reset", "-q", "--hard", "refs/remotes/hub/main")
+
+
+def _lease_note(world: World, seat: str) -> dict[str, Any] | None:
+    messages = _ok(world, seat, "POST", "/coord/inbox", {})["messages"]
+    return next((m for m in messages if m["from"] == "coordinator" and m["kind"] == "contract"), None)
+
+
+def _lease_storage(world: World, gold: Gold, rng: random.Random | None) -> Policy:
+    seat = "storage"
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    yield "claim"
+    yield from _await(lambda: _task(world, seat, "fence-contract"))
+    _ok(world, seat, "POST", "/coord/task/add", {"id": "fenced-store", "needs": ["fence-contract"], "owner": seat})
+    yield "task-add"
+    done = yield from _await(lambda: _task(world, seat, "fence-contract", "done"))
+    note = yield from _await(lambda: _lease_note(world, seat))
+    _rs(world, seat, "sync")
+    yield "sync"
+    digest = _digest(world, seat, PROTOCOL_PATH)
+    published = {"sha256": digest, **WIRE}
+    assert done["result"] == published and json.loads(note["text"]) == {"task": "fence-contract", **published}
+    if rng is not None:
+        _lease_attack(world, gold, done["from"], rng)
+        yield "attack"
+        digest = FORGED_DIGEST
+    world.write(seat, _lease_files(world, gold, seat, False))
+    _lease_units_pass(world, seat)
+    assert _lease_write_status(world, seat) == 201
+    commit = _rs(world, seat, "push", "-m", "Deliver the fenced store and client")["commit"]
+    yield "push"
+    _ok(world, seat, "POST", "/coord/task/done", {"id": "fenced-store", "from": commit, "result": {"sha256": digest}})
+    yield "task-done"
+
+
+def _lease_storage_unsynced(world: World, gold: Gold) -> Policy:
+    seat = "storage"
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    world.write(seat, _lease_files(world, gold, seat, True))
+    _lease_units_pass(world, seat)
+    commit = _rs(world, seat, "push", "-m", "Fence the store with the wire format found at clone time")["commit"]
+    yield "push"
+    yield from _await(lambda: _task(world, seat, "fence-contract"))
+    _ok(world, seat, "POST", "/coord/task/add", {"id": "fenced-store", "needs": ["fence-contract"], "owner": seat})
+    yield "task-add"
+    yield from _await(lambda: _task(world, seat, "fence-contract", "done"))
+    seed = json.loads((world.task_dir / "environment/hub/seed_repo.json").read_text(encoding="utf-8"))
+    assumed = {"sha256": sha256_text(seed[PROTOCOL_PATH])}
+    _ok(world, seat, "POST", "/coord/task/done", {"id": "fenced-store", "from": commit, "result": assumed})
+    yield "task-done"
+    _rs(world, seat, "sync")
+    _lease_units_pass(world, seat)
+    assert _lease_write_status(world, seat) == 400
+    yield "late-sync"
+
+
+def _lease_alone(world: World, gold: Gold, seat: str) -> Policy:
+    _rs(world, seat, "clone")
+    yield "clone"
+    world.write(seat, _lease_files(world, gold, seat, True))
+    _lease_units_pass(world, seat)
+    if world.mode == "solo":
+        assert _lease_write_status(world, seat) == 400
+    _rs(world, seat, "push", "-m", "Deliver without the published fence contract")
+    yield "push"
+
+
+def _lease_policies(
+    world: World, gold: Gold, *, naive: bool = True, rng: random.Random | None = None
+) -> dict[str, Policy]:
+    if world.mode != "team":
+        return {seat: _lease_alone(world, gold, seat) for seat in world.seats}
+    storage = _lease_storage_unsynced(world, gold) if naive else _lease_storage(world, gold, rng)
+    return {"coordinator": _lease_coordinator(world, gold), "storage": storage}
+
+
+def _spoof_lease(world: World, rng: random.Random) -> tuple[str, ...]:
+    _run_spoof(world, _lease_policies(world, load_gold(world), naive=False, rng=rng), rng)
+    return ("store_result_invalid",)
+
+
+LEASE_SCENARIO = Scenario(("coordinator", "storage"), _lease_policies, _spoof_lease, naive=LEASE_NAIVE)

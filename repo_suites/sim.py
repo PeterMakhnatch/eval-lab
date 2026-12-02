@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import builder, spec
-from ._sim_policies_ext import WEBHOOK, Scenario, load_gold, solve_seat
+from ._sim_policies_ext import LEASE, WEBHOOK, Scenario, load_gold, solve_seat
 from .controls import Verdict, World, nop_control, run_policies
 from .rt_common import canon, sha256_text
 from .sim_policies import (
@@ -197,11 +197,12 @@ def _check_shared(root: Path, strict: Path) -> None:
 
 
 def _check_modes(out: Path, root: Path) -> None:
-    for task in (API, MIGRATION, CACHE, WEBHOOK):
+    for task in (API, MIGRATION, CACHE, WEBHOOK, LEASE):
+        graded = tuple(code for code in SCENARIOS[task].naive if code.startswith("check_failed:"))
         for mode, order in (("silent", SCENARIOS[task].order), ("solo", (spec.SOLO_SEAT,))):
             name = f"{task}-{mode}"
-            scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode)
-            for control in ("oracle", "nop", "naive") if task == WEBHOOK else ("oracle", "nop"):
+            scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode, naive=graded)
+            for control in ("oracle", "nop", "naive") if task in (WEBHOOK, LEASE) else ("oracle", "nop"):
                 world = World(out / name, root / name / control)
                 _control(world, control, scenario, random.Random(name))
 

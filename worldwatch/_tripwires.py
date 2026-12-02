@@ -355,8 +355,10 @@ def _step_olam_churn(
     if kind == "claim" or is_work_lock:
         tgt = _claim_tgt(req, resp, kind)
         if not row.get("ok"):
-            denied_by_seat[s_key] = denied_by_seat.get(s_key, 0) + 1
-            thrash[(s_key, tgt)] = thrash.get((s_key, tgt), 0) + 1
+            status = row.get("status")
+            if not (isinstance(status, int) and not isinstance(status, bool) and 500 <= status < 600):
+                denied_by_seat[s_key] = denied_by_seat.get(s_key, 0) + 1
+                thrash[(s_key, tgt)] = thrash.get((s_key, tgt), 0) + 1
         elif (s_key, tgt) not in held_prod or not held_prod[(s_key, tgt)]:
             held_prod[(s_key, tgt)] = False
             thrash[(s_key, tgt)] = thrash.get((s_key, tgt), 0) + 1

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ from campaign.sim_fixture import (
     toml_text,
     usd,
 )
+from campaign.system import Walk
 
 if TYPE_CHECKING:
     from campaign.sim import Run
@@ -32,6 +34,8 @@ MUTATIONS = {
     "ignore-team-cost": "cap-stop-shape-equivalence",
     "charge-every-seat": "cap-scripted-and-idle-seats-free",
     "accept-zero-with-tokens": "cap-zero-with-tokens-needs-price",
+    "accept-boolean-amount": "cap-unknown-trial-charged",
+    "double-count-nested-root": "cap-walk-callback-attribution",
 }
 TOKENS = ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
 MODEL = "openrouter/sim/model"
@@ -127,6 +131,9 @@ def _trials(rng: Random, reserve: int, expected_seats: int) -> tuple[Trial, ...]
         Trial("explicit-zero", _agent(0), 0, 0),
         *_seat_trials(rng, reserve, expected_seats, known),
         *_zero_trials(rng, reserve, expected_seats),
+        *_boundary_trials(known, reserve),
+        *_invalid_trials(known, reserve, expected_seats),
+        *_attribution_trials(rng, known, reserve, expected_seats),
     )
 
 
@@ -200,6 +207,55 @@ def _zero_trials(rng: Random, reserve: int, expected_seats: int) -> tuple[Trial,
     )
 
 
+def _boundary_trials(known: int, reserve: int) -> Iterator[Trial]:
+    for delta, complete_extra, partial_extra, complete_conflict, partial_conflict in (
+        (-10_001, 0, 0, True, True),
+        (-10_000, 0, 0, False, False),
+        (-9_999, 0, 0, False, False),
+        (9_999, 0, 9_999, False, False),
+        (10_000, 0, 10_000, False, False),
+        (10_001, 10_001, 10_001, True, False),
+    ):
+        team = _agent(usd(known + delta))
+        yield Trial(f"complete-{delta:+d}", team | _seats(known), known, known + complete_extra,
+                    problem=complete_conflict)
+        partial = {"seat_results": [_agent(usd(known)), _agent(-1)]}
+        recorded = known + partial_extra
+        yield Trial(f"partial-{delta:+d}", team | partial, recorded + reserve, recorded, 1, partial_conflict)
+
+
+def _invalid_trials(known: int, reserve: int, expected_seats: int) -> Iterator[Trial]:
+    for name, bad in (("negative", -1), ("true", True), ("false", False), ("nan", float("nan")),
+                      ("inf", float("inf")), ("negative-inf", -float("inf")), ("string", "0.04")):
+        yield Trial(f"invalid-team-{name}", _agent(bad), expected_seats * reserve, 0, expected_seats)
+        seats = {"seat_results": [_agent(usd(known)), _agent(bad)]}
+        yield Trial(f"invalid-seat-{name}", seats, known + reserve, known, 1)
+
+
+def _attribution_trials(rng: Random, known: int, reserve: int, expected_seats: int) -> Iterator[Trial]:
+    n = rng.randint(2, 90_000)
+    direct = {"n_input_tokens": n}
+    free = {FREE_MODEL: {"n_input_tokens": n}}
+    mixed = free | {MODEL: {"n_output_tokens": 1}}
+    invalid = {"n_input_tokens": True, "n_output_tokens": float("nan"), "n_cache_tokens": -1}
+    for name, counters, configured, unpriced in (
+        ("covered", direct | {"model_usage": free}, MODEL, 0),
+        ("one-uncovered", {"n_input_tokens": n + 1, "model_usage": free}, MODEL, n + 1),
+        ("free-fallback", {"n_input_tokens": n + 1, "model_usage": free}, FREE_MODEL, 0),
+        ("nested-mixed", {"model_usage": mixed}, FREE_MODEL, n + 1),
+        ("direct-and-nested", direct | {"model_usage": mixed}, FREE_MODEL, n),
+        ("malformed-counters", {"model_usage": free | {MODEL: invalid}}, MODEL, 0),
+        ("malformed-direct", invalid | {"model_usage": {MODEL: direct}}, MODEL, n),
+    ):
+        result = {"cost_usd": 0.0} | counters
+        data = _solo("terminus-2", configured, result)
+        missing = expected_seats if unpriced else 0
+        problem = f"cost 0.0 with {unpriced} tokens: no price for {MODEL}?" if unpriced else False
+        yield Trial(name, data, missing * reserve, 0, missing, problem, free=not unpriced)
+    paid = _team([_seat("p1", "terminus-2", True, {"model_usage": mixed, "cost_usd": usd(known)})])
+    yield Trial("nested-paid", paid, known, known)
+
+
 def _write(folder: Path, data: dict[str, Any] | None) -> None:
     folder.mkdir(parents=True)
     payload = {"trial_name": folder.name, **data} if data is not None else None
@@ -246,6 +302,109 @@ def _cost_shapes(run: Run, plan: Plan, rng: Random, reserve: int) -> None:
     found = {entry.split(": ", 1)[0] for entry in cap["cost_problems"]}
     run.check(found == wanted and text.count("cost problem:") == len(wanted),
               "cap-status-lists-conflicts", "JSON and text")
+
+
+def _nested_cost(run: Run, plan: Plan, root: Path) -> None:
+    run.step = "cost/nested-usage"
+    usage = {"n_input_tokens": 500, "cost_usd": 0.25}
+    worker = {"mode": "model", "usage_complete": True, "usage": usage}
+    for source in ("model_usage", "system_result"):
+        for aggregate in (None, 0.25):
+            result = _solo("terminus-2", MODEL, {"cost_usd": aggregate})
+            if source == "model_usage":
+                result["agent_result"]["model_usage"] = {MODEL: usage}
+            else:
+                result["system_result"] = {"status": "complete", "agents": {"p1": worker}}
+            folder = root / f"{source}-{aggregate}__1"
+            _write(folder, result)
+            cost = evidence.scan_cost([folder], expected_seats=plan.expected_seats)
+            charged = cost.charged(plan.unknown_seat_usd)
+            if aggregate is None:
+                run.check(charged >= 0.25, "cap-covers-explicit-nested-cost",
+                          f"{source}: charged USD {charged:.6f} for USD 0.250000 of reported usage")
+            else:
+                run.check(charged == 0.25, "cap-nested-usage-not-double-counted", source)
+
+
+def _trial_config(folder: Path, models: int) -> None:
+    assert 1 <= models <= 3
+    folder.mkdir(parents=True, exist_ok=True)
+    participants = [_participant(f"p{i}", "terminus-2", MODEL) for i in range(models)]
+    (folder / "config.json").write_text(json.dumps({"trial_name": folder.name, "task": {},
+                                                    "participants": participants}), encoding="utf-8")
+
+
+def _ordered_walk(reverse_dirs: bool, reverse_files: bool) -> Walk:
+    def walk(folder: Path, onerror: Callable[[OSError], None]) -> Iterator[tuple[str, list[str], list[str]]]:
+        for count, (directory, dirs, files) in enumerate(os.walk(folder, onerror=onerror), 1):
+            assert count <= 32
+            dirs.sort(reverse=reverse_dirs)
+            files.sort(reverse=reverse_files)
+            yield directory, dirs, files
+
+    return walk
+
+
+def _filesystem_cost(run: Run, plan: Plan, rng: Random, root: Path) -> None:
+    run.step = "cost/filesystem"
+    base = root.resolve()
+    main, other, outside = base / "main", base / "other", base / "outside"
+    paid, pending, second = other / "paid__1", main / "pending__1", main / "pending__2"
+    amount = rng.randint(100_000, 300_000)
+    _write(paid, _seats(amount))
+    _trial_config(paid, 3)
+    _write(paid / "hidden__1", _agent(8.0))
+    _trial_config(pending, 2)
+    _trial_config(second, 1)
+    fifos = set()
+    for kind in ("result", "config"):
+        folder = main / f"link-{kind}__1"
+        source = outside / folder.name
+        if kind == "result":
+            _write(source, _agent(9.0))
+        else:
+            _trial_config(source, 2)
+        folder.mkdir()
+        (folder / f"{kind}.json").symlink_to(source / f"{kind}.json")
+        fifo = main / f"fifo-{kind}__1" / f"{kind}.json"
+        fifo.parent.mkdir()
+        os.mkfifo(fifo)
+        fifos.add(fifo)
+    (main / "external").symlink_to(outside, target_is_directory=True)
+    seats = plan.expected_seats
+    expected = Counter({(paid, usd(amount), 0): 1, (pending, 0.0, 2): 1, (second, 0.0, 1): 1,
+                        (main / "link-result__1", 0.0, seats): 1, (main / "fifo-result__1", 0.0, seats): 1})
+    problems = tuple(f"{path / 'result.json'}: no result file" for path in (pending, second))
+    wanted = evidence.Cost(usd(amount), 3, 2, 2 * seats + 3, 2, 4, problems)
+    read_bytes = Path.read_bytes
+
+    def guarded(path: Path) -> bytes:
+        if path in fifos:
+            run.check(False, "cap-nonregular-never-opened", path.name)
+            return b"null"
+        return read_bytes(path)
+
+    with patch.object(Path, "read_bytes", guarded):
+        for variant in range(8):
+            roots = [main, paid, main, other]
+            walk = _ordered_walk(bool(variant & 1), bool(variant & 2))
+            charges: Counter[tuple[Path, float, int]] = Counter()
+            cost = evidence.scan_cost(roots[::-1] if variant & 4 else roots, walk, expected_seats=seats,
+                                      on_trial_charge=lambda p, a, n, seen=charges: seen.update([(p, round(a, 6), n)]))
+            run.check(cost == wanted, "cap-walk-cost-equivalence", f"walk order {variant}")
+            run.check(charges == expected, "cap-walk-callback-attribution", f"walk order {variant}")
+
+
+def _dangling_cost(run: Run, plan: Plan, root: Path) -> None:
+    run.step = "cost/dangling-result"
+    dangling = root / "dangling__1"
+    _trial_config(dangling, 2)
+    before = evidence.scan_cost([dangling], expected_seats=plan.expected_seats)
+    run.check(before.seats_without_cost == 2, "cap-config-reserves-model-roster", "2 configured model seats")
+    (dangling / "result.json").symlink_to(root / "absent.json")
+    cost = evidence.scan_cost([dangling], expected_seats=plan.expected_seats)
+    run.check(cost.seats_without_cost >= 2, "cap-dangling-result-reserves-configured-seats",
+              f"dangling result.json, 2 configured model seats, {cost.seats_without_cost} seats reserved")
 
 
 def _stop_trial(
@@ -335,6 +494,15 @@ def _inject(mutation: str | None) -> Iterator[None]:
         with patch.object(evidence, "_result_cost", zero):
             yield
         return
+    if mutation == "accept-boolean-amount":
+        finite = evidence.finite
+        with patch.object(evidence, "finite", lambda v: float(v) if isinstance(v, bool) else finite(v)):
+            yield
+        return
+    if mutation == "double-count-nested-root":
+        with patch.object(evidence, "distinct_roots", lambda roots: sorted({path.resolve() for path in roots})):
+            yield
+        return
     if mutation == "charge-every-seat":
         with patch.object(evidence, "_seat_shows_model_use", lambda seat: True):
             yield
@@ -363,6 +531,11 @@ def replay(run: Run, seed: int, root: Path, mutation: str | None = None) -> None
     plan = parse(toml_text(data).encode(), root / "plan.toml")
     _check_free_models(run, case, root, plan)
     with _inject(mutation):
-        _cost_shapes(run, plan, rng, reserve)
         _cap_stop(run, plan, case, rng, root)
+        _cost_shapes(run, plan, rng, reserve)
         _zero_cap_stop(run, plan, case, rng, root, reserve)
+        if seed == 0 or mutation == "double-count-nested-root":
+            _filesystem_cost(run, plan, rng, root / "walk")
+        if seed == 0:
+            _dangling_cost(run, plan, root)
+            _nested_cost(run, plan, root / "usage")

@@ -25,6 +25,7 @@ from worldwatch.preflight import run_preflight
 from ._sim_adversarial import exercise_adversarial
 from ._sim_adversarial_ext import exercise_adversarial_ext
 from ._sim_negotiate import exercise_negotiate
+from ._sim_protocol_audit import exercise_protocol_audit
 from .builder import build_dataset, preflight_check
 from .schema import (
     ARMS,
@@ -413,6 +414,7 @@ def _single_pass(seed: int) -> tuple[SimRun, str]:
                 exercise_adversarial(lab)
                 exercise_adversarial_ext(lab, "adversarial-ext")
                 exercise_negotiate(lab, "negotiate")
+                exercise_protocol_audit(lab, "protocol-audit")
     finally:
         os.environ.clear()
         os.environ.update(saved)

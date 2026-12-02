@@ -223,9 +223,15 @@ def compute_stale_races(
     details: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
     _collect_world_stale_races(events, roster_set, seen, per_member, details)
-    if git_events:
+    patch_events = [
+        ev
+        for ev in events
+        if ev.kind == "artifact_write" and ev.files and ev.source_format == "cooperbench_patch"
+    ]
+    race_git_events = [*git_events, *patch_events]
+    if race_git_events:
         _collect_git_stale_races(
-            git_events, steps_by_member, roster_set, timed_reads, seen, per_member, details
+            race_git_events, steps_by_member, roster_set, timed_reads, seen, per_member, details
         )
     return sum(per_member.values()), dict(per_member), details
 

@@ -28,7 +28,7 @@ _MAX_SOURCE_FILES = 128
 _MAX_CONFIG_NODES = 10_000
 _MAX_TIMEOUT_SEC = 86_400.0
 _TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])(?:sk-or-v1-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})(?![A-Za-z0-9])")
-_GIT_RE = re.compile(r"(?:\bsubprocess\.(?:run|Popen|call|check_output)\s*\([^\n]*[\"']git[\"']|^\s*git\s+(?:add|apply|checkout|clone|commit|diff|fetch|merge|pull|push|rebase|reset|restore|status|switch)\b)", re.MULTILINE)
+_GIT_SUBPROC_RE = re.compile(r"\bsubprocess\.(?:run|Popen|call|check_output|check_call)\s*\([^\n]*[\"']git[\"']")
 _SECRET_SUFFIXES = (".key", ".pem")
 _TEXT_SUFFIXES = (".py", ".sh", ".toml", ".json", ".yaml", ".yml", ".txt", ".md", ".ini", ".cfg", ".conf")
 _DOCKERIGNORE_SAMPLES = (".git/config", ".env", "id.pem", "id.key", "tests/verify.py", "solution/solve.sh", "hidden/answer")
@@ -485,15 +485,36 @@ def _check_secret_files(files: list[tuple[Path, str]], task_dir: Path, label: st
             findings.append(make_finding("strict-secret-leak", f"real credential token pattern in {rel}", label))
 
 
+def _sh_git_unguarded(line: str) -> bool:
+    for seg in re.split(r"[;&|]+", line):
+        try:
+            tokens = shlex.split(seg, comments=True)
+        except ValueError:
+            tokens = seg.split()
+        idx = 0
+        while idx < len(tokens) and (tokens[idx] in ("env", "command") or (idx > 0 and tokens[idx].startswith("-")) or "=" in tokens[idx]):
+            idx += 1
+        if idx < len(tokens) and Path(tokens[idx]).name == "git":
+            args = tokens[idx + 1 :]
+            hooks = [a.split("=", 1)[1] for i, a in enumerate(args) if a.startswith("-ccore.hooksPath=") or (a.startswith("core.hooksPath=") and i > 0 and args[i - 1] == "-c")]
+            if not hooks or any(val != "/dev/null" for val in hooks):
+                return True
+    return False
+
+
 def _check_git_hooks(files: list[tuple[Path, str]], task_dir: Path, label: str, findings: list[dict[str, Any]]) -> None:
     for path, rel in files:
-        if path.suffix.lower() not in (".py", ".sh"):
+        suffix = path.suffix.lower()
+        text = _read(path, task_dir) if suffix in (".py", ".sh") else None
+        if not text:
             continue
-        text = _read(path, task_dir)
-        if text and _GIT_RE.search(text):
-            guarded = "core.hooksPath=/dev/null" in text or "core.hooksPath" in text and "/dev/null" in text
-            if not guarded:
-                findings.append(make_finding("strict-git-hook-guard", f"git execution lacks a disabled hook path in {rel}", label))
+        lines = text.splitlines()[:10_000]
+        if suffix == ".py":
+            unsafe = any(_GIT_SUBPROC_RE.search(raw) and (not (vals := re.findall(r"core\.hooksPath=([^\s\"',\]\)]+)", raw)) or any(v != "/dev/null" for v in vals)) for raw in lines)
+        else:
+            unsafe = any(_sh_git_unguarded(raw) for raw in lines)
+        if unsafe:
+            findings.append(make_finding("strict-git-hook-guard", f"git execution lacks a disabled hook path in {rel}", label))
 
 
 def _claim_guarded(text: str) -> bool:

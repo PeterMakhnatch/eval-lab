@@ -16,6 +16,7 @@ from ._sim_barriers import BARRIER_SCENARIOS
 from ._sim_deadlock import DEADLOCK_SCENARIOS
 from ._sim_faults import FAULT_SCENARIOS, SEATS, Scenario, SimRun, SimViolation
 from ._sim_fencing import FENCING_SCENARIOS
+from ._sim_pool_locks import POOL_LOCK_SCENARIOS
 from ._sim_rfc4299 import RFC4299_SCENARIOS
 from ._sim_sagas import SAGA_SCENARIOS
 from ._sim_shakeouts import SHAKEOUT_SCENARIOS
@@ -96,7 +97,16 @@ def _inbox_walk(run: SimRun, rng: random.Random, root: Path) -> None:
 
 
 SCENARIOS: tuple[tuple[str, Scenario], ...] = (
-    *CORE_SCENARIOS, ("inbox_walk", _inbox_walk), *FAULT_SCENARIOS, *SHAKEOUT_SCENARIOS, *RFC4299_SCENARIOS, *BARRIER_SCENARIOS, *SAGA_SCENARIOS, *DEADLOCK_SCENARIOS, *FENCING_SCENARIOS,
+    *CORE_SCENARIOS,
+    ("inbox_walk", _inbox_walk),
+    *FAULT_SCENARIOS,
+    *SHAKEOUT_SCENARIOS,
+    *RFC4299_SCENARIOS,
+    *BARRIER_SCENARIOS,
+    *SAGA_SCENARIOS,
+    *DEADLOCK_SCENARIOS,
+    *FENCING_SCENARIOS,
+    *POOL_LOCK_SCENARIOS,
 )
 assert len({name for name, _ in SCENARIOS}) == len(SCENARIOS)
 

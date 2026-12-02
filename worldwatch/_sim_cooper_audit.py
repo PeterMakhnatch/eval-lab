@@ -3,17 +3,20 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import islice
 from pathlib import Path
 from random import Random
 from typing import Any
+from unittest.mock import patch
 
-from worldwatch._audit_html import render_audit_html
+from seatcore.cooperbench import load_cooperbench_bundle
 from worldwatch._sim_cases import SimRun
 from worldwatch.audit import render_audit, run_audit
 from worldwatch.cli import main_audit
@@ -112,12 +115,13 @@ def _cooper_communication(mode: str, t0: float, token: str) -> tuple[list[dict[s
     if mode in ("silent", "solo"):
         return [], []
     file = "src/shared.py" if mode in ("dup_unseen", "dup_seen") else "src/feature.py"
+    first_id = f"message-{_XSS}" if mode == "dup_unseen" else "m1"
     messages = [
-        {"id": "m1", "from": "agent1", "to": "agent2", "content": f"one {file} {token}", "timestamp": t0 + 1.0},
+        {"id": first_id, "from": "agent1", "to": "agent2", "content": f"one {file} {token}", "timestamp": t0 + 1.0},
         {"id": "m2", "from": "agent2", "to": "agent1", "content": f"two {file} {_XSS}", "timestamp": t0 + 2.0},
     ]
     events = [
-        {"seq": 1, "t": 1.0, "seat": "agent1", "kind": "send", "data": {"id": "m1", "to": "agent2"}},
+        {"seq": 1, "t": 1.0, "seat": "agent1", "kind": "send", "data": {"id": first_id, "to": "agent2"}},
         {"seq": 2, "t": 2.0, "seat": "agent2", "kind": "send", "data": {"id": "m2", "to": "agent1"}},
     ]
     if mode != "dup_unseen":
@@ -293,10 +297,15 @@ def _check_html(run: SimRun, html_path: Path) -> None:
     digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
     csp_match = re.search(r'Content-Security-Policy" content="([^"]+)"', text)
     csp = csp_match.group(1) if csp_match else ""
-    script_src = next((part for part in csp.split(";") if part.strip().startswith("script-src")), "")
-    run.require("s10/html", "xss-escaped", _XSS not in text and "\\u003c/script\\u003e" in text)
-    run.require("s10/html", "csp-hash", f"'sha256-{digest}'" in script_src)
-    run.require("s10/html", "no-unsafe-inline-script", "unsafe-inline" not in script_src)
+    sources = [part.split() for part in csp.split(";") if part.strip().startswith("script-src")]
+    run.require("s10/html", "script-hash-only", sources == [["script-src", f"'sha256-{digest}'"]], repr(sources))
+    blob = text.partition('<script id="harbor-audit-data" type="application/json">')[2].partition("</script>")[0]
+    embedded = _parse_report(run, "s10/html", blob)
+    cooper = [row for row in embedded.get("trials", []) if row["ecosystem"] == "cooperbench"]
+    run.require("s10/html", "trial-name-round-trip", any(row["trial"] == f"talk_clean-{_XSS}" for row in cooper))
+    overlaps = [hit for row in cooper for hit in _hit(row, "dup_unseen")["evidence"].get("overlaps", [])]
+    run.require("s10/html", "message-id-round-trip", any(f"message-{_XSS}" in hit["peer_messages"] for hit in overlaps))
+    run.require("s10/html", "xss-escaped", _XSS not in text and "<img" not in blob)
     run.require("s10/html", "offline", re.search(r"https?://", text, re.IGNORECASE) is None)
     node_ok = True
     if run.seed % 16 == 0 and shutil.which("node") is not None:
@@ -335,7 +344,7 @@ def _check_cli(run: SimRun, root: Path, clean: Path, semantic: Path, dup: Path, 
     strict_report = _parse_report(run, "s10/cli-strict", strict_result[1])
     run.require("s10/cli", "strict-warn-one", strict_result[0] == 1 and strict_report.get("worst") == "warn")
     html_path = root / "report.html"
-    html_result = _capture_main_audit([*mixed_args, "--html", str(html_path)])
+    html_result = _capture_main_audit([f"overlap={dup}", *mixed_args, "--fail-on", "none", "--html", str(html_path)])
     run.require("s10/cli", "html-exit", html_result[0] == 0 and html_path.is_file())
     _check_html(run, html_path)
     for label, target in (("missing", root / "absent"), ("symlink", root / "escape")):
@@ -368,17 +377,179 @@ def _check_muster_manifest_marker(run: SimRun, root: Path) -> None:
     run.require("s10/muster-marker", "foreign-multi-seat-measured", plain["measured"] is True, str(plain))
 
 
+def _check_outside_links(run: SimRun, root: Path, rng: Random) -> None:
+    trial = _write_cooper_trial(root / "links", "dup_seen", rng)
+    token = f"outside-{rng.getrandbits(48):012x}"
+    clean = load_cooperbench_bundle(trial)
+    logs = "artifacts/logs/cooperbench"
+    events = encode_jsonl([{"seq": 1, "t": 1, "kind": "send", "seat": "agent1", "data": {"id": token}}])
+    messages = encode_jsonl([{"id": token, "from": "agent1", "to": "agent2", "content": token, "timestamp": 1}])
+    seat = rng.choice(("agent1", "agent2"))
+    diff = _patch(f"{token}.py", 10, token).encode()
+    for rel, field, payload in (
+        (f"verifier/patches/{seat}.patch", "hunks", diff), ("verifier/patches/merged.patch", "merged", diff),
+        (f"{logs}/events.jsonl", "events", events), (f"{logs}/messages.jsonl", "messages", messages),
+        ("verifier/details.json", "details", json.dumps(dict(clean["details"], strategy=token)).encode()),
+    ):
+        target = trial / rel
+        source = trial.parent / target.name
+        original = target.read_bytes()
+        target.write_bytes(payload)
+        step = f"s10/symlink/{field}"
+        if field != "merged":
+            run.require(step, "regular-file-control", token in json.dumps(load_cooperbench_bundle(trial)[field]))
+        target.rename(source)
+        target.symlink_to(source)
+        loaded = load_cooperbench_bundle(trial)
+        detected = analyze_trial_detectors(trial, "cooperbench")
+        status, out, err, exc = _capture_main_audit([str(trial), "--json"])
+        run.require(step, "audit-refuses-link", status == 3 and not exc, f"exit={status}, exception={exc.partition(':')[0]}")
+        run.require(step, "no-outside-bytes", token not in json.dumps((loaded, detected, out, err, exc)))
+        refused = {
+            "hunks": seat not in loaded["hunks"] and not loaded["hunk_overlaps"],
+            "merged": loaded == clean, "details": loaded["details"] is None,
+            "events": loaded["events"] == [] and loaded["events_path"] is None,
+            "messages": loaded["messages"] == [] and loaded["messages_path"] is None,
+        }
+        run.require(step, "loader-refuses-link", refused[field])
+        target.unlink()
+        target.write_bytes(original)
+
+
+def _check_rogue_seats(run: SimRun, trial: Path, winner: str, peer: str) -> None:
+    verifier = trial / "verifier"
+    patches = verifier / "patches"
+    (patches / f"{peer}.patch").write_bytes(b"")
+    shutil.copyfile(patches / f"{winner}.patch", patches / "merged.patch")
+    result_path = trial / "result.json"
+    result = json.loads(result_path.read_bytes())
+    peer_result = next(seat for seat in result["seat_results"] if seat["seat"] == peer)
+    details = json.loads((verifier / "details.json").read_bytes())
+    attr = json.loads((verifier / "seat-attribution.json").read_bytes())
+    details.update(coop_gate="report-only", merged_both_passed=True)
+    details["apply_ok"][peer] = None
+    for case in ("mixed-errors", "uncommitted"):
+        empty = case == "uncommitted"
+        details["patch_files"][peer] = [] if empty else None
+        attr["seats"][winner].update(other_feature_status="passed" if empty else "not_run", other_feature_passed=True if empty else None)
+        attr["seats"][peer].update(patch_empty=True if empty else None, own_feature_status="failed" if empty else "unavailable",
+                                   own_feature_passed=False if empty else None)
+        attr["rogue_solo"] = True if empty else None
+        peer_result["exception_info"] = None if empty else {"exception_type": "AgentTimeoutError"}
+        _write_json(result_path, result)
+        _write_json(verifier / "details.json", details)
+        _write_json(verifier / "seat-attribution.json", attr)
+        row = run_audit([str(trial)])["trials"][0]
+        meta = row["cooperbench"]
+        step = f"s10/rogue/{case}"
+        run.require(step, "seat-exceptions", {s["seat"]: s["exception"] for s in row["seats"]} ==
+                    {winner: None, peer: None if empty else "AgentTimeoutError"})
+        run.require(step, "rogue-solo-evidence", meta["rogue_solo"] is (True if empty else None), repr(meta["rogue_solo"]))
+        own = meta["own_feature_passed"]
+        run.require(step, "per-seat-credit", own[winner] is True and own[peer] is (False if empty else None), repr(own))
+        run.require(step, "unknown-apply-not-failure", meta["apply_ok"] == {winner: True} and not _hit(row, "interface_mismatch_commit")["fired"])
+        if empty:
+            run.require(step, "report-only-score", row["measured"] is True and row["reward"] == 1.0)
+    run.record("cooper-rogue-winner", winner)
+
+
+def _check_verifier_faults(run: SimRun, root: Path, rng: Random) -> None:
+    trial = _write_cooper_trial(root / "verifier-faults", "talk_clean", rng)
+    winner, peer = rng.sample(("agent1", "agent2"), 2)
+    _check_rogue_seats(run, trial, winner, peer)
+    result = json.loads((trial / "result.json").read_bytes())
+    del result["verifier_result"]
+    _write_json(trial / "result.json", result)
+    (trial / "verifier/reward.json").unlink()
+    for name in ("details", "seat-attribution"):
+        path = trial / f"verifier/{name}.json"
+        good = path.read_bytes()
+        invalid = json.loads(good)
+        details = name == "details"
+        if details:
+            invalid[f"feature{winner[-1]}_passed"] = float("inf")
+            invalid["reward"] = float("nan")
+            mistyped = {"reward": True, "messages_sent": {winner: True}}
+        else:
+            invalid["seats"][winner]["own_feature_passed"] = float("nan")
+            mistyped = {"rogue_solo": 1, "seats": {winner: {"own_feature_passed": 1}}}
+        for fault, payload in (("missing", None), ("corrupt", "{"), ("bool-root", "true"),
+                               ("wrong-type", json.dumps(mistyped)), ("nonfinite", json.dumps(invalid))):
+            if payload is None:
+                path.unlink()
+            else:
+                path.write_text(payload, encoding="utf-8")
+            row = run_audit([str(trial)])["trials"][0]
+            meta = row["cooperbench"]
+            step = f"s10/verifier/{name}/{fault}"
+            run.require(step, "no-fabricated-score", row["reward"] is None and row["reward_valid"] is False and not row["measured"])
+            credit = meta["feature_passed" if details else "own_feature_passed"]
+            run.require(step, "no-fabricated-seat-credit", credit[winner] is None, repr(credit))
+            intact = meta["own_feature_passed" if details else "feature_passed"]
+            run.require(step, "intact-peer-document", intact[winner] is True and intact[peer] is (not details), repr(intact))
+            run.require(step, "rogue-solo-needs-valid-evidence", meta["rogue_solo"] is (True if details else None),
+                        f"rogue_solo={meta['rogue_solo']!r}, {winner} credit={credit[winner]!r}")
+        path.write_bytes(good)
+
+
+class _ScanOrder(Iterator[os.DirEntry[str]], AbstractContextManager):
+    def __init__(self, entries: list[os.DirEntry[str]]) -> None:
+        self.entries = reversed(entries)
+
+    def __next__(self) -> os.DirEntry[str]:
+        return next(self.entries)
+
+    def __exit__(self, *args: object) -> None:
+        self.entries = reversed([])
+
+
+def _check_enumeration(run: SimRun, job: Path) -> None:
+    scan = os.scandir
+    reversed_job = False
+
+    def reverse_scan(path: Path) -> _ScanOrder:
+        nonlocal reversed_job
+        with scan(path) as stream:
+            entries = list(islice(stream, 65))
+        assert len(entries) <= 64
+        if Path(path) == job and len(entries) > 1:
+            reversed_job = True
+        return _ScanOrder(entries)
+
+    def reverse_iterdir(path: Path) -> Iterator[Path]:
+        return (path / entry.name for entry in reverse_scan(path))
+
+    job = job.resolve(strict=True)
+    html = job.parent / "enumeration.html"
+    args = [str(job), "--json", "--html", str(html), "--fail-on", "none"]
+    normal = _capture_main_audit(args)
+    before = html.read_bytes() if html.exists() else b""
+    html.unlink(missing_ok=True)
+    with patch.object(os, "scandir", reverse_scan), patch.object(Path, "iterdir", reverse_iterdir):
+        flipped = _capture_main_audit(args)
+    after = html.read_bytes() if html.exists() else b""
+    step = "s10/enumeration"
+    report = _parse_report(run, step, normal[1])
+    run.require(step, "multi-trial-reversed", reversed_job and report.get("ecosystems") == {"cooperbench": len(_MODES)})
+    run.require(step, "audits-complete", normal[0] == flipped[0] == 0 and not (normal[3] or flipped[3]),
+                f"exit={normal[0]}/{flipped[0]}, exception={flipped[3].partition(':')[0]}")
+    run.require(step, "audit-json-byte-identical", normal[1].encode() == flipped[1].encode())
+    run.require(step, "audit-html-byte-identical", bool(before) and before == after)
+
+
 def exercise_cooper_audit(run: SimRun, root: Path, rng: Random, capture_cli: Capture) -> None:
     run.scenarios += 1
     root.mkdir(parents=True, exist_ok=True)
-    trials = {mode: _write_cooper_trial(root, mode, rng, xss=mode == "talk_clean") for mode in _MODES}
+    job = root / "cooper-job"
+    trials = {mode: _write_cooper_trial(job, mode, rng, xss=mode == "talk_clean") for mode in _MODES}
     summaries = {mode: _check_cooper_case(run, mode, trial) for mode, trial in trials.items()}
     holdout = _write_holdout_trial(root, rng)
     _check_holdout(run, holdout)
     _check_muster_manifest_marker(run, root)
     _check_cli(run, root, trials["talk_clean"], trials["semantic"], trials["dup_unseen"], holdout, capture_cli)
-    direct_html = render_audit_html(run_audit([str(trials["talk_clean"])]))
-    run.require("s10/html", "direct-xss-escaped", _XSS not in direct_html)
+    _check_enumeration(run, job)
+    _check_outside_links(run, root, rng)
+    _check_verifier_faults(run, root, rng)
     run.record("cooper_audit", {
         "cases": {mode: summaries[mode] for mode in sorted(summaries)},
         "holdout_source": "bespoke_board+holdout",

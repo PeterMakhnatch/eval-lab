@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
+from html.parser import HTMLParser
 from pathlib import Path
 from random import Random
 from typing import Any
+from unittest.mock import patch
 
 from worldwatch._render_github import (
     _md_cell,
@@ -19,21 +24,174 @@ from worldwatch.model import InputError
 from worldwatch.sim_fixture import encode_jsonl, write_bespoke_trial, write_olam_trial
 
 _STEP = "s11/diff-and-pace"
+_DELTAS = ("cost_per_success_delta_usd", "token_delta", "reward_per_usd_delta")
+_HOSTILE = '|pipe\r\ncell\ud800\\$7 <mark>"&'
 
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
     path.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
 
 
-def _write_diff_trial(arm: Path, index: int, reward: float, cost: float, tokens: int) -> None:
+def _write_diff_trial(arm: Path, index: int, reward: float, cost: float | None, tokens: int) -> None:
     name = f"probe__shared__i{index:02d}"
     trial = arm / name
-    write_olam_trial(trial, trial_name=name, seats=("p1",), reward=reward, cost_per_seat=cost)
+    write_olam_trial(trial, trial_name=name, seats=("p1",), reward=reward, cost_per_seat=cost or 0.0)
     config_path = trial / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["task"] = {"path": f"/sim/{name}", "name": name}
     _write_json(config_path, config)
-    (trial / "proxy-usage.jsonl").write_bytes(encode_jsonl([{"total_tokens": tokens, "usd": cost}]))
+    row: dict[str, Any] = {"status": 200, "total_tokens": tokens}
+    if cost is not None:
+        row["usd"] = cost
+    (trial / "proxy-usage.jsonl").write_bytes(encode_jsonl([row]))
+
+
+def _check_cost_edges(run: SimRun, root: Path, rng: Random) -> None:
+    unit = rng.choice((0.125, 0.25, 0.5))
+    lost = rng.randrange(2)
+    arms = ("priced", "partial", "missing", "failed_a", "failed_b")
+    for index in range(2):
+        for n, arm in enumerate(arms, start=1):
+            unpriced = arm == "missing" or (arm == "partial" and index == lost)
+            reward = 0.0 if arm.startswith("failed") else 1.0
+            _write_diff_trial(root / arm, index, reward, None if unpriced else n * unit, n * 100)
+    report, code = run_diff([f"{arm}={root / arm}" for arm in arms], seed=run.seed)
+    rows = {row["arm"]: row for row in report["arms"]}
+    pairs = {(p["arm_a"], p["arm_b"]): p for p in report["pairs"]}
+    priced = rows["priced"]
+    run.require(
+        _STEP, "priced-control-measured", code == 0 and priced["cost_per_success_usd"] == unit
+        and all(row["measured"] == 2 for row in rows.values()),
+    )
+    failed = pairs["failed_a", "failed_b"]
+    run.require(
+        _STEP, "zero-success-has-no-cost-per-success",
+        all(rows[name]["binary_pass_rate"] == 0 and rows[name]["cost_per_success_usd"] is None
+            for name in ("failed_a", "failed_b"))
+        and failed["cost_per_success_delta_usd"] is None and failed["reward_per_usd_delta"] == 0
+        and failed["cost_delta_usd"] == -unit and failed["token_delta"] == -100,
+        repr(tuple(failed[key] for key in _DELTAS)),
+    )
+    for n, name in enumerate(("partial", "missing"), start=1):
+        row, pair = rows[name], pairs["priced", name]
+        cost_values = {key: row[key] for key in ("cost_per_success_usd", "reward_per_usd")}
+        deltas = {key: pair[key] for key in (
+            "cost_per_success_delta_usd", "reward_per_usd_delta", "cost_delta_usd", "total_cost_delta_usd",
+        )}
+        run.require(
+            _STEP, f"{name}-cost-preserves-outcomes",
+            row["binary_pass_rate"] == 1 and pair["n_paired"] == 2 and pair["token_delta"] == -100 * n,
+        )
+        run.require(
+            _STEP, f"{name}-cost-no-forged-efficiency",
+            all(v is None for v in cost_values.values()) and all(v is None for v in deltas.values()),
+            f"priced_trials={2 - n}/2; expected null; arm={cost_values}; pair={deltas}",
+        )
+    run.record("diff_cost_fault", [unit, lost])
+
+
+def _check_diff_symmetry(run: SimRun, targets: list[str], left: Path, pair: dict[str, Any]) -> None:
+    swapped, swap_code = run_diff(targets[::-1], seed=run.seed)
+    same, self_code = run_diff([f"first={left}", f"second={left}"], seed=run.seed)
+    reverse, identity = swapped["pairs"][0], same["pairs"][0]
+    a, b, c = (tuple(p[key] for key in _DELTAS) for p in (pair, reverse, identity))
+    run.require(
+        _STEP, "arm-swap-negates-deltas",
+        swap_code == 0 and reverse["n_paired"] == 2 and reverse["arm_a"] == pair["arm_b"]
+        and all(x is not None and x != 0 and y == -x for x, y in zip(a, b, strict=True)),
+        f"{_DELTAS}: forward={a}, reverse={b}",
+    )
+    run.require(
+        _STEP, "self-diff-zero-deltas",
+        self_code == 0 and identity["n_paired"] == 2 and c == (0, 0, 0), f"{_DELTAS}: self={c}",
+    )
+
+
+class _Page(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cells: list[str] = []
+        self.policies: list[str] = []
+        self.scripts: list[str] = []
+        self.external_script = False
+        self.in_cell = self.in_script = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag == "meta" and (values.get("http-equiv") or "").lower() == "content-security-policy":
+            self.policies.append(values.get("content") or "")
+        elif tag == "td":
+            self.in_cell = True
+            self.cells.append("")
+        elif tag == "script" and values.get("type") != "application/json":
+            self.in_script = True
+            self.external_script |= "src" in values
+            self.scripts.append("")
+
+    def handle_data(self, data: str) -> None:
+        if self.in_cell:
+            self.cells[-1] += data
+        if self.in_script:
+            self.scripts[-1] += data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "td":
+            self.in_cell = False
+        elif tag == "script":
+            self.in_script = False
+
+
+def _check_rendered(run: SimRun, command: str, prefix: str, markdown: str, html: str) -> None:
+    run.require(
+        _STEP, f"{command}-hostile-markdown-cell",
+        f"{prefix}\\|pipe cell\ufffd$7 " in markdown and "\\$" not in markdown
+        and "\r" not in markdown and "\ud800" not in markdown,
+    )
+    page = _Page()
+    page.feed(html)
+    page.close()
+    cells = [" ".join(cell.split()) for cell in page.cells if cell.startswith(prefix + "|")]
+    expected = f'{prefix}|pipe cell\ufffd$7 <mark>"&'
+    run.require(
+        _STEP, f"{command}-hostile-html-cell",
+        any(cell.replace("\\$", "$") == expected for cell in cells) and "<mark>" not in html,
+    )
+    run.require(
+        _STEP, f"{command}-html-no-literal-backslash-dollar",
+        all("\\$" not in cell for cell in page.cells), f"first hostile cell={cells[:1]!r}",
+    )
+    sources = [
+        directive.split() for policy in page.policies for directive in policy.split(";")
+        if directive.strip().startswith("script-src ")
+    ]
+    hashes = [
+        "'sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode("ascii") + "'"
+        for script in page.scripts
+    ]
+    run.require(
+        _STEP, f"{command}-script-csp-hash-only",
+        len(page.policies) == 1 and bool(hashes) and not page.external_script
+        and sources == [["script-src", *hashes]], f"sources={sources}, expected={hashes}",
+    )
+
+
+def _check_html_symlink(run: SimRun, command: str, root: Path, targets: list[str]) -> None:
+    sentinel = root.parent / f"{command}-outside"
+    payload = b"outside-sentinel\n"
+    sentinel.write_bytes(payload)
+    link = root / "linked.html"
+    link.symlink_to(sentinel)
+    refused = False
+    try:
+        runner = run_diff if command == "diff" else run_pace
+        runner(targets, html_path=link, seed=run.seed)
+    except InputError as exc:
+        refused = "symlink" in str(exc).lower()
+    intact = sentinel.is_file() and sentinel.read_bytes() == payload
+    run.require(
+        _STEP, f"{command}-html-symlink-refused", refused and intact and link.is_symlink(),
+        f"refused={refused}, sentinel_intact={intact}, link_intact={link.is_symlink()}",
+    )
 
 
 def _check_two_arm_diff(run: SimRun, root: Path) -> dict[str, Any]:
@@ -42,9 +200,11 @@ def _check_two_arm_diff(run: SimRun, root: Path) -> dict[str, Any]:
         _write_diff_trial(left, index, reward, 0.10, 100)
         _write_diff_trial(right, index, 1.0, 0.40, 200)
     html_path = root / "diff.html"
-    report, code = run_diff([f"left|pipe\nlabel={left}", f"right={right}"], html_path=html_path, seed=run.seed)
+    label = "left" + _HOSTILE
+    targets = [f"{label}={left}", f"right={right}"]
+    report, code = run_diff(targets, html_path=html_path, seed=run.seed)
     arms = {arm["arm"]: arm for arm in report["arms"]}
-    left_arm = arms["left|pipe\nlabel"]
+    left_arm = arms[label]
     pair = report["pairs"][0]
     expected_left = (
         left_arm["cost_per_success_usd"] == 0.2 and left_arm["cost_per_reward_usd"] == 0.2
@@ -60,7 +220,9 @@ def _check_two_arm_diff(run: SimRun, root: Path) -> dict[str, Any]:
     html = html_path.read_text(encoding="utf-8")
     run.require(_STEP, "two-arm-diff", code == 0 and report["command"] == "diff" and report["triad"] is None and pair["n_paired"] == 2)
     run.require(_STEP, "per-usd-hand-values", expected_left and expected_pair, str({"left": left_arm, "pair": pair}))
-    run.require(_STEP, "github-pipe-safe", "left\\|pipe label" in markdown and "left|pipe\nlabel" not in markdown and "\\$" not in markdown)
+    _check_diff_symmetry(run, targets, left, pair)
+    _check_rendered(run, "diff", "left", markdown, html)
+    _check_html_symlink(run, "diff", root, targets)
     run.require(_STEP, "diff-html", "Harbor Diff" in html and "$/Success" in html and "frame-ancestors" not in html)
     cell = _md_cell("a|b\r\nc\ud800\\$1")
     run.require(_STEP, "markdown-cell-sanitized", cell == "a\\|b c\ufffd$1")
@@ -104,16 +266,16 @@ def _check_cooper_pace(run: SimRun, root: Path, rng: Random) -> dict[str, Any]:
         str({"labels": labels, "roles": roles, "pairs": split_report["pairs"]}),
     )
     html_path = root / "pace.html"
-    pace_report, pace_code = run_pace(
-        [f"{mode}={trials[mode]}" for mode in ("solo", "silent", "talk")],
-        html_path=html_path, seed=run.seed,
-    )
+    targets = [f"solo{_HOSTILE}={trials['solo']}", f"silent={trials['silent']}", f"talk={trials['talk']}"]
+    pace_report, pace_code = run_pace(targets, html_path=html_path, seed=run.seed)
     html = html_path.read_text(encoding="utf-8")
     github = render_pace_github(pace_report)
     plain = render_pace(pace_report)
     run.require(_STEP, "three-arm-cooper-pace", pace_code == 0 and pace_report["command"] == "pace" and pace_report["triad"]["Sk"]["arm"] == "talk")
     run.require(_STEP, "pace-html", "Harbor PACE Analysis" in html and "frame-ancestors" not in html)
     run.require(_STEP, "pace-renderers", "Coordination Gain (Sk - S0k)" in github and "Headcount (S0k - S1)" in plain and "\\$" not in github + plain)
+    _check_rendered(run, "pace", "solo", github, html)
+    _check_html_symlink(run, "pace", root, targets)
     return {"split_arms": sorted(labels), "pairing": split_report["pairs"][0]["pairing_mode"]}
 
 
@@ -134,25 +296,69 @@ def _write_bespoke_arm(root: Path, label: str, suffix: str, reward: float) -> Pa
     return arm
 
 
-def _check_bespoke_guard(run: SimRun, root: Path) -> None:
-    arms = {
-        label: _write_bespoke_arm(root, label, suffix, reward)
-        for label, suffix, reward in (("solo", "solo", 0.4), ("silent", "silent", 0.5), ("talk", "team", 0.8), ("guard", "guard", 0.9))
-    }
-    report, code = run_pace([f"{label}={path}" for label, path in arms.items()], seed=run.seed)
-    triad = report["triad"]
+def _ordered_pace(root: Path, seed: int, reverse: bool) -> tuple[dict[str, Any], int, bytes, set[tuple[str, ...]]]:
+    native_scan = os.scandir
+    root = root.resolve()
+    orders: set[tuple[str, ...]] = set()
+
+    def scan(path: Any) -> Any:
+        if path != root:
+            return native_scan(path)
+        with native_scan(path) as entries:
+            rows = sorted(entries, key=lambda entry: entry.name, reverse=reverse)
+        orders.add(tuple(entry.name for entry in rows))
+        return iter(rows)
+
+    destination = root.parent / "ordered-pace.html"
+    with patch.object(os, "scandir", scan):
+        report, code = run_pace([str(root)], split=True, seed=seed, html_path=destination)
+    return report, code, destination.read_bytes(), orders
+
+
+def _check_pace_order(run: SimRun, root: Path, labels: tuple[str, ...]) -> dict[str, Any]:
+    first, code, html, forward = _ordered_pace(root, run.seed, False)
+    second, other_code, other_html, backward = _ordered_pace(root, run.seed, True)
+    order = tuple(sorted(labels))
     run.require(
-        _STEP, "four-arm-bespoke-guard",
-        code == 0 and triad["roles"]["Sk_guard"] == "guard" and triad["guard_delta"] == 0.1
-        and all(pair["n_paired"] == 1 for pair in report["pairs"]),
-        str({"roles": triad["roles"], "pairs": report["pairs"]}),
+        _STEP, f"pace-{len(labels)}-arms-reversed-directory-enumeration",
+        forward == {order} and backward == {order[::-1]} and code == other_code == 0
+        and json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+        and render_pace_github(first) == render_pace_github(second) and html == other_html,
+        f"forward={sorted(forward)}, backward={sorted(backward)}, html_equal={html == other_html}",
     )
-    incomplete = False
-    try:
-        run_pace([f"{label}={arms[label]}" for label in ("solo", "silent", "guard")], seed=run.seed)
-    except InputError:
-        incomplete = True
-    run.require(_STEP, "incomplete-triad-rejected", incomplete)
+    return first
+
+
+def _check_bespoke_guard(run: SimRun, root: Path) -> None:
+    labels = ("solo", "silent", "talk", "guard")
+    for label, suffix, reward in zip(labels, ("solo", "silent", "team", "guard"), (0.4, 0.5, 0.8, 0.9), strict=True):
+        _write_bespoke_arm(root, label, suffix, reward)
+        if label not in ("talk", "guard"):
+            continue
+        guard = label == "guard"
+        report = _check_pace_order(run, root, labels if guard else labels[:3])
+        triad = report["triad"]
+        roles = {"S1": "solo", "S0k": "silent", "Sk": "talk", "Sk_guard": "guard" if guard else None}
+        run.require(
+            _STEP, "four-arm-bespoke-guard" if guard else "three-arm-bespoke-no-guard",
+            triad["roles"] == roles and triad["guard_delta"] == (0.1 if guard else None)
+            and (triad["Sk_guard"] is not None) == guard
+            and triad["headcount_delta"] == 0.1 and triad["coordination_delta"] == 0.3
+            and len(report["pairs"]) == (6 if guard else 3) and all(p["n_paired"] == 1 for p in report["pairs"]),
+            f"roles={triad['roles']}, guard_delta={triad['guard_delta']}",
+        )
+    for names, paths, invariant, reason in (
+        (("solo", "silent", "guard"), ("solo", "silent", "guard"), "incomplete-triad-rejected", "missing: Sk"),
+        (("solo", "silent", "talk", "talk"), labels, "duplicate-explicit-pace-label-rejected", "label"),
+    ):
+        targets = [f"{name}={root / path}" for name, path in zip(names, paths, strict=True)]
+        try:
+            _, code = run_pace(targets, seed=run.seed)
+        except InputError as exc:
+            detail = str(exc).replace(str(root.resolve()), "<root>")
+            run.require(_STEP, invariant, reason.lower() in detail.lower(), detail)
+        else:
+            run.require(_STEP, invariant, False, f"accepted {names} on {paths}; exit={code}")
 
 
 def _check_audit_github(run: SimRun) -> None:
@@ -170,6 +376,7 @@ def exercise_s11_diff_and_pace(run: SimRun, root: Path, rng: Random) -> None:
     run.scenarios += 1
     root.mkdir(parents=True, exist_ok=True)
     diff = _check_two_arm_diff(run, root / "two_arm")
+    _check_cost_edges(run, root / "cost_edges", rng)
     cooper = _check_cooper_pace(run, root / "cooper", rng)
     _check_bespoke_guard(run, root / "bespoke")
     _check_audit_github(run)

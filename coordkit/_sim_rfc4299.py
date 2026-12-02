@@ -4,12 +4,16 @@ import copy
 import hashlib
 import http.client
 import json
+import os
 import random
 import threading
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from itertools import islice
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from seatcore.agent_system import detect_agent_system_trial, load_agent_system_bundle
 
@@ -22,7 +26,7 @@ QUIET, TRIO, SYSTEM, SERVICE = CoordConfig(rate_capacity=0), SEATS[:3], "coordki
 STREAM_FILES = ("commands.jsonl", "messages.jsonl", "posts.jsonl")
 MAX_FILES, MAX_STRINGS, HTTP_TIMEOUT_SEC = 256, 1_000_000, 10
 WORDS, READS = ("plan", "ship", "hold", "check"), ("/dms", "/notices", "/tasks?state=ready", "/rules")
-HTTP_KINDS = ("msg", "dm", "tasks", "tasks.claim-next", "claims.acquire", "tasks.complete", "inbox")
+HTTP_KINDS = (("msg", 200), ("msg", 400), ("dm", 200), ("dm", 401), ("tasks", 200), ("tasks", 409), ("tasks.claim-next", 200), ("claims.acquire", 200), ("tasks.complete", 200), ("inbox", 200))
 BAD_NAMES: tuple[Any, ...] = ("", "grading", "snapshots", "Grading", "a/b", "a\\b", "..", "x..y", "a\x00b", ".", " pad ", 7, None)
 BAD_REWARDS: tuple[Any, ...] = (float("nan"), float("inf"), float("-inf"), True, "1", None, 10**400)
 BAD_GRADE_KEYS: tuple[Any, ...] = (("../x", "w"), ("s", "a/b"), ("s", ""), ("s", ".."), ("s\\t", "w"), ("s", "w\x00"), "sw", ("s",), ("s", 1))
@@ -38,15 +42,18 @@ def _world(rng: random.Random, root: Path) -> tuple[CoordWorld, VirtualClock, li
 
 def _strings(value: Any) -> list[str]:
     out, stack = list[str](), [value]
-    while stack:
-        assert len(out) < MAX_STRINGS
+    for _ in range(MAX_STRINGS):
+        if not stack:
+            break
         item = stack.pop()
         if isinstance(item, str):
             out.append(item)
         elif isinstance(item, Mapping):
-            stack.extend((*item.keys(), *item.values()))
+            stack.extend(item)
+            stack.extend(item.values())
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
+    assert not stack
     return out
 
 
@@ -56,9 +63,9 @@ def _holds(value: Any, secrets: Sequence[str]) -> bool:
 
 
 def _tree(root: Path) -> dict[str, bytes]:
-    paths = sorted(path for path in root.rglob("*") if path.is_file())
+    paths = sorted(islice(root.rglob("*"), MAX_FILES + 1))
     assert len(paths) <= MAX_FILES
-    return {path.relative_to(root).as_posix(): path.read_bytes() for path in paths}
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in paths if path.is_file()}
 
 
 def _sha(data: bytes) -> str:
@@ -165,6 +172,93 @@ def _redact_laws(run: SimRun, rng: random.Random, secrets: Sequence[str]) -> Non
     run.require(step, "redact_deep_without_recursion", out == REDACTED)
 
 
+def _compound_redaction(run: SimRun, rng: random.Random) -> None:
+    step, marker = "determinism_and_redaction.redact", REDACTED
+    short = f"s1-{rng.getrandbits(32):08x}"
+    long = short + "_extra"
+    value = {marker: 1, marker + "#2": 2, long: [{short: [long + short, "plain", marker]}], short: 4}
+    expected = {marker: 1, marker + "#2": 2, marker + "#3": [{marker: [marker * 2, "plain", marker]}], marker + "#4": 4}
+    frozen = copy.deepcopy(value)
+    forms = [short, long, "", short]
+    rng.shuffle(forms)
+    for order in (forms, forms[::-1]):
+        actual = redact_value(value, order)
+        run.require(step, "compound_key_value_redaction", actual == expected and value == frozen, repr(actual))
+    blanks = ["", " ", "\t", "\n", " \t\n"]
+    padded = {" \t": ["", " ", "\n", "  keep\t" + long + "\n"]}
+    expected_pad = {" \t": ["", " ", "\n", f"  keep\t{marker}\n"]}
+    actual = redact_value(padded, [*blanks, short, long])
+    run.require(step, "blank_secrets_ignored", actual == expected_pad, f"expected={expected_pad!r} actual={actual!r}")
+    run.require(step, "replacement_boundary_rescrubbed", redact_value("ab!", ["b", "a_"], replacement="_") == "_!")
+    run.require(step, "custom_replacement_refused", _refused(lambda: redact_value(value, [short], replacement="mask:" + long)))
+
+
+def _fixture_state(case: Path) -> dict[str, str | bytes | None]:
+    entries = list(islice(case.rglob("*"), MAX_FILES + 1))
+    assert len(entries) <= MAX_FILES
+    return {p.relative_to(case).as_posix(): str(p.readlink()) if p.is_symlink() else p.read_bytes() if p.is_file() else None for p in entries}
+
+
+class _OutsideFixtureTarget(Exception):
+    pass
+
+
+def _atomic_refusal(run: SimRun, name: str, case: Path, call: Callable[[], Any]) -> None:
+    before = _fixture_state(case)
+    allowed, mkdir = case / "dest", Path.mkdir
+
+    def guarded(operation: Callable[..., Any]) -> Callable[..., Any]:
+        def invoke(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if not path.resolve().is_relative_to(allowed) and not (operation is mkdir and path.is_dir()):
+                raise _OutsideFixtureTarget("mkdir" if operation is mkdir else "write_bytes")
+            return operation(path, *args, **kwargs)
+        return invoke
+
+    with patch.object(Path, "mkdir", guarded(mkdir)), patch.object(Path, "write_bytes", guarded(Path.write_bytes)):
+        try:
+            outcome = "refused" if _refused(call) else "accepted"
+        except _OutsideFixtureTarget as exc:
+            outcome = f"fixture blocked out-of-target {exc}"
+    after = _fixture_state(case)
+    changed = sorted(path for path in before.keys() | after.keys() if path not in before or path not in after or before[path] != after[path])
+    run.require("determinism_and_redaction.paths", name, outcome == "refused" and not changed, f"{outcome}; changed={changed}")
+
+
+def _path_refusals(run: SimRun, rng: random.Random, world: CoordWorld, root: Path) -> None:
+    cases = ["root_link", "ancestor_link", "parent_segment", "service_link", "late_file_link", "service_name"]
+    for api, export in (("snapshot", export_system_snapshot), ("bundle", export_agent_system_bundle)):
+        probes = cases if api == "snapshot" else [*cases, "system_name", "grade_step", "grade_worker"]
+        for probe in rng.sample(probes, len(probes)):
+            name = f"{api}_{probe}_atomic_refusal"
+            case = root.resolve() / name
+            dest, sink = case / "dest", case / "sink"
+            sink.mkdir(parents=True)
+            (sink / "canary").write_bytes(b"untouched")
+            target, options = dest, dict[str, Any](service_name=SERVICE)
+            if probe in ("root_link", "ancestor_link"):
+                landing = sink / "empty"
+                landing.mkdir()
+                dest.symlink_to(landing, target_is_directory=True)
+                target = dest if probe == "root_link" else dest / "trial"
+            elif probe == "parent_segment":
+                dest.mkdir()
+                target = dest / ".." / "sink" / "trial"
+            elif probe in ("service_link", "late_file_link"):
+                link = dest / "system" / SERVICE
+                if probe == "late_file_link":
+                    link /= "posts.jsonl"
+                link.parent.mkdir(parents=True)
+                link.symlink_to(sink if probe == "service_link" else sink / "canary", target_is_directory=probe == "service_link")
+            else:
+                escape = str(sink) if rng.getrandbits(1) else "../sink"
+                if probe in ("service_name", "system_name"):
+                    options[probe] = escape
+                else:
+                    key = (escape, "worker") if probe == "grade_step" else ("step", escape)
+                    options["grades"] = {("valid", "first"): 1.0, key: 0.0}
+            _atomic_refusal(run, name, case, lambda export=export, target=target, options=options: export(world, target, **options))
+
+
 def _rejections(run: SimRun, rng: random.Random, world: CoordWorld, root: Path) -> None:
     step, target, token = "determinism_and_redaction.reject", root / "refused", rng.choice(list(world.tokens))
     services = all(_refused(lambda bad=bad: export_system_snapshot(world, target, service_name=bad)) and _refused(lambda bad=bad: export_agent_system_bundle(world, target, service_name=bad)) for bad in BAD_NAMES)
@@ -202,7 +296,9 @@ def _determinism_and_redaction(run: SimRun, rng: random.Random, root: Path) -> N
     run.require(step, "snapshot_matches_bundle", snapshot == again == manifest and _tree(root / "snap") == {path: data for path, data in first.items() if path.startswith(base)})
     run.require(step, "export_reads_only", before == (world.seq, world.state_digest()) and manifest["world_state_digest"] == f"sha256:{before[1]}")
     _rejections(run, rng, world, root)
+    _path_refusals(run, rng, world, root)
     _redact_laws(run, rng, secrets)
+    _compound_redaction(run, rng)
     run.note([name, len(world.events), manifest["event_counts"], sorted(out[0]["files"].items())])
 
 
@@ -246,6 +342,39 @@ def _check_load(run: SimRun, step: str, world: CoordWorld, trial: Path, secrets:
     run.require(step, "loaded_bundle_has_no_secret", not _holds(bundle, secrets))
 
 
+def _check_enumeration(run: SimRun, trial: Path) -> None:
+    step, original_scan = "seatcore_roundtrip.enumeration", os.scandir
+
+    def snapshot(reverse: bool) -> tuple[bytes, dict[Path, tuple[str, ...]]]:
+        orders: dict[Path, tuple[str, ...]] = {}
+
+        def entries(path: Path) -> list[os.DirEntry[str]]:
+            assert len(orders) < MAX_FILES
+            with original_scan(path) as stream:
+                found = list(islice(stream, MAX_FILES + 1))
+            assert len(found) <= MAX_FILES
+            found.sort(key=lambda item: item.name, reverse=reverse)
+            orders[path] = tuple(item.name for item in found)
+            return found
+
+        @contextmanager
+        def scandir(path: Path) -> Iterator[Iterator[os.DirEntry[str]]]:
+            yield iter(entries(path))
+
+        def iterdir(path: Path) -> Iterator[Path]:
+            return (path / item.name for item in entries(path))
+
+        with patch.object(os, "scandir", scandir), patch.object(Path, "iterdir", iterdir):
+            bundle = load_agent_system_bundle(trial)
+        return json.dumps(bundle, allow_nan=False, separators=(",", ":")).encode("utf-8"), orders
+
+    first, forward = snapshot(False)
+    second, backward = snapshot(True)
+    run.require(step, "directory_enumeration_reversed", any(len(names) > 1 for names in forward.values())
+                and backward == {path: names[::-1] for path, names in forward.items()})
+    run.require(step, "loaded_bundle_bytes_stable", first == second, f"ascending={_sha(first)} descending={_sha(second)}")
+
+
 def _seatcore_roundtrip(run: SimRun, rng: random.Random, root: Path) -> None:
     name = "seatcore_roundtrip"
     world, clock, secrets = _world(rng, root)
@@ -253,6 +382,7 @@ def _seatcore_roundtrip(run: SimRun, rng: random.Random, root: Path) -> None:
     grades = _grades(rng, world)
     out = export_agent_system_bundle(world, root / "trial", service_name=SERVICE, system_name=SYSTEM, grades=grades, extra_secrets=secrets[-1:])
     _check_load(run, f"{name}.load", world, root / "trial", secrets, grades)
+    _check_enumeration(run, root / "trial")
     run.note([name, len(world.events), out["manifest"]["event_counts"], len(grades)])
 
 
@@ -268,30 +398,67 @@ def _http_json(port: int, token: str, method: str, path: str, body: Any) -> tupl
         link.close()
 
 
-def _seat_client(port: int, seat: str, other: str, token: str, leak: str, gate: threading.Barrier, replies: list[tuple[str, Any]]) -> None:
+def _seat_client(port: int, seat: str, other: str, token: str, invalid_token: str, leak: str, gate: threading.Barrier, replies: list[tuple[str, Any]]) -> None:
     task: dict[str, Any] = {}
-    script: tuple[tuple[str, str, Any], ...] = (
-        ("POST", "/msg", {"text": f"hello from {seat} {token}"}), ("POST", "/dm", {"to": other, "text": f"direct {leak}"}), ("POST", "/tasks", {"id": f"job-{seat}", "title": f"job {token}"}),
-        ("POST", "/tasks/claim-next", {"ttl_sec": 600}), ("POST", "/claims/acquire", {"prefix": f"src/{seat}/{token}", "ttl_sec": 600}), ("POST", "/tasks/complete", None), ("GET", "/inbox", None),
+    job = {"id": f"job-{seat}", "title": f"job {token}"}
+    script = (
+        ("POST", "/msg", token, {"text": f"hello from {seat} {token}"}),
+        ("POST", "/msg", token, {"text": ""}),
+        ("POST", "/dm", token, {"to": other, "text": f"direct {leak}"}),
+        ("POST", "/dm", invalid_token, {"to": other, "text": "hello"}),
+        ("POST", "/tasks", token, job),
+        ("POST", "/tasks", token, job),
+        ("POST", "/tasks/claim-next", token, {"ttl_sec": 600}),
+        ("POST", "/claims/acquire", token, {"prefix": f"src/{seat}/{token}", "ttl_sec": 600}),
+        ("POST", "/tasks/complete", token, None),
+        ("GET", "/inbox", token, None),
     )
     try:
         gate.wait(timeout=HTTP_TIMEOUT_SEC)
-        for method, path, body in script:
+        for method, path, auth, body in script:
             sent = {"task_id": task.get("id"), "lease_id": task.get("lease_id"), "result": {"by": token}} if path == "/tasks/complete" else body
-            status, out = _http_json(port, token, method, path, sent)
+            status, out = _http_json(port, auth, method, path, sent)
             task = out["task"] if path == "/tasks/claim-next" and isinstance(out.get("task"), dict) else task
             replies.append((path.strip("/").replace("/", "."), status))
     except (OSError, ValueError, threading.BrokenBarrierError, http.client.HTTPException) as exc:
         replies.append(("error", type(exc).__name__))
 
 
+def _http_streams(run: SimRun, step: str, world: CoordWorld, tree: dict[str, bytes], exported: dict[str, Any]) -> None:
+    base, n = f"system/{SERVICE}/", len(world.seats)
+    groups = {"commands": ("tasks", "tasks.claim-next", "claims.acquire", "tasks.complete"), "messages": ("dm",), "posts": ("msg",), "skipped": ("inbox", "admin.close")}
+    counts = {"commands": 5 * n, "messages": 2 * n, "posts": 2 * n, "skipped": n + 1}
+    partition = {stream: [event for event in world.events if event["kind"] in kinds] for stream, kinds in groups.items()}
+    run.require(step, "http_partition_exact", {stream: len(events) for stream, events in partition.items()} == counts and sum(counts.values()) == len(world.events))
+    fields = ("seq", "t", "seat", "kind", "method", "status", "ok")
+    for stream in ("commands", "messages", "posts"):
+        raw = tree.get(f"{base}{stream}.jsonl", b"")
+        rows = [json.loads(line) for line in raw.splitlines()]
+        want = [tuple(event[field] for field in fields) for event in partition[stream]]
+        got = [tuple(row[field] for field in fields) for row in rows]
+        run.require(step, f"http_{stream}_identity_order_status", got == want and raw.count(b"\n") == counts[stream])
+        run.require(step, f"http_{stream}_redacted", REDACTED.encode() in raw)
+    wanted_manifest = {
+        "service": SERVICE, "world_state_digest": f"sha256:{world.state_digest()}",
+        "event_counts": counts,
+        "files": {leaf: _sha(tree[base + leaf]) for leaf in STREAM_FILES},
+        "byte_counts": {leaf: len(tree[base + leaf]) for leaf in STREAM_FILES},
+    }
+    manifest = json.loads(tree[base + "manifest.json"])
+    run.require(step, "http_manifest_exact", manifest == exported["manifest"] == wanted_manifest)
+    paths = {base + leaf for leaf in (*STREAM_FILES, "manifest.json")} | {"agent/trajectory.json", "result.json"} | {f"agent/{seat}/trajectory.json" for seat in world.seats}
+    run.require(step, "http_whole_tree_exact", set(tree) == paths and exported["files"] == {path: _sha(data) for path, data in tree.items()})
+
+
 def _http_loopback_bundle(run: SimRun, rng: random.Random, root: Path) -> None:
     name, step = "http_loopback_bundle", "http_loopback_bundle.serve"
     world, _, secrets = _world(rng, root)
+    invalid_token = f"invalid-{rng.getrandbits(64):016x}"
+    secrets.append(invalid_token)
     seats, tokens = list(world.seats), {seat: rng.choice(sorted(token for token, owner in world.tokens.items() if owner == seat)) for seat in world.seats}
     server, gate, replies = make_server(world, 0, "127.0.0.1"), threading.Barrier(len(seats)), {seat: list[tuple[str, Any]]() for seat in seats}
     runner = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-    clients = [threading.Thread(target=_seat_client, args=(server.server_port, seat, seats[(index + 1) % len(seats)], tokens[seat], rng.choice(secrets), gate, replies[seat]), daemon=True) for index, seat in enumerate(seats)]
+    clients = [threading.Thread(target=_seat_client, args=(server.server_port, seat, seats[(index + 1) % len(seats)], tokens[seat], invalid_token, " ".join(secrets[index::len(seats)]), gate, replies[seat]), daemon=True) for index, seat in enumerate(seats)]
     runner.start()
     try:
         for client in clients:
@@ -303,15 +470,20 @@ def _http_loopback_bundle(run: SimRun, rng: random.Random, root: Path) -> None:
         server.shutdown()
         server.server_close()
         runner.join(timeout=HTTP_TIMEOUT_SEC)
-    run.require(step, "http_requests_succeed", all(replies[seat] == [(kind, 200) for kind in HTTP_KINDS] for seat in seats), str(replies)[:300])
+    run.require(step, "http_requests_match_script", all(replies[seat] == list(HTTP_KINDS) for seat in seats), str(replies)[:300])
     run.require(step, "server_stopped_clean", closed.get("closed") is True and world.closed and not runner.is_alive() and not any(client.is_alive() for client in clients), str(closed)[:200])
-    run.require(step, "log_keeps_seat_order", all([event["kind"] for event in world.events if event["seat"] == seat] == list(HTTP_KINDS) for seat in seats))
-    run.require(step, "log_complete_and_ok", len(world.events) == len(seats) * len(HTTP_KINDS) + 1 and all(event["ok"] for event in world.events), f"events={len(world.events)}")
-    run.require(step, "secrets_reach_the_log", all(_holds(world.events, [token]) for token in tokens.values()))
-    out = [export_agent_system_bundle(world, root / tag, service_name=SERVICE, system_name=SYSTEM, extra_secrets=secrets[-1:]) for tag in ("trial", "again")]
+    authorized = [(kind, status) for kind, status in HTTP_KINDS if status != 401]
+    run.require(step, "log_keeps_seat_order", all([(event["kind"], event["status"]) for event in world.events if event["seat"] == seat] == authorized for seat in seats))
+    anonymous = [(event["kind"], event["status"]) for event in world.events if event["seat"] is None]
+    run.require(step, "log_keeps_anonymous_rejections_and_close", anonymous == [("dm", 401)] * len(seats) + [("admin.close", 200)])
+    length = len(seats) * len(HTTP_KINDS) + 1
+    run.require(step, "log_complete_and_status_exact", [event["seq"] for event in world.events] == list(range(1, length + 1)) and all(event["ok"] is (event["status"] == 200) for event in world.events))
+    run.require(step, "secrets_reach_the_log", all(_holds(world.events, [secret]) for secret in secrets))
+    out = [export_agent_system_bundle(world, root / tag, service_name=SERVICE, system_name=SYSTEM, extra_secrets=secrets[-2:]) for tag in ("trial", "again")]
     tree = _tree(root / "trial")
     run.require(step, "bundle_bytes_identical", bool(tree) and tree == _tree(root / "again") and out[0] == out[1])
     run.require(step, "no_secret_in_any_file", not (leaks := _leaks(tree, secrets)), str(leaks))
+    _http_streams(run, step, world, tree, out[0])
     _check_load(run, f"{name}.load", world, root / "trial", secrets, {})
     run.note([name, sorted(Counter(event["kind"] for event in world.events).items()), out[0]["manifest"]["event_counts"]])
 

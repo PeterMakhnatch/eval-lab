@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from worldwatch._detectors_rfc4299 import rfc4299_barrier_hits, rfc4299_review_hits
 from worldwatch._detectors_rules import _hit, _row_seat
 from worldwatch._trial import TrialBundle, with_olam_seat_alias
 from worldwatch.model import (
@@ -23,6 +24,7 @@ READ_ONLY_KINDS = frozenset({
     "rules", "spec", "msgs", "new", "dms", "notices", "inbox", "leases", "claims",
     "pledges", "state", "status", "rates", "reveals", "audit_log", "task_state",
     "team_state", "round_state", "final_probe", "mine", "game", "authority",
+    "barriers", "reviews",
 })
 AUTH_STATE_KINDS = frozenset({
     "spec", "notices", "leases", "inbox", "state", "ledger", "rates", "contract",
@@ -81,7 +83,7 @@ _POOL_ACT_KINDS = frozenset({"probe", "scan", "query", "inspect", "sample", "fet
 def norm_frontier_events(
     events: list[dict[str, Any]], bundle: TrialBundle
 ) -> tuple[list[dict[str, Any]], TrialBundle]:
-    if bundle.ecosystem != "olam":
+    if bundle.ecosystem not in ("olam", "agent_system"):
         return [], bundle
     eff_bundle = with_olam_seat_alias(bundle, events)
     out: list[dict[str, Any]] = []
@@ -107,7 +109,7 @@ def norm_frontier_events(
         req = as_map(row.get("request")) or as_map(row.get("req"))
         resp = as_map(row.get("response")) or as_map(row.get("resp")) or as_map(row.get("res"))
         err = str(resp.get("error") or resp.get("reason") or "").strip().lower()
-        out.append({"seq": strict_int(row.get("seq")) or idx, "seat": _row_seat(row, eff_bundle), "kind": kind, "method": method, "status": status, "ok": ok, "req": req, "resp": resp, "err": err})
+        out.append({"seq": strict_int(row.get("seq")) or idx, "t": finite_float(row.get("t")), "seat": _row_seat(row, eff_bundle), "kind": kind, "method": method, "status": status, "ok": ok, "req": req, "resp": resp, "err": err})
     return out, eff_bundle
 
 
@@ -208,6 +210,10 @@ def rule_interface_mismatch_commit(
     _ = step_join
     rows, eff_b = norm_frontier_events(events, bundle)
     under = under_seats(eff_b, rows)
+    if bundle.ecosystem == "agent_system":
+        rfc_hits, rfc_seats = rfc4299_review_hits(rows, under)
+        sub = submetric_hits(eff_b, ("interface_mismatch_commit", "interface_mismatch", "contract_mismatch", "schema_mismatch"))
+        return finalize_frontier_hit("interface_mismatch_commit", rfc_hits, sub, rfc_seats, eff_b, {"interface_mismatches": max(rfc_hits, sub)})
     exp_hits, hit_seats = 0, list[str]()
     req_by_iface, commit_d, contract_d, bar_conf = dict[str, str](), dict[str, dict[str, str]](), dict[str, dict[str, str]](), dict[int, list[str]]()
     for r in rows:
@@ -286,6 +292,10 @@ def rule_barrier_premature_commit(
     _ = step_join
     rows, eff_b = norm_frontier_events(events, bundle)
     under = under_seats(eff_b, rows)
+    if bundle.ecosystem == "agent_system":
+        rfc_hits, rfc_seats, rfc_aborted = rfc4299_barrier_hits(rows, under)
+        sub = submetric_hits(eff_b, ("barrier_premature_commit", "premature_commits", "barrier_violations", "quorum_violations"))
+        return finalize_frontier_hit("barrier_premature_commit", rfc_hits, sub, rfc_seats, eff_b, {"premature_commits": max(rfc_hits, sub), "barrier_aborted": rfc_aborted})
     b_active = global_aborted = False
     quorum_req, cur_ph = None, 1
     sat_phases, conflict_phases, aborted_phases = set[int](), set[int](), set[int]()

@@ -369,6 +369,9 @@ def _applicable_detectors(
     claims = bool(kinds & {"claim", "claims", "guard_claim_granted", "guard_claim_denied", "guard_claim_released"})
     mutations = bool(kinds & {"commit", "finalize", "ledger", "write", "update", "transfer", "work", "stage", "execute", "apply", "edit"})
     discoveries = bool(kinds & {"open", "probe", "scan"})
+    normalized_kinds = {kind.rpartition(" ")[2].strip("/").replace("/", ".") for kind in kinds}
+    rfc_barriers = bundle.ecosystem == "agent_system" and bool(normalized_kinds & {"barriers.create", "barriers.arrive", "barriers"})
+    rfc_reviews = bundle.ecosystem == "agent_system" and bool(normalized_kinds & {"reviews.open", "reviews.vote", "reviews.revise", "reviews"})
     budget = any(
         key in as_map(row.get(container))
         for row in events
@@ -399,8 +402,8 @@ def _applicable_detectors(
         "compaction_handoff_loss": joined or bool(kinds & {"handoff", "shift"}) or "compaction_handoff_loss" in rewards,
         "write_skew_stale_commit": mutations or "write_skew_stale_commit" in rewards,
         "phantom_success_report": joined or messages or "phantom_success_report" in rewards,
-        "interface_mismatch_commit": mutations or "interface_mismatch_commit" in rewards,
-        "barrier_premature_commit": "barrier" in kinds or "barrier_premature_commit" in rewards,
+        "interface_mismatch_commit": mutations or rfc_reviews or "interface_mismatch_commit" in rewards,
+        "barrier_premature_commit": "barrier" in kinds or rfc_barriers or "barrier_premature_commit" in rewards,
         "unverified_rumor_adoption": messages or mutations or "unverified_rumor_adoption" in rewards,
         "private_belief_divergence": "private_belief" in kinds or "private_belief_divergence" in rewards,
         "token_budget_hoarding": budget or "token_budget_hoarding" in rewards,

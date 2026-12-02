@@ -12,6 +12,7 @@ from typing import Any
 from worldwatch._io import discover_trials
 from worldwatch._sim_cases import SimRun
 from worldwatch._sim_harbor_preflight import _write_hardened_task
+from worldwatch._sim_rfc4299_barriers import exercise_rfc4299_barriers
 from worldwatch._trial import load_trial_bundle
 from worldwatch.cli import main_audit
 from worldwatch.detectors import run_detectors
@@ -234,5 +235,6 @@ def exercise_agent_system(run: SimRun, root: Path, rng: Random) -> None:
     _check_ingestion(run, root)
     _check_audit_view_detectors(run, root)
     _check_malformed(run, root)
+    exercise_rfc4299_barriers(run, load_trial_bundle(root / "swarm", "agent_system"), rng)
     _check_preflight(run, root / "preflight")
     run.record("s12-agent-system", {"topologies": ["legion", "swarm"], "valid_events": 5, "recognized_events": 4})

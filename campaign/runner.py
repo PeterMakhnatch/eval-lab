@@ -458,8 +458,9 @@ class Runner:
         }
         try:
             ledger.append(self.plan.ledger, record)
-        except OSError as error:
-            raise Stop("ledger", f"cannot write the settle line of {out}: {error.strerror}") from error
+        except (OSError, ledger.LedgerError) as error:
+            detail = error.strerror if isinstance(error, OSError) else str(error)
+            raise Stop("ledger", f"cannot write the settle line of {out}: {detail}") from error
         return actual
 
     def _gate_common(self) -> None:
@@ -669,8 +670,9 @@ class Runner:
         }
         try:
             ledger.append(self.plan.ledger, record)
-        except OSError as error:
-            raise Stop("ledger", f"cannot write the reserve line of {step.out}: {error.strerror}") from error
+        except (OSError, ledger.LedgerError) as error:
+            detail = error.strerror if isinstance(error, OSError) else str(error)
+            raise Stop("ledger", f"cannot write the reserve line of {step.out}: {detail}") from error
         log = self.plan.output_root / f"{step.out}.out"
         try:
             self.plan.output_root.mkdir(parents=True, exist_ok=True)

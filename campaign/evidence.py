@@ -338,7 +338,7 @@ def _result_cost(
 ) -> tuple[float, bool]:
     result = read_json(path)
     if not isinstance(result, dict):
-        if "__" in path.parent.name and path.exists():
+        if "__" in path.parent.name and os.path.lexists(path):
             totals["unreadable_results"] += 1
             _unknown(totals, expected_seats)
         return 0.0, False
@@ -378,7 +378,14 @@ def _result_cost(
 def _missing_result(folder: Path, totals: Counter[str], problems: list[str], expected_seats: int) -> bool:
     path = folder / "config.json"
     config = read_json(path)
-    if not isinstance(config, dict) or config.get("trial_name") != folder.name:
+    if not isinstance(config, dict):
+        if "__" in folder.name and os.path.lexists(path):
+            totals["trials"] += 1
+            _unknown(totals, expected_seats)
+            problems.append(f"{path}: unreadable config file")
+            return True
+        return False
+    if config.get("trial_name") != folder.name:
         return False
     if not isinstance(config.get("task"), dict):
         return False

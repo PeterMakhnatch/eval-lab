@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -61,10 +62,21 @@ def append(path: Path, record: dict[str, Any]) -> None:
     assert record.get("event") in ("reserve", "settle"), record
     line = json.dumps(record, sort_keys=False, allow_nan=False) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    if os.path.lexists(path) and not stat.S_ISREG(path.lstat().st_mode):
+        raise LedgerError(f"the ledger {path} is not a regular file")
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     try:
-        written = os.write(descriptor, line.encode())
-        assert written == len(line.encode())
+        descriptor = os.open(path, flags, 0o644)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise LedgerError(f"the ledger {path} is not a regular file") from error
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise LedgerError(f"the ledger {path} is not a regular file")
+        payload = line.encode()
+        written = os.write(descriptor, payload)
+        assert written == len(payload)
         os.fsync(descriptor)
     finally:
         os.close(descriptor)

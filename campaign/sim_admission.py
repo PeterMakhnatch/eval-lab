@@ -62,8 +62,9 @@ class Admission:
                        total=concurrency * len(lanes) if total is None else total, cap_micro=cap,
                        unknown_seat_micro=UNKNOWN_SEAT, preexisting_micro=prior, floor_micro=0,
                        probe_mode="steady", balance_micro=100_000_000, probe_seconds=0, key_mode="", lock_hold=None,
-                       spawn_fail_arm="", crash_rate=0, top_death_rate=0, hangs=(0,), ps_fail_rate=0,
-                       strays=False, churn=False, detector=False, twin=False, foreign_lines="", ancestor_mentions=False)
+                       spawn_fail_arm="", crash_rate=0, top_death_rate=0, cleanups=(1.0,), ignore_term_rate=0,
+                       unstoppable_rate=0, hangs=(0,), ps_fail_rate=0, strays=False, churn=False, detector=False,
+                       twin=False, foreign_lines="", ancestor_mentions=False)
         self.run = run
         self.events: list[dict[str, str]] = []
         self.world = AdmissionWorld(case, root, Random(run.seed))
@@ -297,13 +298,27 @@ def _slot_missing(run: Run, root: Path) -> None:
 def _overbooked_spawn(run: Run, root: Path) -> None:
     run.step = "admission/resultless-spawn-overbooks-cap"
     reserve = 2 * UNKNOWN_SEAT
-    sim = Admission(run, root, "missing", (1,), reserve, 3 * UNKNOWN_SEAT, attempts=2, concurrency=2)
+    sim = Admission(run, root, "missing", (2,), reserve, 3 * UNKNOWN_SEAT, attempts=2, concurrency=2)
     runner = sim.runner(0)
     active = runner.tick()
     charged, held, overlap = sim._exposure()
     run.check(active and len(sim.world.jobs) == 1, "resultless-spawn-started", "one 2-trial arm")
-    run.check(charged + held - overlap <= 3 * UNKNOWN_SEAT, "cap-admission-exposure",
-              f"charged {charged} + held {held} - overlap {overlap} > cap {3 * UNKNOWN_SEAT}")
+    run.check(charged == 4 * UNKNOWN_SEAT and charged + held - overlap == 4 * UNKNOWN_SEAT,
+              "resultless-spawn-exposure-counted", f"charged={charged}, held={held}, overlap={overlap}")
+    active = runner.tick()
+    stopping = [event for event in sim.events if event["kind"] == "STOPPING"]
+    run.check(active and len(stopping) == 1 and stopping[0]["reason"] == "cap",
+              "resultless-spawn-triggers-cap-stop", repr(sim.events))
+    for _ in range(runner.max_ticks()):
+        if not active:
+            break
+        sim.world.advance(sim.plan.poll_seconds)
+        active = runner.tick()
+    open_after = any(arm.open for arm in ledger.state(sim.plan.ledger, sim.plan.id).values())
+    run.check(not active and runner.exit_code() == 1 and len(sim.world.jobs) == 1
+              and sim.events[-1]["kind"] == "STOP" and sim.events[-1]["reason"] == "cap"
+              and not open_after, "cap-admission-exposure",
+              f"jobs={len(sim.world.jobs)}, open={open_after}, events={sim.events[-2:]}")
 
 
 def _plan_refusal(run: Run, label: str, raw: bytes, path: Path) -> None:

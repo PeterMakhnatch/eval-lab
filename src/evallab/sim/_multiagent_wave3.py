@@ -533,8 +533,8 @@ def check_seat_pace_cli_invariants(sim: Simulation, root: Path) -> None:
     row = next(arm for arm in partial["arms"] if arm["arm"] == "team-3" + _MARKUP)
     pace = partial["triad"]["pace"]
     sim.require(row["measured"] == 5 and pace["sk_vs_s1_token_ratio"] == 1.2, "wave3_unpriced_measured")
-    sim.require(row["mean_measured_cost_usd"] == (0.75 if count == 1 else None)
-                and pace["sk_vs_s1_cost_ratio"] == (0.75 if count == 1 else None)
-                and pace["sk_guard_vs_sk_cost_ratio"] == (1.2 if count == 1 else None), "wave3_unpriced_not_zero")
+    sim.require(row["mean_measured_cost_usd"] is None
+                and pace["sk_vs_s1_cost_ratio"] is None
+                and pace["sk_guard_vs_sk_cost_ratio"] is None, "wave3_unpriced_not_zero")
     sim.note(unpriced_trials=count, reported_total_usd=row["total_cost_usd"])
     sim.require(row["total_cost_usd"] is None, "wave3_unknown_cost_not_in_total")

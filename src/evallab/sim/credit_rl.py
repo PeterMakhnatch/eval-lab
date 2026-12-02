@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from itertools import accumulate, pairwise
 from pathlib import Path
@@ -28,7 +29,8 @@ _TOLERANCE = 1e-9
 _HOSTILE_REWARDS = (True, False, float("nan"), float("inf"), float("-inf"), "0.5", None, 1e300, 10**400, [0.5])
 
 Rows = list[dict[str, Any]]
-Results = dict[str, tuple[Rows, Rows]]
+ReadRows = Sequence[dict[str, Any]]
+Results = dict[str, tuple[Rows, ReadRows]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,9 +130,13 @@ def _hexes(values: Iterable[float]) -> list[str]:
     return [float(value).hex() for value in values]
 
 
-def _enrich(corpus: _Corpus, rows: Rows, target: str) -> Rows:
-    return list(enrich_trainer_rows(rows, target=target, counterfactuals=corpus.counterfactuals,
-                                    world_events=corpus.events))
+def _enrich(sim: Simulation, rows: Rows, target: str, events: dict[str, Rows],
+            pairs: dict[str, dict[str, float]]) -> ReadRows:
+    inputs = rows, events, pairs
+    before = deepcopy(inputs)
+    result = enrich_trainer_rows(rows, target=target, world_events=events, counterfactuals=pairs)
+    sim.require(inputs == before, "credit_enrichment_inputs_not_mutated")
+    return result
 
 
 def _raises(error: type[Exception], call: Callable[..., Any], *args: Any, **options: Any) -> bool:
@@ -194,19 +200,68 @@ def _check_prefix_isolation(sim: Simulation, corpus: _Corpus) -> None:
         sim.require(same == isolated, "credit_c3_prefix_isolation" if isolated else "credit_grpo_pools_prefixes")
 
 
+def _check_permuted_bytes(sim: Simulation, original: ReadRows, moved: ReadRows) -> None:
+    before = deepcopy((original, moved))
+    by_uid = {row["traj_uid"]: row for row in moved}
+    sim.require(len(by_uid) == len(original) == len(moved)
+                and by_uid.keys() == {row["traj_uid"] for row in original}, "credit_permutation_members")
+    aligned = [by_uid[row["traj_uid"]] for row in original]
+    payload = canonical_jsonl(original)
+    digest = hashlib.sha256(payload).hexdigest()
+    sim.require(canonical_jsonl(aligned) == payload and canonical_sha256(aligned) == canonical_sha256(original)
+                == digest, "credit_aligned_permutation_bytes")
+    sim.require(canonical_jsonl(moved) != payload and canonical_sha256(moved) != digest,
+                "credit_serialization_preserves_sequence_order")
+    sim.require((original, moved) == before, "credit_serialization_inputs_not_mutated")
+
+
+def _seat_weights(episode: dict[str, Any]) -> dict[str, tuple[float, ...]]:
+    weights = iter(episode["credit_diagnostics"]["step_weights"])
+    by_uid = {child["traj_uid"]: tuple(next(weights) for _ in child["messages"]) for child in episode["trajectories"]}
+    assert next(weights, None) is None
+    return by_uid
+
+
+def _check_seat_permutation(sim: Simulation, corpus: _Corpus, target: str, original: ReadRows,
+                            events: dict[str, Rows], pairs: dict[str, dict[str, float]]) -> None:
+    keep_active_order = sim.seed % 4 == 1
+    nested = []
+    for row in corpus.rows:
+        seats = row["trajectories"]
+        assert seats[-1]["seat_id"] == _FROZEN_SEAT and not seats[-1]["trainable"]
+        nested.append(_envelope([seats[-1], *seats[:-1]] if keep_active_order else seats[::-1]))
+    nested = trainers.adapt_rows(nested, target)
+    moved = _enrich(sim, nested, target, events, pairs)
+    for source, old, new in zip(nested, original, moved, strict=True):
+        sim.require([child["traj_uid"] for child in new["trajectories"]]
+                    == [child["traj_uid"] for child in source["trajectories"]], "credit_enrichment_seat_order")
+        sim.require(old["advantage"] == new["advantage"] and old["rl_weight"] == new["rl_weight"]
+                    and all(new["credit_diagnostics"][key] == value for key, value in old["credit_diagnostics"].items()
+                            if key != "step_weights"), "credit_envelope_scalar_permutation")
+        if keep_active_order:
+            sim.require(_seat_weights(old) == _seat_weights(new), "credit_frozen_seat_position_irrelevant")
+        _check_unit(sim, corpus, source, new)
+    _check_permuted_bytes(sim, [child for row in original for child in row["trajectories"]],
+                          [child for row in moved for child in row["trajectories"]])
+
+
 def _check_advantages(sim: Simulation, corpus: _Corpus, rng: Random) -> Results:
     results: Results = {}
+    events = {key: value[::-1] for key, value in reversed(corpus.events.items())}
+    pairs = {key: dict(reversed(value.items())) for key, value in reversed(corpus.counterfactuals.items())}
     for target, reward_field in _REWARD_FIELD.items():
         adapted = trainers.adapt_rows(corpus.rows, target)
-        before = canonical_sha256(adapted)
-        enriched = _enrich(corpus, adapted, target)
-        sim.require(canonical_sha256(adapted) == before, "credit_inputs_not_mutated")
+        enriched = _enrich(sim, adapted, target, corpus.events, corpus.counterfactuals)
         varied, flat = _check_groups(sim, _flatten(enriched), "c3" if target == "c3" else "grpo", reward_field)
         sim.require(varied > 0 and flat > 0, "credit_group_variance_coverage")
-        order = rng.sample(range(len(adapted)), len(adapted))
-        shuffled = _enrich(corpus, [adapted[index] for index in order], target)
-        sim.require(canonical_jsonl(shuffled) == canonical_jsonl([enriched[index] for index in order]),
-                    "credit_permutation_invariant")
+        start = rng.randrange(1, len(adapted))
+        moved = [dict(reversed(row.items())) for row in (*adapted[start:], *adapted[:start])]
+        shuffled = _enrich(sim, moved, target, events, pairs)
+        sim.require([row["traj_uid"] for row in shuffled] == [row["traj_uid"] for row in moved],
+                    "credit_enrichment_row_order")
+        _check_permuted_bytes(sim, enriched, shuffled)
+        if "trajectories" in corpus.rows[0]:
+            _check_seat_permutation(sim, corpus, target, enriched, events, pairs)
         results[target] = (adapted, enriched)
     _check_prefix_isolation(sim, corpus)
     return results
@@ -248,6 +303,39 @@ def _check_causality(sim: Simulation, rng: Random, row: dict[str, Any], events: 
     return True
 
 
+def _check_disordered_turns(sim: Simulation, rng: Random) -> None:
+    offset = rng.randrange(32)
+    a, b, c, d = (offset + index for index in (2, 4, 6, 8))
+    row = _chat("disorder", "disorder-e0", "A", 1.0, "p1", [[a], [b], [c], [d]], [])
+    for message in row["messages"][3:]:
+        message["world_seq"] = (b, a, a, d)[message["step_id"] - 3]
+    row["messages"].append(_message("assistant", 7, 0, 0, 0))
+    row["loss_mask"].append(0)
+    row["sampled_mask"].append(0)
+    events = [_event(seq, "p1", True) for seq in (a, b, c, d)]
+    events.extend(_event(seq, "p2", True) for seq in (a - 1, c + 1))
+    flagged = deepcopy(row)
+    for message in flagged["messages"][3:]:
+        message.update(unread_peer_msgs=3, causal_flags=["batch_blind_act", "unread_peer_msgs"])
+        if not message["loss_mask"]:
+            message["world_seq"] = d + 10
+    flagged["messages"][-1]["causal_flags"].append("copied_context")
+    future = [_event(d + 1, "p2", True), *reversed(events)]
+    inputs = row, flagged, events, future
+    before = deepcopy(inputs)
+    credit = causal_step_weights(row, events)
+    sim.require(credit["step_end_seqs"] == [b, b, c, d] and credit["causal_prefix_seq"] == d,
+                "credit_disordered_duplicate_turn_frontier")
+    sim.require(causal_step_weights(flagged, future) == credit, "credit_unread_metadata_no_future_leak")
+    for target in _REWARD_FIELD:
+        adapted = trainers.adapt_rows([flagged], target)
+        unit, = _enrich(sim, adapted, target, {row["episode_id"]: future}, {})
+        sim.require(unit["credit_diagnostics"]["step_weights"] == tuple(credit["step_weights"])
+                    and unit["credit_diagnostics"]["causal_prefix_seq"] == d
+                    and unit["messages"] == flagged["messages"], "credit_trainer_causal_frontier")
+    sim.require(inputs == before, "credit_causal_inputs_not_mutated")
+
+
 def _check_step_weights(sim: Simulation, corpus: _Corpus, rng: Random) -> None:
     sensitive = 0
     for row in corpus.chats:
@@ -268,6 +356,74 @@ def _check_step_weights(sim: Simulation, corpus: _Corpus, rng: Random) -> None:
                     "credit_step_end_seq_truth")
         sensitive += int(_check_causality(sim, rng, row, events, credit))
     sim.require(sensitive > 0, "credit_past_sensitivity_covered")
+
+
+def _edge_chat(sim: Simulation, task: str, index: int, shape: str,
+               reward: float) -> tuple[dict[str, Any], Rows, tuple[float, ...]]:
+    active = shape in ("active", "rejected")
+    accepted = shape != "rejected"
+    events = [] if shape == "empty" else [_event(1, "external", False), _event(2, "p1", accepted),
+                                          _event(4, "p1", accepted)]
+    steps = [[2], [4]] if events else []
+    row = _chat(task, f"{task}-e{index}", "A", reward, "p1", steps, [])
+    if not active:
+        row["messages"] = [] if shape == "empty" else [
+            {**message, "loss_mask": 0, "trainable": False} for message in row["messages"]]
+        row["loss_mask"] = [0] * len(row["messages"])
+        trainers.canonicalize_trajectory(row, trainable=True, group_id=row["group_id"],
+                                         world_event_seqs=row["world_event_seqs"], world_events=[])
+    weights = (0.0, 0.0, 0.0, 4 / 7, 0.0, 1 - 4 / 7, 0.0) if active else (0.0,) * len(row["messages"])
+    sim.require(causal_step_weights(row, events) == {
+        "step_weights": list(weights), "active_turns": [3, 5] if active else [],
+        "step_end_seqs": [2, 4] if active else [], "causal_prefix_seq": 4 if active else 0,
+        "rl_weight": float(active),
+    }, "credit_edge_causal_exact")
+    return row, events, weights
+
+
+def _check_edge_trajectories(sim: Simulation, rng: Random) -> None:
+    plans = (((-0.0, 0.0), 0.0, 0.0), ((0.0, 1e-12), 0.5e-12, 0.0),
+             ((0.0, 2.0**-39), 2.0**-40, 2.0**-40), ((-1e6, 1e6), 0.0, 1e6))
+    rows: Rows = []
+    events: dict[str, Rows] = {}
+    pairs: dict[str, dict[str, float]] = {}
+    expected: dict[str, tuple[float, float, dict[str, Any]]] = {}
+    for shape in ("empty", "masked", "active", "rejected"):
+        for case, (rewards, mean, std) in enumerate(plans):
+            for index, reward in enumerate(rewards):
+                chat, log, weights = _edge_chat(sim, f"edge-{shape}-{case}", index, shape, reward)
+                episode = _envelope([chat])
+                rows.append(episode if sim.seed % 2 else chat)
+                events[chat["episode_id"]] = log
+                for unit, ablated, solo in ((chat, -1e6 if index == 0 else None, None),
+                                            (episode, 1e6 if index == 1 else None, -0.0 if index == 1 else None)):
+                    uid = unit["traj_uid"]
+                    if ablated is not None:
+                        pairs[uid] = {"ablated_reward": ablated}
+                        if solo is not None:
+                            pairs[uid]["solo_reward"] = solo
+                    expected[uid] = reward, ((-1.0, 1.0)[index] if std else 0.0), {
+                        "group_size": 2, "group_mean": mean, "group_std": std, "step_weights": weights,
+                        "causal_prefix_seq": 4 if any(weights) else 0,
+                        "counterfactual_credit": None if ablated is None else reward - ablated,
+                        "team_uplift": None if solo is None else reward - solo,
+                    }
+    rng.shuffle(rows)
+    for target, field in _REWARD_FIELD.items():
+        units = _enrich(sim, trainers.adapt_rows(rows, target), target, events, pairs)
+        for unit, source in zip(_flatten(units), _flatten(rows), strict=True):
+            reward, advantage, diagnostics = expected[source["traj_uid"]]
+            diag = unit["credit_diagnostics"]
+            sim.require(unit["traj_uid"] == source["traj_uid"] and unit[field].hex() == float(reward).hex()
+                        and unit["advantage"] == advantage, "credit_edge_advantage_exact")
+            sim.require(diag == {**diagnostics, "grouping_mode": "c3" if target == "c3" else "grpo"}
+                        and unit["rl_weight"] == float(any(diagnostics["step_weights"])), "credit_edge_diagnostics_exact")
+            child = source["trajectories"][0] if "trajectories" in source else source
+            for mask, weight in zip(child["loss_mask"], diag["step_weights"], strict=True):
+                effective = unit["advantage"] * weight
+                sim.require(math.isfinite(effective) and (mask == 1 or effective == 0.0),
+                            "credit_masked_effective_advantage_zero")
+        sim.note(credit_edge_target=target, credit_edge_sha256=canonical_sha256(units))
 
 
 def _check_unit(sim: Simulation, corpus: _Corpus, source: dict[str, Any], unit: dict[str, Any]) -> None:
@@ -301,18 +457,24 @@ def _check_enrichment(sim: Simulation, corpus: _Corpus, results: Results, root: 
         payload = canonical_jsonl(enriched)
         path = root / f"{target}.jsonl"
         path.write_bytes(payload)
-        again = _enrich(corpus, adapted, target)
+        again = _enrich(sim, adapted, target, corpus.events, corpus.counterfactuals)
         digest = hashlib.sha256(payload).hexdigest()
         sim.require(path.read_bytes() == canonical_jsonl(again) and canonical_sha256(again) == digest,
                     "credit_canonical_determinism")
         sim.note(credit_target=target, credit_sha256=digest)
         for source, unit in zip(_flatten(adapted), _flatten(enriched), strict=True):
             _check_unit(sim, corpus, source, unit)
+    plans: list[tuple[float, dict[str, float], float | None]] = [(-1e6, {"p2": 1e6}, 1e-12), (-0.0, {}, None)]
     for row in corpus.chats[:: len(_SEATS)]:
         seats = {seat: corpus.counterfactuals[f"{row['episode_id']}:{seat}"]["ablated_reward"] for seat in ("p2", "p1")}
-        credits = leave_one_seat_out(row["team_reward"], seats)
-        sim.require(list(credits) == ["p1", "p2"] and [credits[seat]["counterfactual_credit"] for seat in seats]
-                    == [row["team_reward"] - value for value in seats.values()], "credit_leave_one_seat_out")
+        plans.append((row["team_reward"], seats, None))
+    for team, seats, solo in plans:
+        before = deepcopy(seats)
+        credits = leave_one_seat_out(team, seats, solo)
+        sim.require(list(credits) == sorted(before) and seats == before and credits == {
+            seat: {"team_reward": team, "ablated_reward": ablated, "counterfactual_credit": team - ablated,
+                   "solo_reward": solo, "team_uplift": None if solo is None else team - solo}
+            for seat, ablated in before.items()}, "credit_leave_one_seat_out")
 
 
 def _check_structure_rejection(sim: Simulation, corpus: _Corpus) -> None:
@@ -327,6 +489,9 @@ def _check_structure_rejection(sim: Simulation, corpus: _Corpus) -> None:
     for variant in variants:
         sim.require(_enrich_rejects([variant, *chats[1:]]), "credit_hostile_structure_rejected")
     for seq in (True, -1, 1.5):
+        messages = [{**msg, "world_seq": seq} if msg["loss_mask"] else msg for msg in row["messages"]]
+        sim.require(_raises(CreditInputError, causal_step_weights, {**row, "messages": messages}),
+                    "credit_hostile_turn_seq_rejected")
         sim.require(_enrich_rejects(chats, world_events={row["episode_id"]: [{"seq": seq, "actor": "p2"}]}),
                     "credit_hostile_world_event_rejected")
     sim.require(_enrich_rejects([{**row, "prefix_history_sha256": ""}, *chats[1:]], mode="c3"),
@@ -336,17 +501,23 @@ def _check_structure_rejection(sim: Simulation, corpus: _Corpus) -> None:
     sim.require(_enrich_rejects(chats, target="skyrl") and _enrich_rejects(chats, mode="bogus"),
                 "credit_unsupported_option_rejected")
     sim.require(not _enrich_rejects(chats), "credit_clean_rows_accepted")
+    for team, seats, solo in ((True, {"p1": 0}, None), (0, {"": 0}, None), (0, {"p1": math.inf}, None),
+                              (0, {"p1": 0}, math.nan), (0, [], None)):
+        sim.require(_raises(CreditInputError, leave_one_seat_out, team, seats, solo), "credit_hostile_ablation_rejected")
 
 
 def _check_rejection(sim: Simulation, corpus: _Corpus, results: Results, rng: Random) -> None:
     for target, (adapted, _) in results.items():
-        before = canonical_sha256(adapted)
-        victim = rng.randrange(len(adapted))
+        victim = rng.choice(adapted)
+        mask = {"prime-rl": "mask", "drmas-verl": "active_masks"}.get(target, "loss_mask")
+        seat = victim["trajectories"][-1] if "trajectories" in victim else victim
+        broken = {**seat, mask: [0.5, *seat[mask][1:]]}
+        sim.require(_enrich_rejects([broken], target=target), "credit_hostile_trainer_mask_rejected")
         for hostile in _HOSTILE_REWARDS:
-            poisoned = [{**row, _REWARD_FIELD[target]: hostile} if index == victim else row
-                        for index, row in enumerate(adapted)]
+            poisoned = [victim, {**victim, _REWARD_FIELD[target]: hostile}]
+            before = deepcopy(poisoned)
             sim.require(_enrich_rejects(poisoned, target=target), "credit_hostile_reward_rejected")
-        sim.require(canonical_sha256(adapted) == before, "credit_rejection_leaves_inputs")
+            sim.require(poisoned == before, "credit_rejection_leaves_inputs")
     uid = corpus.chats[0]["traj_uid"]
     for hostile in _HOSTILE_REWARDS:
         pairs: list[dict[str, Any]] = [{"ablated_reward": hostile}]
@@ -368,12 +539,16 @@ class CreditRlSimulation:
 
     def run(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
+        start = self.sim.step
         corpus = _build_corpus(self.rng, grouped=self.sim.seed % 2 == 1)
         self.sim.begin("credit_group_advantages", rows=len(corpus.rows), chats=len(corpus.chats))
         results = _check_advantages(self.sim, corpus, self.rng)
         self.sim.begin("credit_causal_step_weights", episodes=len(corpus.events))
         _check_step_weights(self.sim, corpus, self.rng)
+        _check_disordered_turns(self.sim, self.rng)
         self.sim.begin("credit_enrichment_determinism", targets=len(results))
         _check_enrichment(self.sim, corpus, results, self.root)
+        _check_edge_trajectories(self.sim, self.rng)
         self.sim.begin("credit_hostile_rejection", hostile=len(_HOSTILE_REWARDS))
         _check_rejection(self.sim, corpus, results, self.rng)
+        self.sim.require(self.sim.step - start == 4, "credit_four_step_budget")

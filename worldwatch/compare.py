@@ -155,7 +155,7 @@ def _summarize_arm(name: str, path: Path, entries: tuple[_TrialEntry, ...]) -> _
         "binary_pass_rate": round(pass_rate, 6) if pass_rate is not None else None,
         "mean_cost_usd": round(math.fsum(costs) / len(costs), 6) if costs else None,
         "mean_measured_cost_usd": round(mean_cost, 6) if mean_cost is not None else None,
-        "total_cost_usd": round(math.fsum(costs), 6) if costs else None,
+        "total_cost_usd": round(math.fsum(costs), 6) if len(costs) == total and costs else None,
         "cost_per_success_usd": _safe_ratio(mean_cost, pass_rate),
         "cost_per_reward_usd": _safe_ratio(mean_cost, mean_reward),
         "reward_per_usd": _safe_ratio(mean_reward, mean_cost),

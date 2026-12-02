@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import hmac
 import json
@@ -129,6 +130,8 @@ def _path_text(value: Any, name: str) -> str:
         raise MatrixError(f"{name} {text!r} must be an absolute path or start with ~/")
     if "{" in text or "}" in text:
         raise MatrixError(f"{name} {text!r} must not contain braces")
+    if has_inline_secret(text):
+        raise MatrixError(f"{name} must not contain credentials")
     return text
 
 
@@ -266,30 +269,29 @@ def isolation_for(role: str, provider: str) -> dict[str, Any]:
         "verifier_environment_mode": "separate", "budget_enforced": True,
         "model_upstream": "local" if provider == "local" else "api",
     }
-    if role == "Sk_guard":
-        doc["guard"] = True
-    return doc
+    return doc | ({"guard": True} if role == "Sk_guard" else {})
 
 
 def _arm_dict(arm: MatrixArm, provider: str) -> dict[str, Any]:
-    return {
-        "name": arm.name, "role": arm.role, "tasks": str(arm.tasks), "roster_kind": arm.roster_kind,
-        "k_seats": arm.k_seats, "max_turns_per_seat": arm.max_turns_per_seat,
-        "total_max_turns": arm.total_max_turns, "budget_micro": arm.budget_micro,
-        "per_seat_budget_micro": arm.per_seat_budget_micro, "roster": f"rosters/{arm.roster_kind}.json",
-        "isolation": isolation_for(arm.role, provider),
-    }
+    return {"name": arm.name, "role": arm.role, "tasks": str(arm.tasks), "roster_kind": arm.roster_kind,
+            "k_seats": arm.k_seats, "max_turns_per_seat": arm.max_turns_per_seat, "total_max_turns": arm.total_max_turns,
+            "budget_micro": arm.budget_micro, "per_seat_budget_micro": arm.per_seat_budget_micro,
+            "roster": f"rosters/{arm.roster_kind}.json", "isolation": isolation_for(arm.role, provider)}
 
 
 def _lock_digest(body: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
 
 
+def _ordered_arms(arms: Sequence[MatrixArm]) -> tuple[MatrixArm, ...]:
+    return tuple(sorted(arms, key=lambda arm: (ROLES.index(arm.role), arm.name)))
+
+
 def matrix_to_dict(spec: MatrixSpec, *, artifacts: Mapping[str, str] | None = None) -> dict[str, Any]:
-    config = spec.config
-    hashes = dict(sorted((artifacts or {}).items()))
+    config, hashes = spec.config, dict(sorted((artifacts or {}).items()))
     if not all(isinstance(key, str) and is_sha256_hex(value) for key, value in hashes.items()):
         raise MatrixError("matrix artifacts must map file names to sha256 hex digests")
+    arms = _ordered_arms(spec.arms)
     body: dict[str, Any] = {
         "schema": MATRIX_SCHEMA, "plan_schema": SCHEMA, "family": config.family, "model": config.model,
         "provider": config.provider, "naming": config.naming, "guard": config.guard, "seed": config.seed,
@@ -302,7 +304,7 @@ def matrix_to_dict(spec: MatrixSpec, *, artifacts: Mapping[str, str] | None = No
         "cwd": str(config.cwd), "output_root": str(config.output_root), "state_root": str(config.state_root),
         "ledger": str(config.ledger), "roster_base": None if config.roster is None else str(config.roster),
         "lane_order": list(spec.lane_order), "strict_isolation": True,
-        "arms": [_arm_dict(arm, config.provider) for arm in spec.arms], "artifacts": hashes,
+        "arms": [_arm_dict(arm, config.provider) for arm in arms], "artifacts": hashes,
     }
     body["matrix_lock_digest"] = _lock_digest(body)
     return body
@@ -393,16 +395,12 @@ def _head_lines(spec: MatrixSpec, out: Path) -> list[str]:
     plan_id = f"pace-{config.family.lower().replace('_', '-')[:32]}-k{config.k_seats}-t{config.max_turns_per_seat}"
     prefix = ["keys", "run", "--"] if config.provider == "openrouter" else []
     argv = [*prefix, "uv", "run", "--no-sync", "python", "-m", "campaign.matrix", str(out / "plan.toml"),
-            "--exec-arm", "{arm}", "--tasks", "{tasks}", "--attempts", "{attempts}",
-            "--concurrency", "{concurrency}", "--out", "{out}"]
-    return [
-        f"schema = {_q(SCHEMA)}", f"id = {_q(plan_id)}",
-        f"output_root = {_q(str(config.output_root))}", f"state_root = {_q(str(config.state_root))}",
-        f"max_trials_at_once = {config.concurrency}", "",
-        "[command]", f"argv = {_qlist(argv)}", f"cwd = {_q(str(config.cwd))}",
-        'env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }', "",
-        "[harbor]", f"program = {_q(str(config.harbor))}", f"run_args = {_qlist(['--env', config.env])}", "",
-    ]
+            "--exec-arm", "{arm}", "--tasks", "{tasks}", "--attempts", "{attempts}", "--concurrency", "{concurrency}", "--out", "{out}"]
+    return [f"schema = {_q(SCHEMA)}", f"id = {_q(plan_id)}", f"output_root = {_q(str(config.output_root))}",
+            f"state_root = {_q(str(config.state_root))}", f"max_trials_at_once = {config.concurrency}", "",
+            "[command]", f"argv = {_qlist(argv)}", f"cwd = {_q(str(config.cwd))}",
+            'env = { MUSTER_HARBOR = "{harbor}", PYTHONDONTWRITEBYTECODE = "1" }', "",
+            "[harbor]", f"program = {_q(str(config.harbor))}", f"run_args = {_qlist(['--env', config.env])}", ""]
 
 
 def _money_lines(spec: MatrixSpec) -> list[str]:
@@ -413,37 +411,26 @@ def _money_lines(spec: MatrixSpec) -> list[str]:
     unknown = min(max(spec.per_seat_budget_micro, 100), 1_000 * MICRO)
     lines = ["[money]", f"provider = {_q(config.provider)}"]
     if config.provider == "local":
-        lines.append(f"probe = {_qlist(['python3', '-c', f'print({_usd(2 * cap)})'])}")
-        lines.append(f"key_limit_probe = {_qlist(LOCAL_LIMIT_PROBE)}")
-        lines.append("floor_usd = 0.0")
+        lines += [f"probe = {_qlist(['python3', '-c', f'print({_usd(2 * cap)})'])}",
+                  f"key_limit_probe = {_qlist(LOCAL_LIMIT_PROBE)}", "floor_usd = 0.0"]
     else:
         lines.append(f"probe = {_qlist(['keys', 'run', '--', 'sh', '-c', CREDITS_SCRIPT])}")
-        if config.key_env is None:
-            lines.append(f"key_limit_probe = {_qlist(['keys', 'run', '--', 'sh', '-c', KEY_LIMIT_SCRIPT])}")
-        else:
-            lines.append(f"key_env = {_q(config.key_env)}")
+        lines.append(f"key_limit_probe = {_qlist(['keys', 'run', '--', 'sh', '-c', KEY_LIMIT_SCRIPT])}"
+                     if config.key_env is None else f"key_env = {_q(config.key_env)}")
         lines.append(f"floor_usd = {_usd(OPENROUTER_FLOOR_MICRO)}")
-    return [
-        *lines, "probe_timeout_seconds = 60", f"cap_usd = {_usd(cap)}",
-        f"cap_roots = {_qlist([str(config.output_root)])}", f"unknown_seat_usd = {_usd(unknown)}",
-        f"expected_seats = {config.k_seats}", "free_models = []", f"ledger = {_q(str(config.ledger))}", "",
-    ]
+    return [*lines, "probe_timeout_seconds = 60", f"cap_usd = {_usd(cap)}", f"cap_roots = {_qlist([str(config.output_root)])}",
+            f"unknown_seat_usd = {_usd(unknown)}", f"expected_seats = {config.k_seats}", "free_models = []", f"ledger = {_q(str(config.ledger))}", ""]
 
 
 def _tail_lines(spec: MatrixSpec) -> list[str]:
     config = spec.config
-    lines = [
-        "[watch]", "poll_seconds = 15", "max_arm_minutes = 180", "stop_grace_seconds = 180",
-        f"stop_file = {_q(str(config.state_root / 'STOP'))}", "no_reward_streak = 5", "",
-    ]
-    for arm in spec.arms:
+    lines = ["[watch]", "poll_seconds = 15", "max_arm_minutes = 180", "stop_grace_seconds = 180",
+             f"stop_file = {_q(str(config.state_root / 'STOP'))}", "no_reward_streak = 5", ""]
+    for arm in _ordered_arms(spec.arms):
         budget = _usd(arm.budget_micro)
-        lines += [
-            "[[arms]]", f"name = {_q(arm.name)}", f"tasks = {_q(str(arm.tasks))}", f"attempts = {config.attempts}",
-            f"reserve_usd = {budget}", f"rerun_reserve_usd = {budget}", f"expected_usd = {budget}", "",
-        ]
-    return [*lines, "[[lanes]]", f"name = {_q(LANE_NAME)}", f"concurrency = {config.concurrency}",
-            f"arms = {_qlist(spec.lane_order)}"]
+        lines += ["[[arms]]", f"name = {_q(arm.name)}", f"tasks = {_q(str(arm.tasks))}", f"attempts = {config.attempts}",
+                  f"reserve_usd = {budget}", f"rerun_reserve_usd = {budget}", f"expected_usd = {budget}", ""]
+    return [*lines, "[[lanes]]", f"name = {_q(LANE_NAME)}", f"concurrency = {config.concurrency}", f"arms = {_qlist(spec.lane_order)}"]
 
 
 def render_plan_toml(spec: MatrixSpec, out_dir: Path) -> str:
@@ -459,7 +446,7 @@ def render_plan_toml(spec: MatrixSpec, out_dir: Path) -> str:
     problem = wrapper_problem(plan.argv)
     if problem:
         raise MatrixError(problem)
-    assert tuple(arm.name for arm in plan.arms) == tuple(arm.name for arm in spec.arms)
+    assert tuple(arm.name for arm in plan.arms) == tuple(arm.name for arm in _ordered_arms(spec.arms))
     return text
 
 
@@ -470,44 +457,60 @@ def _json_text(value: Any) -> str:
 
 def _write_atomic(path: Path, text: str) -> None:
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    with open(temp, "wb") as handle:
-        handle.write(text.encode("utf-8"))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, path)
+    try:
+        with open(temp, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def _check_writable_tree(out: Path) -> None:
+    for node in (out, out / "rosters"):
+        if os.path.lexists(node) and (os.path.islink(node) or not os.path.isdir(node)):
+            raise MatrixError(f"cannot write the matrix in {out}: {node.name} is not a directory")
+    for name in (*ROSTER_FILES, "matrix.json", "plan.toml"):
+        target = out / name
+        if os.path.lexists(target) and (os.path.islink(target) or os.path.isdir(target)):
+            raise MatrixError(f"cannot write the matrix in {out}: {name} is not a regular file")
+
+
+def render_matrix_artifacts(config: MatrixConfig, out_dir: Path) -> tuple[dict[str, Any], dict[str, str]]:
+    spec, out = build_matrix(config), _out_dir(out_dir)
+    files = {f"rosters/{kind}.json": _json_text(build_roster_payload(spec, kind)) for kind in ROLE_KINDS}
+    files["plan.toml"] = render_plan_toml(spec, out)
+    doc = matrix_to_dict(spec, artifacts={n: hashlib.sha256(t.encode("utf-8")).hexdigest() for n, t in files.items()})
+    files["matrix.json"] = _json_text(doc)
+    if any(has_inline_secret(text) for text in files.values()):
+        raise MatrixError("a matrix artifact would hold a credential")
+    return doc, files
 
 
 def read_matrix(path: Path) -> dict[str, Any]:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
-        raise MatrixError(f"cannot read the matrix {path}: {error}") from error
-    try:
-        doc = parse_strict_json(text)
-    except ValueError as error:
-        raise MatrixError(f"the matrix {path} is not strict JSON: {error}") from error
+        doc = parse_strict_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as error:
+        raise MatrixError(f"cannot read valid matrix {path}: {error}") from error
     if not isinstance(doc, dict) or not verify_matrix_lock_digest(doc):
         raise MatrixError(f"the matrix {path} fails its lock digest")
     return doc
 
 
 def write_matrix_plan(config: MatrixConfig, out_dir: Path) -> dict[str, Any]:
-    spec = build_matrix(config)
+    doc, files = render_matrix_artifacts(config, out_dir)
     out = _out_dir(out_dir)
-    files = {f"rosters/{kind}.json": _json_text(build_roster_payload(spec, kind)) for kind in ROLE_KINDS}
-    files["plan.toml"] = render_plan_toml(spec, out)
-    doc = matrix_to_dict(spec, artifacts={name: hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in files.items()})
-    files["matrix.json"] = _json_text(doc)
-    if any(has_inline_secret(text) for text in files.values()):
-        raise MatrixError("a matrix artifact would hold a credential")
+    _check_writable_tree(out)
     try:
         (out / "rosters").mkdir(parents=True, exist_ok=True)
         for name in (*ROSTER_FILES, "matrix.json", "plan.toml"):
             _write_atomic(out / name, files[name])
     except OSError as error:
         raise MatrixError(f"cannot write the matrix in {out}: {error.strerror}") from error
-    plan = load(out / "plan.toml")
-    if plan.sha256 != doc["artifacts"]["plan.toml"]:
+    if load(out / "plan.toml").sha256 != doc["artifacts"]["plan.toml"]:
         raise MatrixError(f"{out / 'plan.toml'} changed while it was written")
     if read_matrix(out / "matrix.json") != doc:
         raise MatrixError(f"{out / 'matrix.json'} changed while it was written")
@@ -518,8 +521,7 @@ def _exec_command(plan: Plan, arm_name: str) -> tuple[list[str], dict[str, str]]
     if arm_name not in {arm.name for arm in plan.arms}:
         raise MatrixError(f"the plan has no arm {arm_name!r}")
     arm = plan.arm(arm_name)
-    lane = plan.lane_of(arm_name)
-    return arm_command(plan, arm_name, arm.tasks, arm.attempts, lane.concurrency)
+    return arm_command(plan, arm_name, arm.tasks, arm.attempts, plan.lane_of(arm_name).concurrency)
 
 
 def resolve_exec_arm_argv(plan: Plan, arm_name: str) -> list[str]:
@@ -529,8 +531,7 @@ def resolve_exec_arm_argv(plan: Plan, arm_name: str) -> list[str]:
 
 
 def _ensure_wrapper(plan: Plan) -> None:
-    path = plan.wrapper_path()
-    text = plan.wrapper_text()
+    path, text = plan.wrapper_path(), plan.wrapper_text()
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(path, text)
@@ -541,12 +542,10 @@ def _ensure_wrapper(plan: Plan) -> None:
 
 def route_exec_arm_argv(plan: Plan, arm_name: str, tasks: str, attempts: str, concurrency: str, out: str) -> list[str]:
     folder = plan.path.parent
-    doc = read_matrix(folder / "matrix.json")
-    artifacts = doc.get("artifacts")
+    doc, base = read_matrix(folder / "matrix.json"), base_arm(arm_name)
+    artifacts, arms = doc.get("artifacts"), doc.get("arms")
     if not isinstance(artifacts, dict) or artifacts.get("plan.toml") != plan.sha256:
         raise MatrixError(f"{plan.path} does not match {folder / 'matrix.json'}")
-    base = base_arm(arm_name)
-    arms = doc.get("arms")
     found = [arm for arm in arms if isinstance(arm, dict) and arm.get("name") == base] if isinstance(arms, list) else []
     if len(found) != 1 or base not in {arm.name for arm in plan.arms}:
         raise MatrixError(f"the matrix has no arm {base!r}")

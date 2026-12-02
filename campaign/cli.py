@@ -193,9 +193,8 @@ def cmd_matrix(args: argparse.Namespace) -> int:
         else:
             print(out / "plan.toml")
         return 0
-    spec = matrix_api.build_matrix(config)
-    document = matrix_api.matrix_to_dict(spec)
-    rendered = matrix_api.render_plan_toml(spec, out)
+    document, files = matrix_api.render_matrix_artifacts(config, out)
+    rendered = files["plan.toml"]
     if args.json:
         payload = {"matrix": document, "plan_toml": rendered}
         print(json.dumps(payload, indent=1, sort_keys=True))

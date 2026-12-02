@@ -433,6 +433,9 @@ def _build_cda_ctx(
         if ev.actor in rset and ev.accepted:
             grp = log_group(ev.source_format)
             for mid in ev.fetched_msg_ids:
+                post = p_by_id.get((grp, mid))
+                if post is None or not fr.happened_before(post, ev):
+                    continue
                 fk = (ev.actor, grp, mid)
                 if fk not in ffetch or fr.happened_before(ev, ffetch[fk]):
                     ffetch[fk] = ev
@@ -464,7 +467,8 @@ def _score_message(
     trig_keys: set[tuple[str, str, int]] = set()
     contra_n = 0
     for r in recips:
-        if (f_ev := ffetch.get((r, grp, post.msg_id))) is None:
+        f_ev = ffetch.get((r, grp, post.msg_id))
+        if f_ev is None or not fr.happened_before(post, f_ev):
             continue
         fetched_r.append(r)
         if (r, grp, post.msg_id) in in_ctx:

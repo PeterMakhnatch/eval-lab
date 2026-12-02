@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+
 HTML_STYLES = """\
 :root {
   --bg: #0d1117; --panel: #161b22; --panel-2: #1f2733; --border: #2d3848;
@@ -207,10 +210,17 @@ def build_html_shell(title: str, payload_json: str, script_body: str) -> str:
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
     )
+    script_sha = base64.b64encode(hashlib.sha256(f"\n{script_body}\n".encode()).digest()).decode("ascii")
+    csp = (
+        "default-src 'none'; base-uri 'none'; form-action 'none'; "
+        f"style-src 'unsafe-inline'; script-src 'sha256-{script_sha}'; "
+        "script-src-attr 'none'; img-src 'self' data:; connect-src 'none'"
+    )
     return f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="{csp}" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{safe_title}</title>
 <style>

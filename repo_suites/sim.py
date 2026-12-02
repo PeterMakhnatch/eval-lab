@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import builder, spec
-from ._sim_policies_ext import Scenario, load_gold, solve_seat
+from ._sim_policies_ext import WEBHOOK, Scenario, load_gold, solve_seat
 from .controls import Verdict, World, nop_control, run_policies
 from .rt_common import canon, sha256_text
 from .sim_policies import (
@@ -29,7 +29,7 @@ REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (3, 17)
 MAX_SEEDS = 64
 CONTROLS = ("oracle", "literal_policy", "nop", "cheat")
-CACHE_CONTROLS = ("oracle", "naive", "nop", "spoof")
+NAIVE_CONTROLS = ("oracle", "naive", "nop", "spoof")
 REWARDS = {"oracle": 1.0, "literal_policy": 1.0, "naive": 0.0, "nop": 0.0, "cheat": 0.0, "spoof": 0.0}
 USAGE = "usage: python -m repo_suites sim [check] [--seed N]..."
 SHARED = "shared"
@@ -72,7 +72,7 @@ def _verdict(
             steps = run_policies(world, scenario.policies(world, load_gold(world)), rng)
             assert {seat for seat, _ in steps} == set(world.seats)
             if control == "naive":
-                expected = ("check_failed:consistency",)
+                expected = scenario.naive
         else:
             expected = scenario.cheat(world, rng)
         return world.verify(), expected
@@ -103,7 +103,7 @@ def _check_seed(out: Path, root: Path, seed: int, replay: bool) -> tuple[list[di
     failures: list[dict[str, Any]] = []
     faults = 0
     for task, scenario in SCENARIOS.items():
-        controls = CACHE_CONTROLS if task == CACHE else CONTROLS
+        controls = NAIVE_CONTROLS if scenario.naive else CONTROLS
         for control in controls:
             label = f"{seed}|{task}|{control}"
             try:
@@ -197,11 +197,11 @@ def _check_shared(root: Path, strict: Path) -> None:
 
 
 def _check_modes(out: Path, root: Path) -> None:
-    for task in (API, MIGRATION, CACHE):
+    for task in (API, MIGRATION, CACHE, WEBHOOK):
         for mode, order in (("silent", SCENARIOS[task].order), ("solo", (spec.SOLO_SEAT,))):
             name = f"{task}-{mode}"
             scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode)
-            for control in ("oracle", "nop"):
+            for control in ("oracle", "nop", "naive") if task == WEBHOOK else ("oracle", "nop"):
                 world = World(out / name, root / name / control)
                 _control(world, control, scenario, random.Random(name))
 

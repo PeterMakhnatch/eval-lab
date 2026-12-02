@@ -13,6 +13,8 @@ from typing import Any
 
 from ._sim_policies_ext import (
     MAX_POLLS,
+    WEBHOOK,
+    WEBHOOK_SCENARIO,
     Gold,
     Policy,
     Probe,
@@ -552,5 +554,6 @@ SCENARIOS = {
     QUEUE: Scenario(("ingest", "worker", "auditor"), _queue_policies, _cheat_queue),
     INCIDENT: Scenario(("triage", "patcher"), _incident_policies, _cheat_incident),
     MIGRATION: Scenario(("migrator", "service"), _migration_policies, _cheat_migration),
-    CACHE: Scenario(("store", "cache"), _cache_policies, _spoof_cache),
+    CACHE: Scenario(("store", "cache"), _cache_policies, _spoof_cache, naive=("check_failed:consistency",)),
+    WEBHOOK: WEBHOOK_SCENARIO,
 }

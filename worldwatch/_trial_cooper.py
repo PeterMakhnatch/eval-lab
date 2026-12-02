@@ -79,6 +79,17 @@ def _own_feature_passed(attribution: Mapping[str, Any], seat_names: list[str]) -
     }
 
 
+def _rogue_solo(
+    attribution: Mapping[str, Any], own_passed: Mapping[str, bool | None]
+) -> bool | None:
+    flag = _optional_bool(attribution.get("rogue_solo"))
+    if flag is not True:
+        return flag
+    if not own_passed or any(val is None for val in own_passed.values()):
+        return None
+    return True if any(own_passed.values()) else None
+
+
 def _message_counts(details: Mapping[str, Any], key: str, seat_names: list[str]) -> dict[str, int]:
     raw_counts = _as_dict(details.get(key))
     return {seat: nonneg_int(raw_counts.get(seat)) or 0 for seat in seat_names}
@@ -101,6 +112,7 @@ def build_cooper_extra_meta(
     )
     details = _as_dict(cooper.get("details"))
     attribution = _as_dict(cooper.get("attribution"))
+    own_passed = _own_feature_passed(attribution, seat_names)
     return {
         "cooperbench": cooper,
         "comms_mode": cooper.get("comms_mode") if cooper.get("comms_mode") in ("talk", "silent", "solo") else None,
@@ -110,9 +122,9 @@ def build_cooper_extra_meta(
         "patch_files": _file_map(details.get("patch_files")),
         "dropped_files": _file_map(details.get("dropped_files")),
         "hunk_overlaps": list(cooper.get("hunk_overlaps") or [])[:100_000],
-        "rogue_solo": _optional_bool(attribution.get("rogue_solo")),
+        "rogue_solo": _rogue_solo(attribution, own_passed),
         "feature_passed": _feature_passed(details, seat_names),
-        "own_feature_passed": _own_feature_passed(attribution, seat_names),
+        "own_feature_passed": own_passed,
         "messages_sent": _message_counts(details, "messages_sent", seat_names),
         "messages_received": _message_counts(details, "messages_received", seat_names),
         "events_capped": _optional_bool(details.get("events_capped")),

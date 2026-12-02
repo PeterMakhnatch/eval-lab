@@ -32,6 +32,7 @@ from campaign import (
     sim_matrix,
     sim_scorecard,
     sim_scorecard_reliability,
+    sim_sentinel_budget,
     sim_spend,
 )
 from campaign.plan import RERUN_TAG, Plan, PlanError, base_arm, load, parse, sha256_file
@@ -1132,6 +1133,7 @@ def _run_seed(seed: int) -> Run:
         sim_cost_of_pass.replay(run, seed)
         sim_alloc.replay(run, seed)
         sim_keyenv.replay(run, seed, root / "keyenv")
+        sim_sentinel_budget.replay(run, seed)
         if seed == _ADMISSION_SEED:
             sim_admission.replay(run, seed, root / "admission")
         if seed == _MATRIX_SEED:

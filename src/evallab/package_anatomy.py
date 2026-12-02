@@ -922,8 +922,16 @@ def _executes_agent_script(
                 seen.add((source.path, match.group(1)))
                 hits.append({"kind": "imports_baked_module", "script": baked_modules[match.group(1)],
                              **_ev(source.path, number, text)})
-    for number, text in _find(test_sh, r"\b(?:bash|sh|python3?|node)\s+(?!-)\S+|\./\S+", limit=20):
-        for token in re.findall(r"(?:bash|sh|python3?|node)\s+(\S+)|(\./\S+)", text):
+    shell_matches = 0
+    for number, raw in enumerate(test_sh.splitlines(), 1):
+        text = raw.strip()[:200]
+        if not text or text.startswith("#"):
+            continue
+        code = re.split(r"(?:^|\s)#", text, maxsplit=1)[0]
+        if not re.search(r"\b(?:bash|sh|python3?|node)\s+(?!-)\S+|\./\S+", code):
+            continue
+        shell_matches += 1
+        for token in re.findall(r"(?:bash|sh|python3?|node)\s+(\S+)|(\./\S+)", code):
             literal = (token[0] or token[1]).strip("\"'")
             name = PurePosixPath(literal).name
             if literal.startswith("/tests") or name == "test.sh" or "$(" in literal:
@@ -932,6 +940,8 @@ def _executes_agent_script(
                 seen.add((literal, "sh"))
                 hits.append({"kind": "test_sh_runs_baked_script", "script": baked_names[name],
                              **_ev("tests/test.sh", number, text)})
+        if shell_matches >= 20:
+            break
     return hits[:_MAX_LIST]
 
 
@@ -996,13 +1006,16 @@ def _unshipped_helpers(sources: Sequence[TestSource], touched: Sequence[str]) ->
         if source.origin != "patch":
             continue
         for number, text in source.lines:
-            match = re.match(r"^\s*(?:from|import)\s+((?:[A-Za-z_]\w*)(?:\.[A-Za-z_]\w*)*)", text)
+            match = re.match(
+                r"^\s*(?:from\s+(\.+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)|(?:from|import)\s+([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*))",
+                text,
+            )
             if not match:
                 continue
-            module = match.group(1)
-            parts = module.split(".")
+            module = match.group(1) or match.group(2)
+            parts = module.lstrip(".").split(".")
             leaf = parts[-1]
-            if parts[0] in _STDLIB or module in seen:
+            if (not module.startswith(".") and parts[0] in _STDLIB) or module in seen:
                 continue
             if (_HELPER_IMPORT.match(parts[0]) or _HELPER_IMPORT.match(leaf)) and leaf not in shipped:
                 seen.add(module)

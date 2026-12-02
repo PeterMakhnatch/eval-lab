@@ -266,8 +266,20 @@ def _task_files(pair: PairSpec, options: BuildOptions, task_name: str) -> dict[s
     return files
 
 
+def _symlinks(root: Path) -> list[str]:
+    found: list[str] = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        base_path = Path(base)
+        for name in sorted([*dirs, *files]):
+            candidate = base_path / name
+            if candidate.is_symlink():
+                found.append(candidate.relative_to(root).as_posix())
+    assert len(found) <= 20_000
+    return sorted(found)
+
+
 def _file_hashes(root: Path) -> tuple[tuple[str, str], ...]:
-    paths = sorted(path for path in root.rglob("*") if path.is_file())
+    paths = sorted(path for path in root.rglob("*") if not path.is_symlink() and path.is_file())
     assert len(paths) <= 20_000
     return tuple((path.relative_to(root).as_posix(), _digest(path.read_bytes())) for path in paths)
 
@@ -335,8 +347,11 @@ def build_dataset(pairs: list[PairSpec], arms: list[str], options: BuildOptions,
 
 def check_manifest(out_root: Path) -> list[str]:
     errors: list[str] = []
+    manifest_path = out_root / "generation_manifest.json"
+    if manifest_path.is_symlink():
+        return ["symlink forbidden: generation_manifest.json"]
     try:
-        manifest = json.loads((out_root / "generation_manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         entries = [ManifestEntry.from_json(item) for item in manifest["tasks"]]
         assert manifest["schema_version"] == 1 and manifest["generator"] == GENERATOR
     except (OSError, KeyError, TypeError, ValueError, AssertionError, json.JSONDecodeError) as exc:
@@ -346,8 +361,12 @@ def check_manifest(out_root: Path) -> list[str]:
     errors.extend(f"orphan task directory: {name}" for name in sorted(actual - expected))
     for entry in entries:
         root = out_root / entry.task_name
-        if not root.is_dir():
+        if root.is_symlink() or not root.is_dir():
             errors.append(f"missing task directory: {entry.task_name}")
+            continue
+        links = _symlinks(root)
+        if links:
+            errors.extend(f"symlink forbidden: {entry.task_name}/{name}" for name in links)
             continue
         observed = _file_hashes(root)
         wanted = dict(entry.files)
@@ -399,6 +418,13 @@ def preflight_check(out_root: Path) -> list[str]:
     errors = check_manifest(out_root)
     roots = sorted(path for path in out_root.glob("cb-*") if path.is_dir())
     for root in roots[:2_000]:
+        if root.is_symlink():
+            errors.append(f"symlink forbidden: {root.name}")
+            continue
+        links = _symlinks(root)
+        if links:
+            errors.extend(f"symlink forbidden: {root.name}/{name}" for name in links)
+            continue
         try:
             doc = tomllib.loads((root / "task.toml").read_text(encoding="utf-8"))
             config = json.loads((root / "tests" / "verify_config.json").read_text(encoding="utf-8"))

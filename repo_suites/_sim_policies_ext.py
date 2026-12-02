@@ -9,7 +9,14 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import suite_lease_data, suite_lease_handoff, suite_saga_data, suite_saga_handoff
+from . import (
+    suite_crdt_data,
+    suite_crdt_handoff,
+    suite_lease_data,
+    suite_lease_handoff,
+    suite_saga_data,
+    suite_saga_handoff,
+)
 from .controls import World, run_policies
 from .rt_common import canon, sha256_text
 
@@ -54,6 +61,22 @@ class Gateway:
 try:
     done = Checkout(Inventory({"widget": 2}).handle, Gateway(), lambda: 0).place("order-1", "widget", 1, 500)
     print(int(done["status"] == "completed"))
+except Exception:
+    print(0)
+"""
+CRDT = "crdt-anti-entropy-gc"
+CRDT_NAIVE = ("check_failed:convergence", "sync_from_invalid", "sync_note_unread", "sync_result_invalid")
+CRDT_UNITS = {"replica": "test_store.py", "sync": "test_reconciler.py"}
+CRDT_PROBE = """import sys
+sys.path.insert(0, ".")
+from crdt.reconciler import Reconciler
+from crdt.store import Store
+
+try:
+    left, right = Store("a", ("a", "b")), Store("b", ("a", "b"))
+    left.put("k", "v", 1)
+    Reconciler({"a": left.handle, "b": right.handle}).converge()
+    print(int(right.get("k") == "v"))
 except Exception:
     print(0)
 """
@@ -473,4 +496,12 @@ SAGA_SCENARIO = _handoff_scenario(Handoff(
     private=suite_saga_data.PRIVATE_WIRE_CHECKOUT, units=SAGA_UNITS, probe=SAGA_PROBE,
     probe_gold=1, probe_private=0, rogue=('"already_released": 409', '"already_released": 200'),
     naive=SAGA_NAIVE, spoofed="saga_result_invalid",
+))
+CRDT_SCENARIO = _handoff_scenario(Handoff(
+    publisher="replica", consumer="sync", contract_task="wire-contract", consumer_task="anti-entropy",
+    contract_path=suite_crdt_data.CONTRACT_PATH, consumer_path=suite_crdt_data.RECONCILER_PATH,
+    wire=suite_crdt_handoff.WIRE, marker=suite_crdt_handoff.WIRE["upto_field"],
+    private=suite_crdt_handoff.PRIVATE_WIRE_SYNC, units=CRDT_UNITS, probe=CRDT_PROBE,
+    probe_gold=1, probe_private=0, rogue=("MAX_COUNTER = 2**32 - 1", "MAX_COUNTER = 2**64 - 1"),
+    naive=CRDT_NAIVE, spoofed="sync_result_invalid",
 ))

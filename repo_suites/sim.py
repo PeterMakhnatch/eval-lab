@@ -13,7 +13,16 @@ from pathlib import Path
 from typing import Any
 
 from . import builder, spec
-from ._sim_policies_ext import LEASE, SAGA, WEBHOOK, Scenario, load_gold, solve_seat
+from ._sim_policies_ext import (
+    CRDT,
+    CRDT_SCENARIO,
+    LEASE,
+    SAGA,
+    WEBHOOK,
+    Scenario,
+    load_gold,
+    solve_seat,
+)
 from .controls import Verdict, World, nop_control, run_policies
 from .rt_common import canon, sha256_text
 from .sim_policies import (
@@ -21,9 +30,9 @@ from .sim_policies import (
     CACHE,
     MIGRATION,
     QUEUE,
-    SCENARIOS,
     probe_mode,
 )
+from .sim_policies import SCENARIOS as BASE_SCENARIOS
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (3, 17)
@@ -35,6 +44,8 @@ USAGE = "usage: python -m repo_suites sim [check] [--seed N]..."
 SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
+SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
+HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT)
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:
@@ -197,12 +208,12 @@ def _check_shared(root: Path, strict: Path) -> None:
 
 
 def _check_modes(out: Path, root: Path) -> None:
-    for task in (API, MIGRATION, CACHE, WEBHOOK, LEASE, SAGA):
+    for task in (API, MIGRATION, CACHE, *HANDOFF_TASKS):
         graded = tuple(code for code in SCENARIOS[task].naive if code.startswith("check_failed:"))
         for mode, order in (("silent", SCENARIOS[task].order), ("solo", (spec.SOLO_SEAT,))):
             name = f"{task}-{mode}"
             scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode, naive=graded)
-            for control in ("oracle", "nop", "naive") if task in (WEBHOOK, LEASE, SAGA) else ("oracle", "nop"):
+            for control in ("oracle", "nop", "naive") if task in HANDOFF_TASKS else ("oracle", "nop"):
                 world = World(out / name, root / name / control)
                 _control(world, control, scenario, random.Random(name))
 

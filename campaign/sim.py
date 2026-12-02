@@ -24,6 +24,7 @@ from campaign import (
     ledger,
     report,
     sim_admission,
+    sim_alloc,
     sim_cost,
     sim_hardening,
     sim_keyenv,
@@ -1127,6 +1128,7 @@ def _run_seed(seed: int) -> Run:
         _merge_end(sim)
         sim_spend.scenario(run, seed, root / "spend")
         sim_cost.replay(run, seed, root / "cost")
+        sim_alloc.replay(run, seed)
         sim_keyenv.replay(run, seed, root / "keyenv")
         if seed == _ADMISSION_SEED:
             sim_admission.replay(run, seed, root / "admission")

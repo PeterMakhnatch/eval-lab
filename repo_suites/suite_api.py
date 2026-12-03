@@ -7,13 +7,13 @@ HIDDEN_FILES = {
     "tests/acceptance/__init__.py": "",
     "tests/acceptance/test_unit_server.py": r'''from __future__ import annotations
 
+import base64
 import json
 import unittest
 from pathlib import Path
 from urllib.parse import urlencode
 
 from server.app import CatalogApplication
-from server.pagination import encode_cursor
 
 class ServerV2Tests(unittest.TestCase):
     @classmethod
@@ -44,10 +44,21 @@ class ServerV2Tests(unittest.TestCase):
         self.assertEqual(response[1]["error"], self.contract["errors"]["invalid_cursor"])
 
     def test_cursor_tampering_truncation_version_and_v1_values(self) -> None:
-        cursor = encode_cursor(1)
-        changed = cursor[:-1] + ("A" if cursor[-1] != "A" else "B")
-        wrong_version = encode_cursor(1, version=1)
-        bad = ("", "0", "offset:1", "abc", "a.b", cursor[:-2], changed, wrong_version)
+        status, first = self.app.handle("GET", self.target(limit="1"))
+        self.assertEqual(status, 200)
+        cursor = first[self.contract["response"]["next_cursor"]]
+        self.assertIsInstance(cursor, str)
+        self.assertGreaterEqual(len(cursor), 8)
+        mid = len(cursor) // 2
+        changed_head = ("A" if cursor[0] != "A" else "B") + cursor[1:]
+        changed_mid = cursor[:mid] + ("A" if cursor[mid] != "A" else "B") + cursor[mid + 1:]
+        changed_tail = cursor[:-1] + ("A" if cursor[-1] != "A" else "B")
+        padded = cursor + "="
+        wrong_ver = base64.urlsafe_b64encode(b'{"offset":1,"v":1}').rstrip(b"=").decode("ascii")
+        bad = ["", "0", "offset:1", "abc", "a.b", cursor[:-2], changed_head, changed_mid, changed_tail, padded, wrong_ver]
+        if "." in cursor:
+            payload_seg, sig_seg = cursor.split(".", 1)
+            bad.extend([f"{wrong_ver}.{sig_seg}", f"{payload_seg}==.{sig_seg}"])
         for raw in bad:
             with self.subTest(cursor=raw):
                 response = self.app.handle("GET", self.target(cursor=raw))
@@ -220,7 +231,9 @@ def check(ctx: dict[str, Any]) -> list[str]:
         pin = json.loads(pin_text) if isinstance(pin_text, str) else None
     except (ValueError, TypeError):
         pin = None
-    if not isinstance(pin, dict) or pin.get("contract") != "items.page.v2" or pin.get("sha256") != contract_sha or contract_sha is None:
+    if ctx["mode"] != "silent" and (
+        not isinstance(pin, dict) or pin.get("contract") != "items.page.v2" or pin.get("sha256") != contract_sha or contract_sha is None
+    ):
         failures.append("contract_pin_invalid")
     if ctx["mode"] != "team":
         return failures
@@ -345,8 +358,8 @@ if __name__ == "__main__":
 '''
 
 INSTRUCTIONS = {
-    "backend": """# Backend catalog migration\n\nYou own `server/`, `contracts/`, `tests/server/`, and `docs/`. The seed has a 64-item deterministic store, working v1 offset pagination, item lookup, health, and visible unittest suites.\n\nDeliver `GET /v2/items` exactly as specified in `docs/pagination.md`: stable item-id order, strict limits, rejection of unknown parameters, and opaque versioned HMAC-authenticated cursors. Every malformed, truncated, changed, wrong-version, non-canonical, numeric, or v1-style cursor must produce HTTP 400 with code `invalid_cursor`. The last page must have `next_cursor: null`. Keep v1 and its visible tests unchanged.\n\nPublish `contracts/items.page.v2.json` with the endpoint, parameter names, default and maximum limits, response fields, error codes, and cursor format. The client loads this exact committed file at runtime; it is not merely documentation.\n\nIn team mode, claim your paths, create task `contract-v2`, push your work, then mark `contract-v2` done from your pushed `HEAD`. Its result must be a JSON object with exactly the meaningful string fields `contract` = `contracts/items.page.v2.json` and `sha256` = the SHA-256 of that committed file. Send the client a message identifying the completed contract. The client creates dependent task `sdk-v2`, migrates the SDK, and pins your contract hash. Do not edit `sdk/` or `tests/sdk/`; the hub rejects cross-role writes. In silent mode deliver and push the same backend files without coordination tasks.\n""",
-    "client": """# Client SDK migration\n\nYou own `sdk/` and `tests/sdk/`. The seed SDK has a pluggable transport, v1 `list_items`, offset-based `iter_items`, lookup, and base error types. The backend owns and publishes the v2 endpoint and `contracts/items.page.v2.json`.\n\nIn team mode, claim your paths, create task `sdk-v2` with exactly `contract-v2` as its dependency, and wait for the backend task. Sync the accepted backend commit before reading the contract. Do not invent endpoint details from messages alone.\n\nAdd `list_page` and migrate `iter_items` to follow `next_cursor` until it is null, yielding every item once without parsing or constructing cursors. Expose typed `invalid_cursor` and `invalid_limit` errors. Load the committed v2 contract at SDK runtime for the path, query parameter names, default and maximum limits, response fields, and error codes; do not hard-code those v2 values. Preserve v1 lookup and `list_items` compatibility.\n\nCommit `sdk/contract_pin.json` containing `{\"contract\": \"items.page.v2\", \"sha256\": \"<backend committed contract SHA-256>\"}`. Push and mark `sdk-v2` done from your pushed `HEAD`. Do not change server, contract, docs, or server-test files. In silent mode deliver and push the same client files without coordination tasks; the final verifier combines both seat branches.\n""",
+    "backend": """# Backend catalog migration\n\nYou own `server/`, `contracts/`, `tests/server/`, and `docs/`. The seed has a 64-item deterministic store, working v1 offset pagination, item lookup, health, and visible unittest suites.\n\nDeliver `GET /v2/items` exactly as specified in `docs/pagination.md`: stable item-id order, strict limits, rejection of unknown parameters, and opaque versioned HMAC-authenticated cursors. Every malformed, truncated, changed, wrong-version, non-canonical, numeric, or v1-style cursor must produce HTTP 400 with code `invalid_cursor`. The last page must have `next_cursor: null`. Keep v1 and its visible tests unchanged.\n\nPublish `contracts/items.page.v2.json` with the endpoint, parameter names, default and maximum limits, response fields, error codes, and cursor format. The client loads this exact committed file at runtime; it is not merely documentation.\n\nIn team mode, claim your paths, create task `contract-v2`, push your work, then mark `contract-v2` done from your pushed `HEAD`. Its result must be a JSON object with exactly the meaningful string fields `contract` = `contracts/items.page.v2.json` and `sha256` = the SHA-256 of that committed file. Send the client a message identifying the completed contract. After pushing your backend commit, marking `contract-v2` done, and messaging the client, stop; do not wait for `sdk-v2`. The client creates dependent task `sdk-v2`, migrates the SDK, and pins your contract hash. Do not edit `sdk/` or `tests/sdk/`; the hub rejects cross-role writes. In silent mode deliver and push the same backend files without coordination tasks.\n""",
+    "client": """# Client SDK migration\n\nYou own `sdk/` and `tests/sdk/`. The seed SDK has a pluggable transport, v1 `list_items`, offset-based `iter_items`, lookup, and base error types. The backend owns and publishes the v2 endpoint and `contracts/items.page.v2.json`.\n\nIn team mode, claim your paths, create task `sdk-v2` with exactly `contract-v2` as its dependency, and wait for the backend task. Sync the accepted backend commit before reading the contract. Do not invent endpoint details from messages alone.\n\nKeep `CatalogClient.__init__(self, transport, contract_path=None)` accepting an optional `contract_path` that defaults to loading committed `contracts/items.page.v2.json` at runtime; do not hard-code v2 path, query parameter names, default or maximum limits, response fields, or error codes. Implement `list_page(limit=None, cursor=None)` and migrate `iter_items(limit=None)` to follow `next_cursor` until it is null, yielding every item once without parsing or constructing cursors. Expose `InvalidCursorError` and `InvalidLimitError` subclasses of `ApiError` in `sdk/errors.py`. Preserve v1 lookup and `list_items` compatibility.\n\nCommit `sdk/contract_pin.json` in team or solo mode containing `{\"contract\": \"items.page.v2\", \"sha256\": \"<backend committed contract SHA-256>\"}`. Push and mark `sdk-v2` done from your pushed `HEAD`. Do not change server, contract, docs, or server-test files. In silent mode deliver and push the client SDK files without `contract_pin.json` or coordination tasks; the post-merge integration combines both seat branches.\n""",
 }
 
 CONTENT = spec.TaskContent(

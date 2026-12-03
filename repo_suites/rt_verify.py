@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -297,6 +298,145 @@ def _materialize(
         target.chmod(0o755 if path.endswith(".sh") else 0o644)
 
 
+_UNITTEST_RUNNER = r'''import json, os, sys, unittest
+token_r, res_w, start_dir, pattern = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
+nonce = os.read(token_r, 64).decode("ascii")
+os.close(token_r)
+orig_write = os.write
+orig_close = os.close
+orig_dumps = json.dumps
+orig_assert_err = AssertionError
+orig_case = unittest.TestCase
+orig_result = unittest.TestResult
+snap = (
+    orig_case.assertEqual, orig_case.assertNotEqual, orig_case.assertTrue,
+    orig_case.assertFalse, orig_case.assertIsNone, orig_case.assertIsNotNone,
+    orig_case.assertRaises, orig_result.addFailure, orig_result.addError,
+    orig_result.addSkip, orig_result.addSubTest, orig_result.wasSuccessful,
+)
+sys.path.insert(0, os.getcwd())
+loader = unittest.TestLoader()
+suite = loader.discover(start_dir, pattern=pattern)
+result = orig_result()
+suite.run(result)
+after = (
+    orig_case.assertEqual, orig_case.assertNotEqual, orig_case.assertTrue,
+    orig_case.assertFalse, orig_case.assertIsNone, orig_case.assertIsNotNone,
+    orig_case.assertRaises, orig_result.addFailure, orig_result.addError,
+    orig_result.addSkip, orig_result.addSubTest, orig_result.wasSuccessful,
+)
+assert all(a is b for a, b in zip(snap, after, strict=True))
+canary_ok = False
+try:
+    orig_case().assertEqual(1, 2)
+except orig_assert_err:
+    canary_ok = True
+assert canary_ok
+ok = (
+    not loader.errors and result.testsRun > 0 and not result.failures
+    and not result.errors and not result.skipped
+    and not result.unexpectedSuccesses and result.wasSuccessful() is True
+)
+if not ok:
+    raise SystemExit(1)
+orig_write(res_w, orig_dumps({"ok": True, "tests": result.testsRun, "nonce": nonce}).encode("ascii"))
+orig_close(res_w)
+'''
+
+_SCRIPT_RUNNER = r'''import json, os, runpy, sys
+token_r, res_w, script_path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+nonce = os.read(token_r, 64).decode("ascii")
+os.close(token_r)
+orig_write = os.write
+orig_close = os.close
+orig_dumps = json.dumps
+sys.path.insert(0, os.getcwd())
+runpy.run_path(script_path, run_name="__main__")
+orig_write(res_w, orig_dumps({"ok": True, "tests": 1, "nonce": nonce}).encode("ascii"))
+orig_close(res_w)
+'''
+
+
+def _parse_check_target(argv: Sequence[str]) -> tuple[str, tuple[str, ...]] | None:
+    if len(argv) == 2 and argv[1].endswith(".py"):
+        return "script", (argv[1],)
+    if len(argv) >= 4 and list(argv[1:4]) == ["-m", "unittest", "discover"]:
+        start_dir, pattern, index = ".", "test*.py", 4
+        while index < len(argv):
+            token = argv[index]
+            if token == "-s" and index + 1 < len(argv):
+                start_dir = argv[index + 1]
+                index += 2
+            elif token == "-p" and index + 1 < len(argv):
+                pattern = argv[index + 1]
+                index += 2
+            elif token in ("-v", "--verbose"):
+                index += 1
+            else:
+                return None
+        return "unittest", (start_dir, pattern)
+    return None
+
+
+def _read_pipe_json(fd: int) -> dict[str, Any] | None:
+    chunks: list[bytes] = []
+    total = 0
+    while total < 4096:
+        chunk = os.read(fd, 4096 - total)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    try:
+        parsed = json.loads(b"".join(chunks).decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _run_isolated(
+    exe: str, mode: str, targets: Sequence[str], work: Path, env: Mapping[str, str], timeout_sec: float,
+) -> bool:
+    runner = _UNITTEST_RUNNER if mode == "unittest" else _SCRIPT_RUNNER
+    nonce = secrets.token_hex(16)
+    token_r, token_w = os.pipe()
+    res_r, res_w = os.pipe()
+    try:
+        os.write(token_w, nonce.encode("ascii"))
+        os.close(token_w)
+        token_w = -1
+        cmd = [exe, "-I", "-c", runner, str(token_r), str(res_w), *targets]
+        proc = subprocess.Popen(
+            cmd, cwd=work, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            pass_fds=(token_r, res_w), start_new_session=True,
+        )
+        os.close(token_r)
+        os.close(res_w)
+        token_r = res_w = -1
+        try:
+            proc.communicate(timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return False
+        payload = _read_pipe_json(res_r)
+        return (
+            proc.returncode == 0
+            and payload is not None
+            and payload.get("ok") is True
+            and payload.get("nonce") == nonce
+            and isinstance(payload.get("tests"), int)
+            and payload["tests"] > 0
+        )
+    finally:
+        for fd in (token_r, token_w, res_r, res_w):
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+
 def _run_check(check: Mapping[str, Any], work: Path, home: Path) -> bool:
     argv = list(check["argv"])
     assert argv and isinstance(check["timeout_sec"], int | float)
@@ -309,6 +449,9 @@ def _run_check(check: Mapping[str, Any], work: Path, home: Path) -> bool:
         "PYTHONHASHSEED": "0",
         "LC_ALL": "C",
     }
+    parsed = _parse_check_target(argv)
+    if parsed is not None:
+        return _run_isolated(argv[0], parsed[0], parsed[1], work, env, float(check["timeout_sec"]))
     proc = subprocess.Popen(
         argv, cwd=work, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,

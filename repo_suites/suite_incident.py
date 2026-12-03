@@ -419,7 +419,7 @@ Wait for `root-cause`, read your inbox, and follow triage's advisory. A push is 
 
 Reproduce the reported input locally, fix the root cause rather than a downstream crash site, and preserve documented behavior. Do not catch or discard the exception, return a fallback amount, or special-case logged request values. Add focused visible tests if useful, then run the unit suite. Push your change and mark `hotfix` done with `--from HEAD`.
 
-The protected verifier replays incident inputs, adjacent boundary values, aggregated usage, and normal traffic. It also checks the coordination history and your changed paths.
+Automated release checks replay incident inputs, adjacent boundary values, aggregated usage, and normal traffic. They also audit coordination history and changed paths.
 """
 
 CONTENT: spec.TaskContent = spec.TaskContent(

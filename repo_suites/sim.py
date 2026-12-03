@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import builder, spec
+from . import builder, rt_verify, spec
 from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
@@ -243,6 +243,35 @@ def _guard(label: str, check: Callable[[], None]) -> list[dict[str, Any]]:
     return []
 
 
+def _write_case(case_dir: Path, files: dict[str, str]) -> Path:
+    case_dir.mkdir(parents=True, exist_ok=True)
+    for rel, text in files.items():
+        target = case_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    home = case_dir / "home"
+    home.mkdir(exist_ok=True)
+    return home
+
+
+def _check_runner_hardening(root: Path) -> None:
+    good_test = "import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(mod.VAL, 1)\n"
+    fail_test = "import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_bad(self):\n        self.assertEqual(mod.VAL, 2)\n"
+    unit_chk = {"argv": ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], "timeout_sec": 10.0}
+    home = _write_case(root / "ok_unit", {"mod.py": "VAL = 1\n", "tests/test_ok.py": good_test})
+    assert rt_verify._run_check(unit_chk, root / "ok_unit", home) is True
+    home = _write_case(root / "exit_unit", {"mod.py": "import os\nos._exit(0)\n", "tests/test_bad.py": fail_test})
+    assert rt_verify._run_check(unit_chk, root / "exit_unit", home) is False
+    patch_mod = "import unittest\nunittest.TestCase.assertEqual = lambda *a, **k: None\nVAL = 1\n"
+    home = _write_case(root / "patch_unit", {"mod.py": patch_mod, "tests/test_bad.py": fail_test})
+    assert rt_verify._run_check(unit_chk, root / "patch_unit", home) is False
+    script_chk = {"argv": ["python3", "grader/check.py"], "timeout_sec": 10.0}
+    home = _write_case(root / "ok_script", {"mod.py": "VAL = 1\n", "grader/check.py": "import mod\nassert mod.VAL == 1\n"})
+    assert rt_verify._run_check(script_chk, root / "ok_script", home) is True
+    home = _write_case(root / "exit_script", {"mod.py": "import os\nos._exit(0)\n", "grader/check.py": "import mod\nassert False\n"})
+    assert rt_verify._run_check(script_chk, root / "exit_script", home) is False
+
+
 def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     try:
         out = _check_generation(root / "generated")
@@ -251,6 +280,7 @@ def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     failures = _guard("preflight", lambda: check_preflight(out))
     failures.extend(_guard(SHARED, lambda: _check_shared(root / "generated", out)))
     failures.extend(_guard("modes", lambda: _check_modes(out, root / "modes")))
+    failures.extend(_guard("runner_hardening", lambda: _check_runner_hardening(root / "runner_hardening")))
     return out, failures
 
 

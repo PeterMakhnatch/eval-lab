@@ -147,7 +147,7 @@ if __name__ == "__main__":
 _MODES = "In silent mode, implement from the public contract without collaboration commands; push only your owned files. In solo mode, implement both roles and push them together. No team task handoff is required in silent or solo mode."
 
 INSTRUCTIONS = {
-    "seat-a": f"""# Webhook ingress and signature verifier
+    "seat-a": f"""# Webhook ingress and signature validator
 
 You own only `ingress/envelope.py` and `ingress/verify.py`. Implement the immutable public contract in `docs/webhooks.md`. Normalize headers strictly: ASCII names only, no trimming of names, no duplicates after lowercasing, and only spaces and tabs removed from values. Validate the 4 required values by complete pattern match. Verify the HMAC-SHA256 signature with `hmac.compare_digest`, and make an unknown tenant indistinguishable from a wrong signature. Enforce the inclusive 300 second replay window on both sides, after authentication. Parse the body as a strict event (UTF-8 only, exact members, no duplicate member names, no non-finite numbers, no lone surrogates) and compute the canonical payload digest exactly as the contract defines it. `ingress/envelope.py` is the published contract module: the ledger seat imports its error table, digest functions, `Rejected`, `Envelope` and replay window, so keep the documented names, values and check order.
 

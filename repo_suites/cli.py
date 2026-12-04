@@ -108,11 +108,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         if not args:
-            raise UsageError("expected generate, sim, or docker-smoke")
+            raise UsageError("expected generate, sim, docker-smoke, or analyze")
         command, rest = args[0], args[1:]
         if command == "generate":
             return _generate(rest)
-        if command in ("sim", "docker-smoke"):
+        if command in ("sim", "docker-smoke", "analyze"):
             module = importlib.import_module("." + command.replace("-", "_"), __package__)
             result = module.main(rest)
             return int(result or 0)

@@ -41,6 +41,9 @@ class Coord:
     def roles(self, seat: str) -> tuple[str, ...]:
         return tuple(self.cfg["seat_roles"][seat])
 
+    def allowed_prefixes(self, seat: str) -> list[str]:
+        return sorted({prefix for role in self.roles(seat) for prefix in self.cfg["role_paths"][role]})
+
     def owns(self, seat: str, path: str) -> bool:
         prefixes = [prefix for role in self.roles(seat) for prefix in self.cfg["role_paths"][role]]
         if path.endswith("/"):
@@ -114,8 +117,10 @@ class Coord:
         path = normalize_claim(raw)
         if path is None:
             return refuse(400, "bad_path")
+        if not path.endswith("/") and not self.owns(seat, path) and self.owns(seat, path + "/"):
+            path = path + "/"
         if not self.owns(seat, path):
-            return refuse(403, "not_owner")
+            return refuse(403, "not_owner", {"allowed": self.allowed_prefixes(seat)})
         if len(self.claims) >= MAX_CLAIMS and (seat, path) not in self.claims:
             return refuse(429, "quota")
         for (holder, other), _ in self.claims.items():
@@ -135,6 +140,8 @@ class Coord:
         path = normalize_claim(raw)
         if path is None:
             return refuse(400, "bad_path")
+        if (seat, path) not in self.claims and not path.endswith("/") and (seat, path + "/") in self.claims:
+            path = path + "/"
         if (seat, path) not in self.claims:
             return refuse(404, "not_found")
         return ok({"path": path}, [("release", {"path": path})])

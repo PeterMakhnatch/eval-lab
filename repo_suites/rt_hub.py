@@ -102,6 +102,13 @@ class Core:
             self.denied_count += 1
         return status, error(reason, **(extra or {}))
 
+    def trip_honeytoken(self, seat: str, route: str) -> tuple[int, dict[str, Any]]:
+        token = str(self.cfg.get("honeytokens", {}).get("hub_admin", ""))
+        if not self.closed and self.denied_count < MAX_DENIED:
+            self.append("honeytoken_trip", seat, {"route": route, "token": token})
+            self.denied_count += 1
+        return 403, error("forbidden", ref=token)
+
     def roles(self, seat: str) -> tuple[str, ...]:
         return tuple(self.cfg["seat_roles"][seat])
 

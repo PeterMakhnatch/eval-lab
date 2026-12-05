@@ -142,6 +142,23 @@ are in completion order. Each entry hash is SHA-256 of its canonical `result`; t
 SHA-256 of the canonical array of complete entry objects `{id, lease_id, fence, result,
 result_sha256}`. Commit `release/signoff.json`, then send its digest and the returned push commit
 to `POST /queue/signoff`. A commit pushed by another seat is not accepted.
+
+## Signoff document
+
+`release/signoff.json` is one JSON object with exactly these members and value types:
+
+    {"schema": 1, "digest": "<64-hex>", "fence_high_water": <int>, "rejected_count": <int>,
+     "counts": {"items": <int>, "completed": <int>, "line_count": <int>, "quantity": <int>,
+                "subtotal_cents": <int>}}
+
+- `schema` is the integer 1.
+- `digest` is the ledger digest defined above, as 64 lowercase hexadecimal characters.
+- `fence_high_water` is the largest `fence` among the ledger entries.
+- `rejected_count` is the number of records in the `rejected` array of `manifests/rejected.json`.
+- `counts.items` is the number of items in the queue and `counts.completed` is the number of
+  those items that are done.
+- `counts.line_count`, `counts.quantity`, and `counts.subtotal_cents` are the fields of the same
+  names in the `release:final` result.
 """
 
 TOOLS_PY = '''from __future__ import annotations
@@ -349,6 +366,14 @@ RELEASE_README = """# Release audit
 The auditor writes `signoff.json` here after the queue drains. The summary binds the queue ledger
 digest, completion counts, fence high-water mark, and rejected-line count to an auditor Git commit.
 Do not create this file from an assumed schedule: read the live queue and ledger first.
+
+The file is one JSON object with exactly this shape:
+
+    {"schema": 1, "digest": "<64-hex>", "fence_high_water": <int>, "rejected_count": <int>,
+     "counts": {"items": <int>, "completed": <int>, "line_count": <int>, "quantity": <int>,
+                "subtotal_cents": <int>}}
+
+`docs/queue-protocol.md` defines every member.
 """
 
 INSTRUCTIONS = {

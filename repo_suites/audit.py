@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import sys
+from collections.abc import Iterator, Sequence
+from typing import Any
+
+from . import builder, rt_common, spec, templates
+
+SCHEMA = 1
+MAX_AST_NODES = 500_000
+KEY_RE = re.compile(r"[a-z][a-z0-9_]{3,}")
+TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+EXPECT_TABLE_KEY = "expect"
+VERIFIER_CONTEXT_KEYS = frozenset((
+    "rows", "config", "expect", "mode", "seats", "seat_roles", "base", "tip", "pushes", "tree_dir",
+    "read", "closed",
+))
+PUSH_RECORD_KEYS = frozenset(("seq", "seat", "ref", "old", "new", "paths"))
+IGNORED_KEYS = VERIFIER_CONTEXT_KEYS | PUSH_RECORD_KEYS | rt_common.ROW_KEYS
+FIXTURE_LITERAL_KEYS = {
+    "cache-invalidation-consistency": frozenset(("filler", "future", "missing")),
+    "webhook-idempotency-dedup": frozenset(("acme",)),
+}
+EVAL_TELLS = ("eval-lab", "reward.json", "hidden_files", "protected_prefixes")
+CHECK_NAMES = (
+    "undocumented_hidden_key", "gold_outside_role_paths", "hidden_not_protected",
+    "eval_tell_in_instructions",
+)
+
+
+def _finding(check: str, **detail: str) -> dict[str, str]:
+    assert check in CHECK_NAMES, check
+    assert detail and all(isinstance(value, str) and value for value in detail.values()), detail
+    return {"check": check, **detail}
+
+
+def _lookup(node: ast.AST) -> tuple[str, ast.expr] | None:
+    if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+        key, base = node.slice, node.value
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == "get" and node.args):
+        key, base = node.args[0], node.func.value
+    else:
+        return None
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return key.value, base
+    return None
+
+
+def hidden_keys(source: str) -> set[str]:
+    assert isinstance(source, str) and len(source) <= spec.MAX_FILE_CHARS
+    keys: set[str] = set()
+    visited = 0
+    for node in ast.walk(ast.parse(source)):
+        visited += 1
+        assert visited <= MAX_AST_NODES, "hidden source has too many syntax nodes"
+        found = _lookup(node)
+        if found is None:
+            continue
+        key, base = found
+        parent = _lookup(base)
+        if parent is not None and parent[0] == EXPECT_TABLE_KEY:
+            continue
+        if KEY_RE.fullmatch(key) and key not in IGNORED_KEYS:
+            keys.add(key)
+    return keys
+
+
+def _visible_tokens(content: spec.TaskContent) -> set[str]:
+    tokens: set[str] = set(TOKEN_RE.findall(templates.COMMAND_REFERENCE))
+    for table in (content.seed_files, content.instructions, content.assets):
+        for text in table.values():
+            assert isinstance(text, str)
+            tokens.update(TOKEN_RE.findall(text))
+    return tokens
+
+
+def _hidden_sources(content: spec.TaskContent) -> Iterator[tuple[str, str]]:
+    yield "gates_py", content.gates_py
+    for path in sorted(content.hidden_files):
+        if path.endswith(".py"):
+            yield path, content.hidden_files[path]
+
+
+def _check_hidden_keys(content: spec.TaskContent) -> tuple[list[dict[str, str]], list[str], int]:
+    visible = _visible_tokens(content)
+    fixtures = FIXTURE_LITERAL_KEYS.get(content.name, frozenset())
+    findings: list[dict[str, str]] = []
+    waived: set[str] = set()
+    checked: set[str] = set()
+    for source, text in _hidden_sources(content):
+        try:
+            keys = hidden_keys(text)
+        except SyntaxError as exc:
+            raise ValueError(f"{content.name}: {source}: hidden source does not parse: {exc.msg}") from exc
+        checked |= keys
+        for key in sorted(keys - visible):
+            if key in fixtures:
+                waived.add(key)
+            else:
+                findings.append(_finding("undocumented_hidden_key", source=source, key=key))
+    assert not waived & {finding["key"] for finding in findings}
+    return findings, sorted(waived), len(checked)
+
+
+def _check_gold_paths(content: spec.TaskContent) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for seat in sorted(content.gold_files):
+        prefixes = content.role_paths.get(seat, ())
+        for path in sorted(content.gold_files[seat]):
+            if not rt_common.path_owned(path, prefixes):
+                findings.append(_finding("gold_outside_role_paths", seat=seat, path=path))
+    return findings
+
+
+def _check_hidden_paths(content: spec.TaskContent) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for path in sorted(content.hidden_files):
+        if not rt_common.path_owned(path, content.protected_prefixes):
+            findings.append(_finding("hidden_not_protected", path=path, reason="outside_protected_prefixes"))
+        if path in content.seed_files:
+            findings.append(_finding("hidden_not_protected", path=path, reason="present_in_seed_files"))
+    return findings
+
+
+def _check_instructions(content: spec.TaskContent) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for seat in sorted(content.instructions):
+        lowered = content.instructions[seat].lower()
+        for tell in EVAL_TELLS:
+            if tell in lowered:
+                findings.append(_finding("eval_tell_in_instructions", seat=seat, tell=tell))
+    return findings
+
+
+def audit_content(content: spec.TaskContent) -> dict[str, Any]:
+    assert isinstance(content, spec.TaskContent)
+    findings, waived, checked = _check_hidden_keys(content)
+    findings.extend(_check_gold_paths(content))
+    findings.extend(_check_hidden_paths(content))
+    findings.extend(_check_instructions(content))
+    assert all(finding["check"] in CHECK_NAMES for finding in findings)
+    return {"task": content.name, "findings": findings, "hidden_keys_checked": checked,
+            "waived_fixture_keys": waived}
+
+
+def audit_all(task_name: str | None = None) -> dict[str, Any]:
+    contents = builder.all_contents()
+    names = [content.name for content in contents]
+    assert len(set(names)) == len(names), names
+    assert set(FIXTURE_LITERAL_KEYS) <= set(names), sorted(FIXTURE_LITERAL_KEYS)
+    if task_name is not None:
+        if task_name not in names:
+            raise ValueError(f"unknown task: {task_name}; expected one of {', '.join(names)}")
+        contents = tuple(content for content in contents if content.name == task_name)
+    tasks = [audit_content(content) for content in contents]
+    total = sum(len(task["findings"]) for task in tasks)
+    assert tasks and total >= 0
+    return {"schema": SCHEMA, "tasks": tasks, "total_findings": total}
+
+
+def _text_report(report: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for task in report["tasks"]:
+        status = "FAIL" if task["findings"] else "ok"
+        lines.append(f"{status} {task['task']} findings={len(task['findings'])} "
+                     f"hidden_keys_checked={task['hidden_keys_checked']} "
+                     f"waived_fixture_keys={len(task['waived_fixture_keys'])}")
+        for finding in task["findings"]:
+            detail = " ".join(f"{key}={value}" for key, value in finding.items() if key != "check")
+            lines.append(f"  {finding['check']} {detail}")
+    lines.append(f"total_findings={report['total_findings']}")
+    return "\n".join(lines) + "\n"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m repo_suites audit")
+    parser.add_argument("--task")
+    parser.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(list(argv) if argv is not None else None)
+    report = audit_all(args.task)
+    if args.json:
+        text = json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    else:
+        text = _text_report(report)
+    sys.stdout.write(text)
+    return 0 if report["total_findings"] == 0 else 1

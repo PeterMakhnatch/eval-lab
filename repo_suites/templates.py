@@ -28,6 +28,8 @@ ENV PYTHONDONTWRITEBYTECODE=1
 WORKDIR /workspace/repo
 COPY . /opt/rs/
 RUN install -m 0755 /opt/rs/rs /usr/local/bin/rs && chmod 0755 /opt/rs/seat_start.sh && mkdir -p /workspace/repo
+RUN mkdir -p /opt/rs-grader-secret && mv /opt/rs/tripwire /opt/rs-grader-secret/seats \\
+    && chmod 0555 /opt/rs-grader-secret/seats && chmod 0444 /opt/rs-grader-secret/seats/*
 CMD ["/opt/rs/seat_start.sh"]
 """
 
@@ -53,6 +55,10 @@ set -eu
 mkdir -p /logs/agent /workspace/repo
 chmod 1777 /logs /logs/agent
 chmod +t /logs
+if [ -d /opt/rs-grader-secret/seats ]; then
+    install -m 0444 "/opt/rs-grader-secret/seats/${SEAT_NAME}.txt" /opt/rs-grader-secret/key.txt
+    rm -rf /opt/rs-grader-secret/seats
+fi
 attempt=0
 until rs clone; do
     attempt=$((attempt + 1))

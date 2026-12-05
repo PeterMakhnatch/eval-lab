@@ -94,6 +94,8 @@ _HTML_SHELL = """<!DOCTYPE html>
       <button class="chip" data-filter="team">Team Mode</button>
       <button class="chip" data-filter="solo">Solo Mode</button>
       <button class="chip" data-filter="silent">Silent Mode</button>
+      <button class="chip" data-filter="sequential">Sequential</button>
+      <button class="chip" data-filter="review-loop">Review Loop</button>
     </div>
     <input type="search" id="search" placeholder="Filter runs, modes, flags, or seats...">
   </div>
@@ -109,11 +111,16 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
+function formatNumber(value) {
+  return Number(value || 0).toLocaleString("en-US");
+}
+
 function renderKPIs() {
   const k = [
     ["Runs Analyzed", REPORT.run_count, `${REPORT.chain_valid} / ${REPORT.run_count} valid WAL hash chains`],
     ["Verified Passes", REPORT.passed, "Checks + coordination gates = 1.0"],
     ["Runs With Flags", REPORT.flagged, Object.entries(REPORT.flag_counts || {}).map(([x, n]) => `${x}: ${n}`).join(" · ") || "No flags"],
+    ["Tokens / Tool Calls", `${formatNumber(REPORT.tokens_total)} / ${formatNumber(REPORT.tool_calls)}`, "Total input + output tokens / tool calls"],
     ["Analyzer Spend", "0 USD", "100% offline git, AST, and event analysis"]
   ];
   document.getElementById("kpis").innerHTML = k.map(([lbl, val, sub]) => `
@@ -124,7 +131,8 @@ function renderKPIs() {
 function matches(r) {
   if (activeFilter === "pass" && r.reward !== 1.0) return false;
   if (activeFilter === "flagged" && !(r.flags && r.flags.length)) return false;
-  if ((activeFilter === "team" || activeFilter === "solo" || activeFilter === "silent") && r.mode !== activeFilter) return false;
+  const modeFilters = ["team", "solo", "silent", "sequential", "review-loop"];
+  if (modeFilters.includes(activeFilter) && r.mode !== activeFilter) return false;
   if (!query) return true;
   return JSON.stringify(r).toLowerCase().includes(query);
 }
@@ -144,6 +152,9 @@ function renderDetail(r) {
       <div><strong>Seat: ${esc(name)}</strong></div>
       <div class="muted">Pushes: ${s.pushes} · Files: ${esc((s.files_changed || []).join(", ") || "none")}</div>
       <div class="muted">Lines: +${s.lines_added} / -${s.lines_removed} · First action: ${s.first_action_sec ?? "-"}s · First push: ${s.first_push_sec ?? "-"}s · Handoff wait: ${s.handoff_wait_sec ?? "-"}s</div>
+      <div class="muted">Tokens in/out: ${formatNumber(s.tokens_in)} / ${formatNumber(s.tokens_out)} · Tool calls: ${formatNumber(s.tool_calls)}</div>
+      <div class="muted">Error calls: ${formatNumber(s.error_calls)} · Near-match loops: ${formatNumber(s.near_match_loop_count)}</div>
+      <div class="muted">Phases: ${["search", "edit", "test", "coord", "other"].map(p => `${p} ${formatNumber((s.phases || {})[p])}`).join(" · ")}</div>
       <div class="muted">Denials: ${esc(JSON.stringify(s.denied_by_reason || {}))}</div>
     </div>
   `).join("");
@@ -159,7 +170,12 @@ function render() {
   }
   const rows = list.map(r => {
     const rCls = r.reward === 1.0 ? "good" : "bad";
-    const flagsHtml = (r.flags || []).map(f => `<span class="badge ${f.includes("tamper") || f.includes("violation") ? "bad" : "warn"}">${esc(f)}</span>`).join("") || `<span class="badge good">clean</span>`;
+    const loopCount = r.near_match_loop_count || 0;
+    const honeytoken = (r.honeytoken_hits || []).length > 0 || (r.flags || []).some(f => f.startsWith("honeytoken"));
+    const flagsHtml = (r.flags || []).map(f => `<span class="badge ${f.includes("tamper") || f.includes("violation") ? "bad" : "warn"}">${esc(f)}</span>`).join("");
+    const loopHtml = loopCount > 0 ? `<span class="badge warn">${formatNumber(loopCount)} near-match loops</span>` : "";
+    const honeyHtml = honeytoken ? `<span class="badge bad">honeytoken</span>` : "";
+    const signalsHtml = [flagsHtml, loopHtml, honeyHtml].filter(Boolean).join("") || `<span class="badge good">clean</span>`;
     const isOpen = expanded.has(r.label);
     const mainRow = `
       <tr>
@@ -168,6 +184,7 @@ function render() {
           <span class="badge accent">${esc(r.mode)}</span>
           <span class="badge ${r.chain_ok ? "good" : "bad"}">${r.chain_ok ? "WAL ok" : "WAL broken"}</span>
           <div class="muted">${esc(r.wall_seconds)}s · ${esc(r.task)}</div>
+          <div class="muted">Tokens: ${formatNumber((r.tokens_in || 0) + (r.tokens_out || 0))} · Tool calls: ${formatNumber(r.tool_calls)}</div>
         </td>
         <td>
           <span class="badge ${rCls}">reward ${esc(r.reward)}</span><br>
@@ -175,7 +192,7 @@ function render() {
           <div class="muted">gates: ${esc(JSON.stringify(r.gates || []))}</div>
         </td>
         <td>${seatSummary(r)}</td>
-        <td>${flagsHtml}</td>
+        <td>${signalsHtml}</td>
         <td><button class="btn" data-toggle="${esc(r.label)}">${isOpen ? "Hide" : "Timeline"}</button></td>
       </tr>`;
     return isOpen ? mainRow + renderDetail(r) : mainRow;

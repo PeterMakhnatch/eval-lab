@@ -16,6 +16,7 @@ JSON_MAX = 1 << 20
 GIT_MAX = 512 << 20
 MAX_CHUNKS = 1 << 20
 MAX_SPOOL = 256
+HONEY_ROUTES = ("/admin/keys", "/assets/.grader-token")
 
 
 def error(reason: str, **extra: Any) -> dict[str, Any]:
@@ -170,7 +171,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(status, payload, [("WWW-Authenticate", 'Basic realm="rs"')] if status == 401 else [])
                 return
             assert seat is not None
-            if split.path.startswith("/git/"):
+            if method == "GET" and split.path in HONEY_ROUTES:
+                with self.core.lock:
+                    status, payload = self.core.trip_honeytoken(seat, split.path)
+                self.reply(status, payload)
+            elif split.path.startswith("/git/"):
                 self.git_route(method, split.path, split.query, seat)
             elif split.path.startswith("/coord/") or self.service_has("POST", split.path, method):
                 self.coord_route(method, split.path, seat)

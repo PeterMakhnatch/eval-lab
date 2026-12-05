@@ -1,0 +1,348 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Sequence
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+from . import analyze, rt_common, trace_audit
+from .rt_common import canon
+
+SCHEMA_VERSION = 1
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs(
+    run_key TEXT PRIMARY KEY, label TEXT, run_id TEXT, task TEXT, mode TEXT, reward REAL,
+    chain_ok INTEGER, wal_head TEXT, wall_seconds REAL, tokens_in INTEGER, tokens_out INTEGER,
+    tool_calls INTEGER, near_match_loops INTEGER, flags_json TEXT, failures_json TEXT,
+    raw_trace_bytes INTEGER, stored_trace_bytes INTEGER, ingested_at REAL, path TEXT);
+CREATE INDEX IF NOT EXISTS runs_label ON runs(label);
+CREATE TABLE IF NOT EXISTS seats(
+    run_key TEXT, seat TEXT, model TEXT, pushes INTEGER, lines_added INTEGER, lines_removed INTEGER,
+    denied_total INTEGER, handoff_wait_sec REAL, free_rider INTEGER, tokens_in INTEGER,
+    tokens_out INTEGER, tool_calls INTEGER, error_calls INTEGER, near_match_loops INTEGER,
+    phases_json TEXT, PRIMARY KEY(run_key, seat));
+CREATE TABLE IF NOT EXISTS prefixes(digest TEXT PRIMARY KEY, text TEXT NOT NULL, bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS records(
+    run_key TEXT, at TEXT, kind TEXT, source TEXT, seat TEXT, prefix_digest TEXT, suffix_text TEXT,
+    is_error INTEGER, phase TEXT, PRIMARY KEY(run_key, at));
+CREATE INDEX IF NOT EXISTS records_prefix ON records(prefix_digest, run_key) WHERE prefix_digest IS NOT NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+    run_key UNINDEXED, label UNINDEXED, at UNINDEXED, kind UNINDEXED, seat UNINDEXED, content);
+CREATE TABLE IF NOT EXISTS events(
+    run_key TEXT, seq INTEGER, ts REAL, offset_sec REAL, seat TEXT, kind TEXT, detail_json TEXT,
+    PRIMARY KEY(run_key, seq));
+CREATE TABLE IF NOT EXISTS audits(
+    run_key TEXT, judge TEXT, verdict TEXT, accepted INTEGER, verified_count INTEGER,
+    rejected_count INTEGER, reason TEXT, citations_json TEXT, PRIMARY KEY(run_key, judge))
+"""
+_RUN_FIELDS = (
+    "run_key", "label", "run_id", "task", "mode", "reward", "chain_ok", "wal_head",
+    "wall_seconds", "tokens_in", "tokens_out", "tool_calls", "near_match_loops", "flags_json",
+    "failures_json", "raw_trace_bytes", "stored_trace_bytes", "ingested_at", "path",
+)
+_UPSERT_RUN = (
+    f"INSERT INTO runs({','.join(_RUN_FIELDS)}) VALUES ({','.join(':' + k for k in _RUN_FIELDS)}) "
+    "ON CONFLICT(run_key) DO UPDATE SET " + ",".join(f"{k}=excluded.{k}" for k in _RUN_FIELDS[1:])
+)
+
+
+def _init_db(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    version, = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    if version != str(SCHEMA_VERSION):
+        raise ValueError(f"unsupported warehouse schema version: {version}")
+    for statement in _SCHEMA.split(";"):
+        conn.execute(statement)
+
+
+def _readonly(db_path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+
+
+def _dedup_ratio(raw: int, stored: int) -> float:
+    assert raw >= stored >= 0
+    return round(raw / stored, 6) if stored else 1.0
+
+
+def _insert_prefixes(conn: sqlite3.Connection, prefixes: dict[str, str]) -> tuple[dict[str, int], int]:
+    sizes = {}
+    inserted = 0
+    for digest, text in prefixes.items():
+        size = len(text.encode())
+        sizes[digest] = size
+        cursor = conn.execute("INSERT OR IGNORE INTO prefixes(digest,text,bytes) VALUES (?,?,?)", (digest, text, size))
+        if cursor.rowcount:
+            inserted += size
+        elif conn.execute("SELECT text FROM prefixes WHERE digest=?", (digest,)).fetchone()[0] != text:
+            raise ValueError(f"trace prefix digest collision: {digest}")
+    return sizes, inserted
+
+
+def _store_trace(conn: sqlite3.Connection, key: str, label: str, trace: dict[str, Any]) -> tuple[int, int]:
+    prefixes = trace["prefix_table"]
+    prefix_bytes, stored = _insert_prefixes(conn, prefixes)
+    raw = 0
+    for record in trace["records"]:
+        text = record["text"]
+        digest = text[5:17] if text.startswith("@ref:") and text[5:17] in prefixes else None
+        suffix = text[17:] if digest else text
+        size = len(suffix.encode())
+        raw += size + (prefix_bytes[digest] if digest else 0)
+        stored += size
+        at, kind, seat = record["at"], record["kind"], record["seat"]
+        rowid = conn.execute(
+            "INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?)",
+            (key, at, kind, record["source"], seat, digest, suffix, record.get("is_error", False), record.get("phase")),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO records_fts(rowid,run_key,label,at,kind,seat,content) VALUES (?,?,?,?,?,?,?)",
+            (rowid, key, label, at, kind, seat, prefixes[digest] + suffix if digest else suffix),
+        )
+    return raw, stored
+
+
+def _clear_run(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM records_fts WHERE rowid IN (SELECT rowid FROM records WHERE run_key=?)", (key,))
+    for table in ("records", "seats", "events"):
+        conn.execute(f"DELETE FROM {table} WHERE run_key=?", (key,))
+
+
+def _recount_storage(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM prefixes WHERE NOT EXISTS (SELECT 1 FROM records WHERE prefix_digest=digest)")
+    conn.execute("""
+        WITH owners AS (
+            SELECT prefix_digest, MIN(runs.rowid) AS owner FROM records JOIN runs USING(run_key)
+            WHERE prefix_digest IS NOT NULL GROUP BY prefix_digest
+        ), charges AS MATERIALIZED (
+            SELECT owner, SUM(bytes) AS size FROM owners JOIN prefixes ON digest=prefix_digest GROUP BY owner
+        )
+        UPDATE runs SET stored_trace_bytes = COALESCE((SELECT size FROM charges WHERE owner=runs.rowid),0)
+            + (SELECT COALESCE(SUM(length(CAST(suffix_text AS BLOB))),0) FROM records WHERE run_key=runs.run_key)
+    """)
+
+
+def _store_seats(conn: sqlite3.Connection, key: str, report: dict[str, Any]) -> None:
+    for seat, stats in report["seats"].items():
+        conn.execute(
+            "INSERT INTO seats VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (key, seat, report["seat_models"].get(seat), stats["pushes"], stats["lines_added"],
+             stats["lines_removed"], stats["denied_total"], stats["handoff_wait_sec"], stats["free_rider"],
+             stats["tokens_in"], stats["tokens_out"], stats["tool_calls"], stats["error_calls"],
+             stats["near_match_loop_count"], canon(stats["phases"])),
+        )
+
+
+def _ingest_run(conn: sqlite3.Connection, run_dir: Path) -> bool:
+    report = analyze.analyze_run(run_dir)
+    trace = trace_audit.build_compact_trace(run_dir)
+    path = run_dir / "events.jsonl"
+    rows, _ = rt_common.read_chain(path) if path.is_file() else ([], "missing")
+    head = rows[-1]["entry_hash"] if rows else ""
+    label = report["label"]
+    key = hashlib.sha256(f"{label}|{head}".encode()).hexdigest()[:24] if head else label
+    existing = conn.execute("SELECT 1 FROM runs WHERE run_key=?", (key,)).fetchone() is not None
+    if existing:
+        _clear_run(conn, key)
+    raw, stored = _store_trace(conn, key, label, trace)
+    summary = analyze._read_optional_json(run_dir / "summary.json")
+    conn.execute(_UPSERT_RUN, {
+        **report, "run_key": key, "run_id": summary.get("run_id"), "wal_head": head,
+        "near_match_loops": report["near_match_loop_count"], "flags_json": canon(report["flags"]),
+        "failures_json": canon(report["failures"]), "raw_trace_bytes": raw, "stored_trace_bytes": stored,
+        "ingested_at": time.time(),
+    })
+    _store_seats(conn, key, report)
+    start = rows[0]["ts"] if rows else 0.0
+    conn.executemany("INSERT INTO events VALUES (?,?,?,?,?,?,?)", (
+        (key, row["seq"], row["ts"], row["ts"] - start, row["seat"], row["kind"], canon(row["data"]))
+        for row in rows
+    ))
+    return existing
+
+
+def _ingest_audits(conn: sqlite3.Connection, path: Path) -> int:
+    data = json.loads(path.read_bytes())
+    if not isinstance(data, dict) or not isinstance(data.get("by_run"), dict):
+        raise ValueError("audit JSON must contain a by_run mapping of labels to judges")
+    count = 0
+    for label, judges in data["by_run"].items():
+        if not isinstance(judges, dict):
+            raise ValueError(f"expected a judge mapping for {label}")
+        for judge, item in judges.items():
+            check = item["citation_check"]
+            count += conn.execute(
+                "INSERT OR REPLACE INTO audits SELECT run_key,?,?,?,?,?,?,? FROM runs WHERE label=?",
+                (judge, item["verdict"], check["accepted"], len(check["verified_citations"]),
+                 len(check["rejected_citations"]), item.get("reason", check.get("reason")),
+                 canon(item["citations"]), label),
+            ).rowcount
+    return count
+
+
+def ingest_path(db_path: Path, target: Path, audits_path: Path | None = None) -> dict[str, Any]:
+    dirs = analyze.discover_runs(target)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _init_db(conn)
+        replaced = False
+        for run_dir in dirs:
+            replaced |= _ingest_run(conn, run_dir)
+        if replaced:
+            _recount_storage(conn)
+        audits = _ingest_audits(conn, audits_path) if audits_path is not None else 0
+        prefixes, = conn.execute("SELECT COUNT(*) FROM prefixes").fetchone()
+        raw, stored = conn.execute("SELECT SUM(raw_trace_bytes),SUM(stored_trace_bytes) FROM runs").fetchone()
+        return {"db": str(db_path), "runs_ingested": len(dirs), "audits_ingested": audits,
+                "prefixes_total": prefixes, "dedup_ratio": _dedup_ratio(raw, stored)}
+
+
+_FORBIDDEN_SQL = re.compile(
+    r"\b(?:insert|update|delete|drop|alter|attach|detach|create|replace|vacuum|reindex|writable_schema)\b", re.I
+)
+_OBJECT_PRAGMAS = {
+    "foreign_key_list", "index_info", "index_list", "index_xinfo", "integrity_check",
+    "quick_check", "table_info", "table_list", "table_xinfo",
+}
+_VALUE_PRAGMAS = {
+    "application_id", "cache_size", "collation_list", "compile_options", "data_version",
+    "database_list", "encoding", "foreign_keys", "freelist_count", "function_list", "journal_mode",
+    "module_list", "page_count", "page_size", "pragma_list", "query_only", "schema_version", "user_version",
+}
+
+
+def _validate_query(sql: str) -> None:
+    match = re.match(r"\s*(select|with|pragma)\b", sql, re.I)
+    if not match or ";" in sql or _FORBIDDEN_SQL.search(sql):
+        raise ValueError("expected a single read-only SELECT, WITH, or PRAGMA without a semicolon")
+    if match[1].lower() == "pragma":
+        pragma = re.fullmatch(r"\s*pragma\s+(?:\w+\s*\.\s*)?(\w+)\s*(\([^()]*\))?\s*", sql, re.I)
+        if not pragma or not (
+            pragma[1].lower() in _OBJECT_PRAGMAS
+            or (pragma[2] is None and pragma[1].lower() in _VALUE_PRAGMAS)
+        ):
+            raise ValueError("expected a read-only inspection PRAGMA")
+
+
+def query_sql(db_path: Path, sql: str, limit: int = 500) -> dict[str, Any]:
+    if type(limit) is not int or not 0 < limit <= 500:
+        raise ValueError("query limit must be between 1 and 500")
+    _validate_query(sql)
+    with closing(_readonly(db_path)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        cursor = conn.execute(sql)
+        columns = [column[0] for column in cursor.description]
+        rows = cursor.fetchmany(limit + 1)
+    return {"columns": columns, "rows": [list(row) for row in rows[:limit]], "truncated": len(rows) > limit}
+
+
+def search_traces(db_path: Path, query: str, limit: int = 25) -> list[dict[str, Any]]:
+    if type(limit) is not int or not 0 < limit <= 200:
+        raise ValueError("search limit must be between 1 and 200")
+    terms = " ".join(f'"{term[0]}"' for term in re.finditer(r"\w+", query))
+    with closing(_readonly(db_path)) as conn:
+        if not terms:
+            return []
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""
+            SELECT run_key,label,at,kind,seat,snippet(records_fts,5,'[',']','…',24) AS snippet
+            FROM records_fts WHERE records_fts MATCH ? ORDER BY rank,rowid LIMIT ?
+        """, (terms, limit))
+        return [dict(row) for row in rows]
+
+
+def _bucket(count: int, passed: int, tokens_in: int, tokens_out: int) -> dict[str, Any]:
+    return {
+        "run_count": count, "passed": passed, "pass_rate": passed / count if count else 0.0,
+        "tokens_in": tokens_in, "tokens_out": tokens_out, "tokens_total": tokens_in + tokens_out,
+    }
+
+
+_RUN_METRICS = "COUNT(*), COUNT(CASE WHEN reward=1 THEN 1 END), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0)"
+
+
+def _by_model(conn: sqlite3.Connection) -> dict[str, Any]:
+    rows = conn.execute("""
+        SELECT COALESCE(model,'unknown'), COUNT(DISTINCT run_key),
+               COUNT(DISTINCT CASE WHEN reward=1 THEN run_key END), SUM(seats.tokens_in), SUM(seats.tokens_out)
+        FROM seats JOIN runs USING(run_key) GROUP BY COALESCE(model,'unknown')
+    """)
+    result = {}
+    for model, count, passed, tokens_in, tokens_out in rows:
+        result[model] = _bucket(count, passed, tokens_in, tokens_out)
+        result[model]["tokens_per_pass"] = round((tokens_in + tokens_out) / passed) if passed else None
+    return result
+
+
+def _audit_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    by_judge: dict[str, Any] = {}
+    total = accepted = 0
+    for judge, verdict, n, ok in conn.execute(
+        "SELECT judge,verdict,COUNT(*),SUM(accepted) FROM audits GROUP BY judge,verdict"
+    ):
+        stats = by_judge.setdefault(judge, {"total": 0, "accepted": 0, "by_verdict": {}})
+        stats["total"] += n
+        stats["accepted"] += ok
+        stats["by_verdict"][verdict] = {"count": n, "accepted": ok}
+        total += n
+        accepted += ok
+    return {"total": total, "accepted": accepted, "by_judge": by_judge}
+
+
+def store_stats(db_path: Path) -> dict[str, Any]:
+    with closing(_readonly(db_path)) as conn:
+        conn.execute("BEGIN")
+        count, passed, tokens_in, tokens_out, raw, stored = conn.execute(
+            f"SELECT {_RUN_METRICS}, COALESCE(SUM(raw_trace_bytes),0), COALESCE(SUM(stored_trace_bytes),0) FROM runs"
+        ).fetchone()
+        result = _bucket(count, passed, tokens_in, tokens_out)
+        result.update({
+            "raw_trace_bytes": raw, "stored_trace_bytes": stored, "dedup_ratio": _dedup_ratio(raw, stored),
+            "prefixes_count": conn.execute("SELECT COUNT(*) FROM prefixes").fetchone()[0],
+            "flag_counts": dict(conn.execute("SELECT value,COUNT(*) FROM runs,json_each(flags_json) GROUP BY value")),
+            "by_model": _by_model(conn), "audit_summary": _audit_summary(conn),
+        })
+        for field in ("task", "mode"):
+            rows = conn.execute(f"SELECT {field},{_RUN_METRICS} FROM runs GROUP BY {field}")
+            result[f"by_{field}"] = {key: _bucket(n, p, ti, to) for key, n, p, ti, to in rows}
+        return result
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
+    sub = parser.add_subparsers(dest="command", required=True)
+    ingest = sub.add_parser("ingest")
+    ingest.add_argument("path", type=Path)
+    ingest.add_argument("--audits", type=Path)
+    query = sub.add_parser("query")
+    query.add_argument("--sql", required=True)
+    query.add_argument("--limit", type=int, default=500)
+    search = sub.add_parser("search")
+    search.add_argument("query")
+    search.add_argument("--limit", type=int, default=25)
+    for command in (ingest, query, search, sub.add_parser("stats")):
+        command.add_argument("--db", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "ingest":
+            result = ingest_path(args.db, args.path, args.audits)
+        elif args.command == "query":
+            result = query_sql(args.db, args.sql, args.limit)
+        elif args.command == "search":
+            result = search_traces(args.db, args.query, args.limit)
+        else:
+            result = store_stats(args.db)
+        print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False, default=bytes.hex))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

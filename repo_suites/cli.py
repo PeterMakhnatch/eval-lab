@@ -11,6 +11,16 @@ from typing import Any, NoReturn
 
 from . import builder, spec
 
+MODULES = {
+    "sim": "sim",
+    "docker-smoke": "docker_smoke",
+    "analyze": "analyze",
+    "audit": "audit",
+    "run": "runner",
+    "monitor": "monitor",
+    "store": "store",
+}
+
 
 class UsageError(Exception):
     pass
@@ -108,12 +118,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         if not args:
-            raise UsageError("expected generate, sim, docker-smoke, analyze, or audit")
+            raise UsageError("expected generate, sim, docker-smoke, analyze, audit, run, monitor, or store")
         command, rest = args[0], args[1:]
         if command == "generate":
             return _generate(rest)
-        if command in ("sim", "docker-smoke", "analyze", "audit"):
-            module = importlib.import_module("." + command.replace("-", "_"), __package__)
+        if command in MODULES:
+            module = importlib.import_module("." + MODULES[command], __package__)
             result = module.main(rest)
             return int(result or 0)
         raise UsageError(f"unknown command: {command}")

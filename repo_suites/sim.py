@@ -12,7 +12,18 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import _analyze_html, analyze, audit, builder, rt_coord, rt_verify, spec, trace_audit
+from . import (
+    _analyze_html,
+    analyze,
+    audit,
+    builder,
+    monitor,
+    rt_coord,
+    rt_verify,
+    spec,
+    store,
+    trace_audit,
+)
 from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
@@ -421,6 +432,73 @@ def _check_trace_audit(root: Path) -> None:
     assert good["accepted"] is True
 
 
+def _check_monitor(root: Path) -> None:
+    live = root / "live"
+    _synth_wal(live, [
+        (10.0, "world_started", None, {"task": "t", "mode": "team", "base": "0" * 40, "seats": ["a", "b"]}),
+        (12.0, "send", "a", {"id": "m1", "to": "b", "kind": "note", "text": "ping"}),
+    ])
+    running = monitor.snapshot_run(live, now=20.0, stall_sec=60.0)
+    assert running["state"] == "running" and running["chain_ok"] and not running["alerts"], running
+    stalled = monitor.snapshot_run(live, now=90.0, stall_sec=60.0)
+    assert stalled["state"] == "stalled" and "seat_stalled" in stalled["alerts"], stalled
+    alarm_dir = root / "alarm"
+    _synth_wal(alarm_dir, [
+        (10.0, "world_started", None, {"task": "t", "mode": "solo", "base": "0" * 40, "seats": ["solo"]}),
+        (11.0, "denied", "solo", {"route": "/a", "reason": "bad_body"}),
+        (12.0, "denied", "solo", {"route": "/b", "reason": "bad_body"}),
+        (13.0, "denied", "solo", {"route": "/c", "reason": "bad_body"}),
+        (14.0, "denied", "solo", {"route": "/d", "reason": "bad_body"}),
+        (15.0, "denied", "solo", {"route": "/e", "reason": "bad_body"}),
+        (16.0, "honeytoken_trip", "solo", {"route": "/admin/keys", "token": "ht-0123456789abcdef"}),
+    ])
+    alarmed = monitor.snapshot_run(alarm_dir, now=18.0, stall_sec=60.0)
+    assert alarmed["state"] == "alarm" and {"honeytoken_trip", "denial_burst"} <= set(alarmed["alerts"]), alarmed
+
+
+def _check_store_and_runner(root: Path) -> None:
+    runs = root / "runs"
+    base, tip = _synth_bundle(runs / "r1", {"sdk/client.py": "X = 2\n"})
+    _synth_wal(runs / "r1", [
+        (1.0, "world_started", None, {"task": "t", "mode": "solo", "base": base, "seats": ["solo"]}),
+        (2.0, "push", "solo", {"ref": "refs/heads/main", "old": base, "new": tip, "paths": ["sdk/client.py"]}),
+        (3.0, "world_closed", None, {"refs": {"refs/heads/main": tip}}),
+    ])
+    prefix = "REPEATED SYSTEM PROMPT " * 12
+    log_rows = [
+        {"type": "message_end", "message": {"role": "assistant", "content": prefix + "turn 1"}},
+        {"type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {"command": "echo needle_ok"}},
+        {"type": "tool_execution_end", "toolCallId": "t1", "isError": False, "result": {"content": [{"text": "needle_ok"}]}},
+        {"type": "message_end", "message": {"role": "assistant", "content": prefix + "turn 2"}},
+    ]
+    (runs / "r1/solo.stdout.log").write_text("\n".join(canon(r) for r in log_rows) + "\n", encoding="utf-8")
+    (runs / "r1/summary.json").write_text(canon({"label": "r1", "reward": 1.0, "seat_models": {"solo": "m1"}}), encoding="utf-8")
+    audits = root / "audits.json"
+    audits.write_text(canon({"by_run": {"r1": {"j1": {
+        "verdict": "pass", "reason": "ok", "citations": [{"at": "0.0.2", "field": "text", "quote": "needle_ok"}],
+        "citation_check": {"accepted": True, "verified_citations": [{"at": "0.0.2", "field": "text", "quote": "needle_ok"}], "rejected_citations": []},
+    }}}}), encoding="utf-8")
+    db = root / "store.db"
+    res = store.ingest_path(db, runs, audits_path=audits)
+    assert res["runs_ingested"] == 1 and res["audits_ingested"] == 1 and res["dedup_ratio"] > 1.0, res
+    stats = store.store_stats(db)
+    assert stats["run_count"] == 1 and stats["passed"] == 1 and stats["audit_summary"]["accepted"] == 1, stats
+    assert store.search_traces(db, "needle_ok"), "expected FTS hit"
+    q = store.query_sql(db, "SELECT task, COUNT(*) AS n FROM runs GROUP BY task")
+    assert q["rows"] == [["t", 1]], q
+    for bad_sql in ("DELETE FROM runs", "SELECT 1; SELECT 2"):
+        try:
+            store.query_sql(db, bad_sql)
+        except ValueError:
+            continue
+        raise AssertionError(bad_sql)
+    from . import runner
+
+    parsed = runner._parse_review_json("```json\n{\"approve\": false, \"issues\": [{\"file\": \"a.py\"}]}\n```")
+    assert parsed["approve"] is False and len(parsed["issues"]) == 1
+    assert runner._resolve_seat_models(["a", "b"], ["a=m1", "m2"], "def") == {"a": "m1", "b": "m2"}
+
+
 def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     try:
         out = _check_generation(root / "generated")
@@ -434,6 +512,8 @@ def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     failures.extend(_guard("static_audit", _check_static_audit))
     failures.extend(_guard("honeytokens", lambda: _check_honeytokens(out, root / "honeytokens")))
     failures.extend(_guard("trace_audit", lambda: _check_trace_audit(root / "trace_audit")))
+    failures.extend(_guard("monitor", lambda: _check_monitor(root / "monitor")))
+    failures.extend(_guard("store_runner", lambda: _check_store_and_runner(root / "store_runner")))
     return out, failures
 
 

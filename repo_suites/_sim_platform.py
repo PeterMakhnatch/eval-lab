@@ -34,6 +34,7 @@ from . import (
     replay,
     search,
     seat_stats,
+    seed_audit,
     sla_report,
     store,
     trace_audit,
@@ -244,6 +245,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("prompt_budget", prompt_budget.run_dst),
     ("cost_forecast", cost_forecast.run_dst),
     ("trace_diff", trace_diff.run_dst),
+    ("seed_audit", seed_audit.run_dst),
 )
 
 

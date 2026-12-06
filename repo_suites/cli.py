@@ -43,6 +43,7 @@ MODULES = {
     "bundle-stats": "bundle_stats",
     "cli-parity": "cli_parity",
     "outliers": "outliers",
+    "flaky": "flaky",
 }
 
 

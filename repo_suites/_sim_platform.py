@@ -21,6 +21,7 @@ from . import (
     drift,
     economics,
     export_data,
+    flaky,
     harbor_export,
     health,
     matrix,
@@ -232,6 +233,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("bundle_stats", bundle_stats.run_dst),
     ("cli_parity", cli_parity.run_dst),
     ("outliers", outliers.run_dst),
+    ("flaky", flaky.run_dst),
 )
 
 

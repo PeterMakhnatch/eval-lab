@@ -28,6 +28,7 @@ MODULES = {
     "search": "search",
     "harbor-export": "harbor_export",
     "matrix": "matrix",
+    "budget": "budget",
 }
 
 

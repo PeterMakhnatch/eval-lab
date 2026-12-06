@@ -358,7 +358,7 @@ def _summary(args: argparse.Namespace, run: _Run, outcome: dict[str, Any], secon
 
 
 def _maybe_ingest(db: str | None, out_dir: Path) -> None:
-    if db is None:
+    if not db:
         return
     store = importlib.import_module(".store", __package__)
     store.ingest_path(Path(db), out_dir)

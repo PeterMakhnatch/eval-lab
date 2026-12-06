@@ -31,6 +31,7 @@ MODULES = {
     "budget": "budget",
     "export-data": "export_data",
     "doctor": "doctor",
+    "diff-runs": "diff_runs",
 }
 
 

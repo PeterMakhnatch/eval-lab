@@ -47,6 +47,7 @@ MODULES = {
     "wal-verify": "wal_verify",
     "sla-report": "sla_report",
     "prompt-budget": "prompt_budget",
+    "cost-forecast": "cost_forecast",
 }
 
 

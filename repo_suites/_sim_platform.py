@@ -11,6 +11,7 @@ from . import (
     blame,
     compare,
     economics,
+    harbor_export,
     health,
     monitor,
     replay,
@@ -198,6 +199,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("replay", replay.run_dst),
     ("health", health.run_dst),
     ("search", search.run_dst),
+    ("harbor_export", harbor_export.run_dst),
 )
 
 

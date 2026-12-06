@@ -35,6 +35,7 @@ from . import (
     store,
     trace_audit,
     triage,
+    wal_verify,
 )
 from .rt_common import GENESIS, canon, make_row, run_git, seed_commit
 
@@ -234,6 +235,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("cli_parity", cli_parity.run_dst),
     ("outliers", outliers.run_dst),
     ("flaky", flaky.run_dst),
+    ("wal_verify", wal_verify.run_dst),
 )
 
 

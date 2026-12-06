@@ -25,6 +25,7 @@ MODULES = {
     "econ": "economics",
     "replay": "replay",
     "health": "health",
+    "search": "search",
 }
 
 

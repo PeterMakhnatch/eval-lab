@@ -5,7 +5,19 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import analyze, audit, blame, compare, economics, health, monitor, replay, store, trace_audit
+from . import (
+    analyze,
+    audit,
+    blame,
+    compare,
+    economics,
+    health,
+    monitor,
+    replay,
+    search,
+    store,
+    trace_audit,
+)
 from .rt_common import GENESIS, canon, make_row, run_git, seed_commit
 
 Guard = Callable[[str, Callable[[], None]], list[dict[str, Any]]]
@@ -185,6 +197,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("economics", economics.run_dst),
     ("replay", replay.run_dst),
     ("health", health.run_dst),
+    ("search", search.run_dst),
 )
 
 

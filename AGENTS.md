@@ -15,8 +15,8 @@
 
 1. Keep the primary checkout on `main`. Create an owned branch and Git worktree from current `origin/main`. Work only in that worktree.
 2. Run `make sync`. Edit only the assigned scope. Do not reset, stash, overwrite, or delete another writer's work.
-3. Run `make gate`. For a failing simulation seed, reproduce it with `uv run python -m evallab.sim check` and retain its regression entry.
-4. Commit only your changes. Run `make land` from the clean worktree. It serializes landing, rebases onto `origin/main`, runs the gate, and pushes to `main`.
+3. Run `make gate` (fast `repo_suites` ruff, typecheck, TigerStyle, audit, and DST check).
+4. Commit only your changes, push your branch, open a GitHub PR (`gh pr create`), and merge via `gh pr merge --squash --delete-branch` (or run `make land` for serialized direct main push).
 
 On demand:
 - `scripts/gates/lessons` checks statistical evidence, lineage, and freshness.

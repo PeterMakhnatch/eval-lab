@@ -37,6 +37,7 @@ from . import (
     sla_report,
     store,
     trace_audit,
+    trace_diff,
     triage,
     wal_verify,
 )
@@ -242,6 +243,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("sla_report", sla_report.run_dst),
     ("prompt_budget", prompt_budget.run_dst),
     ("cost_forecast", cost_forecast.run_dst),
+    ("trace_diff", trace_diff.run_dst),
 )
 
 

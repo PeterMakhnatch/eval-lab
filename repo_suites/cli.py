@@ -48,6 +48,7 @@ MODULES = {
     "sla-report": "sla_report",
     "prompt-budget": "prompt_budget",
     "cost-forecast": "cost_forecast",
+    "trace-diff": "trace_diff",
 }
 
 

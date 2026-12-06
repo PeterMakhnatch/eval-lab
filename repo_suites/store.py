@@ -507,6 +507,23 @@ def cross_audit_summary(db_path: Path) -> dict[str, Any]:
     }
 
 
+def format_reliability_md(rel: Mapping[str, Any]) -> str:
+    lines = ["| Mode | Passed | Pass Rate | pass@2 | 95% Wilson CI |", "|---|---|---|---|---|"]
+    for mode, row in sorted(rel.get("modes", {}).items()):
+        lines.append(
+            f"| `{mode}` | {row['passed']}/{row['runs']} | {100.0 * row['pass_rate']:.1f}% | "
+            f"{100.0 * row['pass_at_2']:.1f}% | [{100.0 * row['ci_low']:.1f}%, {100.0 * row['ci_high']:.1f}%] |"
+        )
+    ov = rel.get("overall", {})
+    if ov:
+        lines.append("")
+        lines.append(
+            f"Overall ({ov.get('passed', 0)}/{ov.get('runs', 0)}): {100.0 * ov.get('pass_rate', 0.0):.1f}% "
+            f"(pass@2 {100.0 * ov.get('pass_at_2', 0.0):.1f}%, 95% CI [{100.0 * ov.get('ci_low', 0.0):.1f}%, {100.0 * ov.get('ci_high', 0.0):.1f}%])."
+        )
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -525,6 +542,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     diff.add_argument("left")
     diff.add_argument("right")
     rel = sub.add_parser("reliability")
+    rel.add_argument("--markdown", action="store_true")
     cross = sub.add_parser("cross-audit")
     for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel, cross):
         command.add_argument("--db", required=True, type=Path)
@@ -545,7 +563,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "diff":
             result = diff_runs(args.db, args.left, args.right)
         elif args.command == "reliability":
-            result = reliability(args.db)
+            rel_data = reliability(args.db)
+            if args.markdown:
+                print(format_reliability_md(rel_data))
+                return 0
+            result = rel_data
         elif args.command == "cross-audit":
             result = cross_audit_summary(args.db)
         else:

@@ -26,6 +26,7 @@ from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
     LEASE,
+    OUTBOX,
     SAGA,
     WEBHOOK,
     Scenario,
@@ -54,7 +55,7 @@ SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
-HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT)
+HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX)
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:

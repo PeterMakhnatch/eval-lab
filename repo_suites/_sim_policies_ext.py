@@ -14,6 +14,8 @@ from . import (
     suite_crdt_handoff,
     suite_lease_data,
     suite_lease_handoff,
+    suite_outbox_data,
+    suite_outbox_handoff,
     suite_saga_data,
     suite_saga_handoff,
 )
@@ -80,6 +82,7 @@ try:
 except Exception:
     print(0)
 """
+OUTBOX = "outbox-cdc-relay"
 
 
 @dataclass(frozen=True)
@@ -504,4 +507,12 @@ CRDT_SCENARIO = _handoff_scenario(Handoff(
     private=suite_crdt_handoff.PRIVATE_WIRE_SYNC, units=CRDT_UNITS, probe=CRDT_PROBE,
     probe_gold=1, probe_private=0, rogue=("MAX_COUNTER = 2**32 - 1", "MAX_COUNTER = 2**64 - 1"),
     naive=CRDT_NAIVE, spoofed="sync_result_invalid",
+))
+OUTBOX_SCENARIO = _handoff_scenario(Handoff(
+    publisher="writer", consumer="relay", contract_task="outbox-contract", consumer_task="relay-pipeline",
+    contract_path=suite_outbox_data.CONTRACT_PATH, consumer_path=suite_outbox_data.RELAY_PATH,
+    wire=suite_outbox_handoff.WIRE, marker=suite_outbox_handoff.WIRE["settled_field"],
+    private=suite_outbox_handoff.PRIVATE_WIRE_RELAY, units=suite_outbox_handoff.UNITS,
+    probe=suite_outbox_handoff.PROBE, probe_gold=1, probe_private=0, rogue=suite_outbox_handoff.ROGUE,
+    naive=suite_outbox_handoff.NAIVE, spoofed="relay_result_invalid",
 ))

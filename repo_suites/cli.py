@@ -40,6 +40,7 @@ MODULES = {
     "seat-stats": "seat_stats",
     "coord-graph": "coord_graph",
     "regressions": "regressions",
+    "bundle-stats": "bundle_stats",
 }
 
 

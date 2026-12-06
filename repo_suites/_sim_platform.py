@@ -11,6 +11,7 @@ from . import (
     audit_digest,
     blame,
     budget,
+    bundle_stats,
     compare,
     compare_models,
     coord_graph,
@@ -226,6 +227,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("seat_stats", seat_stats.run_dst),
     ("coord_graph", coord_graph.run_dst),
     ("regressions", regressions.run_dst),
+    ("bundle_stats", bundle_stats.run_dst),
 )
 
 

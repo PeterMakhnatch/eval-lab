@@ -9,6 +9,7 @@ from . import (
     analyze,
     audit,
     blame,
+    budget,
     compare,
     economics,
     harbor_export,
@@ -202,6 +203,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("search", search.run_dst),
     ("harbor_export", harbor_export.run_dst),
     ("matrix", matrix.run_dst),
+    ("budget", budget.run_dst),
 )
 
 

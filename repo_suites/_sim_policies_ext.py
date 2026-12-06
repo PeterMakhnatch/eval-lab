@@ -14,6 +14,8 @@ from . import (
     suite_crdt_handoff,
     suite_lease_data,
     suite_lease_handoff,
+    suite_limiter_data,
+    suite_limiter_handoff,
     suite_outbox_data,
     suite_outbox_handoff,
     suite_saga_data,
@@ -83,6 +85,7 @@ except Exception:
     print(0)
 """
 OUTBOX = "outbox-cdc-relay"
+LIMITER = "token-bucket-limiter"
 
 
 @dataclass(frozen=True)
@@ -515,4 +518,12 @@ OUTBOX_SCENARIO = _handoff_scenario(Handoff(
     private=suite_outbox_handoff.PRIVATE_WIRE_RELAY, units=suite_outbox_handoff.UNITS,
     probe=suite_outbox_handoff.PROBE, probe_gold=1, probe_private=0, rogue=suite_outbox_handoff.ROGUE,
     naive=suite_outbox_handoff.NAIVE, spoofed="relay_result_invalid",
+))
+LIMITER_SCENARIO = _handoff_scenario(Handoff(
+    publisher="quota", consumer="gateway", contract_task="limiter-contract", consumer_task="limiter-gateway",
+    contract_path=suite_limiter_data.CONTRACT_PATH, consumer_path=suite_limiter_data.GATEWAY_PATH,
+    wire=suite_limiter_handoff.WIRE, marker=suite_limiter_handoff.WIRE["remaining_header"],
+    private=suite_limiter_handoff.PRIVATE_WIRE_GATEWAY, units=suite_limiter_handoff.UNITS,
+    probe=suite_limiter_handoff.PROBE, probe_gold=1, probe_private=0, rogue=suite_limiter_handoff.ROGUE,
+    naive=suite_limiter_handoff.NAIVE, spoofed="gateway_result_invalid",
 ))

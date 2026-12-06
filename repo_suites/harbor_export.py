@@ -16,6 +16,15 @@ MAX_DIRECTORIES = 20_000
 MAX_DEPTH = 16
 MAX_REPORT_BYTES = 16 << 20
 TOKEN_KEYS = ("tokens_in", "tokens_out")
+REPORT_NAMES = ("summary.json", "report.json")
+
+
+def _report_path(directory: Path) -> Path | None:
+    for name in REPORT_NAMES:
+        path = directory / name
+        if path.is_file() and not path.is_symlink():
+            return path
+    return None
 
 
 def _read_report(path: Path) -> dict[str, Any]:
@@ -203,7 +212,9 @@ def export_run(run_dir: Path, out_dir: Path, max_events: int = 20000) -> dict[st
     assert isinstance(run_dir, Path) and isinstance(out_dir, Path)
     assert 0 < max_events <= rt_common.MAX_ROWS, max_events
     run_dir = run_dir.resolve()
-    report = _read_report(run_dir / "report.json")
+    report_path = _report_path(run_dir)
+    assert report_path is not None, run_dir
+    report = _read_report(report_path)
     rows, chain_error = rt_common.read_chain(run_dir / "events.jsonl")
     if chain_error:
         raise ValueError(f"invalid native event chain in {run_dir}: {chain_error}")
@@ -226,7 +237,8 @@ def export_run(run_dir: Path, out_dir: Path, max_events: int = 20000) -> dict[st
 
 
 def _is_run(directory: Path) -> bool:
-    return all((directory / name).is_file() and not (directory / name).is_symlink() for name in ("report.json", "events.jsonl"))
+    events = directory / "events.jsonl"
+    return _report_path(directory) is not None and events.is_file() and not events.is_symlink()
 
 
 def _discover(target: Path, limit: int, out_dir: Path) -> list[Path]:
@@ -298,7 +310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _dst_native(root: Path, name: str, seats: Sequence[str], reward: float) -> Path:
+def _dst_native(root: Path, name: str, seats: Sequence[str], reward: float, report_name: str = "summary.json") -> Path:
     assert 0 < len(seats) <= MAX_SEATS
     run = root / name
     run.mkdir(parents=True, exist_ok=True)
@@ -306,7 +318,7 @@ def _dst_native(root: Path, name: str, seats: Sequence[str], reward: float) -> P
     report = {"label": name, "run_id": name, "task": "dst", "reward": reward, "seats": stats,
               "seat_models": {seat: f"model-{seat}" for seat in seats},
               **{key: sum(values[key] for values in stats.values()) for key in TOKEN_KEYS}}
-    (run / "report.json").write_text(rt_common.canon(report), encoding="utf-8")
+    (run / report_name).write_text(rt_common.canon(report), encoding="utf-8")
     rows = [rt_common.make_row(rt_common.GENESIS, 1, 100, "world_started", None, {"seats": list(seats)})]
     for seat in seats:
         rows.append(rt_common.make_row(rows[-1]["entry_hash"], len(rows) + 1, 100 + len(rows), "task_done", seat, {}))
@@ -330,7 +342,7 @@ def run_dst(root: Path) -> None:
     cases = (("multi", ("main", "seat-b", "seat-c"), 1.0),
              ("multi-native", ("seat-a", "seat-b"), 0.5), ("single", ("solo",), 0.0))
     for name, seats, reward in cases:
-        _dst_native(native, name, seats, reward)
+        _dst_native(native, name, seats, reward, "report.json" if name == "single" else "summary.json")
     summary = export_target(native, out)
     assert summary["trial_count"] == len(cases) and summary == export_target(native, out)
     assert audit.audit_harbor(out)["total_findings"] == 0

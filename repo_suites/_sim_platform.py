@@ -25,6 +25,7 @@ from . import (
     health,
     matrix,
     monitor,
+    outliers,
     prune,
     regressions,
     replay,
@@ -230,6 +231,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("regressions", regressions.run_dst),
     ("bundle_stats", bundle_stats.run_dst),
     ("cli_parity", cli_parity.run_dst),
+    ("outliers", outliers.run_dst),
 )
 
 

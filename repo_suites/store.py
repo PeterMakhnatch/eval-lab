@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -349,6 +349,56 @@ def store_stats(db_path: Path) -> dict[str, Any]:
         return result
 
 
+def leaderboard(db_path: Path) -> dict[str, Any]:
+    modes: dict[str, Any] = {}
+    tasks: dict[str, dict[str, Any]] = {}
+    total_runs = total_passed = 0
+    with closing(_readonly(db_path)) as conn:
+        for mode, runs, passed, avg_wall, tokens in conn.execute(
+            "SELECT mode, COUNT(*), COALESCE(SUM(CASE WHEN reward=1 THEN 1 ELSE 0 END),0), "
+            "COALESCE(ROUND(AVG(wall_seconds),1),0.0), COALESCE(SUM(tokens_in+tokens_out),0) "
+            "FROM runs GROUP BY mode ORDER BY mode"
+        ):
+            total_runs += int(runs)
+            total_passed += int(passed)
+            modes[str(mode)] = {
+                "runs": int(runs), "passed": int(passed),
+                "pass_rate": round(passed / runs, 4) if runs else 0.0,
+                "avg_wall": float(avg_wall), "tokens": int(tokens),
+            }
+        for task, mode, runs, passed, avg_wall, tokens in conn.execute(
+            "SELECT task, mode, COUNT(*), COALESCE(SUM(CASE WHEN reward=1 THEN 1 ELSE 0 END),0), "
+            "COALESCE(ROUND(AVG(wall_seconds),1),0.0), COALESCE(SUM(tokens_in+tokens_out),0) "
+            "FROM runs GROUP BY task, mode ORDER BY task, mode"
+        ):
+            tasks.setdefault(str(task), {})[str(mode)] = {
+                "runs": int(runs), "passed": int(passed),
+                "avg_wall": float(avg_wall), "tokens": int(tokens),
+            }
+    return {"run_count": total_runs, "passed": total_passed, "modes": modes, "tasks": tasks}
+
+
+def format_leaderboard_md(board: Mapping[str, Any]) -> str:
+    cols = ("solo", "team", "silent", "review-loop")
+    lines = ["| Task | " + " | ".join(cols) + " |", "|---|" + "|".join("---" for _ in cols) + "|"]
+    for task, by_mode in sorted(board.get("tasks", {}).items()):
+        cells = [
+            f"{m['passed']}/{m['runs']} ({m['avg_wall']:.1f}s)" if (m := by_mode.get(col)) else "-"
+            for col in cols
+        ]
+        lines.append(f"| `{task}` | " + " | ".join(cells) + " |")
+    modes = board.get("modes", {})
+    summary = ", ".join(
+        f"`{col}` {m['passed']}/{m['runs']} ({round(100 * m['pass_rate'], 1)}%)"
+        for col in cols
+        if (m := modes.get(col))
+    )
+    if summary:
+        lines.append("")
+        lines.append(f"Totals ({board.get('passed', 0)}/{board.get('run_count', 0)} passed): {summary}.")
+    return "\n".join(lines)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -361,7 +411,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     search = sub.add_parser("search")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=25)
-    for command in (ingest, query, search, sub.add_parser("stats")):
+    board = sub.add_parser("leaderboard")
+    board.add_argument("--markdown", action="store_true")
+    for command in (ingest, query, search, sub.add_parser("stats"), board):
         command.add_argument("--db", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -371,6 +423,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = query_sql(args.db, args.sql, args.limit)
         elif args.command == "search":
             result = search_traces(args.db, args.query, args.limit)
+        elif args.command == "leaderboard":
+            board_data = leaderboard(args.db)
+            if args.markdown:
+                print(format_leaderboard_md(board_data))
+                return 0
+            result = board_data
         else:
             result = store_stats(args.db)
         print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False, default=bytes.hex))

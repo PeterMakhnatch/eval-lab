@@ -20,6 +20,7 @@ MODULES = {
     "monitor": "monitor",
     "store": "store",
     "control-room": "control_room",
+    "compare": "compare",
 }
 
 

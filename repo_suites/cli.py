@@ -21,6 +21,7 @@ MODULES = {
     "store": "store",
     "control-room": "control_room",
     "compare": "compare",
+    "blame": "blame",
 }
 
 

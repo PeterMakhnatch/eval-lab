@@ -231,6 +231,11 @@ def _check_modes(out: Path, root: Path) -> None:
 
 
 def _seeds(args: Sequence[str]) -> tuple[int, ...]:
+    if tuple(args) in (("-h",), ("--help",)):
+        print(USAGE)
+        print("Run deterministic multi-agent simulations.")
+        print("Use --seed N to select seeds; default seeds are 3 and 17, plus recorded regressions.")
+        raise SystemExit(0)
     rest = list(args[1:] if args[:1] == ["check"] else args)
     flags_valid = all(flag == "--seed" for flag in rest[::2])
     if len(rest) % 2 or not flags_valid or not all(raw.isdigit() for raw in rest[1::2]):

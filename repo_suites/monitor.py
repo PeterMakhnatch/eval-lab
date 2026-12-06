@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import trace_audit
+from . import harbor_import, trace_audit
 from .rt_common import GENESIS, MAX_ROW_BYTES, MAX_ROWS, canon, check_row
 
 MAX_RUNS, MAX_SEATS, MAX_SEAT_CHARS, MAX_DIR_ENTRIES = 256, 64, 64, 4_096
@@ -238,8 +238,50 @@ def discover_runs(target: Path) -> list[Path]:
     return runs
 
 
+def _snapshot_harbor(path: Path) -> dict[str, Any]:
+    report, trace = harbor_import.load_harbor_run(path)
+    seats = {
+        seat: {
+            "model": report["seat_models"].get(seat),
+            "events": 0,
+            "denied": 0,
+            "tool_calls": stats["tool_calls"],
+            "error_calls": stats["error_calls"],
+            "tokens_in": stats["tokens_in"],
+            "tokens_out": stats["tokens_out"],
+            "near_match_loop_count": stats["near_match_loop_count"],
+            "honeytoken_hits": [],
+            "last_event_sec_ago": None,
+            "last_log_sec_ago": None,
+        }
+        for seat, stats in report["seats"].items()
+    }
+    return {
+        "path": str(path),
+        "label": report["label"],
+        "task": report["task"],
+        "mode": report["mode"],
+        "state": "closed",
+        "chain_ok": True,
+        "chain_error": "",
+        "events_count": len(trace["records"]),
+        "last_event_sec_ago": 0.0,
+        "tokens_in": report["tokens_in"],
+        "tokens_out": report["tokens_out"],
+        "tool_calls": report["tool_calls"],
+        "near_match_loop_count": report["near_match_loop_count"],
+        "alerts": report["flags"],
+        "seats": seats,
+    }
+
+
 def monitor_target(target: Path, now: float | None = None, stall_sec: float = 120.0, cache: Cache | None = None) -> dict[str, Any]:
-    runs = [snapshot_run(path, now, stall_sec, cache) for path in discover_runs(target)]
+    native_paths = discover_runs(target)
+    native_set = set(native_paths)
+    harbor_paths = [p for p in harbor_import.discover_harbor_trials(target) if p not in native_set]
+    runs = [snapshot_run(path, now, stall_sec, cache) for path in native_paths]
+    runs.extend(_snapshot_harbor(path) for path in harbor_paths[: max(0, MAX_RUNS - len(runs))])
+    runs.sort(key=lambda item: item["label"])
     states = {state: sum(run["state"] == state for run in runs) for state in STATES}
     assert sum(states.values()) == len(runs)
     return {"run_count": len(runs), "states": states, "critical_alarms": states["alarm"], "runs": runs}

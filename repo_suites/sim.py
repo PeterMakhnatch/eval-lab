@@ -522,6 +522,8 @@ def _check_harbor_import(root: Path) -> None:
     stats = store.store_stats(db)
     assert stats["by_mode"]["harbor"]["passed"] == 1 and stats["tokens_total"] == 125, stats
     assert store.search_traces(db, "harbor_needle"), "expected Harbor FTS hit"
+    mon = monitor.monitor_target(root)
+    assert mon["run_count"] == 1 and mon["states"]["closed"] == 1, mon
 
 
 def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:

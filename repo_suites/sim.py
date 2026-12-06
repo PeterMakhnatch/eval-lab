@@ -483,6 +483,8 @@ def _check_store_and_runner(root: Path) -> None:
     assert res["runs_ingested"] == 1 and res["audits_ingested"] == 1 and res["dedup_ratio"] > 1.0, res
     stats = store.store_stats(db)
     assert stats["run_count"] == 1 and stats["passed"] == 1 and stats["audit_summary"]["accepted"] == 1, stats
+    board = store.leaderboard(db)
+    assert board["run_count"] == 1 and "| Task |" in store.format_leaderboard_md(board), board
     assert store.search_traces(db, "needle_ok"), "expected FTS hit"
     q = store.query_sql(db, "SELECT task, COUNT(*) AS n FROM runs GROUP BY task")
     assert q["rows"] == [["t", 1]], q

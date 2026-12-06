@@ -25,6 +25,7 @@ from ._sim_platform import check_platform, synth_bundle, synth_wal
 from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
+    DAG,
     LEASE,
     LIMITER,
     OUTBOX,
@@ -56,7 +57,7 @@ SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
-HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER)
+HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG)
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:

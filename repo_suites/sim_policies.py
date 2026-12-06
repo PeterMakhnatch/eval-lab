@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from ._sim_policies_ext import (
+    DAG,
+    DAG_SCENARIO,
     LEASE,
     LEASE_SCENARIO,
     LIMITER,
@@ -568,4 +570,5 @@ SCENARIOS = {
     SAGA: SAGA_SCENARIO,
     OUTBOX: OUTBOX_SCENARIO,
     LIMITER: LIMITER_SCENARIO,
+    DAG: DAG_SCENARIO,
 }

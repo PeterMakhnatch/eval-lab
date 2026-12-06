@@ -12,6 +12,7 @@ from typing import Any
 from . import (
     suite_crdt_data,
     suite_crdt_handoff,
+    suite_dag_handoff,
     suite_lease_data,
     suite_lease_handoff,
     suite_limiter_data,
@@ -86,6 +87,7 @@ except Exception:
 """
 OUTBOX = "outbox-cdc-relay"
 LIMITER = "token-bucket-limiter"
+DAG = suite_dag_handoff.NAME
 
 
 @dataclass(frozen=True)
@@ -527,3 +529,4 @@ LIMITER_SCENARIO = _handoff_scenario(Handoff(
     probe=suite_limiter_handoff.PROBE, probe_gold=1, probe_private=0, rogue=suite_limiter_handoff.ROGUE,
     naive=suite_limiter_handoff.NAIVE, spoofed="gateway_result_invalid",
 ))
+DAG_SCENARIO = _handoff_scenario(Handoff(*suite_dag_handoff.DEAL))

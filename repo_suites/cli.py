@@ -29,6 +29,7 @@ MODULES = {
     "harbor-export": "harbor_export",
     "matrix": "matrix",
     "budget": "budget",
+    "export-data": "export_data",
 }
 
 

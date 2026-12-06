@@ -399,6 +399,47 @@ def format_leaderboard_md(board: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _load_run_summary(conn: sqlite3.Connection, label: str) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT run_key,label,task,mode,reward,chain_ok,wall_seconds,tokens_in,tokens_out,tool_calls,"
+        "near_match_loops,flags_json,failures_json FROM runs WHERE label=? ORDER BY ingested_at DESC, rowid DESC LIMIT 1",
+        (label,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"unknown run label: {label}")
+    flags = json.loads(row[11] or "[]")
+    failures = json.loads(row[12] or "[]")
+    audits = conn.execute("SELECT COUNT(*),COALESCE(SUM(accepted),0) FROM audits WHERE run_key=?", (row[0],)).fetchone()
+    seats = {
+        r[0]: {"model": r[1], "pushes": r[2], "tokens_in": r[3], "tokens_out": r[4], "tool_calls": r[5]}
+        for r in conn.execute("SELECT seat,model,pushes,tokens_in,tokens_out,tool_calls FROM seats WHERE run_key=?", (row[0],))
+    }
+    return {
+        "run_key": row[0], "label": row[1], "task": row[2], "mode": row[3], "reward": float(row[4]),
+        "chain_ok": bool(row[5]), "wall_seconds": round(float(row[6]), 2),
+        "tokens_in": int(row[7]), "tokens_out": int(row[8]), "tokens_total": int(row[7]) + int(row[8]),
+        "tool_calls": int(row[9]), "near_match_loops": int(row[10]), "flags": flags, "failures": failures,
+        "audits": {"total": int(audits[0]), "accepted": int(audits[1])}, "seats": seats,
+    }
+
+
+def diff_runs(db_path: Path, label_a: str, label_b: str) -> dict[str, Any]:
+    with closing(_readonly(db_path)) as conn:
+        left = _load_run_summary(conn, label_a)
+        right = _load_run_summary(conn, label_b)
+    lf, rf = set(left["flags"]), set(right["flags"])
+    delta = {
+        "reward": round(right["reward"] - left["reward"], 4),
+        "wall_seconds": round(right["wall_seconds"] - left["wall_seconds"], 2),
+        "tokens_total": right["tokens_total"] - left["tokens_total"],
+        "tool_calls": right["tool_calls"] - left["tool_calls"],
+        "near_match_loops": right["near_match_loops"] - left["near_match_loops"],
+        "flags_added": sorted(rf - lf),
+        "flags_removed": sorted(lf - rf),
+    }
+    return {"left": left, "right": right, "delta": delta}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -413,7 +454,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     search.add_argument("--limit", type=int, default=25)
     board = sub.add_parser("leaderboard")
     board.add_argument("--markdown", action="store_true")
-    for command in (ingest, query, search, sub.add_parser("stats"), board):
+    diff = sub.add_parser("diff")
+    diff.add_argument("left")
+    diff.add_argument("right")
+    for command in (ingest, query, search, sub.add_parser("stats"), board, diff):
         command.add_argument("--db", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -429,6 +473,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_leaderboard_md(board_data))
                 return 0
             result = board_data
+        elif args.command == "diff":
+            result = diff_runs(args.db, args.left, args.right)
         else:
             result = store_stats(args.db)
         print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False, default=bytes.hex))

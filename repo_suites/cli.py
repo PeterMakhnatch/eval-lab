@@ -41,6 +41,7 @@ MODULES = {
     "coord-graph": "coord_graph",
     "regressions": "regressions",
     "bundle-stats": "bundle_stats",
+    "cli-parity": "cli_parity",
 }
 
 

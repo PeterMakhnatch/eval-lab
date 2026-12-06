@@ -27,6 +27,7 @@ from . import (
     matrix,
     monitor,
     outliers,
+    prompt_budget,
     prune,
     regressions,
     replay,
@@ -238,6 +239,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("flaky", flaky.run_dst),
     ("wal_verify", wal_verify.run_dst),
     ("sla_report", sla_report.run_dst),
+    ("prompt_budget", prompt_budget.run_dst),
 )
 
 

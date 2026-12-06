@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import time
@@ -440,6 +441,42 @@ def diff_runs(db_path: Path, label_a: str, label_b: str) -> dict[str, Any]:
     return {"left": left, "right": right, "delta": delta}
 
 
+def _reliability_row(passed: int, total: int, z: float = 1.96) -> dict[str, Any]:
+    if total <= 0:
+        return {"runs": 0, "passed": 0, "pass_rate": 0.0, "pass_at_2": 0.0, "ci_low": 0.0, "ci_high": 0.0}
+    p = passed / total
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    margin = z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total) / denom
+    pass2 = (1.0 - ((total - passed) * (total - passed - 1)) / (total * (total - 1))) if total >= 2 else p
+    return {
+        "runs": int(total), "passed": int(passed), "pass_rate": round(p, 4),
+        "pass_at_2": round(pass2, 4), "ci_low": round(max(0.0, center - margin), 4),
+        "ci_high": round(min(1.0, center + margin), 4),
+    }
+
+
+def reliability(db_path: Path) -> dict[str, Any]:
+    modes: dict[str, dict[str, Any]] = {}
+    task_modes: dict[str, dict[str, Any]] = {}
+    total_runs = total_passed = 0
+    with closing(_readonly(db_path)) as conn:
+        for mode, runs, passed in conn.execute(
+            "SELECT mode, COUNT(*), COALESCE(SUM(CASE WHEN reward=1 THEN 1 ELSE 0 END),0) FROM runs GROUP BY mode ORDER BY mode"
+        ):
+            r, p = int(runs), int(passed)
+            total_runs += r
+            total_passed += p
+            modes[str(mode)] = _reliability_row(p, r)
+        for task, mode, runs, passed in conn.execute(
+            "SELECT task, mode, COUNT(*), COALESCE(SUM(CASE WHEN reward=1 THEN 1 ELSE 0 END),0) "
+            "FROM runs GROUP BY task, mode ORDER BY task, mode"
+        ):
+            task_modes.setdefault(str(task), {})[str(mode)] = _reliability_row(int(passed), int(runs))
+    return {"run_count": total_runs, "passed": total_passed, "overall": _reliability_row(total_passed, total_runs), "modes": modes, "task_modes": task_modes}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -457,7 +494,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     diff = sub.add_parser("diff")
     diff.add_argument("left")
     diff.add_argument("right")
-    for command in (ingest, query, search, sub.add_parser("stats"), board, diff):
+    rel = sub.add_parser("reliability")
+    for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel):
         command.add_argument("--db", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -475,6 +513,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = board_data
         elif args.command == "diff":
             result = diff_runs(args.db, args.left, args.right)
+        elif args.command == "reliability":
+            result = reliability(args.db)
         else:
             result = store_stats(args.db)
         print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False, default=bytes.hex))

@@ -486,6 +486,7 @@ def _check_store_and_runner(root: Path) -> None:
     board = store.leaderboard(db)
     assert board["run_count"] == 1 and "| Task |" in store.format_leaderboard_md(board), board
     assert store.diff_runs(db, "r1", "r1")["delta"]["reward"] == 0.0
+    assert store.reliability(db)["overall"]["pass_rate"] == 1.0
     assert store.search_traces(db, "needle_ok"), "expected FTS hit"
     q = store.query_sql(db, "SELECT task, COUNT(*) AS n FROM runs GROUP BY task")
     assert q["rows"] == [["t", 1]], q
@@ -516,13 +517,15 @@ def _check_harbor_import(root: Path) -> None:
         {"step_id": 2, "source": "agent", "message": "checking", "metrics": {"prompt_tokens": 100, "completion_tokens": 25},
          "tool_calls": [{"tool_call_id": "c1", "function_name": "bash", "arguments": {"command": "pytest -q"}}],
          "observation": {"results": [{"source_call_id": "c1", "content": "harbor_needle passed\nexit code 0"}]}},
-    ]}), encoding="utf-8")
+    ], "subagent_trajectories": {"reviewer": {"agent": {"model_name": "claude-fable-5-2"}, "steps": [
+        {"step_id": 1, "source": "agent", "message": "sub_needle ok", "metrics": {"prompt_tokens": 20, "completion_tokens": 5}},
+    ]}}}), encoding="utf-8")
     db = root / "harbor.db"
     res = store.ingest_path(db, root)
     assert res["runs_ingested"] == 1 and res["harbor_ingested"] == 1, res
     stats = store.store_stats(db)
-    assert stats["by_mode"]["harbor"]["passed"] == 1 and stats["tokens_total"] == 125, stats
-    assert store.search_traces(db, "harbor_needle"), "expected Harbor FTS hit"
+    assert stats["by_mode"]["harbor-multi"]["passed"] == 1 and stats["tokens_total"] == 150, stats
+    assert store.search_traces(db, "harbor_needle") and store.search_traces(db, "sub_needle"), "expected Harbor FTS hit"
     mon = monitor.monitor_target(root)
     assert mon["run_count"] == 1 and mon["states"]["closed"] == 1, mon
     ana = analyze.analyze_target(root)

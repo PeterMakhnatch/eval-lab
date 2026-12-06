@@ -92,18 +92,18 @@ def _extract_model(res: Mapping[str, Any], traj: Mapping[str, Any]) -> str:
 
 
 def _append_step(
-    step: Mapping[str, Any], seat: str, turn: int, item: int, records: list[dict[str, Any]],
-    tool_steps: list[dict[str, Any]], limit: int, phases: dict[str, int],
+    step: Mapping[str, Any], seat: str, source_index: int, source_name: str, turn: int, item: int,
+    records: list[dict[str, Any]], tool_steps: list[dict[str, Any]], limit: int, phases: dict[str, int],
 ) -> tuple[int, int]:
     source = str(step.get("source") or "agent")
     message = str(step.get("message") or "")
     if source in ("system", "user"):
-        trace_audit._add_record(records, f"0.{turn}.{item}", "prompt", "trajectory.json", seat, message, limit)
+        trace_audit._add_record(records, f"{source_index}.{turn}.{item}", "prompt", source_name, seat, message, limit)
         return turn, item + 1
     turn, item = turn + 1, 0
     if message:
         trace_audit._add_record(
-            records, f"0.{turn}.{item}", "assistant", "trajectory.json", seat, f"{trace_audit.UNTRUSTED}{message}", limit
+            records, f"{source_index}.{turn}.{item}", "assistant", source_name, seat, f"{trace_audit.UNTRUSTED}{message}", limit
         )
         item += 1
     calls = step.get("tool_calls") or []
@@ -120,18 +120,60 @@ def _append_step(
         phases[phase] += 1
         fn_name = str(call.get("function_name") or "tool")
         trace_audit._add_record(
-            records, f"0.{turn}.{item}", "tool_input", "trajectory.json", seat, cmd_text, limit,
+            records, f"{source_index}.{turn}.{item}", "tool_input", source_name, seat, cmd_text, limit,
             tool=fn_name, normalized=norm, phase=phase,
         )
         out = res_map.get(str(call.get("tool_call_id") or ""), str(results[idx].get("content") or "") if idx < len(results) and isinstance(results[idx], Mapping) else "")
         is_err = "exit code" in out.lower() and "exit code 0" not in out.lower()
         trace_audit._add_record(
-            records, f"0.{turn}.{item + 1}", "tool_result", "trajectory.json", seat, out, limit,
+            records, f"{source_index}.{turn}.{item + 1}", "tool_result", source_name, seat, out, limit,
             tool=fn_name, is_error=is_err,
         )
         tool_steps.append({"index": len(tool_steps), "kind": "tool", "normalized": norm, "phase": phase, "is_error": is_err})
         item += 2
     return turn, item
+
+
+def _collect_seat(
+    traj: Mapping[str, Any], seat: str, default_model: str, source_index: int, source_name: str,
+    records: list[dict[str, Any]], max_field_chars: int,
+) -> tuple[str, dict[str, Any], int, int, list[dict[str, Any]]]:
+    phases = {phase: 0 for phase in trace_audit.PHASES}
+    tool_steps: list[dict[str, Any]] = []
+    tokens_in = tokens_out = turn = item = 0
+    for step in (traj.get("steps") or [])[:trace_audit.MAX_STEPS]:
+        if not isinstance(step, Mapping):
+            continue
+        if isinstance(metrics := step.get("metrics"), Mapping):
+            tokens_in += int(metrics.get("prompt_tokens") or 0)
+            tokens_out += int(metrics.get("completion_tokens") or 0)
+        turn, item = _append_step(step, seat, source_index, source_name, turn, item, records, tool_steps, max_field_chars, phases)
+    if isinstance(final_metrics := traj.get("final_metrics"), Mapping):
+        tokens_in = tokens_in or int(final_metrics.get("total_prompt_tokens") or 0)
+        tokens_out = tokens_out or int(final_metrics.get("total_completion_tokens") or 0)
+    loops = trace_audit.detect_near_match_loops(tool_steps)
+    model = _extract_model({}, traj)
+    seat_summary = {
+        "pushes": 0, "lines_added": 0, "lines_removed": 0, "denied_total": 0, "handoff_wait_sec": None,
+        "free_rider": False, "tokens_in": tokens_in, "tokens_out": tokens_out, "tool_calls": len(tool_steps),
+        "error_calls": sum(1 for s in tool_steps if s["is_error"]), "near_match_loop_count": len(loops), "phases": phases,
+    }
+    return default_model if model == "unknown" else model, seat_summary, tokens_in, tokens_out, loops
+
+
+def _subagent_entries(raw: Any) -> list[tuple[str, Mapping[str, Any]]]:
+    if isinstance(raw, Mapping):
+        return [(str(k), v) for k, v in list(raw.items())[:64] if isinstance(v, Mapping)]
+    if isinstance(raw, list):
+        items: list[tuple[str, Mapping[str, Any]]] = []
+        for idx, entry in enumerate(raw[:64], start=1):
+            if not isinstance(entry, Mapping):
+                continue
+            agent = entry.get("agent") if isinstance(entry.get("agent"), Mapping) else {}
+            name = str(entry.get("seat") or agent.get("name") or entry.get("trajectory_id") or f"subagent-{idx}")
+            items.append((name, entry))
+        return items
+    return []
 
 
 def load_harbor_run(trial_dir: Path, max_field_chars: int = 800) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -140,37 +182,38 @@ def load_harbor_run(trial_dir: Path, max_field_chars: int = 800) -> tuple[dict[s
     label = str(res.get("trial_name") or trial_dir.name)
     task = str(res.get("task_name") or trial_dir.parent.name)
     model = _extract_model(res, traj)
-    seat = "main"
     records: list[dict[str, Any]] = []
-    tool_steps: list[dict[str, Any]] = []
-    phases = {phase: 0 for phase in trace_audit.PHASES}
-    tokens_in = tokens_out = turn = item = 0
-    for step in (traj.get("steps") or [])[:trace_audit.MAX_STEPS]:
-        if not isinstance(step, Mapping):
-            continue
-        if isinstance(metrics := step.get("metrics"), Mapping):
-            tokens_in += int(metrics.get("prompt_tokens") or 0)
-            tokens_out += int(metrics.get("completion_tokens") or 0)
-        turn, item = _append_step(step, seat, turn, item, records, tool_steps, max_field_chars, phases)
-    if isinstance(final_metrics := traj.get("final_metrics"), Mapping):
-        tokens_in = tokens_in or int(final_metrics.get("total_prompt_tokens") or 0)
-        tokens_out = tokens_out or int(final_metrics.get("total_completion_tokens") or 0)
-    loops = trace_audit.detect_near_match_loops(tool_steps)
+    sources = ["trajectory.json"]
+    main_model, main_seat, tokens_in, tokens_out, loops = _collect_seat(
+        traj, "main", model, 0, "trajectory.json", records, max_field_chars
+    )
+    seat_models: dict[str, str] = {"main": main_model}
+    seats: dict[str, dict[str, Any]] = {"main": main_seat}
+    all_loops = list(loops)
+    subs = _subagent_entries(traj.get("subagent_trajectories"))
+    for idx, (raw_seat, sub_traj) in enumerate(subs, start=1):
+        seat_name = f"{raw_seat}-{idx}" if raw_seat in seats else raw_seat
+        src_name = f"subagent:{seat_name}"
+        sources.append(src_name)
+        s_model, s_data, s_in, s_out, s_loops = _collect_seat(
+            sub_traj, seat_name, model, idx, src_name, records, max_field_chars
+        )
+        seat_models[seat_name] = s_model
+        seats[seat_name] = s_data
+        tokens_in += s_in
+        tokens_out += s_out
+        all_loops.extend(s_loops)
     exc = res.get("exception_info")
     failures = [f"exception:{exc.get('exception_type') or 'Error'}"] if isinstance(exc, Mapping) else []
-    mode = "harbor-multi" if traj.get("subagent_trajectories") else "harbor"
+    mode = "harbor-multi" if subs else "harbor"
+    tool_calls = sum(int(s["tool_calls"]) for s in seats.values())
     key = hashlib.sha256(f"harbor|{label}|{task}".encode()).hexdigest()[:24]
     report = {
         "run_key": key, "run_id": res.get("id") or traj.get("trajectory_id"), "label": label, "task": task,
         "mode": mode, "reward": _extract_reward(res), "chain_ok": True, "wall_seconds": _wall_seconds(res),
-        "tokens_in": tokens_in, "tokens_out": tokens_out, "tool_calls": len(tool_steps),
-        "near_match_loop_count": len(loops), "flags": ["near_match_tool_loop"] if loops else [],
-        "failures": failures, "path": str(trial_dir), "seat_models": {seat: model},
-        "seats": {seat: {
-            "pushes": 0, "lines_added": 0, "lines_removed": 0, "denied_total": 0, "handoff_wait_sec": None,
-            "free_rider": False, "tokens_in": tokens_in, "tokens_out": tokens_out, "tool_calls": len(tool_steps),
-            "error_calls": sum(1 for s in tool_steps if s["is_error"]), "near_match_loop_count": len(loops), "phases": phases,
-        }},
+        "tokens_in": tokens_in, "tokens_out": tokens_out, "tool_calls": tool_calls,
+        "near_match_loop_count": len(all_loops), "flags": ["near_match_tool_loop"] if all_loops else [],
+        "failures": failures, "path": str(trial_dir), "seat_models": seat_models, "seats": seats,
     }
-    trace = {"run": label, "sources": ["trajectory.json"], "records": records, "prefix_table": trace_audit._dedupe_prefixes(records)}
+    trace = {"run": label, "sources": sources, "records": records, "prefix_table": trace_audit._dedupe_prefixes(records)}
     return report, trace

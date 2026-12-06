@@ -12,6 +12,7 @@ from . import (
     blame,
     budget,
     bundle_stats,
+    cli_parity,
     compare,
     compare_models,
     coord_graph,
@@ -228,6 +229,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("coord_graph", coord_graph.run_dst),
     ("regressions", regressions.run_dst),
     ("bundle_stats", bundle_stats.run_dst),
+    ("cli_parity", cli_parity.run_dst),
 )
 
 

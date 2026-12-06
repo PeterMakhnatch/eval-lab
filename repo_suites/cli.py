@@ -38,6 +38,7 @@ MODULES = {
     "compare-models": "compare_models",
     "audit-digest": "audit_digest",
     "seat-stats": "seat_stats",
+    "coord-graph": "coord_graph",
 }
 
 

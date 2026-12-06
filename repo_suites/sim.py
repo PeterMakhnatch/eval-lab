@@ -40,6 +40,7 @@ from .rt_common import canon, sha256_text
 from .sim_policies import (
     API,
     CACHE,
+    LOCKS,
     MIGRATION,
     QUEUE,
     probe_mode,
@@ -57,7 +58,7 @@ SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
-HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG)
+HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, LOCKS)
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:

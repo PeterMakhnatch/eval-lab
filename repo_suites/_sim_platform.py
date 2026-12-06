@@ -11,6 +11,7 @@ from . import (
     blame,
     budget,
     compare,
+    doctor,
     economics,
     export_data,
     harbor_export,
@@ -206,6 +207,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("matrix", matrix.run_dst),
     ("budget", budget.run_dst),
     ("export_data", export_data.run_dst),
+    ("doctor", doctor.run_dst),
 )
 
 

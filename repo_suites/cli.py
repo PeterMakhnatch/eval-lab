@@ -35,6 +35,7 @@ MODULES = {
     "drift": "drift",
     "triage": "triage",
     "prune": "prune",
+    "compare-models": "compare_models",
 }
 
 

@@ -13,6 +13,7 @@ from . import (
     compare,
     diff_runs,
     doctor,
+    drift,
     economics,
     export_data,
     harbor_export,
@@ -210,6 +211,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("export_data", export_data.run_dst),
     ("doctor", doctor.run_dst),
     ("diff_runs", diff_runs.run_dst),
+    ("drift", drift.run_dst),
 )
 
 

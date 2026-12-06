@@ -32,6 +32,7 @@ MODULES = {
     "export-data": "export_data",
     "doctor": "doctor",
     "diff-runs": "diff_runs",
+    "drift": "drift",
 }
 
 

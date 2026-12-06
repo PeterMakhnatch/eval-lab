@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import analyze, rt_common, trace_audit
+from . import analyze, harbor_import, rt_common, trace_audit
 from .rt_common import canon
 
 SCHEMA_VERSION = 1
@@ -186,21 +186,56 @@ def _ingest_audits(conn: sqlite3.Connection, path: Path) -> int:
     return count
 
 
+def _discover_native(target: Path) -> list[Path]:
+    resolved = target.resolve()
+    if not resolved.exists():
+        return []
+    if (resolved / "events.jsonl").is_file():
+        return [resolved]
+    if not resolved.is_dir():
+        return []
+    return [
+        child
+        for child in sorted(resolved.iterdir())
+        if child.is_dir() and not child.is_symlink() and (child / "events.jsonl").is_file()
+    ][: analyze.MAX_RUNS]
+
+
+def _ingest_harbor_run(conn: sqlite3.Connection, trial_dir: Path) -> bool:
+    report, trace = harbor_import.load_harbor_run(trial_dir)
+    key = report["run_key"]
+    existing = conn.execute("SELECT 1 FROM runs WHERE run_key=?", (key,)).fetchone() is not None
+    if existing:
+        _clear_run(conn, key)
+    raw, stored = _store_trace(conn, key, report["label"], trace)
+    conn.execute(_UPSERT_RUN, {
+        **report, "wal_head": "", "near_match_loops": report["near_match_loop_count"],
+        "flags_json": canon(report["flags"]), "failures_json": canon(report["failures"]),
+        "raw_trace_bytes": raw, "stored_trace_bytes": stored, "ingested_at": time.time(),
+    })
+    _store_seats(conn, key, report)
+    return existing
+
+
 def ingest_path(db_path: Path, target: Path, audits_path: Path | None = None) -> dict[str, Any]:
-    dirs = analyze.discover_runs(target)
+    dirs = _discover_native(target)
+    harbor_dirs = harbor_import.discover_harbor_trials(target)
+    assert dirs or harbor_dirs, f"no repo_suites or Harbor runs found under {target}"
     with closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         _init_db(conn)
         replaced = False
         for run_dir in dirs:
             replaced |= _ingest_run(conn, run_dir)
+        for trial_dir in harbor_dirs:
+            replaced |= _ingest_harbor_run(conn, trial_dir)
         if replaced:
             _recount_storage(conn)
         audits = _ingest_audits(conn, audits_path) if audits_path is not None else 0
         prefixes, = conn.execute("SELECT COUNT(*) FROM prefixes").fetchone()
         raw, stored = conn.execute("SELECT SUM(raw_trace_bytes),SUM(stored_trace_bytes) FROM runs").fetchone()
-        return {"db": str(db_path), "runs_ingested": len(dirs), "audits_ingested": audits,
-                "prefixes_total": prefixes, "dedup_ratio": _dedup_ratio(raw, stored)}
+        return {"db": str(db_path), "runs_ingested": len(dirs) + len(harbor_dirs), "harbor_ingested": len(harbor_dirs),
+                "audits_ingested": audits, "prefixes_total": prefixes, "dedup_ratio": _dedup_ratio(raw, stored)}
 
 
 _FORBIDDEN_SQL = re.compile(

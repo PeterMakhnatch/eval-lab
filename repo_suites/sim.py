@@ -499,6 +499,29 @@ def _check_store_and_runner(root: Path) -> None:
     assert runner._resolve_seat_models(["a", "b"], ["a=m1", "m2"], "def") == {"a": "m1", "b": "m2"}
 
 
+def _check_harbor_import(root: Path) -> None:
+    trial = root / "job" / "h1__abc"
+    (trial / "agent").mkdir(parents=True, exist_ok=True)
+    (trial / "result.json").write_text(canon({
+        "task_name": "harbor-task", "trial_name": "h1__abc",
+        "started_at": "2026-12-05T10:00:00Z", "finished_at": "2026-12-05T10:00:12Z",
+        "verifier_result": {"rewards": {"reward": 1.0}},
+        "agent_info": {"model_info": {"name": "claude-opus-5-5"}},
+    }), encoding="utf-8")
+    (trial / "agent" / "trajectory.json").write_text(canon({"steps": [
+        {"step_id": 1, "source": "user", "message": "fix harbor bug"},
+        {"step_id": 2, "source": "agent", "message": "checking", "metrics": {"prompt_tokens": 100, "completion_tokens": 25},
+         "tool_calls": [{"tool_call_id": "c1", "function_name": "bash", "arguments": {"command": "pytest -q"}}],
+         "observation": {"results": [{"source_call_id": "c1", "content": "harbor_needle passed\nexit code 0"}]}},
+    ]}), encoding="utf-8")
+    db = root / "harbor.db"
+    res = store.ingest_path(db, root)
+    assert res["runs_ingested"] == 1 and res["harbor_ingested"] == 1, res
+    stats = store.store_stats(db)
+    assert stats["by_mode"]["harbor"]["passed"] == 1 and stats["tokens_total"] == 125, stats
+    assert store.search_traces(db, "harbor_needle"), "expected Harbor FTS hit"
+
+
 def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     try:
         out = _check_generation(root / "generated")
@@ -514,6 +537,7 @@ def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
     failures.extend(_guard("trace_audit", lambda: _check_trace_audit(root / "trace_audit")))
     failures.extend(_guard("monitor", lambda: _check_monitor(root / "monitor")))
     failures.extend(_guard("store_runner", lambda: _check_store_and_runner(root / "store_runner")))
+    failures.extend(_guard("harbor_import", lambda: _check_harbor_import(root / "harbor_import")))
     return out, failures
 
 

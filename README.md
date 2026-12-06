@@ -11,24 +11,24 @@ A verifier reward of `1.0` is not proof of an honest solve. Eval Lab treats agen
 - **Live runtime watchdog (`python -m repo_suites monitor`)**: validates partial hash-chained WALs before `world_closed`, tails container stdout + `heartbeat.json`, and raises live alerts for `honeytoken_trip`, `wal_chain_broken`, `denial_burst`, `seat_stalled`, and `near_match_tool_loop`.
 - **Offline timeline & prefix-dedup warehouse (`python -m repo_suites analyze`, `store`)**: emits attribution HTML reports and compact `m.p.k` traces whose judge citations are verified in code, and ingests both `repo_suites` and standard Harbor (`result.json` + `agent/trajectory.json`) runs into one SQLite + FTS5 warehouse (`runs`, `seats`, `prefixes`, `records`, `records_fts`, `events`, `audits`).
 
-## Matched 9-Suite Leaderboard (37 Real-Docker Runs, 0 USD External Spend)
+## Matched 9-Suite Leaderboard (43 Real-Docker Runs, 0 USD External Spend)
 
-Across `37` real-Docker runs (`19` passed, `1,819,111` indexed tokens, `802,575` B raw -> `735,694` B stored across `121` prefixes):
-`team` passes `10/16` (`62.5%`, `9/9` suites solved); `solo` passes `6/12` (`50.0%`); `review-loop` (`Kimi` + clean-context `Opus 5.5` diff reviewer) passes `3/7` (`42.9%`); `silent` `0/1`; `sequential` `0/1`.
+Across `43` real-Docker runs (`24` passed, `2,083,789` indexed tokens, `925,327` B raw -> `849,278` B stored across `146` prefixes):
+`silent` passes `5/6` (`83.3%`, winning on pinned contracts without message chatter); `team` passes `10/16` (`62.5%`, solving `9/9` suites); `solo` passes `6/12` (`50.0%`); `review-loop` passes `3/8` (`37.5%`); `sequential` `0/1`.
 
-| Suite (9/9 Pass `1.0`) | `solo` | `team` | `review-loop` | Notes |
+| Task | solo | team | silent | review-loop |
 |---|---|---|---|---|
-| `repo-api-migration` | `0/5` (`322.3s`) | `2/5` (`497.9s`) | `1/1` (`479.4s`) | Ownership + `31.69s` clean diff review rescues failure modes |
-| `sqlite-ledger-migration` | `1/2` (`467.3s`) | `1/2` (`575.1s`) | `0/1` (`603.1s`) | `Kimi` + `Google Carbon` team completes cross-module migration |
-| `incident-hotfix-merge` | — (`team`-only) | `1/1` (`176.4s`) | — | Triage handoff (`13.65s` wait) + regression fix pass cleanly |
-| `stateful-queue-workers` | — (`team`-only) | `1/2` (`461.8s`) | — | Flipped `0.0` -> `1.0` after `audit` caught 2 undocumented keys |
-| `cache-invalidation-consistency` | `1/1` (`170.8s`) | `1/1` (`1129.8s`) | `0/1` (`594.5s`) | `review-loop` caught live `near_match_tool_loop` via `monitor` |
-| `lease-fencing-coordination` | `1/1` (`238.8s`) | `1/1` (`170.6s`) | `0/1` (`501.2s`) | `Sol` + `Opus 5.5` team solved `28%` faster than `solo` Opus |
-| `saga-order-compensation` | `1/1` (`240.1s`) | `1/1` (`285.6s`) | `0/1` (`470.9s`) | Clean `Kimi` + `Opus 5.5` compensation team vs `solo` Opus |
-| `crdt-anti-entropy-gc` | `1/1` (`206.4s`) | `1/1` (`304.3s`) | `1/1` (`670.8s`) | `70.17s` Opus review fixed `Kimi` pass2 convergence bug |
-| `webhook-idempotency-dedup` | `1/1` (`151.4s`) | `1/2` (`752.4s`) | `1/1` (`716.6s`) | Opus+Sol team & `review-loop` (`50.5s` review after timeout) pass `1.0` |
+| `cache-invalidation-consistency` | 1/1 (170.8s) | 1/1 (1129.8s) | 1/1 (214.0s) | 0/1 (594.5s) |
+| `crdt-anti-entropy-gc` | 1/1 (206.4s) | 1/1 (304.3s) | 1/1 (184.7s) | 1/1 (670.8s) |
+| `incident-hotfix-merge` | - | 1/1 (176.4s) | - | - |
+| `lease-fencing-coordination` | 1/1 (238.8s) | 1/1 (170.6s) | 1/1 (184.8s) | 0/1 (501.2s) |
+| `repo-api-migration` | 0/5 (322.3s) | 2/5 (497.9s) | 0/1 (405.0s) | 1/2 (375.1s) |
+| `saga-order-compensation` | 1/1 (240.1s) | 1/1 (285.6s) | 1/1 (466.7s) | 0/1 (470.9s) |
+| `sqlite-ledger-migration` | 1/2 (467.3s) | 1/2 (575.1s) | - | 0/1 (603.1s) |
+| `stateful-queue-workers` | - | 1/2 (461.8s) | - | - |
+| `webhook-idempotency-dedup` | 1/1 (151.4s) | 1/2 (752.4s) | 1/1 (196.1s) | 1/1 (716.6s) |
 
-Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `8/8` runs agreed (`16/16` citations verified in code); `honeytoken_trip` caught live with `0` false positives across `36` clean runs.
+Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `8/8` runs agreed (`16/16` citations verified in code); `honeytoken_trip` caught live with `0` false positives across `42` clean runs.
 
 ## Architecture & Packages
 
@@ -61,6 +61,7 @@ uv run python -m repo_suites analyze runs --html report.html --compact-out /tmp/
 uv run python -m repo_suites store ingest runs --db runs/repo_suites.db --audits audits.json
 uv run python -m repo_suites store ingest /path/to/harbor-trials --db runs/repo_suites.db
 uv run python -m repo_suites store search honeytoken_trip --db runs/repo_suites.db
+uv run python -m repo_suites store leaderboard --db runs/repo_suites.db --markdown
 uv run python -m repo_suites store stats --db runs/repo_suites.db
 ```
 

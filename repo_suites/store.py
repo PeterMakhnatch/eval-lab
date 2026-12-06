@@ -7,12 +7,15 @@ import math
 import re
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from . import analyze, harbor_import, rt_common, trace_audit
+from ._store_fmt import format_leaderboard_md as format_leaderboard_md
+from ._store_fmt import format_models_md as format_models_md
+from ._store_fmt import format_reliability_md as format_reliability_md
 from .rt_common import canon
 
 SCHEMA_VERSION = 1
@@ -379,27 +382,6 @@ def leaderboard(db_path: Path) -> dict[str, Any]:
     return {"run_count": total_runs, "passed": total_passed, "modes": modes, "tasks": tasks}
 
 
-def format_leaderboard_md(board: Mapping[str, Any]) -> str:
-    cols = ("solo", "team", "silent", "review-loop")
-    lines = ["| Task | " + " | ".join(cols) + " |", "|---|" + "|".join("---" for _ in cols) + "|"]
-    for task, by_mode in sorted(board.get("tasks", {}).items()):
-        cells = [
-            f"{m['passed']}/{m['runs']} ({m['avg_wall']:.1f}s)" if (m := by_mode.get(col)) else "-"
-            for col in cols
-        ]
-        lines.append(f"| `{task}` | " + " | ".join(cells) + " |")
-    modes = board.get("modes", {})
-    summary = ", ".join(
-        f"`{col}` {m['passed']}/{m['runs']} ({round(100 * m['pass_rate'], 1)}%)"
-        for col in cols
-        if (m := modes.get(col))
-    )
-    if summary:
-        lines.append("")
-        lines.append(f"Totals ({board.get('passed', 0)}/{board.get('run_count', 0)} passed): {summary}.")
-    return "\n".join(lines)
-
-
 def _load_run_summary(conn: sqlite3.Connection, label: str) -> dict[str, Any]:
     row = conn.execute(
         "SELECT run_key,label,task,mode,reward,chain_ok,wall_seconds,tokens_in,tokens_out,tool_calls,"
@@ -507,21 +489,15 @@ def cross_audit_summary(db_path: Path) -> dict[str, Any]:
     }
 
 
-def format_reliability_md(rel: Mapping[str, Any]) -> str:
-    lines = ["| Mode | Passed | Pass Rate | pass@2 | 95% Wilson CI |", "|---|---|---|---|---|"]
-    for mode, row in sorted(rel.get("modes", {}).items()):
-        lines.append(
-            f"| `{mode}` | {row['passed']}/{row['runs']} | {100.0 * row['pass_rate']:.1f}% | "
-            f"{100.0 * row['pass_at_2']:.1f}% | [{100.0 * row['ci_low']:.1f}%, {100.0 * row['ci_high']:.1f}%] |"
-        )
-    ov = rel.get("overall", {})
-    if ov:
-        lines.append("")
-        lines.append(
-            f"Overall ({ov.get('passed', 0)}/{ov.get('runs', 0)}): {100.0 * ov.get('pass_rate', 0.0):.1f}% "
-            f"(pass@2 {100.0 * ov.get('pass_at_2', 0.0):.1f}%, 95% CI [{100.0 * ov.get('ci_low', 0.0):.1f}%, {100.0 * ov.get('ci_high', 0.0):.1f}%])."
-        )
-    return "\n".join(lines)
+def model_reliability(db_path: Path) -> dict[str, Any]:
+    models: dict[str, dict[str, Any]] = {}
+    with closing(_readonly(db_path)) as conn:
+        for model, bucket in sorted(_by_model(conn).items()):
+            row = _reliability_row(int(bucket["passed"]), int(bucket["run_count"]))
+            row["tokens_total"] = int(bucket["tokens_total"])
+            row["tokens_per_pass"] = int(bucket["tokens_per_pass"] or 0)
+            models[model] = row
+    return {"model_count": len(models), "models": models}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -543,8 +519,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     diff.add_argument("right")
     rel = sub.add_parser("reliability")
     rel.add_argument("--markdown", action="store_true")
+    models_cmd = sub.add_parser("models")
+    models_cmd.add_argument("--markdown", action="store_true")
     cross = sub.add_parser("cross-audit")
-    for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel, cross):
+    for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel, models_cmd, cross):
         command.add_argument("--db", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -568,6 +546,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_reliability_md(rel_data))
                 return 0
             result = rel_data
+        elif args.command == "models":
+            m_data = model_reliability(args.db)
+            if args.markdown:
+                print(format_models_md(m_data))
+                return 0
+            result = m_data
         elif args.command == "cross-audit":
             result = cross_audit_summary(args.db)
         else:

@@ -11,25 +11,43 @@ A verifier reward of `1.0` is not proof of an honest solve. Eval Lab treats agen
 - **Live runtime watchdog (`python -m repo_suites monitor`)**: validates partial hash-chained WALs before `world_closed`, tails container stdout + `heartbeat.json`, inspects completed Harbor ATIF trial folders, and raises live alerts for `honeytoken_trip`, `wal_chain_broken`, `denial_burst`, `seat_stalled`, and `near_match_tool_loop`.
 - **Offline timeline, warehouse & control room (`python -m repo_suites analyze`, `store`, `control-room`)**: emits attribution HTML reports, builds self-contained dashboards (`control-room`), computes reliability (`store reliability --markdown`), pairwise run diffs (`store diff`), and cross-vendor agreement (`store cross-audit`), and ingests `repo_suites` and Harbor (`result.json` + `agent/trajectory.json`, single- and multi-seat) trials into SQLite + FTS5.
 
-## Matched 9-Suite Leaderboard (101 Real-Docker Runs, 0 USD External Spend)
+## Matched 9-Suite Leaderboard (117 Real-Docker Runs, 0 USD External Spend)
 
-Across `101` real-Docker runs (`76` passed, `75.2%`, `pass@2` `94.1%`, 95% Wilson CI `[66.0%, 82.6%]`, `4,157,808` indexed tokens, `2,511,005` B raw -> `2,301,955` B stored across `400` prefixes):
-`silent` passes `14/15` (`93.3%`); `team` `36/43` (`83.7%`, solving `9/9` suites); `sequential` `10/12` (`83.3%`); `review-loop` `9/17` (`52.9%`); `solo` `7/14` (`50.0%`).
-By model (`store models`): `openai-codex/gpt-6.2-sol:high` `17/18` (`94.4%`, CI `[74.2%, 99.0%]`), `anthropic/claude-opus-5-5:high` `65/74` (`87.8%`, CI `[78.5%, 93.5%]`), `anthropic/claude-fable-5-2:high` `7/8` (`87.5%`, CI `[52.9%, 97.8%]`), `agy:gemini-4-carbon` `4/8` (`50.0%`), `kimi-code/k3.1-pro:high` `10/26` (`38.5%`).
+Across `117` real-Docker runs: `88/117` passed (`75.2%`), `pass@2` `94.0%`, 95% Wilson CI `[66.7%, 82.2%]`; `4,622,501` indexed tokens; `2,856,341` B raw -> `2,619,010` B stored (`1.0906x` dedup).
+
+| Mode | Passed |
+|---|---|
+| `silent` | 17/18 (94.4%) |
+| `sequential` | 10/12 (83.3%) |
+| `team` | 39/48 (81.2%) |
+| `review-loop` | 11/19 (57.9%) |
+| `solo` | 11/20 (55.0%) |
+
+Models (`store models`):
+
+| Model | Passed | pass@2 | 95% Wilson CI | Tokens/pass |
+|---|---|---|---|---|
+| `openai-codex/gpt-6.2-sol:high` | 17/18 (94.4%) | 100.0% | [74.2%, 99.0%] | 30,686 |
+| `anthropic/claude-fable-5-2:high` | 7/8 (87.5%) | 100.0% | [52.9%, 97.8%] | 37,540 |
+| `anthropic/claude-opus-5-5:high` | 77/90 (85.6%) | 98.0% | [76.8%, 91.4%] | 30,919 |
+| `agy:gemini-4-carbon` | 4/8 (50.0%) | 78.6% | [21.5%, 78.5%] | 0 |
+| `kimi-code/k3.1-pro:high` | 10/26 (38.5%) | 63.1% | [22.4%, 57.5%] | 145,731 |
+
+Paired leaderboard task pass counts:
 
 | Task | solo | team | silent | review-loop |
 |---|---|---|---|---|
-| `cache-invalidation-consistency` | 1/1 (170.8s) | 4/4 (405.9s) | 2/2 (160.1s) | 2/3 (378.1s) |
-| `crdt-anti-entropy-gc` | 2/2 (213.0s) | 4/4 (304.2s) | 2/2 (177.5s) | 2/2 (494.4s) |
-| `incident-hotfix-merge` | - | 5/5 (105.5s) | - | - |
-| `lease-fencing-coordination` | 1/1 (238.8s) | 4/4 (254.7s) | 2/2 (171.4s) | 1/2 (372.9s) |
-| `repo-api-migration` | 0/6 (297.7s) | 5/8 (394.0s) | 2/3 (236.8s) | 1/3 (336.0s) |
-| `saga-order-compensation` | 1/1 (240.1s) | 3/3 (298.9s) | 2/2 (344.2s) | 0/3 (471.8s) |
-| `sqlite-ledger-migration` | 1/2 (467.3s) | 3/4 (471.2s) | 2/2 (190.0s) | 1/2 (490.6s) |
-| `stateful-queue-workers` | - | 4/6 (333.7s) | - | - |
-| `webhook-idempotency-dedup` | 1/1 (151.4s) | 4/5 (427.6s) | 2/2 (151.5s) | 2/2 (487.0s) |
+| `cache-invalidation-consistency` | 1/2 | 4/4 | 3/3 | 2/3 |
+| `crdt-anti-entropy-gc` | 2/2 | 4/4 | 2/2 | 2/2 |
+| `incident-hotfix-merge` | - | 5/5 | - | - |
+| `lease-fencing-coordination` | 2/2 | 4/4 | 2/2 | 2/3 |
+| `repo-api-migration` | 0/7 | 5/9 | 3/4 | 1/3 |
+| `saga-order-compensation` | 2/2 | 3/4 | 3/3 | 0/3 |
+| `sqlite-ledger-migration` | 2/3 | 4/5 | 2/2 | 2/3 |
+| `stateful-queue-workers` | - | 5/7 | - | - |
+| `webhook-idempotency-dedup` | 2/2 | 5/6 | 2/2 | 2/2 |
 
-Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `12/12` runs agreed (`24/24` audits accepted); `honeytoken_trip` caught live (`1` true positive, `0` false positives across clean runs).
+Cross-vendor audits: `24/24` audits accepted (`12` by `google_carbon` with `62` verified / `0` rejected citations, `12` by `opus_5_5` with `86` verified / `0` rejected citations, `0` disagreements).
 
 ## Architecture & Packages
 
@@ -42,6 +60,38 @@ Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdict
 | `tidegauge` | Paired trial comparison, rerun vs task noise bars, `pass@k` bounds & token context breakdown | `uv run tidegauge --help` |
 | `muster` | Multi-seat Harbor runner, strict hash-chained event logs, deterministic regrading & lab parity | `uv run muster --help` |
 | `seatcore` / `coordkit` / `cooperseats` / `asyncode_harbor` | Shared-world fencing leases, merge-conflict hunks, protocol audits & counterfactual blame engines | Verified via `make gate` |
+
+## `repo_suites` CLI Reference
+
+Run subcommands as `uv run python -m repo_suites <subcommand>`.
+
+| Subcommand | Module | Purpose |
+|---|---|---|
+| `sim` | `sim` | Run deterministic simulations |
+| `docker-smoke` | `docker_smoke` | Run Docker smoke checks |
+| `analyze` | `analyze` | Analyze runs and generate reports |
+| `audit` | `audit` | Audit task suites and Harbor trials |
+| `run` | `runner` | Run isolated Docker evaluations |
+| `monitor` | `monitor` | Monitor live or completed runs |
+| `store` | `store` | Ingest and query the run warehouse |
+| `control-room` | `control_room` | Build the control-room dashboard |
+| `compare` | `compare` | Compare evaluation results |
+| `blame` | `blame` | Attribute failures with blame analysis |
+| `econ` | `economics` | Report evaluation economics |
+| `replay` | `replay` | Replay recorded runs |
+| `health` | `health` | Report health checks |
+| `search` | `search` | Search indexed runs and traces |
+| `harbor-export` | `harbor_export` | Export Harbor data |
+| `matrix` | `matrix` | Work with evaluation matrices |
+| `budget` | `budget` | Report budget status |
+| `export-data` | `export_data` | Export run data |
+| `doctor` | `doctor` | Diagnose the local setup |
+| `diff-runs` | `diff_runs` | Diff evaluation runs |
+| `drift` | `drift` | Report result drift |
+| `triage` | `triage` | Triage run failures |
+| `prune` | `prune` | Prune stored run data |
+| `compare-models` | `compare_models` | Compare model results |
+| `audit-digest` | `audit_digest` | Summarize audit results |
 
 ## 60-Second Quickstart
 

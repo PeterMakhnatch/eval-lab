@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import compare, economics, health, monitor, store
+from . import compare, coord_graph, economics, health, monitor, seat_stats, store, triage
 
 _TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -47,6 +47,9 @@ _TEMPLATE = """<!DOCTYPE html>
   <h2>Models and Cross-Vendor Audits</h2>
   <div id="modelBox"></div>
   <div id="auditBox"></div>
+  <h2>Action Triage</h2><div id="triageBox"></div>
+  <h2>Seat Efficiency & Free Riders</h2><div id="seatBox"></div>
+  <h2>Coordination & Denied-Path Hotspots</h2><div id="coordBox"></div>
   <h2>All Runs</h2>
   <div class="controls">
     <select id="modeSel"><option value="">All modes</option></select>
@@ -115,6 +118,30 @@ const judgeRows = Object.entries(C.by_judge || {});
 const agreeLine = `<div class="muted" style="margin-bottom:8px">Audited runs: ${C.audited_runs||0} | Multi-judge agreement: ${C.agreed_runs||0}/${C.multi_judge_runs||0} (${pct(C.agreement_rate)}) | Disagreements: ${(C.disagreements||[]).length}</div>`;
 document.getElementById("auditBox").innerHTML = judgeRows.length ? (agreeLine + "<table><thead><tr><th>Judge</th><th>Accepted</th><th>Total</th><th>Verified Citations</th><th>Rejected Citations</th></tr></thead><tbody>" +
   judgeRows.map(([j,r]) => `<tr><td class="mono">${esc(j)}</td><td>${r.accepted}</td><td>${r.total}</td><td>${r.verified_citations||0}</td><td>${r.rejected_citations||0}</td></tr>`).join("") + "</tbody></table>") : agreeLine;
+const T = D.triage || {}, actions = T.actions || [];
+const countsText = rows => (rows || []).map(r => `${r.name} (${r.count})`).join(", ") || "none";
+document.getElementById("triageBox").innerHTML =
+  `<div class="muted" style="margin-bottom:8px">Top flags: ${esc(countsText(T.top_flags))} | Top failures: ${esc(countsText(T.top_failures))}</div>` +
+  (actions.length ? "<table><thead><tr><th>Severity</th><th>Category</th><th>Target</th><th>Metric</th><th>Recommendation</th></tr></thead><tbody>" +
+    actions.map(a => `<tr><td><span class="badge ${a.severity === "high" ? "bad" : ""}">${esc(a.severity)}</span></td><td>${esc(a.category)}</td><td class="mono">${esc(a.target)}</td><td class="mono">${esc(a.metric)}</td><td>${esc(a.recommendation)}</td></tr>`).join("") +
+    "</tbody></table>" : empty("No triage actions"));
+const SS = D.seat_stats || {}, SO = SS.overall || {}, seatRows = Object.entries(SS.seats || {}).slice(0, 10);
+const seatSummary = `Seat rows: ${SO.seat_count || 0} | Runs: ${SO.runs || 0} | Free riders: ${SO.free_rider_count || 0}`;
+const seatWarnings = (SS.warnings || []).map(w => w.message).join(" | ") || "No seat warnings";
+document.getElementById("seatBox").innerHTML =
+  `<div class="muted" style="margin-bottom:8px">${esc(seatSummary)} | ${esc(seatWarnings)}</div>` +
+  (seatRows.length ? "<table><thead><tr><th>Seat</th><th>Runs</th><th>Pass rate</th><th>Pushes</th><th>Tokens</th><th>Free riders</th><th>Free-rider rate</th><th>Denials</th><th>Median wait s</th></tr></thead><tbody>" +
+    seatRows.map(([s,r]) => `<tr><td class="mono">${esc(s)}</td><td>${esc(num(r.runs,0))}</td><td>${esc(rate(r.pass_rate))}</td><td>${esc(num(r.pushes_total,0))}</td><td>${esc(num(r.tokens_total,0))}</td><td>${esc(num(r.free_rider_count,0))}</td><td>${esc(rate(r.free_rider_rate))}</td><td>${esc(num(r.denied_total,0))}</td><td>${esc(num(r.median_handoff_wait_sec,2))}</td></tr>`).join("") +
+    "</tbody></table>" : empty("No seat statistics"));
+const CG = D.coord_graph || {}, edges = CG.edges || [];
+const denied = Object.entries(CG.denied_paths || {}).sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10);
+const hotspots = Object.entries(CG.conflict_hotspots || {}).sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 10);
+const coordSummary = `Runs: ${CG.run_count || 0} | Events: ${CG.event_count || 0} | Stalled: ${(CG.stalled_runs || []).length}`;
+document.getElementById("coordBox").innerHTML = `<div class="muted" style="margin-bottom:8px">${esc(coordSummary)}</div>` +
+  (edges.length ? "<table><thead><tr><th>Axis</th><th>From</th><th>To</th><th>Count</th></tr></thead><tbody>" +
+    edges.map(e => { const axis = e.from_seat === undefined ? "kind" : "seat"; return `<tr><td>${esc(axis)}</td><td class="mono">${esc(e[`from_${axis}`])}</td><td class="mono">${esc(e[`to_${axis}`])}</td><td>${esc(e.count)}</td></tr>`; }).join("") +
+    "</tbody></table>" : empty("No coordination transitions")) +
+  `<div class="card muted">Denied paths: ${esc(denied.map(([p,n]) => `${p} (${n})`).join(", ") || "none")}<br>Conflict hotspots: ${esc(hotspots.map(([t,n]) => `${t} (${n})`).join(", ") || "none")}</div>`;
 const modeSel = document.getElementById("modeSel");
 [...new Set((D.runs || []).map(r => r.mode))].sort().forEach(m => {
   const o = document.createElement("option"); o.value = m; o.textContent = m; modeSel.appendChild(o);
@@ -181,6 +208,9 @@ def build_payload(db_path: Path, runs_dir: Path | None = None) -> dict[str, Any]
         "suite_health": health.suite_health(db_path),
         "economics": economics.compute_economics(db_path),
         "mode_compare": _compare_top_modes(db_path, stats["by_mode"]),
+        "triage": triage.build_triage(db_path, top=8),
+        "seat_stats": seat_stats.analyze_seats(db_path),
+        "coord_graph": coord_graph.build_coord_graph(db_path, limit=10),
         "monitor": {"run_count": mon.get("run_count", 0), "states": mon.get("states", {})},
         "runs": runs,
     }

@@ -73,9 +73,9 @@ const relRows = Object.entries((D.reliability || {}).modes || {});
 document.getElementById("relBox").innerHTML = "<table><thead><tr><th>Mode</th><th>Passed</th><th>Rate</th><th>pass@2</th><th>95% Wilson CI</th></tr></thead><tbody>" +
   relRows.map(([m,r]) => `<tr><td class="mono">${esc(m)}</td><td>${r.passed}/${r.runs}</td><td>${pct(r.pass_rate)}</td><td>${pct(r.pass_at_2)}</td><td>[${pct(r.ci_low)}, ${pct(r.ci_high)}]</td></tr>`).join("") +
   "</tbody></table>";
-const modelRows = Object.entries(S.by_model || {});
-document.getElementById("modelBox").innerHTML = "<table><thead><tr><th>Model</th><th>Passed</th><th>Rate</th><th>Tokens</th><th>Tok/Pass</th></tr></thead><tbody>" +
-  modelRows.map(([m,r]) => `<tr><td class="mono">${esc(m)}</td><td>${r.passed}/${r.run_count}</td><td>${pct(r.pass_rate)}</td><td>${Number(r.tokens_total||0).toLocaleString()}</td><td>${Number(r.tokens_per_pass||0).toLocaleString()}</td></tr>`).join("") +
+const modelRows = Object.entries((D.model_reliability || {}).models || {});
+document.getElementById("modelBox").innerHTML = "<table><thead><tr><th>Model</th><th>Passed</th><th>Rate</th><th>pass@2</th><th>95% Wilson CI</th><th>Tokens</th><th>Tok/Pass</th></tr></thead><tbody>" +
+  modelRows.map(([m,r]) => `<tr><td class="mono">${esc(m)}</td><td>${r.passed}/${r.runs}</td><td>${pct(r.pass_rate)}</td><td>${pct(r.pass_at_2)}</td><td>[${pct(r.ci_low)}, ${pct(r.ci_high)}]</td><td>${Number(r.tokens_total||0).toLocaleString()}</td><td>${Number(r.tokens_per_pass||0).toLocaleString()}</td></tr>`).join("") +
   "</tbody></table>";
 const C = D.cross_audit || {};
 const judgeRows = Object.entries(C.by_judge || {});
@@ -132,6 +132,7 @@ def build_payload(db_path: Path, runs_dir: Path | None = None) -> dict[str, Any]
         "stats": store.store_stats(db_path),
         "leaderboard": store.leaderboard(db_path),
         "reliability": store.reliability(db_path),
+        "model_reliability": store.model_reliability(db_path),
         "cross_audit": store.cross_audit_summary(db_path),
         "monitor": {"run_count": mon.get("run_count", 0), "states": mon.get("states", {})},
         "runs": runs,

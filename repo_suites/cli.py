@@ -24,6 +24,7 @@ MODULES = {
     "blame": "blame",
     "econ": "economics",
     "replay": "replay",
+    "health": "health",
 }
 
 

@@ -24,6 +24,7 @@ from . import (
     matrix,
     monitor,
     prune,
+    regressions,
     replay,
     search,
     seat_stats,
@@ -224,6 +225,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("audit_digest", audit_digest.run_dst),
     ("seat_stats", seat_stats.run_dst),
     ("coord_graph", coord_graph.run_dst),
+    ("regressions", regressions.run_dst),
 )
 
 

@@ -39,6 +39,7 @@ MODULES = {
     "audit-digest": "audit_digest",
     "seat-stats": "seat_stats",
     "coord-graph": "coord_graph",
+    "regressions": "regressions",
 }
 
 

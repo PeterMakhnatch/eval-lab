@@ -25,6 +25,7 @@ from . import (
     prune,
     replay,
     search,
+    seat_stats,
     store,
     trace_audit,
     triage,
@@ -220,6 +221,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("prune", prune.run_dst),
     ("compare_models", compare_models.run_dst),
     ("audit_digest", audit_digest.run_dst),
+    ("seat_stats", seat_stats.run_dst),
 )
 
 

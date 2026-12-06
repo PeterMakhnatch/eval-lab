@@ -37,6 +37,7 @@ MODULES = {
     "prune": "prune",
     "compare-models": "compare_models",
     "audit-digest": "audit_digest",
+    "seat-stats": "seat_stats",
 }
 
 

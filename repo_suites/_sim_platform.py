@@ -16,6 +16,7 @@ from . import (
     compare,
     compare_models,
     coord_graph,
+    cost_forecast,
     diff_runs,
     doctor,
     drift,
@@ -240,6 +241,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("wal_verify", wal_verify.run_dst),
     ("sla_report", sla_report.run_dst),
     ("prompt_budget", prompt_budget.run_dst),
+    ("cost_forecast", cost_forecast.run_dst),
 )
 
 

@@ -299,7 +299,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _seed_dst(db: Path, task: str, other: str, seed: int) -> None:
     rng = random.Random(seed)
-    rows = [(f"exact-{i}", task, "team", i % 2, 10 + i, 100 + 10 * i, 50 - 5 * i) for i in range(5)]
+    rows: list[tuple[str, str, str, int | None, int | None, int, int]] = [
+        (f"exact-{i}", task, "team", i % 2, 10 + i, 100 + 10 * i, 50 - 5 * i) for i in range(5)
+    ]
     rows.extend((("sparse", other, "team", 0, 80, 300, 200),
                  ("pending", task, "solo", None, 99999, 99999, 99999),
                  ("partial", task, "solo", 1, None, 99999, 99999)))

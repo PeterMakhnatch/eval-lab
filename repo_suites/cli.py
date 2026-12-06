@@ -22,6 +22,7 @@ MODULES = {
     "control-room": "control_room",
     "compare": "compare",
     "blame": "blame",
+    "econ": "economics",
 }
 
 

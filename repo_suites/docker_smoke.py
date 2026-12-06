@@ -398,6 +398,11 @@ def _trials(root: Path, run_id: str, tasks: Sequence[str], controls: Sequence[st
 
 
 def _options(args: Sequence[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if tuple(args) in (("-h",), ("--help",)):
+        print(USAGE)
+        print("Run Docker smoke checks for tasks and controls.")
+        print("Repeat --task/--suite NAME and --control NAME to select multiple values.")
+        raise SystemExit(0)
     valid = {
         "--task": tuple(content.name for content in builder.all_contents()),
         "--control": tuple(CONTROLS),

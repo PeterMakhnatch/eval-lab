@@ -35,16 +35,14 @@ from ._sim_policies_ext import (
     load_gold,
     solve_seat,
 )
+from ._sim_policies_ext2 import EXT2_HANDOFF_TASKS
 from .controls import Verdict, World, nop_control, run_policies
 from .rt_common import canon, sha256_text
 from .sim_policies import (
     API,
     CACHE,
-    LOCKS,
     MIGRATION,
-    MVCC,
     QUEUE,
-    RAFT,
     probe_mode,
 )
 from .sim_policies import SCENARIOS as BASE_SCENARIOS
@@ -60,7 +58,7 @@ SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
-HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, LOCKS, RAFT, MVCC)
+HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, *EXT2_HANDOFF_TASKS)
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:

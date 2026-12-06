@@ -496,7 +496,10 @@ def _check_store_and_runner(root: Path) -> None:
         except ValueError:
             continue
         raise AssertionError(bad_sql)
-    from . import runner
+    from . import control_room, runner
+
+    cr = control_room.write_control_room(db, root / "cr.html")
+    assert cr["run_count"] == 1 and "runs shown" in (root / "cr.html").read_text(encoding="utf-8")
 
     parsed = runner._parse_review_json("```json\n{\"approve\": false, \"issues\": [{\"file\": \"a.py\"}]}\n```")
     assert parsed["approve"] is False and len(parsed["issues"]) == 1

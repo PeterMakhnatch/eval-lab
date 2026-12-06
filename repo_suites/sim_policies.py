@@ -42,7 +42,7 @@ from ._sim_policies_ext import (
     load_gold,
     solve_seat,
 )
-from ._sim_policies_ext2 import LOCKS_SCENARIO, RAFT_SCENARIO
+from ._sim_policies_ext2 import LOCKS_SCENARIO, MVCC_SCENARIO, RAFT_SCENARIO
 from .controls import World, run_policies
 from .rt_common import canon, sha256_text
 from .suite_incident import FUNCTION, MODULE
@@ -54,6 +54,7 @@ MIGRATION = "sqlite-ledger-migration"
 CACHE = "cache-invalidation-consistency"
 LOCKS = "distributed-lock-manager"
 RAFT = "raft-log-replication"
+MVCC = "mvcc-snapshot-txn"
 CONTRACT = "contracts/items.page.v2.json"
 PIN = "sdk/contract_pin.json"
 REGISTER = "manifests/rejected.json"
@@ -576,4 +577,5 @@ SCENARIOS = {
     DAG: DAG_SCENARIO,
     LOCKS: LOCKS_SCENARIO,
     RAFT: RAFT_SCENARIO,
+    MVCC: MVCC_SCENARIO,
 }

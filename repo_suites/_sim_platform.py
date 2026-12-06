@@ -11,6 +11,7 @@ from . import (
     blame,
     budget,
     compare,
+    compare_models,
     diff_runs,
     doctor,
     drift,
@@ -216,6 +217,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("drift", drift.run_dst),
     ("triage", triage.run_dst),
     ("prune", prune.run_dst),
+    ("compare_models", compare_models.run_dst),
 )
 
 

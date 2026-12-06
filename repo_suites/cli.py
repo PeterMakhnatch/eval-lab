@@ -49,6 +49,7 @@ MODULES = {
     "prompt-budget": "prompt_budget",
     "cost-forecast": "cost_forecast",
     "trace-diff": "trace_diff",
+    "seed-audit": "seed_audit",
 }
 
 

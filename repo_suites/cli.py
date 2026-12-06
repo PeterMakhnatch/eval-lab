@@ -30,6 +30,7 @@ MODULES = {
     "matrix": "matrix",
     "budget": "budget",
     "export-data": "export_data",
+    "doctor": "doctor",
 }
 
 

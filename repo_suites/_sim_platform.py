@@ -8,6 +8,7 @@ from typing import Any
 from . import (
     analyze,
     audit,
+    audit_digest,
     blame,
     budget,
     compare,
@@ -218,6 +219,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("triage", triage.run_dst),
     ("prune", prune.run_dst),
     ("compare_models", compare_models.run_dst),
+    ("audit_digest", audit_digest.run_dst),
 )
 
 

@@ -44,6 +44,7 @@ MODULES = {
     "cli-parity": "cli_parity",
     "outliers": "outliers",
     "flaky": "flaky",
+    "wal-verify": "wal_verify",
 }
 
 

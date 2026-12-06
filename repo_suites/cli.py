@@ -45,6 +45,7 @@ MODULES = {
     "outliers": "outliers",
     "flaky": "flaky",
     "wal-verify": "wal_verify",
+    "sla-report": "sla_report",
 }
 
 

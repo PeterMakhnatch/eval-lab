@@ -23,6 +23,7 @@ MODULES = {
     "compare": "compare",
     "blame": "blame",
     "econ": "economics",
+    "replay": "replay",
 }
 
 

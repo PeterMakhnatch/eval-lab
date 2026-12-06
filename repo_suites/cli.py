@@ -46,6 +46,7 @@ MODULES = {
     "flaky": "flaky",
     "wal-verify": "wal_verify",
     "sla-report": "sla_report",
+    "prompt-budget": "prompt_budget",
 }
 
 

@@ -36,6 +36,7 @@ MODULES = {
     "triage": "triage",
     "prune": "prune",
     "compare-models": "compare_models",
+    "audit-digest": "audit_digest",
 }
 
 

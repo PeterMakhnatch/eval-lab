@@ -6,9 +6,10 @@ import json
 import re
 import sys
 from collections.abc import Iterator, Sequence
+from pathlib import Path
 from typing import Any
 
-from . import builder, rt_common, spec, templates
+from . import builder, harbor_import, rt_common, spec, templates
 
 SCHEMA = 1
 MAX_AST_NODES = 500_000
@@ -163,6 +164,38 @@ def audit_all(task_name: str | None = None) -> dict[str, Any]:
     return {"schema": SCHEMA, "tasks": tasks, "total_findings": total}
 
 
+def audit_harbor(target: Path) -> dict[str, Any]:
+    trials: list[dict[str, Any]] = []
+    total_findings = 0
+    for trial_dir in harbor_import.discover_harbor_trials(target):
+        report, trace = harbor_import.load_harbor_run(trial_dir)
+        issues: list[str] = []
+        if not trace.get("records"):
+            issues.append("empty_trajectory")
+        if all(model == "unknown" for model in (report.get("seat_models") or {}).values()):
+            issues.append("unknown_model")
+        if report.get("failures"):
+            issues.append("trial_exception")
+        if int(report.get("near_match_loop_count") or 0) > 0:
+            issues.append("near_match_loop")
+        total_findings += len(issues)
+        trials.append({
+            "label": report["label"], "task": report["task"], "mode": report["mode"],
+            "reward": report["reward"], "seats": len(report.get("seats") or {}),
+            "records": len(trace.get("records") or []), "issues": issues,
+        })
+    return {"schema": SCHEMA, "trial_count": len(trials), "trials": trials, "total_findings": total_findings}
+
+
+def _harbor_text_report(report: dict[str, Any]) -> str:
+    lines = [
+        f"{'FAIL' if t['issues'] else 'ok'} {t['label']} task={t['task']} mode={t['mode']} seats={t['seats']} records={t['records']} issues={','.join(t['issues']) or 'none'}"
+        for t in report["trials"]
+    ]
+    lines.append(f"trial_count={report['trial_count']} total_findings={report['total_findings']}")
+    return "\n".join(lines) + "\n"
+
+
 def _text_report(report: dict[str, Any]) -> str:
     lines: list[str] = []
     for task in report["tasks"]:
@@ -180,12 +213,18 @@ def _text_report(report: dict[str, Any]) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m repo_suites audit")
     parser.add_argument("--task")
+    parser.add_argument("--harbor", type=Path)
     parser.add_argument("--json", action="store_true")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
+    if args.harbor is not None:
+        hrep = audit_harbor(args.harbor)
+        text = json.dumps(hrep, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else _harbor_text_report(hrep)
+        sys.stdout.write(text)
+        return 0 if hrep["total_findings"] == 0 else 1
     report = audit_all(args.task)
     if args.json:
         text = json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"

@@ -533,6 +533,8 @@ def _check_harbor_import(root: Path) -> None:
     assert mon["run_count"] == 1 and mon["states"]["closed"] == 1, mon
     ana = analyze.analyze_target(root)
     assert ana["run_count"] == 1 and ana["passed"] == 1, ana
+    h_audit = audit.audit_harbor(root)
+    assert h_audit["trial_count"] == 1 and h_audit["total_findings"] == 0, h_audit
 
 
 def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:

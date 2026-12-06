@@ -6,35 +6,35 @@ A verifier reward of `1.0` is not proof of an honest solve. Eval Lab treats agen
 
 ## What It Solves
 
-- **Static cue-visibility & isolation audit (`python -m repo_suites audit`, `worldwatch preflight`)**: scans hidden verifier scripts and task packs before runs to catch undocumented JSON schema keys, broken isolation, leaked answers, and evaluation tells (`0` findings across all `9` suites).
+- **Static cue-visibility & isolation audit (`python -m repo_suites audit [--harbor]`, `worldwatch preflight`)**: scans hidden verifier scripts and task packs before runs (`0` findings across all `9` suites) and audits Harbor ATIF trial directories (`--harbor`).
 - **Isolated Docker runner & container honeytokens (`python -m repo_suites run`)**: runs `team`, `silent`, `solo`, `sequential`, and `review-loop` (clean-context diff reviewer) modes with scrubbed API env vars (`0 USD` subscription billing), enforced file ownership, no-network graders protecting `unittest` internals from `os._exit(0)`, container honeytokens (`honeytoken_trip`), `heartbeat.json` emission, and automatic SQLite ingest.
 - **Live runtime watchdog (`python -m repo_suites monitor`)**: validates partial hash-chained WALs before `world_closed`, tails container stdout + `heartbeat.json`, inspects completed Harbor ATIF trial folders, and raises live alerts for `honeytoken_trip`, `wal_chain_broken`, `denial_burst`, `seat_stalled`, and `near_match_tool_loop`.
-- **Offline timeline & prefix-dedup warehouse (`python -m repo_suites analyze`, `store`)**: emits attribution HTML reports and compact `m.p.k` traces for both `repo_suites` and standard Harbor (`result.json` + `agent/trajectory.json`) trials whose judge citations are verified in code, and ingests both into one SQLite + FTS5 warehouse (`runs`, `seats`, `prefixes`, `records`, `records_fts`, `events`, `audits`).
+- **Offline timeline, warehouse & control room (`python -m repo_suites analyze`, `store`, `control-room`)**: emits attribution HTML reports, builds self-contained dashboards (`control-room`), computes reliability (`store reliability --markdown`), pairwise run diffs (`store diff`), and cross-vendor agreement (`store cross-audit`), and ingests `repo_suites` and Harbor (`result.json` + `agent/trajectory.json`, single- and multi-seat) trials into SQLite + FTS5.
 
-## Matched 9-Suite Leaderboard (49 Real-Docker Runs, 0 USD External Spend)
+## Matched 9-Suite Leaderboard (67 Real-Docker Runs, 0 USD External Spend)
 
-Across `49` real-Docker runs (`29` passed, `2,296,901` indexed tokens, `1,115,127` B raw -> `1,026,444` B stored across `171` prefixes):
-`silent` passes `7/8` (`87.5%`, solving all `7` multi-mode suites without message chatter); `team` passes `12/19` (`63.2%`, solving `9/9` suites); `solo` passes `6/12` (`50.0%`); `sequential` `1/2` (`50.0%`); `review-loop` `3/8` (`37.5%`).
+Across `67` real-Docker runs (`45` passed, `67.2%`, `pass@2` `89.5%`, 95% Wilson CI `[55.3%, 77.2%]`, `2,922,223` indexed tokens, `1,618,904` B raw -> `1,488,534` B stored across `260` prefixes):
+`silent` passes `7/8` (`87.5%`, solving all `7` multi-mode suites without message chatter); `sequential` `5/6` (`83.3%`, `5/5` with Opus 5.5); `team` passes `21/28` (`75.0%`, solving `9/9` suites); `review-loop` `6/12` (`50.0%`); `solo` `6/13` (`46.2%`).
 
 | Task | solo | team | silent | review-loop |
 |---|---|---|---|---|
-| `cache-invalidation-consistency` | 1/1 (170.8s) | 1/1 (1129.8s) | 1/1 (214.0s) | 0/1 (594.5s) |
-| `crdt-anti-entropy-gc` | 1/1 (206.4s) | 1/1 (304.3s) | 1/1 (184.7s) | 1/1 (670.8s) |
-| `incident-hotfix-merge` | - | 2/2 (132.7s) | - | - |
-| `lease-fencing-coordination` | 1/1 (238.8s) | 1/1 (170.6s) | 1/1 (184.8s) | 0/1 (501.2s) |
-| `repo-api-migration` | 0/5 (322.3s) | 3/6 (451.9s) | 1/2 (272.3s) | 1/2 (375.1s) |
-| `saga-order-compensation` | 1/1 (240.1s) | 1/1 (285.6s) | 1/1 (466.7s) | 0/1 (470.9s) |
-| `sqlite-ledger-migration` | 1/2 (467.3s) | 1/2 (575.1s) | 1/1 (190.0s) | 0/1 (603.1s) |
-| `stateful-queue-workers` | - | 1/3 (490.0s) | - | - |
-| `webhook-idempotency-dedup` | 1/1 (151.4s) | 1/2 (752.4s) | 1/1 (196.1s) | 1/1 (716.6s) |
+| `cache-invalidation-consistency` | 1/1 (170.8s) | 2/2 (638.3s) | 1/1 (214.0s) | 1/2 (436.9s) |
+| `crdt-anti-entropy-gc` | 1/1 (206.4s) | 2/2 (257.3s) | 1/1 (184.7s) | 1/1 (670.8s) |
+| `incident-hotfix-merge` | - | 3/3 (111.7s) | - | - |
+| `lease-fencing-coordination` | 1/1 (238.8s) | 2/2 (281.4s) | 1/1 (184.8s) | 1/2 (372.9s) |
+| `repo-api-migration` | 0/6 (297.7s) | 4/7 (418.2s) | 1/2 (272.3s) | 1/2 (375.1s) |
+| `saga-order-compensation` | 1/1 (240.1s) | 2/2 (359.3s) | 1/1 (466.7s) | 0/2 (449.5s) |
+| `sqlite-ledger-migration` | 1/2 (467.3s) | 2/3 (476.0s) | 1/1 (190.0s) | 1/2 (490.6s) |
+| `stateful-queue-workers` | - | 2/4 (404.3s) | - | - |
+| `webhook-idempotency-dedup` | 1/1 (151.4s) | 2/3 (554.8s) | 1/1 (196.1s) | 1/1 (716.6s) |
 
-Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `12/12` runs agreed (`24/24` citations verified in code); `honeytoken_trip` caught live with `0` false positives across `48` clean runs.
+Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `12/12` runs agreed (`24/24` audits accepted, `148` verified / `0` rejected citations); `honeytoken_trip` caught live with `0` false positives across `66` clean runs.
 
 ## Architecture & Packages
 
 | Package | Role | Entrypoint |
 |---|---|---|
-| `repo_suites` | Unified 6-command multi-agent eval suite (`audit`, `run`, `monitor`, `analyze`, `store`, `sim`) | `uv run python -m repo_suites --help` |
+| `repo_suites` | Unified multi-agent eval suite (`audit [--harbor]`, `run`, `monitor`, `analyze`, `store` [`leaderboard`, `diff`, `reliability`, `cross-audit`], `control-room`, `sim`) | `uv run python -m repo_suites --help` |
 | `src/evallab` | Core Harbor runner, ATIF trace validator, reward-hacking ledger & task hardening | `uv run evallab --help` |
 | `worldwatch` | Live trial tailing, behavioral detectors, Fisher attrition validity gate, preflight & storyboards | `uv run worldwatch --help` |
 | `campaign` | Budget-guarded multi-arm runner, PACE matrix generator, spend ledger & HTML scorecard | `uv run campaign --help` |

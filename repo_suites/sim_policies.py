@@ -14,6 +14,8 @@ from typing import Any
 from ._sim_policies_ext import (
     LEASE,
     LEASE_SCENARIO,
+    LIMITER,
+    LIMITER_SCENARIO,
     MAX_POLLS,
     OUTBOX,
     OUTBOX_SCENARIO,
@@ -565,4 +567,5 @@ SCENARIOS = {
     LEASE: LEASE_SCENARIO,
     SAGA: SAGA_SCENARIO,
     OUTBOX: OUTBOX_SCENARIO,
+    LIMITER: LIMITER_SCENARIO,
 }

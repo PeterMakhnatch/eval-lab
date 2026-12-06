@@ -524,6 +524,8 @@ def _check_harbor_import(root: Path) -> None:
     assert store.search_traces(db, "harbor_needle"), "expected Harbor FTS hit"
     mon = monitor.monitor_target(root)
     assert mon["run_count"] == 1 and mon["states"]["closed"] == 1, mon
+    ana = analyze.analyze_target(root)
+    assert ana["run_count"] == 1 and ana["passed"] == 1, ana
 
 
 def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:

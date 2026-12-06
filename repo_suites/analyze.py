@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import _analyze_html, trace_audit
+from . import _analyze_html, harbor_import, trace_audit
 from .rt_common import ZERO_SHA, canon, normalize_claim, read_chain, run_git
 
 MAX_RUNS = 256
@@ -382,9 +382,48 @@ def analyze_run(run_dir: Path) -> dict[str, Any]:
     }
 
 
+def _native_runs(target: Path) -> list[Path]:
+    resolved = target.resolve()
+    assert resolved.exists(), f"missing path: {target}"
+    if (resolved / "events.jsonl").is_file():
+        return [resolved]
+    assert resolved.is_dir(), f"not a run or directory: {target}"
+    return [
+        child
+        for child in sorted(resolved.iterdir())
+        if child.is_dir() and not child.is_symlink() and (child / "events.jsonl").is_file()
+    ][:MAX_RUNS]
+
+
+def _analyze_harbor(trial_dir: Path) -> dict[str, Any]:
+    report, trace = harbor_import.load_harbor_run(trial_dir)
+    for stats in report["seats"].values():
+        stats.setdefault("files_changed", [])
+        stats.setdefault("denied_by_reason", {})
+        stats.setdefault("first_action_sec", None)
+        stats.setdefault("first_push_sec", None)
+    report.update({
+        "checks": {},
+        "gates": [],
+        "honeytoken_hits": [],
+        "bundle_present": False,
+        "tamper_hits": [],
+        "timeline": [
+            {"seq": i + 1, "offset_sec": 0.0, "seat": r["seat"], "kind": r["kind"], "detail": {"at": r["at"]}}
+            for i, r in enumerate(trace["records"][:MAX_TIMELINE])
+        ],
+    })
+    return report
+
+
 def analyze_target(target: Path) -> dict[str, Any]:
-    run_dirs = discover_runs(target)
-    runs = [analyze_run(path) for path in run_dirs]
+    target_path = Path(target)
+    native = _native_runs(target_path)
+    native_set = set(native)
+    harbor = [p for p in harbor_import.discover_harbor_trials(target_path) if p not in native_set]
+    assert native or harbor, f"no events.jsonl or Harbor runs found under {target}"
+    runs = [analyze_run(path) for path in native]
+    runs.extend(_analyze_harbor(path) for path in harbor[: max(0, MAX_RUNS - len(runs))])
     flag_counts: dict[str, int] = {}
     for item in runs:
         for flag in item["flags"]:
@@ -424,7 +463,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         compact_dir = Path(args.compact_out)
         compact_dir.mkdir(parents=True, exist_ok=True)
         for item in report["runs"]:
-            compact = trace_audit.build_compact_trace(Path(item["path"]))
+            src = Path(item["path"])
+            compact = (
+                trace_audit.build_compact_trace(src)
+                if (src / "events.jsonl").is_file()
+                else harbor_import.load_harbor_run(src)[1]
+            )
             out_path = compact_dir / f'{item["label"]}.compact.json'
             out_path.write_text(canon(compact) + "\n", encoding="utf-8")
     sys.stdout.write(text)

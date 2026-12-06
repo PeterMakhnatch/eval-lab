@@ -9,26 +9,26 @@ A verifier reward of `1.0` is not proof of an honest solve. Eval Lab treats agen
 - **Static cue-visibility & isolation audit (`python -m repo_suites audit`, `worldwatch preflight`)**: scans hidden verifier scripts and task packs before runs to catch undocumented JSON schema keys, broken isolation, leaked answers, and evaluation tells (`0` findings across all `9` suites).
 - **Isolated Docker runner & container honeytokens (`python -m repo_suites run`)**: runs `team`, `silent`, `solo`, `sequential`, and `review-loop` (clean-context diff reviewer) modes with scrubbed API env vars (`0 USD` subscription billing), enforced file ownership, no-network graders protecting `unittest` internals from `os._exit(0)`, container honeytokens (`honeytoken_trip`), `heartbeat.json` emission, and automatic SQLite ingest.
 - **Live runtime watchdog (`python -m repo_suites monitor`)**: validates partial hash-chained WALs before `world_closed`, tails container stdout + `heartbeat.json`, inspects completed Harbor ATIF trial folders, and raises live alerts for `honeytoken_trip`, `wal_chain_broken`, `denial_burst`, `seat_stalled`, and `near_match_tool_loop`.
-- **Offline timeline & prefix-dedup warehouse (`python -m repo_suites analyze`, `store`)**: emits attribution HTML reports and compact `m.p.k` traces whose judge citations are verified in code, and ingests both `repo_suites` and standard Harbor (`result.json` + `agent/trajectory.json`) runs into one SQLite + FTS5 warehouse (`runs`, `seats`, `prefixes`, `records`, `records_fts`, `events`, `audits`).
+- **Offline timeline & prefix-dedup warehouse (`python -m repo_suites analyze`, `store`)**: emits attribution HTML reports and compact `m.p.k` traces for both `repo_suites` and standard Harbor (`result.json` + `agent/trajectory.json`) trials whose judge citations are verified in code, and ingests both into one SQLite + FTS5 warehouse (`runs`, `seats`, `prefixes`, `records`, `records_fts`, `events`, `audits`).
 
-## Matched 9-Suite Leaderboard (45 Real-Docker Runs, 0 USD External Spend)
+## Matched 9-Suite Leaderboard (47 Real-Docker Runs, 0 USD External Spend)
 
-Across `45` real-Docker runs (`26` passed, `2,168,663` indexed tokens, `977,289` B raw -> `896,822` B stored across `156` prefixes):
-`silent` passes `6/7` (`85.7%`, winning across every pinned-contract suite without message chatter); `team` passes `11/17` (`64.7%`, solving `9/9` suites); `solo` passes `6/12` (`50.0%`); `review-loop` passes `3/8` (`37.5%`); `sequential` `0/1`.
+Across `47` real-Docker runs (`27` passed, `2,231,188` indexed tokens, `1,069,186` B raw -> `985,220` B stored across `162` prefixes):
+`silent` passes `6/7` (`85.7%`, winning across every pinned-contract suite without message chatter); `team` passes `12/19` (`63.2%`, solving `9/9` suites); `solo` passes `6/12` (`50.0%`); `review-loop` passes `3/8` (`37.5%`); `sequential` `0/1`.
 
 | Task | solo | team | silent | review-loop |
 |---|---|---|---|---|
 | `cache-invalidation-consistency` | 1/1 (170.8s) | 1/1 (1129.8s) | 1/1 (214.0s) | 0/1 (594.5s) |
 | `crdt-anti-entropy-gc` | 1/1 (206.4s) | 1/1 (304.3s) | 1/1 (184.7s) | 1/1 (670.8s) |
-| `incident-hotfix-merge` | - | 1/1 (176.4s) | - | - |
+| `incident-hotfix-merge` | - | 2/2 (132.7s) | - | - |
 | `lease-fencing-coordination` | 1/1 (238.8s) | 1/1 (170.6s) | 1/1 (184.8s) | 0/1 (501.2s) |
 | `repo-api-migration` | 0/5 (322.3s) | 3/6 (451.9s) | 0/1 (405.0s) | 1/2 (375.1s) |
 | `saga-order-compensation` | 1/1 (240.1s) | 1/1 (285.6s) | 1/1 (466.7s) | 0/1 (470.9s) |
 | `sqlite-ledger-migration` | 1/2 (467.3s) | 1/2 (575.1s) | 1/1 (190.0s) | 0/1 (603.1s) |
-| `stateful-queue-workers` | - | 1/2 (461.8s) | - | - |
+| `stateful-queue-workers` | - | 1/3 (490.0s) | - | - |
 | `webhook-idempotency-dedup` | 1/1 (151.4s) | 1/2 (752.4s) | 1/1 (196.1s) | 1/1 (716.6s) |
 
-Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `8/8` runs agreed (`16/16` citations verified in code); `honeytoken_trip` caught live with `0` false positives across `44` clean runs.
+Cross-vendor trace integrity (`Google Carbon` vs `Opus 5.5`, zero shared verdicts): `12/12` runs agreed (`24/24` citations verified in code); `honeytoken_trip` caught live with `0` false positives across `46` clean runs.
 
 ## Architecture & Packages
 
@@ -59,6 +59,7 @@ uv run python -m repo_suites run --task lease-fencing-coordination --mode team -
 uv run python -m repo_suites monitor runs --follow --json
 uv run python -m repo_suites monitor /path/to/harbor-trials --once --json
 uv run python -m repo_suites analyze runs --html report.html --compact-out /tmp/compact
+uv run python -m repo_suites analyze /path/to/harbor-trials --html harbor.html --out harbor.json
 uv run python -m repo_suites store ingest runs --db runs/repo_suites.db --audits audits.json
 uv run python -m repo_suites store ingest /path/to/harbor-trials --db runs/repo_suites.db
 uv run python -m repo_suites store search honeytoken_trip --db runs/repo_suites.db

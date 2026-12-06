@@ -77,9 +77,11 @@ const modelRows = Object.entries(S.by_model || {});
 document.getElementById("modelBox").innerHTML = "<table><thead><tr><th>Model</th><th>Passed</th><th>Rate</th><th>Tokens</th><th>Tok/Pass</th></tr></thead><tbody>" +
   modelRows.map(([m,r]) => `<tr><td class="mono">${esc(m)}</td><td>${r.passed}/${r.run_count}</td><td>${pct(r.pass_rate)}</td><td>${Number(r.tokens_total||0).toLocaleString()}</td><td>${Number(r.tokens_per_pass||0).toLocaleString()}</td></tr>`).join("") +
   "</tbody></table>";
-const judgeRows = Object.entries(A.by_judge || {});
-document.getElementById("auditBox").innerHTML = judgeRows.length ? ("<table><thead><tr><th>Judge</th><th>Accepted</th><th>Total</th></tr></thead><tbody>" +
-  judgeRows.map(([j,r]) => `<tr><td class="mono">${esc(j)}</td><td>${r.accepted}</td><td>${r.total}</td></tr>`).join("") + "</tbody></table>") : "";
+const C = D.cross_audit || {};
+const judgeRows = Object.entries(C.by_judge || {});
+const agreeLine = `<div class="muted" style="margin-bottom:8px">Audited runs: ${C.audited_runs||0} | Multi-judge agreement: ${C.agreed_runs||0}/${C.multi_judge_runs||0} (${pct(C.agreement_rate)}) | Disagreements: ${(C.disagreements||[]).length}</div>`;
+document.getElementById("auditBox").innerHTML = judgeRows.length ? (agreeLine + "<table><thead><tr><th>Judge</th><th>Accepted</th><th>Total</th><th>Verified Citations</th><th>Rejected Citations</th></tr></thead><tbody>" +
+  judgeRows.map(([j,r]) => `<tr><td class="mono">${esc(j)}</td><td>${r.accepted}</td><td>${r.total}</td><td>${r.verified_citations||0}</td><td>${r.rejected_citations||0}</td></tr>`).join("") + "</tbody></table>") : agreeLine;
 const modeSel = document.getElementById("modeSel");
 [...new Set((D.runs || []).map(r => r.mode))].sort().forEach(m => {
   const o = document.createElement("option"); o.value = m; o.textContent = m; modeSel.appendChild(o);
@@ -130,6 +132,7 @@ def build_payload(db_path: Path, runs_dir: Path | None = None) -> dict[str, Any]
         "stats": store.store_stats(db_path),
         "leaderboard": store.leaderboard(db_path),
         "reliability": store.reliability(db_path),
+        "cross_audit": store.cross_audit_summary(db_path),
         "monitor": {"run_count": mon.get("run_count", 0), "states": mon.get("states", {})},
         "runs": runs,
     }

@@ -24,6 +24,7 @@ from . import (
     search,
     store,
     trace_audit,
+    triage,
 )
 from .rt_common import GENESIS, canon, make_row, run_git, seed_commit
 
@@ -212,6 +213,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("doctor", doctor.run_dst),
     ("diff_runs", diff_runs.run_dst),
     ("drift", drift.run_dst),
+    ("triage", triage.run_dst),
 )
 
 

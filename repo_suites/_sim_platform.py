@@ -20,6 +20,7 @@ from . import (
     health,
     matrix,
     monitor,
+    prune,
     replay,
     search,
     store,
@@ -214,6 +215,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("diff_runs", diff_runs.run_dst),
     ("drift", drift.run_dst),
     ("triage", triage.run_dst),
+    ("prune", prune.run_dst),
 )
 
 

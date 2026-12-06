@@ -34,6 +34,7 @@ MODULES = {
     "diff-runs": "diff_runs",
     "drift": "drift",
     "triage": "triage",
+    "prune": "prune",
 }
 
 

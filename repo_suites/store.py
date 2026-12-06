@@ -477,6 +477,36 @@ def reliability(db_path: Path) -> dict[str, Any]:
     return {"run_count": total_runs, "passed": total_passed, "overall": _reliability_row(total_passed, total_runs), "modes": modes, "task_modes": task_modes}
 
 
+def cross_audit_summary(db_path: Path) -> dict[str, Any]:
+    by_run: dict[str, dict[str, Any]] = {}
+    by_judge: dict[str, dict[str, int]] = {}
+    total_audits = accepted_audits = 0
+    with closing(_readonly(db_path)) as conn:
+        for rk, lbl, task, mode, reward, judge, verdict, acc, v_cnt, r_cnt in conn.execute(
+            "SELECT r.run_key, r.label, r.task, r.mode, r.reward, a.judge, a.verdict, a.accepted, "
+            "a.verified_count, a.rejected_count FROM audits a JOIN runs r ON r.run_key = a.run_key "
+            "ORDER BY r.label, a.judge"
+        ):
+            total_audits += 1
+            accepted_audits += int(acc)
+            j = by_judge.setdefault(str(judge), {"total": 0, "accepted": 0, "verified_citations": 0, "rejected_citations": 0})
+            j["total"] += 1
+            j["accepted"] += int(acc)
+            j["verified_citations"] += int(v_cnt)
+            j["rejected_citations"] += int(r_cnt)
+            entry = by_run.setdefault(str(rk), {"label": str(lbl), "task": str(task), "mode": str(mode), "reward": float(reward), "verdicts": {}})
+            entry["verdicts"][str(judge)] = str(verdict)
+    multi = [r for r in by_run.values() if len(r["verdicts"]) >= 2]
+    agreed = sum(1 for r in multi if len(set(r["verdicts"].values())) == 1)
+    disagreements = [r for r in multi if len(set(r["verdicts"].values())) > 1]
+    return {
+        "audited_runs": len(by_run), "total_audits": total_audits, "accepted_audits": accepted_audits,
+        "multi_judge_runs": len(multi), "agreed_runs": agreed,
+        "agreement_rate": round(agreed / len(multi), 4) if multi else 0.0,
+        "judges": sorted(by_judge), "by_judge": by_judge, "disagreements": disagreements,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -495,7 +525,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     diff.add_argument("left")
     diff.add_argument("right")
     rel = sub.add_parser("reliability")
-    for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel):
+    cross = sub.add_parser("cross-audit")
+    for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel, cross):
         command.add_argument("--db", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -515,6 +546,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = diff_runs(args.db, args.left, args.right)
         elif args.command == "reliability":
             result = reliability(args.db)
+        elif args.command == "cross-audit":
+            result = cross_audit_summary(args.db)
         else:
             result = store_stats(args.db)
         print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False, default=bytes.hex))

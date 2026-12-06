@@ -33,6 +33,7 @@ MODULES = {
     "doctor": "doctor",
     "diff-runs": "diff_runs",
     "drift": "drift",
+    "triage": "triage",
 }
 
 

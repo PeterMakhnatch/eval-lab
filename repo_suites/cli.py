@@ -19,6 +19,7 @@ MODULES = {
     "run": "runner",
     "monitor": "monitor",
     "store": "store",
+    "control-room": "control_room",
 }
 
 
@@ -118,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         if not args:
-            raise UsageError("expected generate, sim, docker-smoke, analyze, audit, run, monitor, or store")
+            raise UsageError("expected generate, sim, docker-smoke, analyze, audit, run, monitor, store, or control-room")
         command, rest = args[0], args[1:]
         if command == "generate":
             return _generate(rest)

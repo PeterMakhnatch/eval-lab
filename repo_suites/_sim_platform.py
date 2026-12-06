@@ -32,6 +32,7 @@ from . import (
     replay,
     search,
     seat_stats,
+    sla_report,
     store,
     trace_audit,
     triage,
@@ -236,6 +237,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("outliers", outliers.run_dst),
     ("flaky", flaky.run_dst),
     ("wal_verify", wal_verify.run_dst),
+    ("sla_report", sla_report.run_dst),
 )
 
 

@@ -27,6 +27,7 @@ MODULES = {
     "health": "health",
     "search": "search",
     "harbor-export": "harbor_export",
+    "matrix": "matrix",
 }
 
 

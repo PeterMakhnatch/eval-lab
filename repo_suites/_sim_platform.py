@@ -23,6 +23,7 @@ from . import (
     economics,
     export_data,
     flaky,
+    gate_timing,
     harbor_export,
     health,
     matrix,
@@ -246,6 +247,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("cost_forecast", cost_forecast.run_dst),
     ("trace_diff", trace_diff.run_dst),
     ("seed_audit", seed_audit.run_dst),
+    ("gate_timing", gate_timing.run_dst),
 )
 
 

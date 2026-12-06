@@ -50,6 +50,7 @@ MODULES = {
     "cost-forecast": "cost_forecast",
     "trace-diff": "trace_diff",
     "seed-audit": "seed_audit",
+    "gate-timing": "gate_timing",
 }
 
 

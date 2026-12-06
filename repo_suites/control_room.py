@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import monitor, store
+from . import compare, economics, health, monitor, store
 
 _TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -39,6 +39,9 @@ _TEMPLATE = """<!DOCTYPE html>
   <h1>Eval Lab Repo-Suites Control Room</h1>
   <div class="muted" id="subhead"></div>
   <div class="grid" id="kpis"></div>
+  <h2>Suite Health Alerts</h2><div id="healthBox"></div>
+  <h2>Mode & Model Pareto Economics</h2><div id="econBox"></div>
+  <h2>Paired Mode Comparison</h2><div id="compareBox"></div>
   <h2>Reliability by Mode</h2>
   <div id="relBox"></div>
   <h2>Models and Cross-Vendor Audits</h2>
@@ -69,6 +72,36 @@ const kpis = [
 document.getElementById("kpis").innerHTML = kpis.map(([k,v]) =>
   `<div class="card"><div class="muted">${esc(k)}</div><div class="kpi-val">${esc(v)}</div></div>`
 ).join("");
+const num = (v,d=1) => v == null ? "—" : Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
+const rate = v => v == null ? "—" : pct(v);
+const empty = text => `<div class="card muted">${esc(text)}</div>`;
+const H = D.suite_health || {}, healthRows = Object.entries(H.tasks || {});
+const healthCounts = Object.entries((H.summary || {}).alert_counts || {}).map(([k,v]) => `${k.replaceAll("_"," ")}: ${v}`).join(" | ");
+document.getElementById("healthBox").innerHTML =
+  `<div class="muted" style="margin-bottom:8px">${esc(healthCounts || "No health data")}</div>` +
+  (healthRows.length ? "<table><thead><tr><th>Task</th><th>Runs</th><th>Passed</th><th>Pass rate</th><th>Statuses</th></tr></thead><tbody>" +
+    healthRows.map(([t,r]) => `<tr><td class="mono">${esc(t)}</td><td>${num(r.run_count,0)}</td><td>${num(r.passed,0)}</td><td>${rate(r.pass_rate)}</td><td><span class="badge ${r.primary_status === "healthy" ? "ok" : r.primary_status === "low_n" ? "" : "bad"}">${esc((r.statuses||[]).join(", "))}</span></td></tr>`).join("") +
+    "</tbody></table>" : empty("No suite health runs"));
+function econSection(title, section) {
+  const rows = Object.entries((section || {}).configs || {});
+  const frontier = ((section || {}).pareto_frontier || []).join(", ") || "none";
+  return `<h3>${esc(title)} frontier: ${esc(frontier)}</h3>` + (rows.length ?
+    "<table><thead><tr><th>Config</th><th>Passed</th><th>Pass rate</th><th>Median s</th><th>Tokens/pass</th><th>Pareto</th></tr></thead><tbody>" +
+    rows.map(([name,r]) => `<tr><td class="mono">${esc(name)}</td><td>${num(r.passed,0)}/${num(r.run_count,0)}</td><td>${rate(r.pass_rate)}</td><td>${num(r.median_sec,2)}</td><td>${num(r.tokens_per_pass)}</td><td>${r.dominated ? "dominated" : "frontier"}</td></tr>`).join("") +
+    "</tbody></table>" : empty(`No measured ${title.toLowerCase()} configs`));
+}
+document.getElementById("econBox").innerHTML = econSection("Mode", (D.economics || {}).modes) + econSection("Model", (D.economics || {}).models);
+const M = D.mode_compare || {};
+if (M.a && M.b) {
+  const overall = M.overall || {}, left = overall.a || {}, right = overall.b || {};
+  const summary = `Matched tasks: ${(M.matched_tasks||[]).length} | B−A pass rate: ${rate(overall.pass_rate_delta)} | Time B/A: ${num(overall.time_ratio,3)} | Tokens B/A: ${num(overall.token_ratio,3)} | Fisher p: ${num(overall.fisher_p_two_sided,4)}`;
+  document.getElementById("compareBox").innerHTML = `<div class="muted" style="margin-bottom:8px">A: ${esc(M.a)} | B: ${esc(M.b)} | ${esc(summary)}</div>` +
+    "<table><thead><tr><th>Mode</th><th>Passed</th><th>Pass rate</th><th>Median s</th><th>Tokens/pass</th></tr></thead><tbody>" +
+    [[M.a,left],[M.b,right]].map(([name,r]) => `<tr><td class="mono">${esc(name)}</td><td>${num(r.passed,0)}/${num(r.runs,0)}</td><td>${rate(r.pass_rate)}</td><td>${num(r.median_wall_seconds,2)}</td><td>${num(r.tokens_per_pass)}</td></tr>`).join("") +
+    "</tbody></table>";
+} else {
+  document.getElementById("compareBox").innerHTML = empty("Need at least two modes for paired comparison");
+}
 const relRows = Object.entries((D.reliability || {}).modes || {});
 document.getElementById("relBox").innerHTML = "<table><thead><tr><th>Mode</th><th>Passed</th><th>Rate</th><th>pass@2</th><th>95% Wilson CI</th></tr></thead><tbody>" +
   relRows.map(([m,r]) => `<tr><td class="mono">${esc(m)}</td><td>${r.passed}/${r.runs}</td><td>${pct(r.pass_rate)}</td><td>${pct(r.pass_at_2)}</td><td>[${pct(r.ci_low)}, ${pct(r.ci_high)}]</td></tr>`).join("") +
@@ -111,8 +144,19 @@ def _seat_models_by_run(db_path: Path) -> dict[str, list[str]]:
     return by_key
 
 
+def _compare_top_modes(db_path: Path, by_mode: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    if {"team", "solo"} <= by_mode.keys():
+        modes = ["team", "solo"]
+    else:
+        modes = sorted(by_mode, key=lambda mode: (-int(by_mode[mode]["run_count"]), mode))[:2]
+    if len(modes) < 2:
+        return {}
+    return compare.compare_modes(db_path, modes[0], modes[1])
+
+
 def build_payload(db_path: Path, runs_dir: Path | None = None) -> dict[str, Any]:
     seat_map = _seat_models_by_run(db_path)
+    stats = store.store_stats(db_path)
     q = store.query_sql(
         db_path,
         "SELECT run_key, label, task, mode, reward, wall_seconds, tokens_in + tokens_out, tool_calls, flags_json "
@@ -129,11 +173,14 @@ def build_payload(db_path: Path, runs_dir: Path | None = None) -> dict[str, Any]
         })
     mon = monitor.monitor_target(runs_dir) if runs_dir is not None else {"run_count": 0, "states": {}}
     return {
-        "stats": store.store_stats(db_path),
+        "stats": stats,
         "leaderboard": store.leaderboard(db_path),
         "reliability": store.reliability(db_path),
         "model_reliability": store.model_reliability(db_path),
         "cross_audit": store.cross_audit_summary(db_path),
+        "suite_health": health.suite_health(db_path),
+        "economics": economics.compute_economics(db_path),
+        "mode_compare": _compare_top_modes(db_path, stats["by_mode"]),
         "monitor": {"run_count": mon.get("run_count", 0), "states": mon.get("states", {})},
         "runs": runs,
     }

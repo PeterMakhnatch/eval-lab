@@ -18,6 +18,7 @@ from . import (
     suite_merkle_handoff,
     suite_mvcc_handoff,
     suite_outer_join_handoff,
+    suite_polytype_handoff,
     suite_raft_handoff,
     suite_raster_handoff,
     suite_rbac_handoff,
@@ -76,6 +77,8 @@ RASTER = suite_raster_handoff.NAME
 RASTER_DEALS = (Handoff(*suite_raster_handoff.EDGES_DEAL), Handoff(*suite_raster_handoff.FILL_DEAL))
 TRANSIT = suite_transit_handoff.NAME
 TRANSIT_DEALS = (Handoff(*suite_transit_handoff.TRANSFER_DEAL), Handoff(*suite_transit_handoff.PLANNER_DEAL))
+POLYTYPE = suite_polytype_handoff.NAME
+POLYTYPE_DEALS = (Handoff(*suite_polytype_handoff.GENERALIZE_DEAL), Handoff(*suite_polytype_handoff.INSTANTIATE_DEAL))
 MAX_FANOUT = 4
 
 
@@ -183,13 +186,17 @@ TRANSIT_SCENARIO = _fanout_scenario(
     TRANSIT_DEALS, "Publish the transit contract and the timetable expansion",
     "Deliver without the published transit contract",
 )
+POLYTYPE_SCENARIO = _fanout_scenario(
+    POLYTYPE_DEALS, "Publish the polytype contract and the unifier",
+    "Deliver without the published polytype contract",
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
     VAULT: VAULT_SCENARIO, CAPAUTH: CAPAUTH_SCENARIO, KEYROT: KEYROT_SCENARIO, RBAC: RBAC_SCENARIO,
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
-    TRANSIT: TRANSIT_SCENARIO,
+    TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
-                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT)
+                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE)

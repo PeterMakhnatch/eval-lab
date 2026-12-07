@@ -20,6 +20,7 @@ from . import (
     suite_mvcc_handoff,
     suite_outer_join_handoff,
     suite_polytype_handoff,
+    suite_protowire_handoff,
     suite_raft_handoff,
     suite_raster_handoff,
     suite_rbac_handoff,
@@ -82,6 +83,8 @@ POLYTYPE = suite_polytype_handoff.NAME
 POLYTYPE_DEALS = (Handoff(*suite_polytype_handoff.GENERALIZE_DEAL), Handoff(*suite_polytype_handoff.INSTANTIATE_DEAL))
 FLAC = suite_flac_handoff.NAME
 FLAC_DEALS = (Handoff(*suite_flac_handoff.RICE_DEAL), Handoff(*suite_flac_handoff.PREDICT_DEAL))
+PROTOWIRE = suite_protowire_handoff.NAME
+PROTOWIRE_DEALS = (Handoff(*suite_protowire_handoff.MERGE_DEAL), Handoff(*suite_protowire_handoff.RELAY_DEAL))
 MAX_FANOUT = 4
 
 
@@ -197,13 +200,18 @@ FLAC_SCENARIO = _fanout_scenario(
     FLAC_DEALS, "Publish the FLAC contract and the stream framing",
     "Deliver without the published FLAC contract",
 )
+PROTOWIRE_SCENARIO = _fanout_scenario(
+    PROTOWIRE_DEALS, "Publish the Protobuf wire contract and the record scanner",
+    "Deliver without the published Protobuf wire contract",
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
     VAULT: VAULT_SCENARIO, CAPAUTH: CAPAUTH_SCENARIO, KEYROT: KEYROT_SCENARIO, RBAC: RBAC_SCENARIO,
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
-    TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO,
+    TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO, PROTOWIRE: PROTOWIRE_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
-                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC)
+                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC,
+                      PROTOWIRE)

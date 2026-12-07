@@ -359,6 +359,97 @@ class StoreContract(StoreCase):
         self.assertEqual(self.store.poll("cdc", MAX_BATCH), Batch("cdc", 2, (), ()))
         self.assertEqual(self.store.poll("other", MAX_BATCH).settled, ())
 
+    def test_failed_record_after_existing_state_update_rolls_back(self):
+        self.store.record("ev-1", "key", "v1")
+        trigger(self.path, "CREATE TRIGGER fail_existing_outbox AFTER INSERT ON outbox WHEN NEW.event_id = 'ev-2' "
+                          "AND EXISTS (SELECT 1 FROM state WHERE key = NEW.key AND version = 2 AND value = 'v2') "
+                          "BEGIN SELECT RAISE(FAIL, 'injected'); END;")
+        before = image(self.store)
+        refused(self, "store_failure", self.store.record, "ev-2", "key", "v2")
+        self.assertEqual((image(self.store), self.store.get("key")), (before, ("v1", 1)))
+        self.restart()
+        self.assertEqual((image(self.store), self.store.get("key")), (before, ("v1", 1)))
+        trigger(self.path, "DROP TRIGGER fail_existing_outbox;")
+        second = self.store.record("ev-2", "key", "v2")
+        self.assertEqual((second, self.store.get("key")), (event(2, "ev-2", "key", 2, "v2"), ("v2", 2)))
+
+    def test_failed_settlement_insert_rolls_back_and_retries(self):
+        self.store.record("ev-1", "key", "v1")
+        trigger(self.path, "CREATE TRIGGER fail_settlement AFTER INSERT ON deliveries WHEN NEW.event_id = 'ev-1' "
+                          "BEGIN SELECT RAISE(FAIL, 'injected'); END;")
+        refused(self, "store_failure", self.store.ack, "cdc", "ev-1")
+        self.assertEqual((deliveries(self.path, "cdc"), self.store.poll("cdc", MAX_BATCH).settled), ((), ()))
+        refused(self, "checkpoint_gap", self.store.commit, "cdc", 1)
+        self.restart()
+        self.assertEqual((deliveries(self.path, "cdc"), self.store.checkpoint("cdc")), ((), 0))
+        trigger(self.path, "DROP TRIGGER fail_settlement;")
+        self.assertTrue(self.store.ack("cdc", "ev-1"))
+        self.assertEqual(self.store.commit("cdc", 1), 1)
+        self.restart()
+        self.assertEqual((deliveries(self.path, "cdc"), self.store.checkpoint("cdc")), ((("ev-1", "acked", ""),), 1))
+
+    def test_failed_checkpoint_update_rolls_back_and_retries(self):
+        self.store.record("ev-1", "a", "1")
+        self.store.record("ev-2", "b", "2")
+        self.store.ack("cdc", "ev-1")
+        self.store.ack("cdc", "ev-2")
+        self.assertEqual(self.store.commit("cdc", 1), 1)
+        for op in ("INSERT", "UPDATE"):
+            trigger(self.path, f"CREATE TRIGGER fail_{op} AFTER {op} ON checkpoints WHEN NEW.seq = 2 "
+                               "BEGIN SELECT RAISE(FAIL, 'injected'); END;")
+        refused(self, "store_failure", self.store.commit, "cdc", 2)
+        self.assertEqual(self.store.checkpoint("cdc"), 1)
+        self.assertEqual(self.store.commit("cdc", 1), 1)
+        self.restart()
+        self.assertEqual(self.store.checkpoint("cdc"), 1)
+        trigger(self.path, "DROP TRIGGER fail_INSERT; DROP TRIGGER fail_UPDATE;")
+        self.assertEqual(self.store.commit("cdc", 2), 2)
+        self.restart()
+        self.assertEqual(self.store.checkpoint("cdc"), 2)
+
+    def test_two_connections_interleave_stale_polls_and_settlements(self):
+        other = OutboxStore(self.path)
+        try:
+            first = self.store.record("ev-1", "a", "1")
+            second = self.store.record("ev-2", "b", "2")
+            stale = self.store.poll("cdc", MAX_BATCH)
+            self.assertEqual(other.poll("cdc", MAX_BATCH), stale)
+            self.assertTrue(self.store.ack("cdc", first.event_id))
+            refused(self, "already_settled", other.dead, "cdc", first.event_id, "rejected")
+            self.assertFalse(other.ack("cdc", first.event_id))
+            self.assertEqual(self.store.commit("cdc", first.seq), first.seq)
+            refused(self, "checkpoint_regression", other.commit, "cdc", 0)
+            self.assertEqual(other.commit("cdc", first.seq), first.seq)
+            self.assertEqual(other.poll("cdc", MAX_BATCH), Batch("cdc", first.seq, (second,), ()))
+            self.assertTrue(other.dead("cdc", second.event_id, "rejected"))
+            self.assertEqual(self.store.commit("cdc", second.seq), second.seq)
+            self.assertEqual(stale, Batch("cdc", 0, (first, second), ()))
+            self.assertEqual(self.store.poll("cdc", MAX_BATCH), Batch("cdc", second.seq, (), ()))
+        finally:
+            other.close()
+        self.restart()
+        self.assertEqual((self.store.checkpoint("cdc"), self.store.dead_letters("cdc")), (2, (("ev-2", "rejected"),)))
+
+    def test_sparse_sequences_use_seq_not_event_id_order(self):
+        first = self.store.record("m-middle", "a", "1")
+        trigger(self.path, "UPDATE sqlite_sequence SET seq = 6 WHERE name = 'outbox';")
+        second = self.store.record("z-last", "b", "7")
+        third = self.store.record("a-first", "c", "8")
+        self.assertEqual((first.seq, second.seq, third.seq), (1, 7, 8))
+        self.assertEqual((self.store.events(0, MAX_BATCH), self.store.head()), ((first, second, third), 8))
+        self.assertTrue(self.store.dead("cdc", "a-first", "rejected"))
+        refused(self, "checkpoint_gap", self.store.commit, "cdc", 7)
+        self.assertTrue(self.store.ack("cdc", "m-middle"))
+        refused(self, "checkpoint_gap", self.store.commit, "cdc", 7)
+        self.assertEqual(self.store.commit("cdc", 4), 4)
+        self.assertTrue(self.store.dead("cdc", "z-last", "max_attempts"))
+        self.assertEqual(self.store.poll("cdc", MAX_BATCH), Batch("cdc", 4, (second, third), ("z-last", "a-first")))
+        self.assertEqual(self.store.dead_letters("cdc"), (("z-last", "max_attempts"), ("a-first", "rejected")))
+        report = Relay("cdc", self.store.handle, self.fail).cycle()
+        self.assertEqual(report, {"polled": 2, "delivered": 0, "retried": 0, "dead": 0,
+                                  "skipped": 2, "blocked": 0, "checkpoint": 8})
+        self.assertEqual(self.store.poll("cdc", MAX_BATCH), Batch("cdc", 8, (), ()))
+
     def test_handle_replies_and_malformed_requests(self):
         recorded = self.store.handle({"op": "record", "event_id": "ev-1", "key": "key", "payload": "v"})
         self.assertEqual(recorded, {"event": member(payload="v")})

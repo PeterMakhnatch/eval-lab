@@ -260,6 +260,49 @@ class ReconcilerLive(unittest.TestCase):
         refused(self, "digest_mismatch", rec.compact, 9)
         self.assertEqual((right.get("n"), right.compact(7), rec.converge()["applied"], right.get("n"), rec.compact(9)), (None, 0, 1, "v", {"a": 0, "b": 0}))
 
+class BoundaryCases(unittest.TestCase):
+    def test_equal_time_conflicts_use_full_stamp_order(self):
+        left, right = pair()
+        for _ in range(8):
+            left.put("filler", "v", 6)
+        left.put("counter", "a9", 6)
+        left.put("counter", "a10", 6)
+        left.delete("replica", 6)
+        right.put("replica", "b1", 6)
+        from_left, from_right = left.delta(ZERO), right.delta(ZERO)
+        self.assertEqual((left.apply(from_right), right.apply(from_left)), (1, 2))
+        self.assertEqual((left.get("counter"), left.get("replica")), ("a10", "b1"))
+        self.assertEqual((left.entries(), left.digest().watermarks), (right.entries(), right.digest().watermarks))
+        self.assertEqual(left.digest().watermarks, {"a": 11, "b": 1})
+    def test_watermark_only_progress_keeps_late_frames_harmless(self):
+        target = Store("b", AB)
+        newest = Delta("a", 0, ZERO, {"a": 2, "b": 0}, (entry("k", "new", 9, "a", 2),))
+        progress = Delta("a", 0, {"a": 2, "b": 0}, {"a": 3, "b": 0}, ())
+        late = Delta("a", 0, ZERO, dict(AHEAD), (entry("k", "old", 4, "a", 1),))
+        self.assertEqual((target.apply(newest), target.apply(progress)), (1, 0))
+        self.assertEqual(target.digest(), Digest("b", 0, {"a": 3, "b": 0}, 1, 0, checksum(0, newest.entries)))
+        settled = snapshot(target)
+        self.assertEqual((target.apply(late), target.get("k"), snapshot(target)), (0, "new", settled))
+    def test_compact_stops_after_nonfirst_replica_refusal(self):
+        mesh = Mesh(0, ABC)
+        mesh.stores["a"].delete("gone", 1)
+        mesh.reconciler.converge()
+        transports = {name: mesh.link(name) for name in ABC}
+        middle = transports["b"]
+        def refuse_middle(request):
+            if request["op"] == "compact":
+                mesh.log.append(("b", copy.deepcopy(request)))
+                return {"error": "invalid_horizon"}
+            return middle(request)
+        transports["b"] = refuse_middle
+        start = len(mesh.log)
+        refused(self, "invalid_horizon", Reconciler(transports).compact, 2)
+        expected = [(name, "digest") for name in ABC] + [("a", "compact"), ("b", "compact")]
+        self.assertEqual(mesh.ops(start), expected)
+        self.assertEqual([store.digest().horizon for store in mesh.stores.values()], [2, 0, 0])
+        tombstone = (entry("gone", None, 1, "a", 1),)
+        self.assertEqual([store.entries() for store in mesh.stores.values()], [(), tombstone, tombstone])
+
 class Laws(unittest.TestCase):
     SEEDS = (7, 404, 2025)
     def deliver(self, mesh, target, wire):

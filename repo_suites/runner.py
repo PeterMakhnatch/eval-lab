@@ -32,7 +32,7 @@ DEFAULT_MODEL = "kimi-code/k3.1-pro:high"
 REVIEWER_MODEL = "anthropic/claude-opus-5-5:high"
 REVIEWER_TIMEOUT_CAP = 240.0
 DIFF_TIMEOUT_SEC = 60.0
-MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop")
+MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop", "team-falsify")
 ORCHESTRATED = ("sequential", "review-loop", "falsify-loop")
 MAX_SEATS = 8
 WRITER_SYSTEM = 'You are an autonomous software engineer working inside a Linux container. Your only workspace access is running the container bridge script via bash. Do not edit host files.'
@@ -323,6 +323,13 @@ def _mode_models(mode: str, seats: Sequence[str], raw_specs: Sequence[str]) -> d
         named = [item for item in raw_specs if "=" in item]
         checker = _resolve_seat_models(roles[1:], named, REVIEWER_MODEL)
         result = {"solo": writer["writer"], **writer, **checker}
+    elif mode == "team-falsify":
+        roles = (*seats, "falsifier")
+        worker_specs = [item for item in raw_specs if not item.startswith("falsifier=")]
+        falsifier_specs = [item for item in raw_specs if item.startswith("falsifier=")]
+        workers = _resolve_seat_models(seats, worker_specs, DEFAULT_MODEL)
+        checker = _resolve_seat_models(("falsifier",), falsifier_specs, REVIEWER_MODEL)
+        result = {**workers, **checker}
     else:
         roles = tuple(seats)
         result = _resolve_seat_models(roles, raw_specs, DEFAULT_MODEL)
@@ -426,7 +433,9 @@ def _execute(run: _Run) -> dict[str, Any]:
             prepared = True
             docker_smoke._start(run.trial)
             _write_heartbeat(run)
-            if not interrupted:
+            if not interrupted and run.orch_mode == "team-falsify":
+                falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, _extract_assistant_text)
+            elif not interrupted:
                 (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
         if prepared:
             for seat in run.seats:
@@ -528,7 +537,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     if args.task not in contents:
         raise ValueError(f"unknown task {args.task!r}; expected one of {', '.join(sorted(contents))}")
     content = contents[args.task]
-    base_mode = "solo" if args.mode in ORCHESTRATED else args.mode
+    base_mode = "team" if args.mode == "team-falsify" else ("solo" if args.mode in ORCHESTRATED else args.mode)
     seats = tuple(spec.seats_for(content, base_mode))
     seat_models = _mode_models(args.mode, seats, args.seat_model)
     overlay = Path(args.omp_overlay) if args.omp_overlay and Path(args.omp_overlay).is_file() else None

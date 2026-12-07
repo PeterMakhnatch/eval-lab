@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import contextlib
+import fcntl
 import importlib
 import json
 import os
@@ -15,12 +16,14 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
-from . import builder, docker_smoke, spec
+from . import builder, docker_smoke, spec, trace_audit
+from .controls import _atomic_text
 
 DEFAULT_OUT_ROOT = "/Users/petermakhnatch/Developer/eval-lab-runs/2026-12-02-repo-suites-pilot"
 DEFAULT_OVERLAY = "/tmp/rs-omp-overlay.yml"
@@ -38,20 +41,35 @@ PASS1_DIRECTIVE = '\nPASS 1 OF 2: Build the implementation cleanly, test what yo
 PASS2_DIRECTIVE = '\nPASS 2 OF 2 (FRESH CONTEXT): Another engineer already made initial edits in `/workspace/repo`. Run `rs sync`, inspect `git diff` against base and all files/tests, fix every remaining requirement or edge-case bug, verify tests pass, and push with `rs push`.'
 FIX_DIRECTIVE = '\nBOUNDED CODE-REVIEW FIX PASS (1 ROUND):\nA clean-context reviewer inspected ONLY your git diff against the spec and flagged these JSON issues. Verify each issue directly in `/workspace/repo`, fix valid bugs, run tests, and push with `rs push`:\n'
 REVIEW_HEADER = 'CLEAN-CONTEXT DIFF REVIEW:\nYou have zero shared history with the author and no filesystem tools.\nAudit ONLY this git diff against the public specification for logic errors, missing edge cases, wrong exception types, or unfulfilled requirements.\nReturn ONLY valid JSON: {"approve": bool, "issues": [{"file": str, "severity": "high"|"medium"|"low", "problem": str, "fix": str}]}.\n\n'
-DIFF_SCRIPT = (
-    "python3 - <<'PY'\n"
-    "import json, subprocess\n"
-    "info = json.loads(subprocess.check_output(['rs', 'whoami'], text=True))\n"
-    "base = info.get('base', 'HEAD')\n"
-    "subprocess.run(['rs', 'sync'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
-    "stat = subprocess.check_output(['git', '-C', '/workspace/repo', 'diff', '--stat', base], text=True, errors='replace')\n"
-    "diff = subprocess.check_output(['git', '-C', '/workspace/repo', 'diff', base], text=True, errors='replace')\n"
-    "print('=== DIFF STAT ===\\n' + stat + '\\n=== DIFF ===\\n' + diff[:60000])\n"
-    "PY"
-)
+DIFF_SCRIPT = """set -eu
+cd /workspace/repo
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_INDEX_FILE="$tmp/index"
+git -c core.hooksPath=/dev/null read-tree HEAD
+git -c core.hooksPath=/dev/null add -N -- .
+python3 - <<'PY'
+import json, subprocess, sys
+try:
+    who = subprocess.run(['rs', 'whoami'], capture_output=True, timeout=3, check=True)
+    base = json.loads(who.stdout)['base']
+except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+    base = 'HEAD'
+    print('=== HUB UNAVAILABLE: diff against HEAD ===', flush=True)
+argv = ['git', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--stat', '--patch', base, '--']
+with subprocess.Popen(argv, stdout=subprocess.PIPE) as proc:
+    data = proc.stdout.read(1048577)
+    sys.stdout.buffer.write(data[:1048576])
+    if len(data) > 1048576:
+        proc.kill()
+        print('\\n=== DIFF TRUNCATED AT 1 MiB ===')
+    elif proc.wait():
+        sys.exit(1)
+PY
+"""
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Run:
     trial: docker_smoke.Trial
     root: Path
@@ -64,6 +82,8 @@ class _Run:
     timeout: float
     env: dict[str, str]
     overlay: Path | None
+    results: dict[str, dict[str, Any]] = field(default_factory=dict)
+    cancelled: bool = False
 
 
 def _scrubbed_env() -> dict[str, str]:
@@ -136,29 +156,85 @@ def _omp_argv(run: _Run, model: str, seat_dir: Path, stem: str, prompt: str, rea
     ]
 
 
-def _spawn(argv: list[str], cwd: Path, env: dict[str, str], out_log: Path, err_log: Path, timeout_sec: float) -> tuple[int, bool]:
+def _spawn(run: _Run, argv: list[str], cwd: Path, out_log: Path, err_log: Path, timeout_sec: float) -> tuple[int, bool]:
     with out_log.open("w", encoding="utf-8") as fout, err_log.open("w", encoding="utf-8") as ferr:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=fout, stderr=ferr, start_new_session=True)
+        if run.cancelled:
+            raise InterruptedError("seat cancelled before launch")
+        proc = subprocess.Popen(argv, cwd=cwd, env=run.env, stdin=subprocess.DEVNULL, stdout=fout, stderr=ferr, start_new_session=True)
         try:
-            return proc.wait(timeout=timeout_sec), False
-        except subprocess.TimeoutExpired:
+            deadline = time.monotonic() + timeout_sec
+            for _ in range(int(timeout_sec * 10) + 2):
+                remaining = deadline - time.monotonic()
+                if run.cancelled or remaining <= 0:
+                    break
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    return proc.wait(timeout=min(0.1, remaining)), False
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            return proc.wait(), True
+            return proc.wait(timeout=5), not run.cancelled
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+            raise
+
+
+def _seat_usage(path: Path, plain: bool) -> tuple[int | None, int | None]:
+    tokens_in = tokens_out = 0
+    reported = False
+    if path.is_file():
+        with path.open("rb") as stream:
+            remaining = os.fstat(stream.fileno()).st_size
+            while remaining > 0:
+                raw = stream.readline(remaining)
+                if not raw:
+                    break
+                remaining -= len(raw)
+                line = raw.decode("utf-8", errors="replace")
+                if plain:
+                    inputs = trace_audit.TOKEN_IN_RE.findall(line)
+                    outputs = trace_audit.TOKEN_OUT_RE.findall(line)
+                    reported |= bool(inputs or outputs)
+                    tokens_in += sum(map(int, inputs))
+                    tokens_out += sum(map(int, outputs))
+                elif '"message_end"' in line:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict) or event.get("type") != "message_end":
+                        continue
+                    msg = event.get("message")
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        counts = trace_audit._usage(event, msg)
+                        reported |= bool(msg.get("usage") or any(counts))
+                        tokens_in += counts[0]
+                        tokens_out += counts[1]
+    return (tokens_in, tokens_out) if reported else (None, None)
 
 
 def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool = False) -> dict[str, Any]:
     assert stem and model_spec and timeout_sec > 0
-    seat_dir.mkdir(parents=True, exist_ok=True)
-    if model_spec.startswith("agy:"):
-        argv = _agy_argv(model_spec.split(":", 1)[1], seat_dir, prompt, timeout_sec, read_only)
-    else:
-        argv = _omp_argv(run, model_spec, seat_dir, stem, prompt, read_only)
+    record: dict[str, Any] = {"seat": stem, "model": model_spec, "exit_code": None, "timed_out": False, "seconds": 0.0, "tokens_in": 0, "tokens_out": 0}
+    run.results[stem] = record
     started = time.monotonic()
     logs = (run.out_dir / f"{stem}.stdout.log", run.out_dir / f"{stem}.stderr.log")
-    rc, timed_out = _spawn(argv, seat_dir, run.env, *logs, timeout_sec)
-    seconds = round(time.monotonic() - started, 2)
-    return {"seat": stem, "model": model_spec, "exit_code": rc, "timed_out": timed_out, "seconds": seconds}
+    try:
+        seat_dir.mkdir(parents=True, exist_ok=True)
+        if model_spec.startswith("agy:"):
+            argv = _agy_argv(model_spec.split(":", 1)[1], seat_dir, prompt, timeout_sec, read_only)
+        else:
+            argv = _omp_argv(run, model_spec, seat_dir, stem, prompt, read_only)
+        rc, timed_out = _spawn(run, argv, seat_dir, *logs, timeout_sec)
+        record.update(exit_code=rc, timed_out=timed_out)
+        if timed_out:
+            raise TimeoutError(f"{stem} exceeded {timeout_sec:g}s")
+        if rc != 0:
+            raise RuntimeError(f"{stem} exited with status {rc}")
+        return record
+    finally:
+        record["seconds"] = round(time.monotonic() - started, 2)
+        record["tokens_in"], record["tokens_out"] = _seat_usage(logs[0], model_spec.startswith("agy:"))
 
 
 def _message_text(event: Any) -> str:
@@ -212,12 +288,13 @@ def _parse_review_json(text: str) -> dict[str, Any]:
     return {"approve": False, "issues": [problem]}
 
 
-def _capture_container_diff(wrapper: Path) -> str:
-    try:
-        proc = subprocess.run([str(wrapper)], input=DIFF_SCRIPT, text=True, capture_output=True, timeout=DIFF_TIMEOUT_SEC, check=False)
-    except subprocess.TimeoutExpired:
-        return f"=== DIFF UNAVAILABLE: capture exceeded {DIFF_TIMEOUT_SEC:.0f}s ==="
-    return proc.stdout if proc.stdout.strip() else proc.stderr[:4000]
+def _snapshot(run: _Run, seat: str) -> Path:
+    path = run.out_dir / f"{seat}.diff"
+    argv = docker_smoke._compose_argv(run.trial, "exec", "-T", seat, "sh")
+    with path.open("wb") as log:
+        subprocess.run(argv, input=DIFF_SCRIPT.encode(), env=run.trial.env, stdout=log, stderr=subprocess.STDOUT,
+                       timeout=DIFF_TIMEOUT_SEC, check=True, start_new_session=True)
+    return path
 
 
 def _resolve_seat_models(seats: Sequence[str], raw_specs: Sequence[str], default_model: str) -> dict[str, str]:
@@ -259,42 +336,48 @@ def _run_orchestrated(run: _Run) -> dict[str, Any]:
     seat_dir = run.root / "seat-cwds" / "solo"
     wrapper = _write_seat_wrapper(run.trial, "solo", seat_dir)
     instr = (run.trial.task_dir / "instructions" / "solo.md").read_text(encoding="utf-8")
-    results: dict[str, Any] = {}
     if run.orch_mode == "sequential":
         for stem, directive in (("pass1", PASS1_DIRECTIVE), ("pass2", PASS2_DIRECTIVE)):
             model = run.seat_models[stem]
             prompt = _build_prompt("solo", "solo", wrapper, instr, run.extra + directive, model)
-            results[stem] = _run_seat(run, stem, model, seat_dir, prompt, run.timeout)
-        return results
+            _run_seat(run, stem, model, seat_dir, prompt, run.timeout)
+        return run.results
     writer = run.seat_models["writer"]
     prompt = _build_prompt("solo", "solo", wrapper, instr, run.extra, writer)
-    results["writer"] = _run_seat(run, "writer", writer, seat_dir, prompt, run.timeout)
-    review_prompt = f"{REVIEW_HEADER}=== PUBLIC SPECIFICATION ===\n{instr}\n\n{_capture_container_diff(wrapper)}"
+    _run_seat(run, "writer", writer, seat_dir, prompt, run.timeout)
+    with _snapshot(run, "solo").open(encoding="utf-8", errors="replace") as diff:
+        review_prompt = f"{REVIEW_HEADER}=== PUBLIC SPECIFICATION ===\n{instr}\n\n{diff.read(60000)}"
     reviewer_dir, reviewer_timeout = run.root / "seat-cwds" / "reviewer", min(REVIEWER_TIMEOUT_CAP, run.timeout)
-    results["reviewer"] = _run_seat(run, "reviewer", run.seat_models["reviewer"], reviewer_dir, review_prompt, reviewer_timeout, read_only=True)
+    _run_seat(run, "reviewer", run.seat_models["reviewer"], reviewer_dir, review_prompt, reviewer_timeout, read_only=True)
     findings = _parse_review_json(_extract_assistant_text(run.out_dir / "reviewer.stdout.log"))
     text = json.dumps(findings, indent=2, sort_keys=True)
     (run.out_dir / "review_findings.json").write_text(text, encoding="utf-8")
     if findings["approve"] and not findings["issues"]:
-        return results
+        return run.results
     fix_extra = run.extra + FIX_DIRECTIVE + json.dumps(findings, indent=2)
     prompt = _build_prompt("solo", "solo", wrapper, instr, fix_extra, writer)
-    results["pass2"] = _run_seat(run, "pass2", writer, seat_dir, prompt, run.timeout)
-    return results
+    _run_seat(run, "pass2", writer, seat_dir, prompt, run.timeout)
+    return run.results
 
 
 def _run_parallel(run: _Run) -> dict[str, Any]:
     assert 0 < len(run.seats) <= MAX_SEATS
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(run.seats)) as pool:
-        futures = {}
-        for seat in run.seats:
-            seat_dir = run.root / "seat-cwds" / seat
-            wrapper = _write_seat_wrapper(run.trial, seat, seat_dir)
-            instr = (run.trial.task_dir / "instructions" / f"{seat}.md").read_text(encoding="utf-8")
-            model = run.seat_models[seat]
-            prompt = _build_prompt(seat, run.base_mode, wrapper, instr, run.extra, model)
-            futures[seat] = pool.submit(_run_seat, run, seat, model, seat_dir, prompt, run.timeout)
-        return {seat: future.result() for seat, future in futures.items()}
+        try:
+            futures = []
+            for seat in run.seats:
+                seat_dir = run.root / "seat-cwds" / seat
+                wrapper = _write_seat_wrapper(run.trial, seat, seat_dir)
+                instr = (run.trial.task_dir / "instructions" / f"{seat}.md").read_text(encoding="utf-8")
+                model = run.seat_models[seat]
+                prompt = _build_prompt(seat, run.base_mode, wrapper, instr, run.extra, model)
+                futures.append(pool.submit(_run_seat, run, seat, model, seat_dir, prompt, run.timeout))
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
+            return run.results
+        except BaseException:
+            run.cancelled = True
+            raise
 
 
 def _write_heartbeat(run: _Run) -> None:
@@ -307,31 +390,72 @@ def _write_heartbeat(run: _Run) -> None:
     (run.out_dir / "heartbeat.json").write_text(text, encoding="utf-8")
 
 
-def _copy_outputs(trial: docker_smoke.Trial, out_dir: Path) -> None:
+@contextlib.contextmanager
+def _attempt(errors: list[str], stage: str) -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:
+        errors.append(f"{stage}: {type(exc).__name__}: {' '.join(str(exc).split())[:2000]}")
+
+
+def _copy_outputs(trial: docker_smoke.Trial, out_dir: Path, errors: list[str]) -> None:
     pairs = [(trial.host / "verifier" / name, out_dir / name) for name in ("reward.json", "details.json", "test-stdout.txt")]
     pairs.append((trial.host / "artifacts" / docker_smoke.EVENTS, out_dir / "events.jsonl"))
     pairs.append((trial.host / "artifacts/logs/world/repo.bundle", out_dir / "repo.bundle"))
     for source, target in pairs:
-        if source.is_file():
-            shutil.copy2(source, target)
+        with _attempt(errors, target.name):
+            if source.is_file():
+                shutil.copy2(source, target)
 
 
 def _execute(run: _Run) -> dict[str, Any]:
-    outcome: dict[str, Any] = {"seats": {}, "reward": None, "details": {}, "error": None}
+    errors: list[str] = []
+    outcome: dict[str, Any] = {"seats": run.results, "reward": None, "details": {}, "teardown_errors": [], "stray": []}
+    interrupted = prepared = False
+
+    def interrupt(signum: int, frame: FrameType | None) -> None:
+        nonlocal interrupted
+        interrupted = run.cancelled = True
+
+    previous = signal.signal(signal.SIGINT, interrupt)
     try:
-        docker_smoke._prepare(run.trial)
-        docker_smoke._start(run.trial)
-        _write_heartbeat(run)
-        orchestrated = run.orch_mode in ORCHESTRATED
-        outcome["seats"] = _run_orchestrated(run) if orchestrated else _run_parallel(run)
-        docker_smoke._collect(run.trial)
-        outcome["reward"], outcome["details"] = docker_smoke._verify(run.trial)
-    except Exception as exc:
-        outcome["error"] = f"{type(exc).__name__}: {' '.join(str(exc).split())[:2000]}"
+        with _attempt(errors, "trial"):
+            docker_smoke._prepare(run.trial)
+            prepared = True
+            docker_smoke._start(run.trial)
+            _write_heartbeat(run)
+            if not interrupted:
+                (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
+        if prepared:
+            for seat in run.seats:
+                with _attempt(errors, f"{seat}.diff"):
+                    _snapshot(run, seat)
+            with _attempt(errors, "collect"):
+                docker_smoke._collect(run.trial)
+            events = run.trial.host / "artifacts" / docker_smoke.EVENTS
+            if errors and not events.is_file():
+                with _attempt(errors, "partial events"):
+                    events.parent.mkdir(parents=True, exist_ok=True)
+                    docker_smoke._compose(run.trial, "cp", f"main:/{docker_smoke.EVENTS}", str(events))
+            if not errors and not interrupted:
+                with _attempt(errors, "verify"):
+                    outcome["reward"], outcome["details"] = docker_smoke._verify(run.trial)
     finally:
-        outcome["teardown_errors"] = docker_smoke._teardown(run.trial)
-        outcome["stray"] = docker_smoke._stray(run.trial.project)
-        _copy_outputs(run.trial, run.out_dir)
+        try:
+            try:
+                _copy_outputs(run.trial, run.out_dir, errors)
+            finally:
+                with _attempt(errors, "teardown"):
+                    outcome["teardown_errors"] = docker_smoke._teardown(run.trial)
+                with _attempt(errors, "stray"):
+                    outcome["stray"] = docker_smoke._stray(run.trial.project)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+    if outcome["teardown_errors"] or outcome["stray"]:
+        errors.append("Docker cleanup incomplete")
+    if interrupted:
+        errors.insert(0, "SIGINT")
+    outcome.update(error="; ".join(errors) or None, interrupted=interrupted)
     return outcome
 
 
@@ -370,6 +494,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=MODES, required=True)
     parser.add_argument("--label", required=True)
     parser.add_argument("--out-root", default=DEFAULT_OUT_ROOT)
+    parser.add_argument("--skip-existing", action="store_true", help="print a successful saved summary instead of running the trial")
     parser.add_argument("--seat-model", action="append", default=[], help="seat=model, or a bare default model")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
     parser.add_argument("--extra-prompt", default="")
@@ -379,18 +504,22 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _fresh_out_dir(out_root: str, label: str) -> Path:
-    if label in ("", ".", "..") or Path(label).name != label:
-        raise ValueError(f"--label must be a single path component: {label!r}")
-    out_dir = Path(out_root) / label
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
-    return out_dir
+def _print_existing(out_dir: Path) -> bool:
+    path = out_dir / "summary.json"
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+        saved = json.loads(text)
+    except (ValueError, FileNotFoundError):
+        return False
+    if not isinstance(saved, dict) or "error" not in saved or saved["error"] is not None:
+        return False
+    print(text.rstrip("\n"), flush=True)
+    return True
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(None if argv is None else list(argv))
+def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     if not 0 < args.timeout <= 86400:
         raise ValueError(f"--timeout must be in (0, 86400]: {args.timeout}")
     contents = {content.name: content for content in builder.all_contents()}
@@ -402,8 +531,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     seat_models = _mode_models(args.mode, seats, args.seat_model)
     overlay = Path(args.omp_overlay) if args.omp_overlay and Path(args.omp_overlay).is_file() else None
     env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()
-    out_dir = _fresh_out_dir(args.out_root, args.label)
-    run_id = f"rs-pilot-{secrets.token_hex(4)}"
+    if out_dir.exists():
+        out_dir.rename(state / f"previous-{secrets.token_hex(8)}")
+    out_dir.mkdir()
+    run_id = f"rs-pilot-{secrets.token_hex(8)}"
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="rs-pilot-", ignore_cleanup_errors=True) as raw:
         root = Path(raw).resolve()
@@ -412,7 +543,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         outcome = _execute(run)
     summary = _summary(args, run, outcome, round(time.monotonic() - started, 2))
     text = json.dumps(summary, indent=2, sort_keys=True)
-    (out_dir / "summary.json").write_text(text, encoding="utf-8")
+    _atomic_text(out_dir / "summary.json", text + "\n")
     print(text, flush=True)
     _maybe_ingest(args.db, out_dir)
-    return 0 if outcome["error"] is None else 1
+    return 130 if outcome["interrupted"] else int(outcome["error"] is not None)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(None if argv is None else list(argv))
+    label = args.label
+    if label in ("", ".", "..", ".runner-state") or Path(label).name != label:
+        raise ValueError(f"invalid output label: {label!r}")
+    out_dir = Path(args.out_root).resolve() / label
+    if args.skip_existing and _print_existing(out_dir):
+        return 0
+    state = out_dir.parent / ".runner-state" / label
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f"trial label already in use: {label!r}") from None
+        if args.skip_existing and _print_existing(out_dir):
+            return 0
+        return _run_new(args, out_dir, state)

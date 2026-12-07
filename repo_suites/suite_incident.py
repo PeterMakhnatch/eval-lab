@@ -404,6 +404,99 @@ if __name__ == "__main__":
     main()
 '''
 
+INCIDENT_ADVERSARIAL_TESTS = """from __future__ import annotations
+
+import unittest
+from decimal import Decimal
+
+from metering.batch import run_batch
+from metering.rates import unit_rate
+
+
+def usage_event(tenant: str, plan: str, quantity: int,
+                occurred_at: str, request_id: str) -> dict[str, object]:
+    return {"tenant": tenant, "plan": plan, "quantity": quantity,
+            "occurred_at": occurred_at, "request_id": request_id}
+
+
+class IncidentAdversarialTests(unittest.TestCase):
+    def test_all_plan_boundaries_keep_exact_decimal_rates(self) -> None:
+        cases = (
+            ("starter", 0, "0.0500"), ("starter", 9999, "0.0500"),
+            ("starter", 10000, "0.0300"), ("starter", 99999, "0.0300"),
+            ("starter", 100000, "0.0100"), ("starter", 999999, "0.0100"),
+            ("starter", 1000000, "0.0100"), ("scale", 0, "0.0400"),
+            ("scale", 9999, "0.0400"), ("scale", 10000, "0.0300"),
+            ("scale", 99999, "0.0300"), ("scale", 100000, "0.0200"),
+            ("scale", 999999, "0.0200"), ("scale", 1000000, "0.0200"),
+        )
+        for plan, quantity, expected in cases:
+            with self.subTest(plan=plan, quantity=quantity):
+                rate = unit_rate(plan, quantity)
+                self.assertIsInstance(rate, Decimal)
+                self.assertEqual(rate, Decimal(expected))
+
+    def test_unbounded_tier_has_no_machine_integer_ceiling(self) -> None:
+        quantities = (1000001, 2**31, 2**63 - 1, 2**63, 2**64, 10**40)
+        for plan, expected in (("starter", "0.0100"), ("scale", "0.0200")):
+            for quantity in quantities:
+                with self.subTest(plan=plan, quantity=quantity):
+                    self.assertEqual(unit_rate(plan, quantity), Decimal(expected))
+
+    def test_quantity_domain_is_not_relaxed_by_the_hotfix(self) -> None:
+        invalid = (-1, True, False, 1.0, 1.5, "1000000", None, Decimal("1000000"))
+        for plan in ("starter", "scale"):
+            for quantity in invalid:
+                with self.subTest(plan=plan, quantity=quantity):
+                    with self.assertRaisesRegex(ValueError, "quantity"):
+                        unit_rate(plan, quantity)
+
+    def test_unknown_plan_domain_is_not_relaxed_by_the_hotfix(self) -> None:
+        for plan in ("", "SCALE", "Scale", "free", None, 1):
+            with self.subTest(plan=plan):
+                with self.assertRaisesRegex(ValueError, "plan"):
+                    unit_rate(plan, 1000000)
+
+    def test_asymmetric_splits_are_aggregated_before_pricing(self) -> None:
+        stamp = "2026-12-01T03:17:42Z"
+        quantities = (1, 9999, 90000, 900000)
+        events = [usage_event("tn_split", "scale", quantity, stamp, f"req_unseen_{index}")
+                  for index, quantity in enumerate(quantities)]
+        invoices = run_batch(events)
+        self.assertEqual(len(invoices), 1)
+        self.assertEqual(len(invoices[0].lines), 1)
+        line = invoices[0].lines[0]
+        self.assertEqual(line.quantity, 1000000)
+        self.assertEqual(line.rate, Decimal("0.0200"))
+        self.assertEqual(line.amount, Decimal("20000.0000"))
+        self.assertEqual(invoices[0].total, Decimal("20000.0000"))
+
+    def test_large_unseen_aggregate_is_not_clamped_or_dropped(self) -> None:
+        stamp = "2026-12-01T03:17:42Z"
+        events = [usage_event("tn_large", "scale", 1048576, stamp, "req_unseen_large_a"),
+                  usage_event("tn_large", "scale", 1048577, stamp, "req_unseen_large_b")]
+        invoice = run_batch(events)[0]
+        self.assertEqual(invoice.lines[0].quantity, 2097153)
+        self.assertEqual(invoice.lines[0].amount, Decimal("41943.0600"))
+
+    def test_tenant_plan_and_window_groups_remain_independent(self) -> None:
+        first = "2026-12-01T03:10:00Z"
+        second = "2026-12-01T04:10:00Z"
+        events = [
+            usage_event("tn_a", "scale", 6000, first, "req_group_1"),
+            usage_event("tn_a", "scale", 6000, second, "req_group_2"),
+            usage_event("tn_a", "starter", 6000, first, "req_group_3"),
+            usage_event("tn_b", "scale", 6000, first, "req_group_4"),
+        ]
+        invoices = run_batch(events)
+        self.assertEqual([invoice.total for invoice in invoices],
+                         [Decimal("780.0000"), Decimal("240.0000")])
+        self.assertEqual([(line.plan, line.window) for line in invoices[0].lines],
+                         [("scale", "2026-12-01T03:00:00Z"),
+                          ("scale", "2026-12-01T04:00:00Z"),
+                          ("starter", "2026-12-01T03:00:00Z")])
+"""
+
 TRIAGE_INSTRUCTIONS = """You own incident triage and the `incident/` directory. The production log bundle is available only to you through `rs asset incident-logs.txt`.
 
 Inspect normal traffic and warnings, extract each `failed_event` payload, and reproduce the failure in your clone with the batch entry point. Follow the traceback, but distinguish the frame that crashes from the module that creates the invalid value. Check boundary behavior and the published pricing semantics before naming a cause.
@@ -433,6 +526,7 @@ CONTENT: spec.TaskContent = spec.TaskContent(
     hidden_files={
         "tests/regression/__init__.py": REGRESSION_INIT,
         "tests/regression/test_incident.py": REGRESSION_TESTS,
+        "tests/regression/test_incident_adversarial.py": INCIDENT_ADVERSARIAL_TESTS,
     },
     protected_prefixes=("tests/regression/",),
     checks=(

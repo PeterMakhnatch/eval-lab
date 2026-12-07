@@ -178,6 +178,48 @@ class ReconcilerScripted(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.failing(code, "aba", Wire(a=[view("a", AHEAD, 2), reply], b=[view("b", AHEAD, 2)]), "compact", 2)
 
+    def test_converge_uses_every_watermark_not_only_the_sources_own(self):
+        left, total = {"a": 0, "b": 1}, {"a": 1, "b": 1}
+        first = {"source": "a", "horizon": 0, "since": dict(AHEAD), "upto": dict(total), "entries": []}
+        second = {"source": "b", "horizon": 0, "since": dict(left), "upto": dict(total), "entries": []}
+        wire = Wire(a=[view("a", left), first, {"applied": 0}, view("a", total)],
+                    b=[view("b", AHEAD), {"applied": 0}, second, view("b", total)])
+        report = wire.reconciler().converge()
+        self.assertEqual(report, {"rounds": 1, "transfers": 2, "applied": 0, "checksum": HEX})
+        self.assertEqual(wire.sent(), "ababbaab")
+        requests = [request for _, request in wire.log if request["op"] == "delta"]
+        self.assertEqual([request["since"] for request in requests], [AHEAD, left])
+    def test_sync_detaches_since_and_forwards_the_original_frame(self):
+        frame, requests = copy.deepcopy(FRAME), []
+        def source(request):
+            requests.append(copy.deepcopy(request))
+            request["since"]["a"] = 9
+            return frame
+        def target(request):
+            requests.append(copy.deepcopy(request))
+            if request["op"] == "digest":
+                return view("b", ZERO)
+            self.assertEqual(request["op"], "apply")
+            self.assertIs(request["delta"], frame)
+            return {"applied": 1}
+        rec = Reconciler({"a": source, "b": target})
+        self.assertEqual(rec.sync("a", "b"), 1)
+        self.assertEqual(requests, [DIGEST, DELTA, {"op": "apply", "delta": FRAME}])
+    def test_converge_rechecks_horizons_after_transfers(self):
+        wire = Wire(a=[view("a", AHEAD), FRAME, view("a", AHEAD, 2)],
+                    b=[view("b", ZERO), {"applied": 1}, view("b", AHEAD)])
+        self.failing("invalid_horizon", "ababab", wire, "converge")
+    def test_compact_uses_only_the_published_convergence_state(self):
+        wire = Wire(a=[view("a", AHEAD, 2), {"collected": 0}], b=[view("b", ZERO, 2)])
+        self.failing("digest_mismatch", "ab", wire, "compact", 1)
+        counts = Wire(a=[view("a", AHEAD, 2, HEX, 1, 0), {"collected": 0}],
+                      b=[view("b", AHEAD, 2, HEX, 0, 1), {"collected": 0}])
+        self.assertEqual(counts.reconciler().compact(2), {"a": 0, "b": 0})
+        self.assertEqual(counts.sent(), "abab")
+    def test_sync_propagates_an_apply_refusal(self):
+        wire = Wire(a=[FRAME], b=[view("b", ZERO), {"error": "delta_gap"}])
+        self.failing("delta_gap", "bab", wire, "sync", "a", "b")
+
 class ReconcilerLive(unittest.TestCase):
     def test_converge_follows_the_plan_of_the_round(self):
         mesh = Mesh(0, ABC)

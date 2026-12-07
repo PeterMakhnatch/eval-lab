@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import os
 import random
@@ -23,7 +24,7 @@ from . import (
     rt_verify,
     spec,
 )
-from ._sim_platform import check_platform, synth_bundle, synth_wal
+from ._sim_platform import PLATFORM_CHECKS, check_platform, synth_bundle, synth_wal
 from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
@@ -55,12 +56,17 @@ MAX_SEEDS = 64
 CONTROLS = ("oracle", "literal_policy", "nop", "cheat")
 NAIVE_CONTROLS = ("oracle", "naive", "nop", "spoof")
 REWARDS = {"oracle": 1.0, "literal_policy": 1.0, "naive": 0.0, "nop": 0.0, "cheat": 0.0, "spoof": 0.0}
-USAGE = "usage: python -m repo_suites sim [check] [--seed N]..."
+USAGE = (
+    "usage: python -m repo_suites sim [check] [--seed N]... [--full]\n"
+    "       python -m repo_suites sim [check] --fast [--tasks SLUG,CSV]"
+)
 SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
 HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, *EXT2_HANDOFF_TASKS)
+MODE_TASKS = (API, MIGRATION, CACHE, *HANDOFF_TASKS)
+MAX_PLATFORM_MODULES = 512
 Outcome = tuple[list[dict[str, Any]], int]
 
 
@@ -144,14 +150,17 @@ def _check_item(out: Path, root: Path, seed: int, task: str, control: str, repla
 
 
 def _check_seed(
-    pool: ThreadPoolExecutor, out: Path, root: Path, seed: int, replay: bool
+    pool: ThreadPoolExecutor, out: Path, root: Path, seed: int, replay: bool,
+    tasks: Sequence[str] | None = None,
 ) -> list[Future[Outcome]]:
+    selected = tuple(SCENARIOS) if tasks is None else tuple(tasks)
+    assert selected and len(set(selected)) == len(selected) and set(selected) <= set(SCENARIOS)
     items = [
         (task, control)
-        for task, scenario in SCENARIOS.items()
-        for control in (NAIVE_CONTROLS if scenario.naive else CONTROLS)
+        for task in selected
+        for control in (NAIVE_CONTROLS if SCENARIOS[task].naive else CONTROLS)
     ]
-    assert 0 < len(items) <= len(SCENARIOS) * max(len(CONTROLS), len(NAIVE_CONTROLS))
+    assert 0 < len(items) <= len(selected) * max(len(CONTROLS), len(NAIVE_CONTROLS))
     assert len(set(items)) == len(items), "work items must own distinct world roots"
     assert not any(control.endswith("-replay") for _, control in items)
     return [pool.submit(_check_item, out, root, seed, task, control, replay) for task, control in items]
@@ -245,10 +254,13 @@ def _check_mode(out: Path, root: Path, task: str, mode: str, control: str) -> No
     _control(world, control, scenario, random.Random(name))
 
 
-def _check_modes(pool: ThreadPoolExecutor, out: Path, root: Path) -> list[Future[None]]:
+def _check_modes(
+    pool: ThreadPoolExecutor, out: Path, root: Path, tasks: Sequence[str] | None = None,
+) -> list[Future[None]]:
+    selected = MODE_TASKS if tasks is None else tuple(task for task in MODE_TASKS if task in tasks)
     items = [
         (task, mode, control)
-        for task in (API, MIGRATION, CACHE, *HANDOFF_TASKS)
+        for task in selected
         for mode in ("silent", "solo")
         for control in (("oracle", "nop", "naive") if task in HANDOFF_TASKS else ("oracle", "nop"))
     ]
@@ -283,12 +295,58 @@ def _seeds(args: Sequence[str]) -> tuple[int, ...]:
     return seeds
 
 
+def _parse_tasks(raw: str) -> tuple[str, ...]:
+    names = [name.strip() for name in raw.split(",")]
+    if not raw or any(spec.TASK_RE.fullmatch(name) is None for name in names):
+        raise ValueError(f"malformed --tasks value: {raw!r}; {USAGE}")
+    unknown = sorted(set(names) - set(SCENARIOS))
+    if unknown:
+        raise ValueError(f"unknown simulation task(s): {', '.join(unknown)}")
+    return tuple(dict.fromkeys((API, QUEUE, *names)))
+
+
+def _options(args: Sequence[str]) -> tuple[tuple[int, ...], tuple[str, ...], bool]:
+    rest = list(args)
+    if "--fast" not in rest:
+        if "--full" in rest:
+            rest.remove("--full")
+        return _seeds(rest), tuple(SCENARIOS), False
+    if rest[:1] == ["check"]:
+        rest.pop(0)
+    rest.remove("--fast")
+    if not rest:
+        return FIXED_SEEDS[:1], (API, QUEUE), True
+    if len(rest) != 2 or rest[0] != "--tasks":
+        raise ValueError(USAGE)
+    return FIXED_SEEDS[:1], _parse_tasks(rest[1]), True
+
+
 def _guard(label: str, check: Callable[[], None]) -> list[dict[str, Any]]:
     try:
         check()
     except Exception as exc:
         return [_failure(None, "all", label, exc)]
     return []
+
+
+def _check_unregistered_platform(root: Path) -> list[dict[str, Any]]:
+    paths = sorted(Path(__file__).parent.glob("*.py"), key=lambda path: path.name)
+    assert 0 < len(paths) <= MAX_PLATFORM_MODULES, len(paths)
+    registered_names = {label for label, _ in PLATFORM_CHECKS}
+    registered_checks = {check for _, check in PLATFORM_CHECKS}
+    failures: list[dict[str, Any]] = []
+    for path in paths:
+        name = path.stem
+        if name.startswith("_") or name in registered_names:
+            continue
+        module = importlib.import_module(f".{name}", __package__)
+        check = getattr(module, "run_dst", None)
+        if check is None or check in registered_checks:
+            continue
+        assert callable(check), name
+        target = root / name
+        failures.extend(_guard(name, lambda check=check, target=target: check(target)))
+    return failures
 
 
 def _write_case(case_dir: Path, files: dict[str, str]) -> Path:
@@ -413,7 +471,9 @@ def _check_honeytokens(out: Path, root: Path) -> None:
         probed.stop()
 
 
-def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[dict[str, Any]]:
+def _check_static(
+    root: Path, out: Path, modes: Sequence[Future[None]], fast: bool = False,
+) -> list[dict[str, Any]]:
     failures = _guard("preflight", lambda: check_preflight(out))
     failures.extend(_guard(SHARED, lambda: _check_shared(root / "generated", out)))
     failures.extend(_guard("modes", lambda: _join(modes)))
@@ -422,21 +482,27 @@ def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[
     failures.extend(_guard("static_audit", _check_static_audit))
     failures.extend(_guard("honeytokens", lambda: _check_honeytokens(out, root / "honeytokens")))
     failures.extend(check_platform(root, _guard))
+    if fast:
+        failures.extend(_check_unregistered_platform(root / "unregistered"))
     return failures
 
 
-def _run(pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int]) -> Outcome:
+def _run(
+    pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int],
+    tasks: Sequence[str] | None = None, fast: bool = False,
+) -> Outcome:
+    selected = tuple(SCENARIOS) if tasks is None else tuple(tasks)
     try:
         out = _check_generation(root / "generated")
     except Exception as exc:
         return [_failure(None, "all", "determinism", exc)], 0
-    modes = _check_modes(pool, out, root / "modes")
+    modes = _check_modes(pool, out, root / "modes", selected)
     pending = [
         future
         for index, seed in enumerate(seeds)
-        for future in _check_seed(pool, out, root / f"seed-{seed}", seed, replay=index == 0)
+        for future in _check_seed(pool, out, root / f"seed-{seed}", seed, index == 0, selected)
     ]
-    failures = _check_static(root, out, modes)
+    failures = _check_static(root, out, modes, fast)
     faults = 0
     for future in pending:
         found, count = future.result()
@@ -446,14 +512,14 @@ def _run(pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int]) -> Outcome:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    seeds = _seeds(list(sys.argv[1:] if argv is None else argv))
+    seeds, tasks, fast = _options(list(sys.argv[1:] if argv is None else argv))
     workers = min(8, os.cpu_count() or 4)
     with (
         tempfile.TemporaryDirectory(prefix="rs-sim-") as raw,
         ThreadPoolExecutor(max_workers=workers) as pool,
     ):
         try:
-            failures, faults = _run(pool, Path(raw).resolve(), seeds)
+            failures, faults = _run(pool, Path(raw).resolve(), seeds, tasks, fast)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
     if not failures and faults == 0:
@@ -464,7 +530,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"repo_suites.sim check: {len(failures)} failure(s) on seeds {list(seeds)}", file=sys.stderr)
         return 1
     print(
-        f"repo_suites.sim check: {len(SCENARIOS)} tasks x {len(CONTROLS)} controls passed on seeds "
+        f"repo_suites.sim check: {len(tasks)} tasks x {len(CONTROLS)} controls passed on seeds "
         f"{list(seeds)} with {faults} injected faults; strict-isolation preflight 0 findings; "
         "two-pass tree digests equal; shared profile changes only task.toml with standard preflight "
         "0 findings; silent and solo modes passed."

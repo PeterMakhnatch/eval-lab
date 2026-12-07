@@ -4,8 +4,64 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export UV_PYTHON=3.12
 
+full=false
+if [[ $# -gt 0 ]]; then
+    if [[ $# -ne 1 || $1 != "--full" ]]; then
+        echo "usage: scripts/gate [--full]" >&2
+        exit 2
+    fi
+    full=true
+fi
+
 uv run --no-sync ruff check repo_suites/
 uvx ty@0.0.71 check repo_suites/ --output-format=concise
 uv run --no-sync python tools/check_tigerstyle_multiagent.py repo_suites/*.py
 uv run --no-sync python -m repo_suites audit
-uv run --no-sync python -m repo_suites sim
+
+if $full; then
+    uv run --no-sync python -m repo_suites sim
+    exit 0
+fi
+
+base="$(git merge-base origin/main HEAD 2>/dev/null || echo HEAD)"
+committed="$(git diff --name-only --no-renames "$base" HEAD)"
+local_changes="$(git diff --name-only --no-renames HEAD)"
+selection="$(printf '%s\n%s\n' "$committed" "$local_changes" | uv run --no-sync python -c '
+import sys
+
+full = {"scripts/gate", "pyproject.toml"} | {
+    f"repo_suites/{name}.py"
+    for name in ("sim", "controls", "rt_hub", "rt_common", "rt_coord", "rt_verify", "builder", "spec", "docker_smoke", "runner")
+}
+paths = set(sys.stdin.read().splitlines())
+if paths & full:
+    print("FULL")
+    raise SystemExit(0)
+suites = sorted(
+    path for path in paths
+    if path.startswith("repo_suites/suite_") and path.endswith(".py") and path.count("/") == 1
+    and path != "repo_suites/suite_linter.py"
+)
+if not suites:
+    raise SystemExit(0)
+try:
+    from repo_suites.rerun_plan import _catalog, _default_rule
+    _, owners = _catalog()
+except (ImportError, AttributeError, AssertionError):
+    print("FULL")
+    raise SystemExit(0)
+tasks = set()
+for path in suites:
+    kind, scope = _default_rule(path, owners)
+    if kind != "suite" or not scope.startswith("task:"):
+        print("FULL")
+        raise SystemExit(0)
+    tasks.add(scope.removeprefix("task:"))
+print(",".join(sorted(tasks)))
+')"
+
+case "$selection" in
+    FULL) uv run --no-sync python -m repo_suites sim ;;
+    "") uv run --no-sync python -m repo_suites sim --fast ;;
+    *) uv run --no-sync python -m repo_suites sim --fast --tasks "$selection" ;;
+esac

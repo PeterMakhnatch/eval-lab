@@ -51,6 +51,7 @@ MODULES = {
     "trace-diff": "trace_diff",
     "seed-audit": "seed_audit",
     "gate-timing": "gate_timing",
+    "coverage-matrix": "coverage_matrix",
 }
 
 

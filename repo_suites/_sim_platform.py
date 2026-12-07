@@ -17,6 +17,7 @@ from . import (
     compare_models,
     coord_graph,
     cost_forecast,
+    coverage_matrix,
     diff_runs,
     doctor,
     drift,
@@ -248,6 +249,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_diff", trace_diff.run_dst),
     ("seed_audit", seed_audit.run_dst),
     ("gate_timing", gate_timing.run_dst),
+    ("coverage_matrix", coverage_matrix.run_dst),
 )
 
 

@@ -58,6 +58,7 @@ MODULES = {
     "failure-taxonomy": "failure_taxonomy",
     "retention-plan": "retention_plan",
     "eval-snapshot": "eval_snapshot",
+    "suite-linter": "suite_linter",
 }
 
 

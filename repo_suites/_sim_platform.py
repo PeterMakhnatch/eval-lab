@@ -27,6 +27,7 @@ from . import (
     gate_timing,
     harbor_export,
     health,
+    index_verify,
     manifest_diff,
     matrix,
     monitor,
@@ -252,6 +253,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("gate_timing", gate_timing.run_dst),
     ("coverage_matrix", coverage_matrix.run_dst),
     ("manifest_diff", manifest_diff.run_dst),
+    ("index_verify", index_verify.run_dst),
 )
 
 

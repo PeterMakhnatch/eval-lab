@@ -53,6 +53,7 @@ MODULES = {
     "gate-timing": "gate_timing",
     "coverage-matrix": "coverage_matrix",
     "manifest-diff": "manifest_diff",
+    "index-verify": "index_verify",
 }
 
 

@@ -226,6 +226,12 @@ def _check_invariant_census(root: Path) -> None:
     invariant_census.run_dst(root)
 
 
+def _check_backend_flag_preflight(root: Path) -> None:
+    from . import backend_flag_preflight
+
+    backend_flag_preflight.run_dst(root)
+
+
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
@@ -271,6 +277,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("eval_snapshot", eval_snapshot.run_dst),
     ("suite_linter", suite_linter.run_dst),
     ("invariant_census", _check_invariant_census),
+    ("backend_flag_preflight", _check_backend_flag_preflight),
 )
 
 

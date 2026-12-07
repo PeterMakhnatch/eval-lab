@@ -18,7 +18,7 @@ from typing import Any
 from unittest.mock import patch
 
 from . import builder, sim
-from .controls import Verdict
+from .controls import Verdict, World
 from .rt_common import GENESIS, canon, make_row
 
 SCHEMA = 1
@@ -122,7 +122,7 @@ def _run_seed(
         scenario = sim.SCENARIOS[name]
         for control in controls:
             try:
-                world = sim.World(tasks / name, root / name / control, fault_seed=seed)
+                world = World(tasks / name, root / name / control, fault_seed=seed)
                 sim._control(world, control, scenario, random.Random(f"{seed}|{name}|{control}"))
             except Exception as exc:
                 failures.append(sim._failure(seed, name, control, exc))
@@ -293,7 +293,7 @@ def run_dst(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     task = next(iter(sim.SCENARIOS))
     previous = sys.gettrace()
-    with patch.object(sim, "World", _SimWorld):
+    with patch.object(sys.modules[__name__], "World", _SimWorld):
         report = _dst_counts(root, task)
         _dst_cli(root, task, report)
     assert sys.gettrace() is previous

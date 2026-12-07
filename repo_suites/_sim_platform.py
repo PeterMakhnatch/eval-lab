@@ -22,6 +22,7 @@ from . import (
     doctor,
     drift,
     economics,
+    eval_snapshot,
     export_data,
     failure_taxonomy,
     flaky,
@@ -260,6 +261,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("sandbox_audit", sandbox_audit.run_dst),
     ("failure_taxonomy", failure_taxonomy.run_dst),
     ("retention_plan", retention_plan.run_dst),
+    ("eval_snapshot", eval_snapshot.run_dst),
 )
 
 

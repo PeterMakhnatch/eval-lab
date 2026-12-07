@@ -24,6 +24,7 @@ from . import (
     suite_resolver_handoff,
     suite_ring_handoff,
     suite_sched_handoff,
+    suite_transit_handoff,
     suite_vault_handoff,
 )
 from ._sim_policies_ext import (
@@ -73,6 +74,8 @@ BALLOT = suite_ballot_handoff.NAME
 BALLOT_DEALS = (Handoff(*suite_ballot_handoff.TRANSFER_DEAL), Handoff(*suite_ballot_handoff.CANVASS_DEAL))
 RASTER = suite_raster_handoff.NAME
 RASTER_DEALS = (Handoff(*suite_raster_handoff.EDGES_DEAL), Handoff(*suite_raster_handoff.FILL_DEAL))
+TRANSIT = suite_transit_handoff.NAME
+TRANSIT_DEALS = (Handoff(*suite_transit_handoff.TRANSFER_DEAL), Handoff(*suite_transit_handoff.PLANNER_DEAL))
 MAX_FANOUT = 4
 
 
@@ -176,12 +179,17 @@ RASTER_SCENARIO = _fanout_scenario(
     RASTER_DEALS, "Publish the raster contract and the scissor clip",
     "Deliver without the published raster contract",
 )
+TRANSIT_SCENARIO = _fanout_scenario(
+    TRANSIT_DEALS, "Publish the transit contract and the timetable expansion",
+    "Deliver without the published transit contract",
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
     VAULT: VAULT_SCENARIO, CAPAUTH: CAPAUTH_SCENARIO, KEYROT: KEYROT_SCENARIO, RBAC: RBAC_SCENARIO,
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
+    TRANSIT: TRANSIT_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
-                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER)
+                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT)

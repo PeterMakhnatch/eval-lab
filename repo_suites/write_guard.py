@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
@@ -13,11 +15,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from . import cli, cli_parity
+from . import cli_parity
 from .rt_common import canon
 
 SCHEMA = 1
 MAX_COMMANDS = 128
+COMMAND_TIMEOUT_SECONDS = 30
 MAX_TREE_ENTRIES = 4096
 MAX_FILE_BYTES = 64 << 20
 READ_ONLY_COMMANDS: tuple[tuple[str, ...], ...] = (
@@ -140,13 +143,18 @@ def _changes(before: Tree, after: Tree) -> dict[str, list[str]]:
 
 
 def _invoke(argv: Sequence[str]) -> tuple[int | None, str | None]:
-    with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-        try:
-            return cli.main(argv), None
-        except SystemExit as exc:
-            return int(exc.code or 0) if isinstance(exc.code, int) or exc.code is None else 1, None
-        except Exception as exc:
-            return None, type(exc).__name__
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "repo_suites", *argv],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=COMMAND_TIMEOUT_SECONDS,
+            check=False,
+        )
+        return result.returncode, None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, type(exc).__name__
 
 
 def _check_command(argv: Sequence[str], working: Path, out: Path, db_name: str) -> dict[str, Any]:
@@ -243,22 +251,24 @@ def _capture(argv: Sequence[str]) -> tuple[int, str, str]:
 
 
 def _dst_fault(root: Path) -> None:
-    real_main = cli.main
+    real_run = subprocess.run
 
-    def mutate(argv: Sequence[str]) -> int:
-        code = real_main(argv)
+    def mutate(command: Sequence[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+        result = real_run(command, **options)
+        argv = command[3:]
         if tuple(argv[:2]) != ("store", "stats"):
-            return code
-        assert code == 0
+            return result
+        assert result.returncode == 0
         db = Path(argv[argv.index("--db") + 1])
         (db.parent / (db.name + "-wal")).write_bytes(b"sidecar")
         summary = db.parent / "fixture-runs" / "solo" / "summary.json"
         original = summary.read_bytes()
         summary.write_bytes(bytes([original[0] ^ 1]) + original[1:])
         (db.parent / "fixture-audits.json").unlink()
-        return 2
+        result.returncode = 2
+        return result
 
-    with patch.object(cli, "main", side_effect=mutate):
+    with patch.object(subprocess, "run", side_effect=mutate):
         report = check("store", root=root)
         args = ("--command", "store stats", "--json")
         code, output, errors = _capture((*args, "--strict"))
@@ -274,6 +284,12 @@ def _dst_fault(root: Path) -> None:
     assert len(rest) == 7 and all(row["ok"] for row in rest)
     text = format_text(report)
     assert "FAIL store stats" in text and "created: cli-parity.db-wal" in text
+    with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("repo_suites", COMMAND_TIMEOUT_SECONDS)):
+        timed_out = check("store stats", root=root)
+    assert not timed_out["ok"] and timed_out["failed_count"] == 1
+    assert timed_out["violation_count"] == 0
+    row = timed_out["commands"][0]
+    assert row["exit_code"] is None and row["error"] == "TimeoutExpired"
 
 
 def _dst_tree(root: Path) -> None:

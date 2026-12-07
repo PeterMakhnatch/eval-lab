@@ -57,6 +57,7 @@ MODULES = {
     "sandbox-audit": "sandbox_audit",
     "failure-taxonomy": "failure_taxonomy",
     "retention-plan": "retention_plan",
+    "eval-snapshot": "eval_snapshot",
 }
 
 

@@ -350,6 +350,34 @@ class DetectorTest(unittest.TestCase):
         self.assertEqual(down.handle(request), {"error": "unreachable"})
         down._seq = contract.MAX_SEQ
         self.assertEqual(down.handle(request), {"error": "capacity"})
+    def test_expiry_invalid_ack_and_stale_superseding_rumors(self):
+        def send(node, request):
+            if request["seq"] == 1:
+                return contract.encode_message("ack", "c", request["target"], request["seq"],
+                                               [wire_rumor("b", "alive", 2)])
+            if request["seq"] == 2:
+                return ack(node, request, [wire_rumor("b", "alive", 2)])
+            if request["seq"] == 4:
+                return ack(node, request, [wire_rumor("b", "suspect", 2)])
+            raise ConnectionError(node)
+        gossip = RecordingGossip()
+        target = detector.Detector("a", ["b"], send, gossip, indirect=0, suspicion=1)
+        self.assertEqual(target.apply(contract.Rumor("b", "suspect", 1)), contract.Rumor("b", "suspect", 1))
+        with self.assertRaises(RuntimeError):
+            target.tick()
+        self.assertEqual((target.view()["b"], target.suspects()), (["dead", 1], {}))
+        self.assertEqual(gossip.published, [contract.Rumor("b", "suspect", 1), contract.Rumor("b", "dead", 1)])
+        self.assertIsNone(target.apply(contract.Rumor("b", "suspect", 1)))
+        self.assertEqual(target.tick(), {"tick": 2, "target": "b", "acked": True})
+        self.assertEqual((target.view()["b"], target.suspects()), (["alive", 2], {}))
+        self.assertEqual(target.tick(), {"tick": 3, "target": "b", "acked": False})
+        self.assertEqual((target.view()["b"], target.suspects()), (["suspect", 2], {"b": 4}))
+        self.assertIsNone(target.apply(contract.Rumor("b", "suspect", 1)))
+        self.assertEqual(target.tick(), {"tick": 4, "target": "b", "acked": True})
+        self.assertEqual((target.view()["b"], target.suspects()), (["dead", 2], {}))
+        self.assertEqual(gossip.published, [contract.Rumor("b", "suspect", 1), contract.Rumor("b", "dead", 1),
+                         contract.Rumor("b", "alive", 2), contract.Rumor("b", "suspect", 2),
+                         contract.Rumor("b", "dead", 2)])
 class DisseminatorTest(unittest.TestCase):
     def test_order_replace_reject_and_detachment(self):
         target = disseminator.Disseminator()
@@ -399,6 +427,42 @@ class DisseminatorTest(unittest.TestCase):
         self.assertNotIn("n9", [row[0] for row in pending])
         self.assertIn("n64", [row[0] for row in pending])
         self.assertEqual(target.snapshot()["evicted"], 1)
+    def test_retired_frontier_ties_and_superseding_reset(self):
+        target = disseminator.Disseminator(1)
+        for rumor in (contract.Rumor("a", "dead", 3), contract.Rumor("b", "alive", 0),
+                      contract.Rumor("c", "suspect", 2)):
+            self.assertTrue(target.publish(rumor))
+        self.assertEqual([row[0] for row in target.pending(1)], ["a", "c", "b"])
+        self.assertEqual([row["member"] for row in target.piggyback(1, 1)], ["a"])
+        self.assertEqual([row[0] for row in target.pending(1)], ["c", "b", "a"])
+        self.assertEqual([row["member"] for row in target.piggyback(2, 1)], ["c", "b"])
+        self.assertEqual([row[0] for row in target.pending(1)], ["a", "b", "c"])
+        before = target.pending(1)
+        self.assertFalse(target.publish(contract.Rumor("a", "suspect", 3)))
+        self.assertEqual(target.pending(1), before)
+        self.assertTrue(target.publish(contract.Rumor("b", "alive", 1)))
+        self.assertEqual([row[0] for row in target.pending(1)], ["b", "a", "c"])
+        self.assertEqual([row["member"] for row in target.piggyback(2, 1)], ["b", "a"])
+        self.assertEqual(target.snapshot(), {"multiplier": 1, "queued": 3, "rounds": 3, "sent": 5, "evicted": 0})
+    def test_eviction_competing_ranks_and_new_rumor_self_eviction(self):
+        target = disseminator.Disseminator(1)
+        for index in range(contract.MAX_BUFFER):
+            self.assertTrue(target.publish(contract.Rumor(f"n{index}", "dead" if index == 0 else "alive", 0)))
+        self.assertEqual([row["member"] for row in target.piggyback(1, 1)], ["n0"])
+        self.assertTrue(target.publish(contract.Rumor("n64", "alive", 9)))
+        pending = target.pending(contract.MAX_MEMBERS)
+        self.assertEqual(len(pending), contract.MAX_BUFFER)
+        self.assertNotIn("n0", [row[0] for row in pending])
+        self.assertIn("n64", [row[0] for row in pending])
+        self.assertTrue(target.publish(contract.Rumor("n9", "dead", 0)))
+        self.assertTrue(target.publish(contract.Rumor("n65", "alive", 9)))
+        pending = target.pending(contract.MAX_MEMBERS)
+        members = {row[0] for row in pending}
+        self.assertNotIn("n8", members)
+        self.assertTrue({"n9", "n64", "n65"}.issubset(members))
+        self.assertFalse(target.publish(contract.Rumor("z", "alive", 0)))
+        self.assertNotIn("z", {row[0] for row in target.pending(contract.MAX_MEMBERS)})
+        self.assertEqual(target.snapshot()["evicted"], 3)
 class TrackerTest(unittest.TestCase):
     def test_validation_disagreements_and_observations(self):
         members = ("c", "a", "b")

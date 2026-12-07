@@ -369,6 +369,44 @@ class GatewayTest(unittest.TestCase):
         refused(self, "capacity", gw.sync, 0); self.assertEqual(len(source.calls), contract.MAX_PAGES)
         self.assertEqual(gw.snapshot(), {"position": 0, "generation": 0, "pools": 0, "circuits": 0, "in_flight": 0, "decisions": 0, "synced": None})
         with self.assertRaises(ValueError): gw.sync(-1)
+    def test_late_fold_and_page_faults_roll_back_and_retry(self):
+        initial = [entry(1, "pool", ["db", 2]), entry(2, "pool", ["cache", 1]),
+                   entry(3, "circuit", ["orders", "db", 2, 5, 2]), entry(4, "circuit", ["session", "cache", 1, 3, 1])]
+        progress = [entry(5, "outcome", ["orders", "failure", 11]), entry(6, "outcome", ["orders", "failure", 12])]
+        tail = contract.encode_batch(0, 7, progress)
+        late_fold = contract.encode_batch(0, 7, [entry(7, "outcome", ["orders", "failure", 11])])
+        good = contract.encode_batch(0, 7, [entry(7, "outcome", ["orders", "success", 17])])
+        for fault, code in ((late_fold, "clock"), (LookupError("page"), "page"), ({}, "malformed_batch")):
+            source = QueueSource([contract.encode_batch(0, 4, initial), tail, fault, tail, good])
+            gw = gateway.Gateway(source, 4); self.assertEqual(gw.sync(10)["position"], 4)
+            self.assertEqual(gw.acquire("orders", 10)["permit"], 1); self.assertEqual(gw.acquire("session", 10)["permit"], 2)
+            before = self.state(gw)
+            if isinstance(fault, LookupError):
+                with self.assertRaisesRegex(LookupError, "page"): gw.sync(17)
+            else: refused(self, code, gw.sync, 17)
+            self.assertEqual(self.state(gw), before)
+            self.assertEqual(gw.sync(17), {"position": 7, "generation": 0, "rebuilt": False})
+            expected = before[1]
+            for row in (*progress, entry(7, "outcome", ["orders", "success", 17])):
+                expected = ref_fold(expected, contract.decode_entry(row))
+            self.assertEqual(gw.table(), expected)
+            self.assertEqual((gw.permits(), gw.decisions(), gw.audit_digest()), before[3:])
+            self.assertEqual(source.calls, [(0, 64), (4, 64), (6, 64), (4, 64), (6, 64)])
+    def test_rebuild_skips_overlap_before_appending_new_entries(self):
+        published = [entry(1, "pool", ["db", 2]), entry(2, "circuit", ["orders", "db", 2, 5, 2]),
+                     entry(3, "outcome", ["orders", "failure", 10])]
+        table = contract.empty_table()
+        for row in published: table = ref_fold(table, contract.decode_entry(row))
+        overlap = [published[1], published[2], entry(4, "outcome", ["orders", "success", 11]),
+                   entry(5, "outcome", ["orders", "failure", 12])]
+        source = QueueSource([ContractError("compacted"), contract.encode_batch(0, 5, overlap)], contract.encode_checkpoint(3, table))
+        gw = gateway.Gateway(source, 4)
+        self.assertEqual(gw.sync(12), {"position": 5, "generation": 1, "rebuilt": True})
+        for row in overlap[2:]: table = ref_fold(table, contract.decode_entry(row))
+        self.assertEqual(gw.table(), table)
+        self.assertEqual(gw.snapshot(), {"position": 5, "generation": 1, "pools": 1, "circuits": 1,
+                                        "in_flight": 0, "decisions": 0, "synced": 12})
+        self.assertEqual(source.calls, [(0, 64), (3, 64)])
     def test_one_rebuild_second_fault_compaction_and_fresh_equivalence(self):
         for code in ("compacted", "reset"):
             source = QueueSource([ContractError(code), contract.encode_batch(0, 1, [entry()])], contract.encode_checkpoint(0, contract.empty_table()))
@@ -376,7 +414,8 @@ class GatewayTest(unittest.TestCase):
         source = QueueSource([ContractError("compacted"), ContractError("reset")], contract.encode_checkpoint(0, contract.empty_table())); gw = gateway.Gateway(source)
         refused(self, "reset", gw.sync, 1); self.assertEqual(gw.snapshot()["generation"], 0)
         source = QueueSource([ContractError("compacted"), LookupError("midway")], contract.encode_checkpoint(0, contract.empty_table())); gw = gateway.Gateway(source)
-        with self.assertRaisesRegex(LookupError, "midway"): gw.sync(1); self.assertEqual(gw.position(), 0)
+        with self.assertRaisesRegex(LookupError, "midway"): gw.sync(1)
+        self.assertEqual(gw.position(), 0)
         source = QueueSource([ContractError("compacted")], {}); gw = gateway.Gateway(source); refused(self, "malformed_checkpoint", gw.sync, 1)
         mon = monitor.HealthMonitor(); gw = gateway.Gateway(mon, 4)
         for index in range(3):

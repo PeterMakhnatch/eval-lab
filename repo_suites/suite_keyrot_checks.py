@@ -75,159 +75,107 @@ def check(ctx):
         failures.append("store_result_invalid")
     return failures
 '''
-ACCEPTANCE_TEST = r'''import hashlib
-import hmac
-import json
-import random
-import sys
-import unittest
+ACCEPTANCE_TEST = r'''import hashlib, hmac, json, random, sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from keyrot import contract, kms, store
 from keyrot.contract import ContractError
 ROOT = "ab" * 32
 UNSET = object()
-class Text(str): pass
-class Dict(dict): pass
-class List(list): pass
-class Number(int): pass
+Text, Dict, List, Number = type("Text", (str,), {}), type("Dict", (dict,), {}), type("List", (list,), {}), type("Number", (int,), {})
 def invalid(case, cases):
     for call, args in cases:
-        with case.subTest(call=getattr(call, "__name__", "call"), args=args), case.assertRaises(ValueError):
-            call(*args)
+        with case.subTest(call=getattr(call, "__name__", "call"), args=args), case.assertRaises(ValueError): call(*args)
 def refused(case, code, call, *args):
-    with case.assertRaises(ContractError) as caught:
-        call(*args)
+    with case.assertRaises(ContractError) as caught: call(*args)
     case.assertEqual(caught.exception.code, code)
 def outcome(call, *args):
-    try:
-        return "ok", call(*args)
-    except ContractError as error:
-        return "error", error.code
+    try: return "ok", call(*args)
+    except ContractError as error: return "error", error.code
 def ref_kek(version): return hashlib.sha256(f"{ROOT}:kek:{version}".encode("utf-8")).hexdigest()
 def ref_dek(kid): return hashlib.sha256(f"{ROOT}:dek:{kid}".encode("utf-8")).hexdigest()
 def ref_nonce(name, write): return hashlib.sha256(f"{name}:{write}".encode("utf-8")).hexdigest()[:24]
-def ref_stream(key, nonce, length):
-    return b"".join(hmac.new(bytes.fromhex(key), f"{nonce}:{counter}".encode("utf-8"), hashlib.sha256).digest()
-                    for counter in range((length + 31) // 32))[:length]
+def ref_stream(key, nonce, length): return b"".join(hmac.new(bytes.fromhex(key), f"{nonce}:{counter}".encode("utf-8"), hashlib.sha256).digest() for counter in range((length + 31) // 32))[:length]
 def ref_wrap(kid, version, dek):
-    kek = ref_kek(version)
-    pad = hmac.new(bytes.fromhex(kek), f"keyrot_envelope_v1|pad|{kid}|{version}".encode("utf-8"), hashlib.sha256).digest()
-    wrapped = bytes(left ^ right for left, right in zip(bytes.fromhex(dek), pad)).hex()
-    mac = hmac.new(bytes.fromhex(kek), f"keyrot_envelope_v1|wrap|{kid}|{version}|{wrapped}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return {"kid": kid, "version": version, "wrapped": wrapped, "mac": mac}
+    kek = ref_kek(version); pad = hmac.new(bytes.fromhex(kek), f"keyrot_envelope_v1|pad|{kid}|{version}".encode("utf-8"), hashlib.sha256).digest(); wrapped = bytes(left ^ right for left, right in zip(bytes.fromhex(dek), pad)).hex()
+    mac = hmac.new(bytes.fromhex(kek), f"keyrot_envelope_v1|wrap|{kid}|{version}|{wrapped}".encode("utf-8"), hashlib.sha256).hexdigest(); return {"kid": kid, "version": version, "wrapped": wrapped, "mac": mac}
 def ref_unwrap(key, datakey):
     expected = hmac.new(bytes.fromhex(key), f"keyrot_envelope_v1|wrap|{datakey['kid']}|{datakey['version']}|{datakey['wrapped']}".encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, datakey["mac"]): raise ContractError("bad_mac")
-    pad = hmac.new(bytes.fromhex(key), f"keyrot_envelope_v1|pad|{datakey['kid']}|{datakey['version']}".encode("utf-8"), hashlib.sha256).digest()
-    return bytes(left ^ right for left, right in zip(bytes.fromhex(datakey["wrapped"]), pad)).hex()
+    pad = hmac.new(bytes.fromhex(key), f"keyrot_envelope_v1|pad|{datakey['kid']}|{datakey['version']}".encode("utf-8"), hashlib.sha256).digest(); return bytes(left ^ right for left, right in zip(bytes.fromhex(datakey["wrapped"]), pad)).hex()
 def ref_seal(datakey, dek, name, nonce, plaintext):
-    raw = plaintext.encode("utf-8")
-    ciphertext = bytes(left ^ right for left, right in zip(raw, ref_stream(dek, nonce, len(raw)))).hex()
-    tag = hmac.new(bytes.fromhex(dek), f"keyrot_envelope_v1|seal|{name}|{nonce}|{ciphertext}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return {"datakey": dict(datakey), "nonce": nonce, "ciphertext": ciphertext, "tag": tag}
+    raw = plaintext.encode("utf-8"); ciphertext = bytes(left ^ right for left, right in zip(raw, ref_stream(dek, nonce, len(raw)))).hex()
+    tag = hmac.new(bytes.fromhex(dek), f"keyrot_envelope_v1|seal|{name}|{nonce}|{ciphertext}".encode("utf-8"), hashlib.sha256).hexdigest(); return {"datakey": dict(datakey), "nonce": nonce, "ciphertext": ciphertext, "tag": tag}
 def ref_open(dek, name, envelope):
     expected = hmac.new(bytes.fromhex(dek), f"keyrot_envelope_v1|seal|{name}|{envelope['nonce']}|{envelope['ciphertext']}".encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, envelope["tag"]): raise ContractError("bad_tag")
     raw = bytes(left ^ right for left, right in zip(bytes.fromhex(envelope["ciphertext"]), ref_stream(dek, envelope["nonce"], len(envelope["ciphertext"]) // 2)))
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ContractError("bad_tag") from None
+    try: return raw.decode("utf-8")
+    except UnicodeDecodeError: raise ContractError("bad_tag") from None
 def copied(envelope): return dict(envelope, datakey=dict(envelope["datakey"]))
-def state_of(version, active, revoked, destroyed):
-    if version == active: return "active"
-    if version in destroyed: return "destroyed"
-    if version in revoked: return "revoked"
-    return "retiring" if version < active else None
+def state_of(version, active, revoked, destroyed): return "active" if version == active else "destroyed" if version in destroyed else "revoked" if version in revoked else "retiring" if version < active else None
+def answer(value, call, *args):
+    if value is UNSET: return call(*args)
+    if isinstance(value, BaseException): raise value
+    return value
 class QueueSource:
     def __init__(self, target=None, items=(), saved=UNSET, generated=UNSET, unwrapped=UNSET, rewrapped=UNSET):
         self.target, self.items, self.saved = target, list(items), saved; self.generated, self.unwrapped, self.rewrapped, self.calls = generated, unwrapped, rewrapped, []
-    def feed(self, after, limit):
-        self.calls.append((after, limit))
-        if self.items:
-            item = self.items.pop(0)
-            if isinstance(item, BaseException): raise item
-            return item
-        return self.target.feed(after, limit)
+    def feed(self, after, limit): self.calls.append((after, limit)); return answer(self.items.pop(0), None) if self.items else self.target.feed(after, limit)
     def checkpoint(self): return self.saved if self.saved is not UNSET else (self.target.checkpoint() if self.target else None)
-    def generate(self):
-        if self.generated is UNSET: return self.target.generate()
-        if isinstance(self.generated, BaseException): raise self.generated
-        return self.generated
-    def unwrap(self, datakey):
-        if self.unwrapped is UNSET: return self.target.unwrap(datakey)
-        if isinstance(self.unwrapped, BaseException): raise self.unwrapped
-        return self.unwrapped
-    def rewrap(self, datakey):
-        if self.rewrapped is UNSET: return self.target.rewrap(datakey)
-        if isinstance(self.rewrapped, BaseException): raise self.rewrapped
-        return self.rewrapped
+    def generate(self): return answer(self.generated, lambda: self.target.generate())
+    def unwrap(self, datakey): return answer(self.unwrapped, lambda: self.target.unwrap(datakey))
+    def rewrap(self, datakey): return answer(self.rewrapped, lambda: self.target.rewrap(datakey))
     def discard(self, kid): return self.target.discard(kid) if self.target else True
 class BreakSource:
     def __init__(self, target):
-        self.target, self.rewrap_calls, self.fail_rewrap, self.fail_discard, self.discarded = target, 0, False, False, []
+        self.target, self.rewrap_calls, self.fail_rewrap, self.fail_discard, self.discarded = target, 0, False, False, []; self.generate_calls, self.fail_generate, self.bad_rewrap = 0, 0, None
     def __getattr__(self, name): return getattr(self.target, name)
     def rewrap(self, datakey):
         self.rewrap_calls += 1
         if self.fail_rewrap and self.rewrap_calls == 2: raise LookupError("rewrap")
-        return self.target.rewrap(datakey)
+        return self.bad_rewrap if self.bad_rewrap is not None and self.rewrap_calls == 2 else self.target.rewrap(datakey)
+    def generate(self):
+        self.generate_calls += 1
+        if self.generate_calls == self.fail_generate: raise LookupError("generate")
+        return self.target.generate()
     def discard(self, kid):
         self.discarded.append(kid); result = self.target.discard(kid)
         if self.fail_discard: raise LookupError("discard")
         return result
 class ContractTest(unittest.TestCase):
     def test_constants_limits_patterns_and_named_tuples(self):
-        fields = (contract.KID_FIELD, contract.VERSION_FIELD, contract.WRAPPED_FIELD, contract.MAC_FIELD, contract.DATAKEY_FIELD, contract.DEK_FIELD,
-                  contract.NONCE_FIELD, contract.CIPHERTEXT_FIELD, contract.TAG_FIELD, contract.SEQ_FIELD, contract.KIND_FIELD, contract.TARGET_FIELD,
-                  contract.BASE_FIELD, contract.HEAD_FIELD, contract.ENTRIES_FIELD, contract.POSITION_FIELD, contract.ACTIVE_FIELD,
-                  contract.REVOKED_FIELD, contract.DESTROYED_FIELD, contract.DIGEST_FIELD)
-        self.assertEqual(fields, ("kid", "version", "wrapped", "mac", "datakey", "dek", "nonce", "ciphertext", "tag", "seq", "kind", "target",
-                                  "base", "head", "entries", "position", "active", "revoked", "destroyed", "digest"))
+        fields = (contract.KID_FIELD, contract.VERSION_FIELD, contract.WRAPPED_FIELD, contract.MAC_FIELD, contract.DATAKEY_FIELD, contract.DEK_FIELD, contract.NONCE_FIELD, contract.CIPHERTEXT_FIELD, contract.TAG_FIELD, contract.SEQ_FIELD, contract.KIND_FIELD, contract.TARGET_FIELD, contract.BASE_FIELD, contract.HEAD_FIELD, contract.ENTRIES_FIELD, contract.POSITION_FIELD, contract.ACTIVE_FIELD, contract.REVOKED_FIELD, contract.DESTROYED_FIELD, contract.DIGEST_FIELD)
+        self.assertEqual(fields, ("kid", "version", "wrapped", "mac", "datakey", "dek", "nonce", "ciphertext", "tag", "seq", "kind", "target", "base", "head", "entries", "position", "active", "revoked", "destroyed", "digest"))
         self.assertEqual((contract.PROTOCOL, contract.CIPHER), ("keyrot_envelope_v1", "hmac_sha256_ctr"))
-        limits = (contract.MAX_VERSION, contract.MAX_LIVE_VERSIONS, contract.MAX_KEYS, contract.MAX_RECORDS, contract.MAX_PLAINTEXT, contract.MAX_WRITES,
-                  contract.MAX_SEQ, contract.MAX_FEED, contract.MAX_LOG, contract.MAX_CHECKPOINTS, contract.MAX_PAGES, contract.MAX_MIGRATE)
+        limits = (contract.MAX_VERSION, contract.MAX_LIVE_VERSIONS, contract.MAX_KEYS, contract.MAX_RECORDS, contract.MAX_PLAINTEXT, contract.MAX_WRITES, contract.MAX_SEQ, contract.MAX_FEED, contract.MAX_LOG, contract.MAX_CHECKPOINTS, contract.MAX_PAGES, contract.MAX_MIGRATE)
         self.assertEqual(limits, (2**16, 8, 1024, 256, 256, 2**20, 2**31, 64, 1024, 16, 256, 16))
         patterns = (contract.NAME.pattern, contract.KID.pattern, contract.HEX_KEY.pattern, contract.NONCE.pattern, contract.CIPHERTEXT.pattern)
         self.assertEqual(patterns, (r"[a-z][a-z0-9_-]{0,31}", r"dk-[0-9]{6}", r"[0-9a-f]{64}", r"[0-9a-f]{24}", r"(?:[0-9a-f]{2}){1,256}"))
         self.assertEqual((contract.STATES, contract.KINDS), (("active", "retiring", "revoked", "destroyed"), ("rotate", "revoke", "destroy")))
-        self.assertEqual(contract.ERRORS, ("malformed_datakey", "malformed_envelope", "malformed_entry", "malformed_batch", "malformed_checkpoint", "bad_mac",
-                         "bad_tag", "unknown_version", "unknown_key", "unknown_record", "active_version", "revoked", "destroyed", "discarded",
-                         "superseded", "key_in_use", "compacted", "reset", "gap", "capacity"))
-        pairs = ((contract.DataKey, ("kid", "version", "wrapped", "mac")), (contract.Envelope, ("datakey", "nonce", "ciphertext", "tag")),
-                 (contract.Entry, ("seq", "kind", "target")), (contract.Batch, ("base", "head", "entries")),
-                 (contract.Checkpoint, ("position", "active", "revoked", "destroyed", "digest")))
+        self.assertEqual(contract.ERRORS, ("malformed_datakey", "malformed_envelope", "malformed_entry", "malformed_batch", "malformed_checkpoint", "bad_mac", "bad_tag", "unknown_version", "unknown_key", "unknown_record", "active_version", "revoked", "destroyed", "discarded", "superseded", "key_in_use", "compacted", "reset", "gap", "capacity"))
+        pairs = ((contract.DataKey, ("kid", "version", "wrapped", "mac")), (contract.Envelope, ("datakey", "nonce", "ciphertext", "tag")), (contract.Entry, ("seq", "kind", "target")), (contract.Batch, ("base", "head", "entries")), (contract.Checkpoint, ("position", "active", "revoked", "destroyed", "digest")))
         for named, names in pairs: self.assertEqual(named._fields, names)
         self.assertEqual(ContractError("capacity").code, "capacity")
     def test_validators_exact_types_bounds_and_patterns(self):
         for value in ("a", "db-password", "a_2", "z" * 32): self.assertTrue(contract.valid_name(value))
         for value in ("", "A", "1a", "a" * 33, "a\n", None, 1, Text("alpha")): self.assertFalse(contract.valid_name(value), value)
-        for value, valid in (("dk-000001", True), ("dk-1", False), ("dk-000001\n", False), (Text("dk-000001"), False)):
-            self.assertEqual(contract.valid_kid(value), valid)
-        for value, valid in ((ROOT, True), ("AB" * 32, False), ("a" * 63, False), (Text(ROOT), False)):
-            self.assertEqual(contract.valid_key(value), valid)
-        for value, valid in (("ab" * 12, True), ("a" * 23, False), ("AB" * 12, False), (Text("ab" * 12), False)):
-            self.assertEqual(contract.valid_nonce(value), valid)
-        checks = ((contract.valid_version, (1, contract.MAX_VERSION), (0, contract.MAX_VERSION + 1)),
-                  (contract.valid_seq, (1, contract.MAX_SEQ), (0, contract.MAX_SEQ + 1)),
-                  (contract.valid_position, (0, contract.MAX_SEQ), (-1, contract.MAX_SEQ + 1)))
+        for value, valid in (("dk-000001", True), ("dk-1", False), ("dk-000001\n", False), (Text("dk-000001"), False)): self.assertEqual(contract.valid_kid(value), valid)
+        for value, valid in ((ROOT, True), ("AB" * 32, False), ("a" * 63, False), (Text(ROOT), False)): self.assertEqual(contract.valid_key(value), valid)
+        for value, valid in (("ab" * 12, True), ("a" * 23, False), ("AB" * 12, False), (Text("ab" * 12), False)): self.assertEqual(contract.valid_nonce(value), valid)
+        checks = ((contract.valid_version, (1, contract.MAX_VERSION), (0, contract.MAX_VERSION + 1)), (contract.valid_seq, (1, contract.MAX_SEQ), (0, contract.MAX_SEQ + 1)), (contract.valid_position, (0, contract.MAX_SEQ), (-1, contract.MAX_SEQ + 1)))
         for valid, good, bad in checks:
             for value in good: self.assertTrue(valid(value))
             for value in (*bad, True, False, Number(1), 1.0, None, "1"): self.assertFalse(valid(value), value)
         for value in ("a", "hunter2", "é" * 128): self.assertTrue(contract.valid_plaintext(value))
         for value in ("", "é" * 128 + "a", "\ud800", Text("alpha"), None, b"a"): self.assertFalse(contract.valid_plaintext(value), value)
     def test_derivation_keystream_wrap_unwrap_and_datakey_codec(self):
-        self.assertEqual(contract.derive_kek(ROOT, 7), ref_kek(7)); self.assertEqual(contract.derive_dek(ROOT, "dk-000001"), ref_dek("dk-000001"))
-        self.assertEqual(contract.nonce_for("alpha", 3), ref_nonce("alpha", 3))
-        invalid(self, [(contract.derive_kek, row) for row in ((ROOT, True), (ROOT, 0), (Text(ROOT), 1))] +
-                       [(contract.derive_dek, row) for row in ((ROOT, "bad"), (Text(ROOT), "dk-000001"))] +
-                       [(contract.nonce_for, row) for row in (("A", 1), ("alpha", True), ("alpha", 0), ("alpha", contract.MAX_WRITES + 1))])
+        self.assertEqual(contract.derive_kek(ROOT, 7), ref_kek(7)); self.assertEqual(contract.derive_dek(ROOT, "dk-000001"), ref_dek("dk-000001")); self.assertEqual(contract.nonce_for("alpha", 3), ref_nonce("alpha", 3))
+        invalid(self, [(contract.derive_kek, row) for row in ((ROOT, True), (ROOT, 0), (Text(ROOT), 1))] + [(contract.derive_dek, row) for row in ((ROOT, "bad"), (Text(ROOT), "dk-000001"))] + [(contract.nonce_for, row) for row in (("A", 1), ("alpha", True), ("alpha", 0), ("alpha", contract.MAX_WRITES + 1))])
         nonce = ref_nonce("alpha", 1); self.assertEqual(contract.keystream(ROOT, nonce, 70), ref_stream(ROOT, nonce, 70))
         invalid(self, [(contract.keystream, row) for row in ((ROOT, nonce, 0), (ROOT, nonce, 257), (ROOT, nonce, True), (ROOT, nonce, Number(1)), (Text(ROOT), nonce, 1))])
-        dek = ref_dek("dk-000001"); made = contract.wrap(ref_kek(1), "dk-000001", 1, dek)
-        self.assertEqual(made, ref_wrap("dk-000001", 1, dek)); self.assertEqual(contract.unwrap(ref_kek(1), made), dek)
-        expected = hmac.new(bytes.fromhex(ref_kek(1)), f"keyrot_envelope_v1|wrap|dk-000001|1|{made['wrapped']}".encode("utf-8"), hashlib.sha256).hexdigest()
-        self.assertEqual(contract.wrap_mac(ref_kek(1), "dk-000001", 1, made["wrapped"]), expected)
+        dek = ref_dek("dk-000001"); made = contract.wrap(ref_kek(1), "dk-000001", 1, dek); self.assertEqual(made, ref_wrap("dk-000001", 1, dek)); self.assertEqual(contract.unwrap(ref_kek(1), made), dek)
+        expected = hmac.new(bytes.fromhex(ref_kek(1)), f"keyrot_envelope_v1|wrap|dk-000001|1|{made['wrapped']}".encode("utf-8"), hashlib.sha256).hexdigest(); self.assertEqual(contract.wrap_mac(ref_kek(1), "dk-000001", 1, made["wrapped"]), expected)
         self.assertEqual(contract.decode_datakey(made), contract.DataKey("dk-000001", 1, made["wrapped"], made["mac"]))
         malformed = (None, [], Dict(made), {**made, "extra": 1}, {**made, "kid": Text("dk-000001")}, {**made, "version": True}, {**made, "mac": Number(1)})
         for value in malformed: refused(self, "malformed_datakey", contract.decode_datakey, value)
@@ -316,6 +264,13 @@ class KmsTest(unittest.TestCase):
         for _ in range(contract.MAX_CHECKPOINTS):
             bounded.rotate(); bounded.destroy(bounded.checkpoint()["active"] if bounded.checkpoint() else 1); bounded.compact(bounded.snapshot()["head"])
         bounded.rotate(); refused(self, "capacity", bounded.compact, bounded.snapshot()["head"])
+    def test_retired_kek_datakey_stays_superseded_through_revoke_and_destroy(self):
+        target = kms.Kms(ROOT); made = target.generate(); kid, dek = made["datakey"]["kid"], made["dek"]; target.rotate(); moved = target.rewrap(made["datakey"]); forged = ref_wrap(kid, 1, dek)
+        self.assertEqual((forged, moved), (made["datakey"], ref_wrap(kid, 2, dek)))
+        for step in (lambda: None, lambda: target.revoke(1), lambda: target.destroy(1)):
+            step()
+            for call in (target.unwrap, target.rewrap, target.unwrap): refused(self, "superseded", call, forged)
+            self.assertEqual((target.unwrap(moved), target.rewrap(moved), target.usage(1), target.usage(2)), (dek, moved, 0, 1))
 class StoreTest(unittest.TestCase):
     def view(self, target): return target.position(), target.versions(), target.snapshot()
     def test_spec_example_verbatim(self):
@@ -389,6 +344,48 @@ class StoreTest(unittest.TestCase):
         ordered = kms.Kms(ROOT); target = store.Store(ordered); target.put("alpha", "one"); ordered.rotate(); target.put("beta", "two")
         ordered.rotate(); ordered.revoke(1); target.sync(); self.assertEqual(target.plan(), {"reencrypt": ["alpha"], "rewrap": ["beta"], "lost": []})
         self.assertEqual(target.migrate(1), {"reencrypted": 1, "rewrapped": 0, "remaining": 1, "lost": 0})
+    def test_grace_window_closes_on_sync_and_stays_closed_after_rebuild(self):
+        service = kms.Kms(ROOT); source = QueueSource(target=service); target = store.Store(source); names = ("alpha", "beta", "gamma")
+        for name in names: target.put(name, name + "-é")
+        service.rotate(); service.revoke(1); self.assertEqual([target.get(name) for name in names], [name + "-é" for name in names]); service.compact(2)
+        self.assertEqual(target.sync(), {"position": 2, "generation": 1, "rebuilt": True}); source.unwrapped = LookupError("unwrap")
+        for name in names: refused(self, "revoked", target.get, name)
+        source.unwrapped = UNSET; old = target.export("alpha")["datakey"]; self.assertEqual(target.migrate(1)["reencrypted"], 1); self.assertEqual(outcome(target.get, "alpha"), ("ok", "alpha-é"))
+        for call in (service.unwrap, service.rewrap): refused(self, "discarded", call, old)
+        for name in names[1:]: service.discard(target.export(name)["datakey"]["kid"])
+        service.destroy(1); service.compact(3); source.unwrapped = LookupError("unwrap"); self.assertEqual(target.sync(), {"position": 3, "generation": 2, "rebuilt": True})
+        for name in names[1:]: refused(self, "destroyed", target.get, name)
+        self.assertEqual(target.migrate(), {"reencrypted": 0, "rewrapped": 0, "remaining": 0, "lost": 2}); source.unwrapped = UNSET; self.assertEqual(outcome(target.get, "alpha"), ("ok", "alpha-é"))
+    def test_stale_and_redelivered_entries_never_roll_back_the_view(self):
+        service = kms.Kms(ROOT); source = QueueSource(target=service); target = store.Store(source); service.rotate(); service.rotate(); target.sync(); saved = self.view(target)
+        for seq, kind, version in ((1, "rotate", 2), (2, "rotate", 1), (2, "revoke", 2), (1, "destroy", 2)): self.assertFalse(target.apply(contract.encode_entry(seq, kind, version)))
+        self.assertEqual(self.view(target), saved); source.items.append(contract.encode_batch(1, 3, [contract.encode_entry(2, "rotate", 2), contract.encode_entry(3, "revoke", 1)]))
+        self.assertEqual(target.sync(), {"position": 3, "generation": 0, "rebuilt": False}); self.assertEqual(target.versions(), {"active": 3, "revoked": [1], "destroyed": []})
+        source.items.extend([contract.encode_batch(0, 1, [contract.encode_entry(1, "rotate", 2)]), ContractError("reset")]); saved = self.view(target)
+        refused(self, "reset", target.sync); self.assertEqual(self.view(target), saved)
+    def test_rewrap_stopping_halfway_keeps_every_record_readable(self):
+        service = kms.Kms(ROOT); source = BreakSource(service); target = store.Store(source); names = ("alpha", "beta", "delta", "gamma"); fixed = ("nonce", "ciphertext", "tag")
+        for name in names: target.put(name, name + "-é")
+        service.rotate(); target.sync(); before = {name: target.export(name) for name in names}; source.bad_rewrap = ref_wrap("dk-000004", 2, ref_dek("dk-000004"))
+        refused(self, "malformed_datakey", target.migrate); source.bad_rewrap, source.fail_rewrap, source.rewrap_calls = None, True, 0
+        self.assertEqual(target.export("alpha")["datakey"], ref_wrap("dk-000001", 2, ref_dek("dk-000001"))); self.assertEqual([target.export(name) for name in names[1:]], [before[name] for name in names[1:]])
+        with self.assertRaisesRegex(LookupError, "rewrap"): target.migrate()
+        self.assertEqual(target.names(), list(names)); self.assertEqual([target.get(name) for name in names], [name + "-é" for name in names])
+        self.assertEqual([target.export(name) for name in names[2:]], [before[name] for name in names[2:]]); self.assertEqual((service.usage(1), service.usage(2)), (2, 2))
+        self.assertEqual(target.plan(), {"reencrypt": [], "rewrap": ["delta", "gamma"], "lost": []}); source.fail_rewrap = False
+        self.assertEqual(target.migrate(), {"reencrypted": 0, "rewrapped": 2, "remaining": 0, "lost": 0})
+        for name in names: self.assertEqual((target.get(name), [target.export(name)[key] for key in fixed], target.export(name)["datakey"]["version"]), (name + "-é", [before[name][key] for key in fixed], 2))
+        self.assertEqual(service.destroy(1)["target"], 1)
+    def test_reencrypt_stopping_halfway_keeps_every_record(self):
+        service = kms.Kms(ROOT); source = BreakSource(service); target = store.Store(source); names = ("alpha", "beta", "gamma")
+        for name in names: target.put(name, name + "-é")
+        service.rotate(); service.revoke(1); target.sync(); before = {name: target.export(name) for name in names}; source.fail_generate = 5
+        with self.assertRaisesRegex(LookupError, "generate"): target.migrate()
+        self.assertEqual((target.names(), target.export("alpha")["datakey"]["kid"], target.snapshot()["writes"]), (list(names), "dk-000004", 4))
+        self.assertEqual([target.export(name) for name in names[1:]], [before[name] for name in names[1:]]); self.assertEqual(target.plan(), {"reencrypt": ["beta", "gamma"], "rewrap": [], "lost": []})
+        self.assertEqual((service.usage(1), service.usage(2), service.unwrap(before[names[1]]["datakey"])), (2, 1, ref_dek("dk-000002"))); refused(self, "discarded", service.unwrap, before[names[0]]["datakey"])
+        self.assertEqual(target.migrate(), {"reencrypted": 2, "rewrapped": 0, "remaining": 0, "lost": 0}); self.assertEqual([target.get(name) for name in names], [name + "-é" for name in names])
+        self.assertEqual([target.export(name)["datakey"]["kid"] for name in names], ["dk-000004", "dk-000005", "dk-000006"]); self.assertEqual(service.usage(1), 0); self.assertEqual(service.destroy(1)["target"], 1)
 class RefKms:
     def __init__(self, root):
         self.root, self.active, self.revoked_ids, self.destroyed_ids = root, 1, set(), set()

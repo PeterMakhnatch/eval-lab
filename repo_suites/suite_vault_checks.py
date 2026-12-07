@@ -86,10 +86,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from vault import broker, contract, keystore
 from vault.contract import ContractError
 ROOT = "ab" * 32
-class Text(str): pass
-class Dict(dict): pass
-class List(list): pass
-class Number(int): pass
+Text, Dict, List, Number = type("Text", (str,), {}), type("Dict", (dict,), {}), type("List", (list,), {}), type("Number", (int,), {})
 def invalid(case, cases):
     for call, args in cases:
         with case.subTest(call=getattr(call, "__name__", "call"), args=args), case.assertRaises(ValueError):
@@ -112,8 +109,7 @@ class QueueSource:
         self.items, self.saved, self.keys, self.calls = list(items), saved, keys or {}, []
     def feed(self, after, limit):
         self.calls.append((after, limit)); item = self.items.pop(0)
-        if isinstance(item, BaseException):
-            raise item
+        if isinstance(item, BaseException): raise item
         return item
     def checkpoint(self): return self.saved
     def key(self, epoch):
@@ -122,66 +118,43 @@ class QueueSource:
         return value
 class ContractTest(unittest.TestCase):
     def test_constants_patterns_errors_and_named_tuples(self):
-        fields = (contract.ID_FIELD, contract.SUBJECT_FIELD, contract.SCOPE_FIELD, contract.ACTIONS_FIELD,
-                  contract.EXPIRES_FIELD, contract.EPOCH_FIELD, contract.MAC_FIELD, contract.SEQ_FIELD,
-                  contract.KIND_FIELD, contract.TARGET_FIELD, contract.BASE_FIELD, contract.HEAD_FIELD,
-                  contract.ENTRIES_FIELD, contract.POSITION_FIELD, contract.REVOKED_FIELD, contract.RETIRED_FIELD,
-                  contract.DIGEST_FIELD)
-        self.assertEqual(fields, ("id", "subject", "scope", "actions", "expires", "epoch", "mac", "seq", "kind",
-                                  "target", "base", "head", "entries", "position", "revoked", "retired", "digest"))
+        fields = (contract.ID_FIELD, contract.SUBJECT_FIELD, contract.SCOPE_FIELD, contract.ACTIONS_FIELD, contract.EXPIRES_FIELD, contract.EPOCH_FIELD, contract.MAC_FIELD, contract.SEQ_FIELD, contract.KIND_FIELD, contract.TARGET_FIELD, contract.BASE_FIELD, contract.HEAD_FIELD, contract.ENTRIES_FIELD, contract.POSITION_FIELD, contract.REVOKED_FIELD, contract.RETIRED_FIELD, contract.DIGEST_FIELD)
+        self.assertEqual(fields, ("id", "subject", "scope", "actions", "expires", "epoch", "mac", "seq", "kind", "target", "base", "head", "entries", "position", "revoked", "retired", "digest"))
         self.assertEqual((contract.PROTOCOL, contract.MAC_ALGORITHM), ("vault_capability_v1", "hmac_sha256"))
-        limits = (contract.MAX_DEPTH, contract.MAX_SECRETS, contract.MAX_VERSIONS, contract.MAX_VALUE,
-                  contract.MAX_EPOCH, contract.MAX_LIVE_KEYS, contract.MAX_TOKENS, contract.MAX_TICK,
-                  contract.MAX_TTL, contract.MAX_LAG, contract.MAX_SEQ, contract.MAX_FEED, contract.MAX_LOG,
-                  contract.MAX_CHECKPOINTS, contract.MAX_PAGES, contract.MAX_DECISIONS)
+        limits = (contract.MAX_DEPTH, contract.MAX_SECRETS, contract.MAX_VERSIONS, contract.MAX_VALUE, contract.MAX_EPOCH, contract.MAX_LIVE_KEYS, contract.MAX_TOKENS, contract.MAX_TICK, contract.MAX_TTL, contract.MAX_LAG, contract.MAX_SEQ, contract.MAX_FEED, contract.MAX_LOG, contract.MAX_CHECKPOINTS, contract.MAX_PAGES, contract.MAX_DECISIONS)
         self.assertEqual(limits, (4, 64, 16, 256, 2**16, 8, 1024, 2**31, 2**16, 16, 2**31, 64, 1024, 16, 256, 4096))
         patterns = (contract.SEGMENT.pattern, contract.SUBJECT.pattern, contract.TOKEN_ID.pattern, contract.HEX_KEY.pattern)
         self.assertEqual(patterns, (r"[a-z][a-z0-9_]{0,15}", r"[a-z][a-z0-9-]{2,31}", r"tok-[0-9]{6}", r"[0-9a-f]{64}"))
         self.assertEqual((contract.ACTIONS, contract.KINDS), (("read", "write", "list"), ("token", "epoch")))
-        self.assertEqual(contract.ERRORS, ("malformed_token", "malformed_entry", "malformed_batch", "malformed_checkpoint",
-                         "bad_mac", "expired", "revoked", "denied", "out_of_scope", "unknown_epoch", "retired_epoch",
-                         "unknown_secret", "unknown_token", "version_conflict", "key_in_use", "stale", "compacted",
-                         "reset", "gap", "capacity"))
-        pairs = ((contract.Token, ("id", "subject", "scope", "actions", "expires", "epoch", "mac")), (contract.Entry, ("seq", "kind", "target")),
-                 (contract.Batch, ("base", "head", "entries")), (contract.Checkpoint, ("position", "revoked", "retired", "digest")))
+        self.assertEqual(contract.ERRORS, ("malformed_token", "malformed_entry", "malformed_batch", "malformed_checkpoint", "bad_mac", "expired", "revoked", "denied", "out_of_scope", "unknown_epoch", "retired_epoch", "unknown_secret", "unknown_token", "version_conflict", "key_in_use", "stale", "compacted", "reset", "gap", "capacity"))
+        pairs = ((contract.Token, ("id", "subject", "scope", "actions", "expires", "epoch", "mac")), (contract.Entry, ("seq", "kind", "target")), (contract.Batch, ("base", "head", "entries")), (contract.Checkpoint, ("position", "revoked", "retired", "digest")))
         for named, names in pairs: self.assertEqual(named._fields, names)
         self.assertEqual(ContractError("capacity").code, "capacity")
     def test_validators_exact_types_bounds_and_patterns(self):
         for value in ("a", "app/db", "a/b/c/d", "a_b/c2"): self.assertTrue(contract.valid_path(value))
-        for value in ("", "A", "a//b", "/a", "a/", "a/b/c/d/e", "a-b", "a\n", None, 1, Text("app")):
-            self.assertFalse(contract.valid_path(value), value)
+        for value in ("", "A", "a//b", "/a", "a/", "a/b/c/d/e", "a-b", "a\n", None, 1, Text("app")): self.assertFalse(contract.valid_path(value), value)
         for value in ("abc", "a-b", "a0b", "z" * 32): self.assertTrue(contract.valid_subject(value))
-        for value in ("", "ab", "Abc", "a_b", "a" * 33, "abc\n", None, Text("abc")):
-            self.assertFalse(contract.valid_subject(value), value)
-        for value, valid in (("tok-000001", True), ("tok-1", False), ("tok-000001\n", False), (Text("tok-000001"), False)):
-            self.assertEqual(contract.valid_token_id(value), valid)
-        for value, valid in ((ROOT, True), ("AB" * 32, False), ("a" * 63, False), (Text(ROOT), False)):
-            self.assertEqual(contract.valid_key(value), valid)
-        checks = ((contract.valid_epoch, (1, contract.MAX_EPOCH), (0, contract.MAX_EPOCH + 1)),
-                  (contract.valid_tick, (0, contract.MAX_TICK), (-1, contract.MAX_TICK + 1)),
-                  (contract.valid_ttl, (1, contract.MAX_TTL), (0, contract.MAX_TTL + 1)),
-                  (contract.valid_seq, (1, contract.MAX_SEQ), (0, contract.MAX_SEQ + 1)),
-                  (contract.valid_position, (0, contract.MAX_SEQ), (-1, contract.MAX_SEQ + 1)))
+        for value in ("", "ab", "Abc", "a_b", "a" * 33, "abc\n", None, Text("abc")): self.assertFalse(contract.valid_subject(value), value)
+        for value, valid in (("tok-000001", True), ("tok-1", False), ("tok-000001\n", False), (Text("tok-000001"), False)): self.assertEqual(contract.valid_token_id(value), valid)
+        for value, valid in ((ROOT, True), ("AB" * 32, False), ("a" * 63, False), (Text(ROOT), False)): self.assertEqual(contract.valid_key(value), valid)
+        checks = ((contract.valid_epoch, (1, contract.MAX_EPOCH), (0, contract.MAX_EPOCH + 1)), (contract.valid_tick, (0, contract.MAX_TICK), (-1, contract.MAX_TICK + 1)), (contract.valid_ttl, (1, contract.MAX_TTL), (0, contract.MAX_TTL + 1)), (contract.valid_seq, (1, contract.MAX_SEQ), (0, contract.MAX_SEQ + 1)), (contract.valid_position, (0, contract.MAX_SEQ), (-1, contract.MAX_SEQ + 1)))
         for valid, good, bad in checks:
             for value in good: self.assertTrue(valid(value))
             for value in (*bad, True, False, Number(1), 1.0, None, "1"): self.assertFalse(valid(value), value)
         for value in (["read"], ["read", "write", "list"], ["read", "list"]): self.assertTrue(contract.valid_actions(value))
-        for value in ([], (), ["write", "read"], ["read", "read"], ["read", "bad"], [Text("read")], List(["read"]), ["read"] * 4, None):
-            self.assertFalse(contract.valid_actions(value), value)
+        for value in ([], (), ["write", "read"], ["read", "read"], ["read", "bad"], [Text("read")], List(["read"]), ["read"] * 4, None): self.assertFalse(contract.valid_actions(value), value)
     def test_scope_narrowing_derivation_and_claims(self):
         self.assertTrue(contract.in_scope("app", "app")); self.assertTrue(contract.in_scope("app", "app/db"))
         self.assertFalse(contract.in_scope("app", "apple"))
         self.assertTrue(contract.narrows("app", ["read", "write"], "app/db", ["read"]))
         self.assertFalse(contract.narrows("app", ["read"], "app/db", ["write"]))
         invalid(self, [(contract.in_scope, row) for row in (("A", "app"), ("app", "A"), (Text("app"), "app"))])
-        invalid(self, [(contract.narrows, row) for row in (("app", [], "app", ["read"]),
-                       ("app", ["read"], "A", ["read"]), ("app", ["read"], "app", ("read",)))])
+        invalid(self, [(contract.narrows, row) for row in (("app", [], "app", ["read"]), ("app", ["read"], "A", ["read"]), ("app", ["read"], "app", ("read",)))])
         wanted = hashlib.sha256(f"{ROOT}:7".encode("utf-8")).hexdigest(); self.assertEqual(contract.derive_key(ROOT, 7), wanted)
         invalid(self, [(contract.derive_key, row) for row in ((ROOT, True), (ROOT, 0), (Text(ROOT), 1))])
         made = contract.claims("tok-000001", "svc-api", "app", ["read", "list"], 20, 2)
         self.assertEqual(made, {"id": "tok-000001", "subject": "svc-api", "scope": "app", "actions": ["read", "list"], "expires": 20, "epoch": 2})
-        invalid(self, [(contract.claims, row) for row in (("bad", "svc-api", "app", ["read"], 20, 2),
-                       ("tok-000001", "svc-api", "app", ["read"], True, 2), ("tok-000001", "svc-api", "app", ["read"], 0, 2))])
+        invalid(self, [(contract.claims, row) for row in (("bad", "svc-api", "app", ["read"], 20, 2), ("tok-000001", "svc-api", "app", ["read"], True, 2), ("tok-000001", "svc-api", "app", ["read"], 0, 2))])
     def test_sign_mint_encode_decode_and_independent_mac(self):
         claims = contract.claims("tok-000001", "svc-api", "app", ["read", "list"], 20, 2)
         body = json.dumps(claims, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -193,34 +166,24 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(decoded, contract.Token("tok-000001", "svc-api", "app", ("read", "list"), 20, 2, mac))
         self.assertIs(type(decoded.actions), tuple); self.assertTrue(contract.check_mac(ROOT, decoded))
         self.assertFalse(contract.check_mac(ROOT, decoded._replace(mac="0" * 64)))
-        malformed = (None, [], Dict(wire), {key: value for key, value in wire.items() if key != "mac"},
-                     {**wire, "extra": 1}, {**wire, "id": Text("tok-000001")}, {**wire, "actions": tuple(wire["actions"])},
-                     {**wire, "actions": List(wire["actions"])}, {**wire, "expires": True}, {**wire, "mac": Text(mac)})
+        malformed = (None, [], Dict(wire), {key: value for key, value in wire.items() if key != "mac"}, {**wire, "extra": 1}, {**wire, "id": Text("tok-000001")}, {**wire, "actions": tuple(wire["actions"])}, {**wire, "actions": List(wire["actions"])}, {**wire, "expires": True}, {**wire, "mac": Text(mac)})
         for value in malformed: refused(self, "malformed_token", contract.decode_token, value)
-        invalid(self, [(contract.sign, row) for row in ((ROOT, Dict(claims)), (ROOT, {**claims, "extra": 1}),
-                       (ROOT, {**claims, "epoch": True}), (Text(ROOT), claims))])
-        invalid(self, [(contract.encode_token, row) for row in (("bad", "svc-api", "app", ["read"], 20, 2, mac),
-                       ("tok-000001", "svc-api", "app", ["read"], 20, 2, "0" * 63))])
-        invalid(self, [(contract.check_mac, row) for row in ((ROOT, wire), (ROOT, decoded._replace(actions="read")),
-                       (ROOT, decoded._replace(epoch=Number(2))), (Text(ROOT), decoded))])
+        invalid(self, [(contract.sign, row) for row in ((ROOT, Dict(claims)), (ROOT, {**claims, "extra": 1}), (ROOT, {**claims, "epoch": True}), (Text(ROOT), claims))])
+        invalid(self, [(contract.encode_token, row) for row in (("bad", "svc-api", "app", ["read"], 20, 2, mac), ("tok-000001", "svc-api", "app", ["read"], 20, 2, "0" * 63))])
+        invalid(self, [(contract.check_mac, row) for row in ((ROOT, wire), (ROOT, decoded._replace(actions="read")), (ROOT, decoded._replace(epoch=Number(2))), (Text(ROOT), decoded))])
         wire["actions"].append("write")
         self.assertEqual(contract.decode_token(contract.mint(ROOT, "tok-000001", "svc-api", "app", ["read"], 20, 2)).actions, ("read",))
     def test_seal_unseal_keystream_roundtrip_and_validation(self):
         plaintext = "hunter2-é"; raw = plaintext.encode("utf-8")
-        stream = b"".join(hashlib.sha256(bytes.fromhex(ROOT) + f"app/db:3:{block}".encode("utf-8")).digest()
-                          for block in range((len(raw) + 31) // 32))
+        stream = b"".join(hashlib.sha256(bytes.fromhex(ROOT) + f"app/db:3:{block}".encode("utf-8")).digest() for block in range((len(raw) + 31) // 32))
         sealed = bytes(left ^ right for left, right in zip(raw, stream)).hex()
         self.assertEqual(contract.seal(ROOT, "app/db", 3, plaintext), sealed)
         self.assertEqual(contract.unseal(ROOT, "app/db", 3, sealed), plaintext); self.assertEqual(contract.unseal(ROOT, "app/db", 3, f"{0xff ^ stream[0]:02x}"), "\ufffd")
-        invalid(self, [(contract.seal, row) for row in ((ROOT, "app/db", True, "x"), (ROOT, "app/db", 0, "x"),
-                       (ROOT, "app/db", 1, "é" * 257), (Text(ROOT), "app/db", 1, "x"))])
-        invalid(self, [(contract.unseal, row) for row in ((ROOT, "app/db", 1, "0"), (ROOT, "app/db", 1, "AA"),
-                       (ROOT, "app/db", 1, "gg"), (ROOT, "app/db", 1, Text("00")), (ROOT, "app/db", 1, "00" * 257))])
+        invalid(self, [(contract.seal, row) for row in ((ROOT, "app/db", True, "x"), (ROOT, "app/db", 0, "x"), (ROOT, "app/db", 1, "é" * 257), (Text(ROOT), "app/db", 1, "x"))])
+        invalid(self, [(contract.unseal, row) for row in ((ROOT, "app/db", 1, "0"), (ROOT, "app/db", 1, "AA"), (ROOT, "app/db", 1, "gg"), (ROOT, "app/db", 1, Text("00")), (ROOT, "app/db", 1, "00" * 257))])
     def test_entry_and_batch_codecs_detachment_and_strictness(self):
         wire = entry(); self.assertEqual(contract.decode_entry(wire), contract.Entry(1, "token", "tok-000001"))
-        for value in (None, Dict(wire), {**wire, "extra": 1}, {**wire, "seq": True}, {**wire, "kind": Text("token")},
-                      contract.encode_entry(1, "epoch", 1) | {"target": "tok-000001"}):
-            refused(self, "malformed_entry", contract.decode_entry, value)
+        for value in (None, Dict(wire), {**wire, "extra": 1}, {**wire, "seq": True}, {**wire, "kind": Text("token")}, contract.encode_entry(1, "epoch", 1) | {"target": "tok-000001"}): refused(self, "malformed_entry", contract.decode_entry, value)
         invalid(self, [(contract.encode_entry, row) for row in ((True, "token", "tok-000001"), (1, "bad", "tok-000001"), (1, "epoch", "tok-000001"))])
         entries = [entry(), entry(2, "epoch", 1)]; wire = contract.encode_batch(0, 3, tuple(entries)); entries[0]["seq"] = 9
         self.assertEqual(wire["entries"][0]["seq"], 1)
@@ -228,12 +191,9 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(decoded, contract.Batch(0, 3, (contract.Entry(1, "token", "tok-000001"), contract.Entry(2, "epoch", 1))))
         self.assertIs(type(decoded.entries), tuple)
         base = contract.encode_batch(0, 2, [entry(), entry(2, "epoch", 1)])
-        malformed = (None, Dict(base), {**base, "extra": 1}, {**base, "base": True}, {**base, "head": Number(2)},
-                     {**base, "base": 3}, {**base, "entries": tuple(base["entries"])}, {**base, "entries": List(base["entries"])},
-                     {**base, "entries": [base["entries"][1], base["entries"][0]]}, contract.encode_batch(0, 2, [entry()]) | {"head": 0})
+        malformed = (None, Dict(base), {**base, "extra": 1}, {**base, "base": True}, {**base, "head": Number(2)}, {**base, "base": 3}, {**base, "entries": tuple(base["entries"])}, {**base, "entries": List(base["entries"])}, {**base, "entries": [base["entries"][1], base["entries"][0]]}, contract.encode_batch(0, 2, [entry()]) | {"head": 0})
         for value in malformed: refused(self, "malformed_batch", contract.decode_batch, value)
-        invalid(self, [(contract.encode_batch, row) for row in ((-1, 0, []), (2, 1, []), (0, 0, None),
-                       (1, 2, [entry()]), (0, 65, [entry(index + 1) for index in range(65)]))])
+        invalid(self, [(contract.encode_batch, row) for row in ((-1, 0, []), (2, 1, []), (0, 0, None), (1, 2, [entry()]), (0, 65, [entry(index + 1) for index in range(65)]))])
     def test_checkpoint_and_decision_digests_and_classify(self):
         revoked, retired = ["tok-000001", "tok-000002"], [1, 3]; body = {"position": 7, "revoked": revoked[:], "retired": retired}
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -241,17 +201,14 @@ class ContractTest(unittest.TestCase):
         wire = contract.encode_checkpoint(7, revoked, retired); revoked.append("tok-000003"); self.assertEqual(wire, {**body, "digest": digest})
         decoded = contract.decode_checkpoint(wire)
         self.assertEqual(decoded, contract.Checkpoint(7, ("tok-000001", "tok-000002"), (1, 3), digest))
-        for value in (None, Dict(wire), {**wire, "extra": 1}, {**wire, "position": True}, {**wire, "revoked": tuple(wire["revoked"])},
-                      {**wire, "digest": "0" * 64}, {**wire, "revoked": ["tok-000002", "tok-000001"]}):
-            refused(self, "malformed_checkpoint", contract.decode_checkpoint, value)
+        for value in (None, Dict(wire), {**wire, "extra": 1}, {**wire, "position": True}, {**wire, "revoked": tuple(wire["revoked"])}, {**wire, "digest": "0" * 64}, {**wire, "revoked": ["tok-000002", "tok-000001"]}): refused(self, "malformed_checkpoint", contract.decode_checkpoint, value)
         invalid(self, [(contract.encode_checkpoint, row) for row in ((-1, [], []), (0, None, []), (0, ["tok-000002", "tok-000001"], []), (0, [], [2, 1]))])
         self.assertEqual((contract.classify(2, 1), contract.classify(2, 2), contract.classify(2, 3)), ("stale", "stale", "next"))
         refused(self, "gap", contract.classify, 2, 4); invalid(self, [(contract.classify, row) for row in ((-1, 1), (1, True), (True, 1))])
         rows = [[1, "tok-000001", "read", "app/db", "allow"], [2, "tok-000002", "write", "app", "denied"]]
         wanted = hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
         self.assertEqual(contract.decision_digest(tuple(rows)), wanted)
-        invalid(self, [(contract.decision_digest, (value,)) for value in (None, [tuple(rows[0])], [List(rows[0])],
-                       [[True, "tok-000001", "read", "app", "allow"]], [[1, "tok-000001", "bad", "app", "allow"]], [[1, "tok-000001", "read", "app", "bad"]])])
+        invalid(self, [(contract.decision_digest, (value,)) for value in (None, [tuple(rows[0])], [List(rows[0])], [[True, "tok-000001", "read", "app", "allow"]], [[1, "tok-000001", "bad", "app", "allow"]], [[1, "tok-000001", "read", "app", "bad"]])])
 class KeystoreTest(unittest.TestCase):
     def test_spec_example_verbatim(self):
         ks = keystore.Keystore(ROOT)
@@ -403,6 +360,47 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual((fresh.position(), fresh.revoked(), fresh.retired()), (gate.position(), gate.revoked(), gate.retired()))
         self.assertEqual(fresh.sync(4)["rebuilt"], False)
         with self.assertRaises(ValueError): gate.sync(2)
+class RevocationTest(unittest.TestCase):
+    def lineage(self):
+        ks = keystore.Keystore(ROOT); parent = ks.issue("svc-api", "app", ["read", "write", "list"], 1000, 0); child = ks.delegate(parent, "app/db", ["read", "list"], 1000, 1)
+        made = [parent, child, ks.delegate(child, "app/db/main", ["read"], 1000, 2)]; return ks, made, [item["id"] for item in made]
+    def test_revoked_lineage_refused_for_every_action_path_and_tick_in_lag_window(self):
+        ks, made, ids = self.lineage(); gate = broker.Broker(ks, 3); gate.sync(2); other = ks.issue("svc-ops", "app", ["read"], 1000, 2); rows = []
+        for item in made: rows.append([2, item["id"], "read", "app/db/main", "allow"]); self.assertEqual(gate.authorize(item, "read", "app/db/main", 2)["id"], item["id"])
+        self.assertEqual(ks.revoke(ids[0]), [entry(index + 1, "token", ids[index]) for index in range(3)])
+        for tick in (3, 5): rows.append([tick, ids[2], "read", "app/db/main", "allow"]); self.assertEqual(gate.authorize(made[2], "read", "app/db/main", tick)["id"], ids[2])
+        self.assertEqual(gate.sync(6), {"position": 3, "generation": 0, "rebuilt": False}); self.assertEqual((gate.revoked(), ks.revoked()), (ids, ids))
+        for tick, item, action, path in [(tick, item, action, path) for tick in range(6, 10) for item in made for action in contract.ACTIONS for path in ("app/db/main", "zzz")]:
+            rows.append([tick, item["id"], action, path, "revoked"]); refused(self, "revoked", gate.authorize, item, action, path, tick)
+        for item in made: rows.append([10, item["id"], "read", "app/db/main", "stale"]); refused(self, "stale", gate.authorize, item, "read", "app/db/main", 10)
+        rows.append([9, other["id"], "read", "app", "allow"]); self.assertEqual(gate.authorize(other, "read", "app", 9)["id"], other["id"])
+        self.assertEqual(gate.decisions(), rows); self.assertEqual(gate.audit_digest(), contract.decision_digest(rows))
+        self.assertEqual([ks.status(name) for name in ids + [other["id"]]], ["revoked"] * 3 + ["live"])
+        for item in made: refused(self, "revoked", ks.delegate, item, "app/db/main", ["read"], 5, 7)
+    def test_revocation_survives_compaction_rebuild_and_faulted_syncs(self):
+        ks, made, ids = self.lineage(); lagging, steady, fresh = broker.Broker(ks, 2), broker.Broker(ks, 2), broker.Broker(ks, 2); lagging.sync(2); steady.sync(2)
+        ks.revoke(ids[1]); steady.sync(3); ks.compact(1); ks.revoke(ids[0]); steady.sync(4); ks.compact(3)
+        self.assertEqual((lagging.sync(4), fresh.sync(4)), ({"position": 3, "generation": 1, "rebuilt": True},) * 2)
+        for gate in (lagging, steady, fresh):
+            self.assertEqual((gate.position(), gate.revoked(), gate.retired()), (3, ids, []))
+            for item in made: refused(self, "revoked", gate.authorize, item, "read", "app/db/main", 6)
+        lease, saved = token(expires=1000), contract.encode_checkpoint(0, [], []); source = QueueSource([contract.encode_batch(0, 1, [entry()])], saved, {1: ROOT})
+        gate = broker.Broker(source, 2); gate.sync(0)
+        for fault in ((ContractError("reset"), LookupError("midway")), (ContractError("compacted"), ContractError("reset")), (ContractError("compacted"), {}), (contract.encode_batch(1, 3, [entry(2, target="tok-000002")]), LookupError("midway"))):
+            source.items.extend(fault); self.assertRaises((ContractError, LookupError), gate.sync, 1); self.assertEqual(source.items, [])
+            self.assertEqual((gate.position(), gate.revoked(), gate.snapshot()["generation"], gate.snapshot()["synced"]), (1, ["tok-000001"], 0, 0))
+            refused(self, "revoked", gate.authorize, lease, "read", "app", 2)
+    def test_replayed_entries_and_reminted_leases_cannot_unrevoke(self):
+        ks, made, ids = self.lineage(); gate = broker.Broker(ks, 4); gate.sync(2); every = ["read", "write", "list"]
+        for item in made: self.assertEqual(gate.authorize(item, "read", "app/db/main", 2)["id"], item["id"])
+        ks.revoke(ids[0]); self.assertEqual(ks.rotate(), 2); gate.sync(3); replay = ks.feed(0)["entries"]
+        for row in replay + replay[:1]: self.assertFalse(gate.apply(row))
+        self.assertEqual((gate.position(), gate.revoked(), ks.revoke(ids[0]), ks.status(ids[0])), (3, ids, [], "revoked"))
+        clones = [contract.mint(ks.key(1), ids[0], "svc-api", "app", every, 1000, 1), contract.mint(ks.key(1), ids[0], "svc-ops", "app/db", every, 2000, 1), contract.mint(ks.key(2), ids[1], "svc-api", "app", every, 2000, 2), contract.mint(ks.key(2), ids[2], "svc-api", "app/db/main", ["read"], 1000, 2)]
+        self.assertEqual(clones[0], made[0])
+        for lease in clones: refused(self, "revoked", gate.authorize, lease, "read", "app/db/main", 4)
+        self.assertEqual(gate.sync(4), {"position": 3, "generation": 0, "rebuilt": False})
+        for lease in clones: refused(self, "revoked", gate.authorize, lease, "write", "app/db/main", 8)
 class RefKeystore:
     def __init__(self, root):
         assert contract.valid_key(root); self.root, self.active, self.live, self.retired = root, 1, [1], []
@@ -436,8 +434,7 @@ class RefKeystore:
         assert contract.valid_subject(subject) and contract.valid_path(scope) and contract.valid_actions(actions) and contract.valid_ttl(ttl) and contract.valid_tick(tick)
         if len(self.tokens) >= contract.MAX_TOKENS: raise ContractError("capacity")
         self.serial += 1
-        made = contract.mint(contract.derive_key(self.root, self.active), f"tok-{self.serial:06d}", subject, scope, actions,
-                             min(tick + ttl, contract.MAX_TICK), self.active)
+        made = contract.mint(contract.derive_key(self.root, self.active), f"tok-{self.serial:06d}", subject, scope, actions, min(tick + ttl, contract.MAX_TICK), self.active)
         self.tokens[made["id"]] = made; self.parents[made["id"]] = None; return dict(made, actions=list(actions))
     def delegate(self, wire, scope, actions, ttl, tick):
         assert contract.valid_path(scope) and contract.valid_actions(actions) and contract.valid_ttl(ttl) and contract.valid_tick(tick)
@@ -449,8 +446,7 @@ class RefKeystore:
         if not contract.narrows(decoded.scope, list(decoded.actions), scope, actions): raise ContractError("out_of_scope")
         if len(self.tokens) >= contract.MAX_TOKENS: raise ContractError("capacity")
         self.serial += 1
-        made = contract.mint(contract.derive_key(self.root, decoded.epoch), f"tok-{self.serial:06d}", decoded.subject, scope, actions,
-                             min(decoded.expires, tick + ttl, contract.MAX_TICK), decoded.epoch)
+        made = contract.mint(contract.derive_key(self.root, decoded.epoch), f"tok-{self.serial:06d}", decoded.subject, scope, actions, min(decoded.expires, tick + ttl, contract.MAX_TICK), decoded.epoch)
         self.tokens[made["id"]], self.parents[made["id"]] = made, decoded.id; return dict(made, actions=list(actions))
     def revoke(self, token_id):
         assert contract.valid_token_id(token_id)

@@ -56,6 +56,7 @@ MODULES = {
     "index-verify": "index_verify",
     "sandbox-audit": "sandbox_audit",
     "failure-taxonomy": "failure_taxonomy",
+    "retention-plan": "retention_plan",
 }
 
 

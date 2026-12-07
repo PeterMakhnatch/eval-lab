@@ -37,6 +37,7 @@ from . import (
     prune,
     regressions,
     replay,
+    retention_plan,
     sandbox_audit,
     search,
     seat_stats,
@@ -258,6 +259,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("index_verify", index_verify.run_dst),
     ("sandbox_audit", sandbox_audit.run_dst),
     ("failure_taxonomy", failure_taxonomy.run_dst),
+    ("retention_plan", retention_plan.run_dst),
 )
 
 

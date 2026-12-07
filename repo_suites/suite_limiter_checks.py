@@ -265,6 +265,40 @@ class BucketTest(unittest.TestCase):
             self.assertEqual(bucket.handle(value), {"error": "malformed_request"})
         self.assertEqual(bucket.snapshot("acme"), (US_PER_SECOND, 0, 0))
 
+    def test_malformed_future_requests_preserve_refill_state(self):
+        bucket = QuotaBucket(Limits(1, 10, 2))
+        self.assertEqual(bucket.take("acme", 2, 100), Grant(True, 0, 0))
+        before = (0, 0, 100)
+        self.assertEqual(bucket.snapshot("acme"), before)
+        with self.assertRaises(ValueError):
+            bucket.take("acme", 0, 1000)
+        self.assertEqual(bucket.snapshot("acme"), before)
+        requests = (encode_take("acme", 3, 1000),
+                    {"op": "take", "tenant": "acme", "cost": 1, "now_us": 1000, "extra": 1})
+        for request in requests:
+            with self.subTest(request=request):
+                self.assertEqual(bucket.handle(request), {"error": "malformed_request"})
+                self.assertEqual(bucket.snapshot("acme"), before)
+        self.assertEqual(bucket.take("acme", 1, 105), Grant(False, 0, 5))
+        self.assertEqual(bucket.snapshot("acme"), (500_000, 0, 105))
+        self.assertEqual(bucket.handle(encode_take("acme", 1, 110)),
+                         {"granted": True, "remaining": 0, "retry_after_us": 0})
+        self.assertEqual(bucket.snapshot("acme"), (0, 0, 110))
+
+    def test_high_clock_integer_boundary_clipping_and_stale_time(self):
+        high = contract.MAX_TIME_US - 5
+        bucket = QuotaBucket(Limits(2, 3, 2))
+        self.assertEqual(bucket.take("acme", 2, high), Grant(True, 0, 0))
+        self.assertEqual(bucket.take("acme", 2, high + 1), Grant(False, 0, 2))
+        self.assertEqual(bucket.take("acme", 2, high + 2), Grant(False, 1, 1))
+        self.assertEqual(bucket.take("acme", 1, high + 4), Grant(True, 1, 0))
+        clipped = (1_000_000, 0, high + 4)
+        self.assertEqual(bucket.snapshot("acme"), clipped)
+        self.assertEqual(bucket.take("acme", 2, high + 3), Grant(False, 1, 2))
+        self.assertEqual(bucket.snapshot("acme"), clipped)
+        self.assertEqual(bucket.take("acme", 2, contract.MAX_TIME_US), Grant(False, 1, 1))
+        self.assertEqual(bucket.snapshot("acme"), (1_666_666, 2, contract.MAX_TIME_US))
+
     def test_backward_clock_jump_never_refills_or_rewinds(self):
         bucket = QuotaBucket(Limits(2, US_PER_SECOND, 4))
         start = 50 * US_PER_SECOND
@@ -368,6 +402,37 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual((statuses, len(transport.requests)), ([429, 429, 200, 429], 5))
         self.assertEqual(len(Gateway(transport, Clock()).admit([ask("a")] * MAX_BATCH)), MAX_BATCH)
         invalid(self, [(gateway.admit, (value,)) for value in ([], [ask("a")] * (MAX_BATCH + 1), (ask("a"),), None)])
+
+    def test_fair_rounds_with_denials_errors_and_slot_cutoff(self):
+        quota_replies = [encode_grant(Grant(True, 9, 0)), encode_grant(Grant(False, 0, 1)),
+                         {"error": "tenant_limit"}, encode_grant(Grant(True, 7, 0)),
+                         encode_grant(Grant(False, 1, US_PER_SECOND + 1)), encode_grant(Grant(True, 4, 0))]
+        requests = []
+
+        def transport(request):
+            requests.append(request)
+            return quota_replies[len(requests) - 1]
+
+        clock = Clock(123)
+        gateway = Gateway(transport, clock, slots=3)
+        batch = [ask("z"), ask("b"), {TENANT: "A"}, ask("c"), ask("c", 2), ask("b", 2),
+                 {TENANT: "c", COST: "0"}, ask("z", 2), ask("z", 3), ask("b", 3)]
+        self.assertEqual(gateway.admit(batch), [
+            (200, {LEFT: "9"}),
+            (429, {LEFT: "0", RETRY: "1"}),
+            (400, {ERROR: "malformed_key"}),
+            (503, {ERROR: "tenant_limit"}),
+            (200, {LEFT: "4"}),
+            (429, {LEFT: "1", RETRY: "2"}),
+            (400, {ERROR: "malformed_cost"}),
+            (200, {LEFT: "7"}),
+            (503, {RETRY: "1"}),
+            (503, {RETRY: "1"}),
+        ])
+        self.assertEqual(requests, [encode_take("z", 1, 123), encode_take("b", 1, 123),
+                                    encode_take("c", 1, 123), encode_take("z", 2, 123),
+                                    encode_take("b", 2, 123), encode_take("c", 2, 123)])
+        self.assertEqual(clock.reads, 1)
 
     def test_retry_after_header_bounds(self):
         rng, denied = random.Random(23), 0

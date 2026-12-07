@@ -300,6 +300,8 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual([job.name for job in dag.schedule(diamond())], ["fetch", "lint", "build", "deploy"])
         jobs = [Job("b", (), 5, "cpu"), Job("a", (), 5, "cpu"), Job("c", (), 6, "cpu")]
         self.assertEqual([job.name for job in dag.schedule(jobs)], ["c", "a", "b"])
+        jobs = [Job("z", (), 5, "cpu"), Job("a", (), 5, "cpu"), Job("b", ("a",), 5, "cpu")]
+        self.assertEqual([job.name for job in dag.schedule(jobs)], ["a", "b", "z"])
 
     def test_seeded_permutations_match_reference(self):
         for seed in range(12):
@@ -406,14 +408,58 @@ class WorkerTest(unittest.TestCase):
         raw_plan = {"plan": [dict(item) for item in contract.encode_request(jobs)["jobs"]]}
         raw_plan["plan"][1], raw_plan["plan"][0] = raw_plan["plan"][0], raw_plan["plan"][1]
         wrong_set = contract.encode_plan([Job("other", (), 0, "cpu")])
-        wrong_priority = contract.encode_plan([jobs[0], jobs[2], jobs[1], jobs[3]])
+        altered = [
+            contract.encode_plan([jobs[0], jobs[2], jobs[1]._replace(priority=6), jobs[3]]),
+            contract.encode_plan([jobs[0], jobs[2], jobs[1]._replace(resource="io"), jobs[3]]),
+            contract.encode_plan([jobs[0], jobs[2], jobs[1], jobs[3]._replace(needs=("build",))]),
+        ]
         bad = [None, [], {"error": "unknown", "jobs": []}, {"error": "cycle", "jobs": [], "extra": 1}, {},
-               {"plan": []}, wrong_set, raw_plan]
+               {"plan": []}, wrong_set, raw_plan] + altered
+        calls = []
+
+        def outcome(name, attempt, tick):
+            calls.append((name, attempt, tick))
+            return "ok"
+
         for reply in bad:
             with self.subTest(reply=reply), self.assertRaises(RuntimeError):
-                worker.WorkerPool(Transport(reply), {"cpu": 1, "io": 1}, lambda name, attempt, tick: "ok").run(jobs)
-        accepted = worker.WorkerPool(Transport(wrong_priority), {"cpu": 1, "io": 1}, lambda name, attempt, tick: "ok").run(jobs)
-        self.assertEqual(accepted.status["deploy"], "done")
+                worker.WorkerPool(Transport(reply), {"cpu": 1, "io": 1}, outcome).run(jobs)
+        self.assertEqual(calls, [])
+
+    def test_noncanonical_plan_order_controls_contended_trace(self):
+        fetch, build, lint, deploy = diamond()
+        lint = lint._replace(resource="cpu")
+        jobs = (fetch, lint, build, deploy)
+        transport = Transport(contract.encode_plan((fetch, build, lint, deploy)))
+        report = worker.WorkerPool(transport, {"cpu": 1}, lambda name, attempt, tick: "ok").run(jobs)
+        self.assertEqual(report.trace, ((0, "fetch", 1, "ok"), (1, "build", 1, "ok"),
+                                        (2, "lint", 1, "ok"), (3, "deploy", 1, "ok")))
+        self.assertEqual(transport.calls, [contract.encode_request(jobs)])
+
+    def test_pool_reuse_after_mid_run_fault(self):
+        jobs = diamond()
+        transport = Transport()
+        fault_pending = True
+        calls = []
+
+        def outcome(name, attempt, tick):
+            nonlocal fault_pending
+            calls.append((name, attempt, tick))
+            if name == "build" and fault_pending:
+                fault_pending = False
+                raise LookupError("runner")
+            return "ok"
+
+        pool = worker.WorkerPool(transport, {"cpu": 1, "io": 1}, outcome)
+        with self.assertRaises(LookupError):
+            pool.run(jobs)
+        self.assertEqual(calls, [("fetch", 1, 0), ("lint", 1, 1), ("build", 1, 1)])
+        calls.clear()
+        report = pool.run(jobs)
+        expected = reference_run(reference_plan(jobs), {"cpu": 1, "io": 1}, lambda name, attempt, tick: "ok", 3)
+        self.assertEqual(report, expected)
+        self.assertEqual(calls, [(name, attempt, tick) for tick, name, attempt, _ in expected.trace])
+        self.assertEqual(transport.calls, [contract.encode_request(jobs), contract.encode_request(jobs)])
 
     def test_runner_errors_transport_errors_and_validation(self):
         jobs = diamond()

@@ -176,6 +176,61 @@ class FaultSource:
     def candidates(self, name):
         if self.error is not None: raise self.error
         return self.value
+class Capped:
+    def __init__(self, inner, limit): self.inner, self.limit, self.calls = inner, limit, []
+    def candidates(self, name):
+        if len(self.calls) == self.limit: raise AssertionError(f"fetch loop: {self.calls + [name]}")
+        self.calls.append(name); return self.inner.candidates(name)
+def bounded(rows): return Capped(Source(rows), len({row["name"] for row in rows}))
+def yanked(rows, name, version):
+    return [{**row, "yanked": True} if (row["name"], row["version"]) == (name, version) else row for row in rows]
+def newest_trap(name):
+    return [release(name, "1.11.0"), release(name, "1.10.1", yanked=True), release(name, "1.10.0"), release(name, "1.9.0")]
+def exact(case, rows, roots, expected, counts, calls, limit=4096, lock=None, unlock=()):
+    stats = {"steps": counts[0], "backtracks": counts[1], "fetched": len(calls)}
+    preferred = {} if lock is None else {name: version for name, version in lock["packages"].items() if name not in unlock}
+    case.assertEqual(ref_search(rows, roots, preferred, limit), (expected, stats))
+    source, res = bounded(rows), resolver.Resolver(limit); made = None
+    call = (lambda: res.resolve(source, roots)) if lock is None else (lambda: res.upgrade(source, lock, unlock))
+    if isinstance(expected, str): refused(case, expected, call)
+    else:
+        made = call(); case.assertEqual(made, contract.encode_lock(roots, expected))
+        case.assertEqual(made["digest"], ref_digest(roots, expected))
+    case.assertEqual((res.stats(), source.calls), (stats, calls))
+    return made
+def cycle_cases():
+    two = [release("a", "1.0.0", [req("b")]), release("b", "1.0.0", [req("a")])]
+    three = [release("a", "1.1.0", [req("b")]), release("a", "1.0.0", [req("b")]), release("b", "1.0.0", [req("c")]),
+             release("c", "1.2.0", [req("a", "1.0.0", "1.1.0")]), release("c", "1.1.0", [req("a", "1.0.0", "1.1.0")])]
+    swap = [release("a", "2.0.0", [req("b", "1.0.0", "3.0.0")]), release("a", "1.0.0", [req("b", "1.0.0", "3.0.0")]),
+            release("b", "2.0.0", [req("a", "1.0.0", "2.0.0")]), release("b", "1.0.0", [req("a", "1.0.0", "2.0.0")])]
+    rooted = [release("a", "2.0.0", [req("b", "2.0.0", "3.0.0")]), release("a", "1.0.0", [req("b", "1.0.0", "3.0.0")]),
+              release("b", "2.0.0", [req("a", "1.0.0", "3.0.0")]), release("b", "1.0.0", [req("a", "1.0.0", "3.0.0")])]
+    ring = [release("a", "2.0.0", [req("b")]), release("a", "1.0.0", [req("b")]), release("b", "1.0.0", [req("c")]),
+            release("c", "1.0.0", [req("d")]), release("d", "1.0.0", [req("e")]),
+            release("e", "1.1.0", [req("a", "1.0.0", "1.5.0")]), release("e", "1.0.0", [req("a", "1.0.0", "3.0.0")])]
+    dead = [release("a", "2.0.0", [req("b")]), release("a", "1.0.0", [req("b")]), release("b", "1.1.0", [req("a", "3.0.0", "4.0.0")]),
+            release("b", "1.0.0", [req("a", "2.5.0", "3.0.0")])]
+    wide, ab, abc = [req("a", "1.0.0", "3.0.0")], ["a", "b"], ["a", "b", "c"]
+    return ((two, [req("a")], {"a": "1.0.0", "b": "1.0.0"}, (2, 0), ab, 4096),
+            (two, [req("b"), req("a")], {"a": "1.0.0", "b": "1.0.0"}, (2, 0), ab, 4096),
+            (three, [req("a")], {"a": "1.0.0", "b": "1.0.0", "c": "1.2.0"}, (7, 2), abc, 4096),
+            (three, [req("a")], "budget", (6, 2), abc, 6), (swap, wide, {"a": "1.0.0", "b": "2.0.0"}, (5, 1), ab, 4096),
+            (rooted, [req("b"), req("a", "1.0.0", "3.0.0")], {"a": "1.0.0", "b": "1.0.0"}, (3, 1), ab, 4096),
+            (ring, wide, {name: "2.0.0" if name == "a" else "1.0.0" for name in "abcde"}, (6, 0), list("abcde"), 4096),
+            (dead, wide, "unsatisfiable", (6, 3), ab, 4096))
+def older_cases():
+    later = newest_trap("a") + [release("m", "1.0.0", [req("n")]), release("n", "1.0.0", [req("o")]),
+                                release("o", "1.0.0", [req("p")]), release("p", "1.0.0", [req("a", "1.0.0", "1.11.0")])]
+    through = [release("m", "1.0.0", [req("n"), req("z", "1.0.0", "1.11.0")]), release("n", "1.0.0", [req("p")]),
+               release("p", "1.0.0")] + newest_trap("z")
+    deep = [release("m", "1.0.0", [req("n")]), release("n", "1.0.0", [req("p"), req("z", "1.0.0", "1.11.0")]),
+            release("p", "1.0.0", [req("q")]), release("q", "1.0.0")] + newest_trap("z")
+    return ((later, [req("m"), req("a")], {"a": "1.10.0", "m": "1.0.0", "n": "1.0.0", "o": "1.0.0", "p": "1.0.0"}, (10, 4),
+             ["a", "m", "n", "o", "p"]),
+            (through, [req("m")], {"m": "1.0.0", "n": "1.0.0", "p": "1.0.0", "z": "1.10.0"}, (4, 0), ["m", "n", "p", "z"]),
+            (deep, [req("z"), req("m")], {"m": "1.0.0", "n": "1.0.0", "p": "1.0.0", "q": "1.0.0", "z": "1.10.0"}, (5, 0),
+             ["m", "n", "p", "q", "z"]))
 class ContractTest(unittest.TestCase):
     def test_constants_patterns_tuples_and_errors(self):
         fields = (contract.NAME_FIELD, contract.VERSION_FIELD, contract.LOW_FIELD, contract.HIGH_FIELD,
@@ -398,9 +453,10 @@ class ResolverTest(unittest.TestCase):
             roots = [req(name, "1.0.0", rng.choice(("1.2.0", "1.10.0", "2.0.0"))) for name in rng.sample(names, rng.randrange(1, 3))]
             limit = rng.choice((1, 3, 6, 4096)); res = resolver.Resolver(limit)
             expected, stats = ref_search(rows, roots, None, limit)
-            with self.subTest(case=case, step="resolve"): matches(self, res, lambda: res.resolve(source, roots), expected, stats)
+            with self.subTest(case=case, step="resolve"):
+                matches(self, res, lambda: res.resolve(Capped(source, len(names)), roots), expected, stats)
             if isinstance(expected, str): continue
-            lock = contract.encode_lock(roots, expected); text = res.lockfile(source, list(reversed(roots)))
+            lock = contract.encode_lock(roots, expected); text = res.lockfile(Capped(source, len(names)), list(reversed(roots)))
             with self.subTest(case=case, step="lockfile"): self.assertEqual(json.loads(text)["digest"], ref_digest(roots, expected))
             self.assertEqual(text, json.dumps(lock, sort_keys=True, indent=2) + "\n")
             row = rng.choice(rows)
@@ -409,7 +465,37 @@ class ResolverTest(unittest.TestCase):
             unlock = sorted(rng.sample(names, rng.randrange(0, len(names) + 1)))
             preferred = {name: version for name, version in expected.items() if name not in unlock}
             wanted, stats = ref_search(rows, roots, preferred, limit)
-            with self.subTest(case=case, step="upgrade"): matches(self, res, lambda: res.upgrade(source, lock, unlock), wanted, stats)
+            with self.subTest(case=case, step="upgrade"):
+                matches(self, res, lambda: res.upgrade(Capped(source, len(names)), lock, unlock), wanted, stats)
+    def test_dependency_cycles_terminate_fetch_each_name_once_and_upgrade(self):
+        for index, (rows, roots, expected, counts, calls, limit) in enumerate(cycle_cases()):
+            with self.subTest(case=index): exact(self, rows, roots, expected, counts, calls, limit)
+        rows = cycle_cases()[4][0] + [release("b", "2.1.0", [req("a", "1.0.0", "3.0.0")])]
+        roots = [req("a", "1.0.0", "3.0.0")]; lock = contract.encode_lock(roots, {"a": "1.0.0", "b": "2.0.0"})
+        upgrades = (((), {"a": "1.0.0", "b": "2.0.0"}, (2, 0)), (["b"], {"a": "1.0.0", "b": "2.1.0"}, (2, 0)),
+                    (("a",), {"a": "2.0.0", "b": "2.1.0"}, (3, 0)), (["a", "b"], {"a": "2.0.0", "b": "2.1.0"}, (2, 0)))
+        for unlock, expected, counts in upgrades:
+            with self.subTest(unlock=unlock): exact(self, rows, roots, expected, counts, ["a", "b"], 4096, lock, unlock)
+        moved = exact(self, yanked(rows, "a", "1.0.0"), roots, {"a": "2.0.0", "b": "2.1.0"}, (3, 0), ["a", "b"], 4096, lock)
+        self.assertEqual(resolver.Resolver().changes(lock, moved), [["a", "1.0.0", "2.0.0"], ["b", "2.0.0", "2.1.0"]])
+        refused(self, "budget", resolver.Resolver(2).upgrade, bounded(yanked(rows, "a", "1.0.0")), lock)
+    def test_transitive_constraints_force_older_versions_over_newest(self):
+        for index, (rows, roots, expected, counts, calls) in enumerate(older_cases()):
+            with self.subTest(case=index): exact(self, rows, roots, expected, counts, calls)
+    def test_upgrade_drops_preferred_versions_for_transitive_constraints(self):
+        rows = [release("m", "1.0.0", [req("z", "1.0.0", "2.0.0")]), release("m", "1.1.0", [req("z", "1.0.0", "1.11.0")])]
+        rows += newest_trap("z"); lock = contract.encode_lock([req("m")], {"m": "1.0.0", "z": "1.11.0"}); roots = lock["roots"]
+        exact(self, rows, roots, lock["packages"], (2, 0), ["m", "z"], 4096, lock)
+        moved = exact(self, rows, roots, {"m": "1.1.0", "z": "1.10.0"}, (2, 0), ["m", "z"], 4096, lock, ["m"])
+        self.assertEqual(resolver.Resolver().changes(lock, moved), [["m", "1.0.0", "1.1.0"], ["z", "1.11.0", "1.10.0"]])
+        rows = newest_trap("a") + [release("m", "1.0.0"), release("m", "1.1.0", [req("n")]),
+                                   release("n", "1.0.0", [req("a", "1.0.0", "1.11.0")])]
+        lock = contract.encode_lock([req("a"), req("m")], {"a": "1.11.0", "m": "1.0.0"}); roots = lock["roots"]
+        exact(self, rows, roots, lock["packages"], (2, 0), ["a", "m"], 4096, lock)
+        exact(self, rows, roots, lock["packages"], (4, 1), ["a", "m", "n"], 4096, lock, ("m",))
+        moved = exact(self, yanked(rows, "m", "1.0.0"), roots, {"a": "1.10.0", "m": "1.1.0", "n": "1.0.0"}, (6, 2),
+                      ["a", "m", "n"], 4096, lock, ["m"])
+        self.assertEqual(resolver.Resolver().changes(lock, moved), [["a", "1.11.0", "1.10.0"], ["m", "1.0.0", "1.1.0"], ["n", None, "1.0.0"]])
 if __name__ == "__main__":
     unittest.main()
 '''

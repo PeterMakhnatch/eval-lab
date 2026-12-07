@@ -565,6 +565,18 @@ class WriteBarrierTest(unittest.TestCase):
         mem = build(6, [(2, 3), (3, 2), (4, 4), (5, 2), (1, 1)], [1]); col = collector.Collector()
         self.assertEqual(col.collect(mem), [2, 3, 4, 5, 6]); self.assertEqual(mem.objects(), [1])
         self.assertEqual(col.stats(), stats(1, 1, 1, 0, 5)); self.assertEqual(mem.refs(1), [1])
+    def test_stores_behind_black_survive_incremental_marking(self):
+        mem = build(11, [(1, 2), (2, 3), (3, 4), (4, 5), (6, 7), (7, 8), (10, 11)], [1]); col = collector.Collector(); col.start(mem)
+        self.assertEqual([col.mark(mem, 1), mem.link(1, 3), mem.unlink(2, 3), col.mark(mem, 1), col.color(3), col.color(4)], [1, True, True, 1, "gray", "white"])
+        self.assertEqual(([col.mark(mem, 1) for _ in range(4)], col.stats()), ([1, 1, 0, 0], stats(1, 5, 5, 1, 0))); churn(mem, [1] * 64)
+        self.assertEqual([mem.link(1, 6), col.drain(mem), col.color(6), col.color(7), mem.root(9), mem.link(9, 1), mem.unroot(1), col.snapshot()["cursor"]], [True, 65, "gray", "white", True, True, True, 66])
+        reach = mem.reachable(); self.assertEqual((col.finish(mem), col.stats(), mem.objects(), mem.reachable(), reach), ([10, 11], stats(1, 9, 9, 68, 2)) + (list(range(1, 10)),) * 3)
+    def test_unreachable_and_unlinked_cycles_die_in_the_same_cycle(self):
+        mem = build(17, [(1, 1), (1, 2), (2, 1), (2, 3), (3, 4), (4, 3), (5, 6), (6, 5), (7, 8), (8, 9), (9, 7), (10, 10), (11, 12), (12, 11), (12, 13), (13, 14), (14, 13), (15, 16), (16, 17), (17, 16)], [1])
+        col = collector.Collector(); col.start(mem); self.assertEqual([col.mark(mem, 1), col.color(2), col.color(3), mem.unlink(2, 3), mem.logged()], [1, "gray", "white", True, []])
+        self.assertEqual((col.finish(mem), col.stats(), mem.objects()), (list(range(3, 18)), stats(1, 2, 2, 0, 15), [1, 2]))
+        self.assertEqual((col.collect(mem), col.stats(), mem.unroot(1)), ([], stats(2, 2, 2, 0, 0), True))
+        self.assertEqual((col.collect(mem), col.stats(), mem.objects()), ([1, 2], stats(3, 0, 0, 0, 2), []))
 class RandomTest(unittest.TestCase):
     def test_seeded_interleavings_match_reference(self):
         rng = random.Random(20261207); completed = 0

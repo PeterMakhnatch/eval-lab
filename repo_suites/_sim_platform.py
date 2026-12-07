@@ -45,6 +45,7 @@ from . import (
     seed_audit,
     sla_report,
     store,
+    suite_linter,
     trace_audit,
     trace_diff,
     triage,
@@ -262,6 +263,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("failure_taxonomy", failure_taxonomy.run_dst),
     ("retention_plan", retention_plan.run_dst),
     ("eval_snapshot", eval_snapshot.run_dst),
+    ("suite_linter", suite_linter.run_dst),
 )
 
 

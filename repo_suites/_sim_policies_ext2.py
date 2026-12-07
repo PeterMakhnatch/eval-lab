@@ -10,6 +10,7 @@ from . import (
     suite_mvcc_handoff,
     suite_raft_handoff,
     suite_ring_handoff,
+    suite_sched_handoff,
 )
 from ._sim_policies_ext import Handoff, Scenario, _handoff_scenario
 
@@ -22,6 +23,7 @@ ACTOR = "actor-supervision-tree"
 CQRS = "cqrs-event-projection"
 BFT = "bft-quorum-commit"
 LSM = "lsm-tree-compaction"
+SCHED = suite_sched_handoff.NAME
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
 RAFT_SCENARIO = _handoff_scenario(Handoff(*suite_raft_handoff.DEAL))
 MVCC_SCENARIO = _handoff_scenario(Handoff(*suite_mvcc_handoff.DEAL))
@@ -31,8 +33,9 @@ ACTOR_SCENARIO = _handoff_scenario(Handoff(*suite_actor_handoff.DEAL))
 CQRS_SCENARIO = _handoff_scenario(Handoff(*suite_cqrs_handoff.DEAL))
 BFT_SCENARIO = _handoff_scenario(Handoff(*suite_bft_handoff.DEAL))
 LSM_SCENARIO = _handoff_scenario(Handoff(*suite_lsm_handoff.DEAL))
+SCHED_SCENARIO = _handoff_scenario(Handoff(*suite_sched_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
-    ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO,
+    ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
 }
-EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM)
+EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED)

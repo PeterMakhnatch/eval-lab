@@ -212,7 +212,7 @@ def snapshot_run(run_dir: Path, now: float | None = None, stall_sec: float = 120
         "label": _first("label", summary) or run_dir.name,
         "path": str(run_dir),
         "task": _first("task", started, summary, heartbeat),
-        "mode": orchestration if base_mode == "solo" and orchestration in ("sequential", "review-loop") else base_mode,
+        "mode": orchestration if base_mode == "solo" and orchestration in ("sequential", "review-loop", "falsify-loop") else base_mode,
         "state": "alarm" if CRITICAL.intersection(alerts) else state,
         "chain_ok": chain_ok,
         "chain_error": chain_error,

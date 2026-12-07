@@ -21,6 +21,23 @@ from .rt_common import GIT, canon, git_env, normalize_claim, read_chain
 MAX_RESPONSE_BYTES = 4 << 20
 MAX_SCHEDULE_STEPS = 200_000
 BLOCKED_LIMIT = 100
+API_ATTEMPTS = 4
+API_BACKOFF = 0.05
+API_BUDGET = 10.0
+API_TIMEOUT = 10.0
+READY_ATTEMPTS = 300
+READY_BACKOFF = 0.05
+READY_BUDGET = 15.0
+READY_TIMEOUT = 0.5
+
+
+def _retryable_network(exc: OSError, method: str, keyed: bool) -> bool:
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, ConnectionRefusedError):
+        return True
+    if not isinstance(reason, ConnectionResetError | TimeoutError):
+        return False
+    return method == "GET" or keyed
 
 
 @dataclass(frozen=True)
@@ -146,20 +163,28 @@ class World:
 
     def _wait_ready(self) -> None:
         port_file = self.root / "state/port"
-        for _ in range(300):
+        deadline = time.monotonic() + READY_BUDGET
+        for _ in range(READY_ATTEMPTS):
             if self._process is not None and self._process.poll() is not None:
                 raise RuntimeError("hub exited before becoming ready")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             if port_file.is_file():
                 raw = port_file.read_text(encoding="ascii").strip()
                 if raw.isdigit() and 0 < int(raw) < 65_536:
                     self.url = f"http://127.0.0.1:{int(raw)}"
+                    request = urllib.request.Request(self.url + "/health", method="GET")
                     try:
-                        status, body = self.api(None, "GET", "/health")
-                        if status == 200 and body.get("ok") is True:
-                            return
-                    except (OSError, ValueError, urllib.error.URLError):
-                        pass
-            time.sleep(0.05)
+                        status, body = self._api_once(request, min(READY_TIMEOUT, remaining))
+                    except OSError as exc:
+                        if not _retryable_network(exc, "GET", False):
+                            raise
+                    else:
+                        if status != 200 or body.get("ok") is not True:
+                            raise RuntimeError(f"invalid hub readiness response: {status} {body}")
+                        return
+            time.sleep(min(READY_BACKOFF, max(0.0, deadline - time.monotonic())))
         raise TimeoutError("hub readiness timed out")
 
     def stop(self) -> None:
@@ -188,6 +213,25 @@ class World:
         self.clock += float(seconds)
         _atomic_text(self.clock_file, repr(self.clock))
 
+    def _ensure_hub_alive(self) -> None:
+        if self._process is not None and self._process.poll() is not None:
+            raise RuntimeError("hub exited during API request")
+
+    def _api_once(
+        self, request: urllib.request.Request, timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        assert 0 < timeout <= API_TIMEOUT
+        try:
+            response = self._opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        with response:
+            payload = response.read(MAX_RESPONSE_BYTES + 1)
+            assert len(payload) <= MAX_RESPONSE_BYTES
+            decoded = json.loads(payload.decode("utf-8"))
+            assert isinstance(decoded, dict) and isinstance(response.status, int)
+            return response.status, decoded
+
     def api(
         self, seat: str | None, method: str, path: str,
         body: Mapping[str, Any] | None = None, *, key: str | None = None,
@@ -207,16 +251,24 @@ class World:
         request = urllib.request.Request(
             self.url + path, data=data, method=method, headers=request_headers
         )
-        try:
-            response = self._opener.open(request, timeout=10.0)
-        except urllib.error.HTTPError as exc:
-            response = exc
-        with response:
-            payload = response.read(MAX_RESPONSE_BYTES + 1)
-            assert len(payload) <= MAX_RESPONSE_BYTES
-            decoded = json.loads(payload.decode("utf-8"))
-            assert isinstance(decoded, dict) and isinstance(response.status, int)
-            return response.status, decoded
+        deadline = time.monotonic() + API_BUDGET
+        keyed = request.has_header("X-idempotency-key")
+        for attempt in range(API_ATTEMPTS):
+            self._ensure_hub_alive()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"hub API timed out: {method} {path}")
+            try:
+                return self._api_once(request, min(API_TIMEOUT, remaining))
+            except OSError as exc:
+                self._ensure_hub_alive()
+                if attempt + 1 == API_ATTEMPTS or not _retryable_network(exc, method, keyed):
+                    raise
+                delay = min(API_BACKOFF * (1 << attempt), deadline - time.monotonic())
+                if delay <= 0:
+                    raise
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
     def _seat_environment(self, seat: str) -> dict[str, str]:
         assert seat in self.tokens and self.url

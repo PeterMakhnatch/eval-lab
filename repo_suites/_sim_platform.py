@@ -36,6 +36,7 @@ from . import (
     prune,
     regressions,
     replay,
+    sandbox_audit,
     search,
     seat_stats,
     seed_audit,
@@ -254,6 +255,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("coverage_matrix", coverage_matrix.run_dst),
     ("manifest_diff", manifest_diff.run_dst),
     ("index_verify", index_verify.run_dst),
+    ("sandbox_audit", sandbox_audit.run_dst),
 )
 
 

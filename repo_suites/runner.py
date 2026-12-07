@@ -22,7 +22,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from . import builder, docker_smoke, spec, trace_audit
+from . import builder, docker_smoke, falsify_loop, spec, trace_audit
 from .controls import _atomic_text
 
 DEFAULT_OUT_ROOT = "/Users/petermakhnatch/Developer/eval-lab-runs/2026-12-02-repo-suites-pilot"
@@ -32,8 +32,8 @@ DEFAULT_MODEL = "kimi-code/k3.1-pro:high"
 REVIEWER_MODEL = "anthropic/claude-opus-5-5:high"
 REVIEWER_TIMEOUT_CAP = 240.0
 DIFF_TIMEOUT_SEC = 60.0
-MODES = ("team", "silent", "solo", "sequential", "review-loop")
-ORCHESTRATED = ("sequential", "review-loop")
+MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop")
+ORCHESTRATED = ("sequential", "review-loop", "falsify-loop")
 MAX_SEATS = 8
 WRITER_SYSTEM = 'You are an autonomous software engineer working inside a Linux container. Your only workspace access is running the container bridge script via bash. Do not edit host files.'
 REVIEWER_SYSTEM = 'You are a clean-context code reviewer. Inspect ONLY the public specification and git diff provided. Output strict JSON only with keys `approve` (boolean) and `issues` (list of objects with `file`, `severity`, `problem`, `fix`).'
@@ -149,7 +149,7 @@ def _omp_argv(run: _Run, model: str, seat_dir: Path, stem: str, prompt: str, rea
     session.mkdir(parents=True, exist_ok=True)
     tools = ["--no-tools"] if read_only else ["--no-tools", "--tools=bash"]
     config = [] if run.overlay is None else [f"--config={run.overlay}"]
-    system = REVIEWER_SYSTEM if read_only else WRITER_SYSTEM
+    system = falsify_loop.FALSIFIER_SYSTEM if stem == "falsifier" else REVIEWER_SYSTEM if read_only else WRITER_SYSTEM
     return [
         "omp", "-p", f"--model={model}", "--no-skills", *tools, "--no-pty", "--offline", "--mode=json",
         *config, f"--session-dir={session}", f"--system-prompt={system}", f"--cwd={seat_dir}", prompt,
@@ -317,12 +317,12 @@ def _mode_models(mode: str, seats: Sequence[str], raw_specs: Sequence[str]) -> d
         roles: tuple[str, ...] = ("pass1", "pass2")
         models = _resolve_seat_models(roles, raw_specs, DEFAULT_MODEL)
         result = {"solo": models["pass1"], **models}
-    elif mode == "review-loop":
-        roles = ("writer", "reviewer")
+    elif mode in ("review-loop", "falsify-loop"):
+        roles = ("writer", "reviewer" if mode == "review-loop" else "falsifier")
         writer = _resolve_seat_models(("writer",), raw_specs, DEFAULT_MODEL)
         named = [item for item in raw_specs if "=" in item]
-        reviewer = _resolve_seat_models(("reviewer",), named, REVIEWER_MODEL)
-        result = {"solo": writer["writer"], **writer, **reviewer}
+        checker = _resolve_seat_models(roles[1:], named, REVIEWER_MODEL)
+        result = {"solo": writer["writer"], **writer, **checker}
     else:
         roles = tuple(seats)
         result = _resolve_seat_models(roles, raw_specs, DEFAULT_MODEL)
@@ -336,6 +336,8 @@ def _run_orchestrated(run: _Run) -> dict[str, Any]:
     seat_dir = run.root / "seat-cwds" / "solo"
     wrapper = _write_seat_wrapper(run.trial, "solo", seat_dir)
     instr = (run.trial.task_dir / "instructions" / "solo.md").read_text(encoding="utf-8")
+    if run.orch_mode == "falsify-loop":
+        return falsify_loop.run_falsify_loop(run, wrapper, seat_dir, instr, _run_seat, _build_prompt, _extract_assistant_text)
     if run.orch_mode == "sequential":
         for stem, directive in (("pass1", PASS1_DIRECTIVE), ("pass2", PASS2_DIRECTIVE)):
             model = run.seat_models[stem]

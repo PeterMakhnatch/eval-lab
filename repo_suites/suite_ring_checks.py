@@ -317,7 +317,9 @@ class ReplicaTest(unittest.TestCase):
                    {"op": "get", "key": Text("a"), "epoch": 0}, {"error": "capacity"})
         for request in garbage:
             with self.subTest(request=request):
-                self.assertIs(type(target.handle(request)), dict)
+                reply = target.handle(request)
+                self.assertIs(type(reply), dict)
+                self.assertEqual(reply, {"error": "malformed_request"})
                 self.assertEqual(target.snapshot(), before)
 class FakeRing:
     def __init__(self, nodes=("a", "b", "c"), replicas=3, epoch=0):
@@ -444,6 +446,62 @@ class RouterTest(unittest.TestCase):
             raise LookupError("send")
         with self.assertRaisesRegex(LookupError, "send"):
             router.Router(FakeRing(), explode).get("a", 0)
+class EdgeCaseTest(unittest.TestCase):
+    def test_walk_visits_all_members_before_preference_truncates(self):
+        ring = topology.Ring(replicas=2, vnodes=4)
+        for node in ("a", "b", "c", "d"):
+            ring.join(node)
+        tokens = ring.tokens()
+        for key in ("a", "user", "z", "key_9"):
+            expected = reference_walk(tokens, contract.position(key), contract.MAX_NODES)
+            self.assertEqual(len(expected), 4)
+            self.assertEqual(ring.walk(key), expected)
+            self.assertEqual(ring.preference(key), expected[:2])
+
+    def test_equal_version_retry_preserves_stored_value(self):
+        target = topology.Replica("a")
+        self.assertEqual(target.handle(contract.encode_put("a", "v", 2, 0)), {"status": "stored", "version": 2})
+        self.assertEqual(target.handle(contract.encode_put("a", "x", 2, 0)), {"status": "stored", "version": 2})
+        self.assertEqual(target.handle(contract.encode_get("a", 0)), {"status": "value", "value": "v", "version": 2})
+
+    def test_equal_version_read_uses_first_nonlexical_ack(self):
+        values = {"a": ("v", 2), "b": ("x", 5), "c": ("y", 5)}
+        target = router.Router(FakeRing(("c", "a", "b")), lambda node, request: contract.encode_value(*values[node]))
+        self.assertEqual(target.get("a", 0), {"value": "y", "version": 5, "acks": ["c", "a", "b"]})
+
+    def test_deliver_faults_preserve_suffix_and_recover_after_refresh(self):
+        phase = "enqueue"
+        writes = {"z": ("old", 1), "a": ("new", 2)}
+        calls = []
+        def send(node, request):
+            if phase == "enqueue":
+                raise ConnectionError(node)
+            key = request["key"]
+            self.assertEqual(request, contract.encode_put(key, *writes[key], 7))
+            calls.append((node, key))
+            if phase == "recover":
+                return contract.encode_stored(request["version"])
+            if node == "a":
+                return contract.encode_stored(request["version"] + (5 if key == "a" else 0))
+            if key == "a":
+                raise ConnectionError(node)
+            return {"error": "stale_epoch"}
+        ring = FakeRing()
+        target = router.Router(ring, send, 1, 3)
+        for key, (value, _) in writes.items():
+            refused(self, "quorum_failed", target.put, key, value, 0)
+        ring.current = 7
+        self.assertEqual(target.refresh(), 7)
+        phase = "fault"
+        refused(self, "stale_epoch", target.deliver)
+        self.assertEqual(calls, [("a", "a"), ("a", "z"), ("b", "a"), ("b", "z")])
+        expected = [[node, key, *writes[key]] for node in ("b", "c") for key in ("a", "z")]
+        self.assertEqual(target.hints(), expected)
+        phase = "recover"
+        calls.clear()
+        self.assertEqual(target.deliver(), 4)
+        self.assertEqual(target.hints(), [])
+        self.assertEqual(calls, [(node, key) for node, key, _, _ in expected])
 class Workload:
     def __init__(self, seed):
         self.rng = random.Random(seed)

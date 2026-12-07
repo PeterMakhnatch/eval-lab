@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from . import (
+    suite_actor_handoff,
     suite_gossip_handoff,
     suite_locks_handoff,
     suite_mvcc_handoff,
@@ -14,12 +15,15 @@ RAFT = "raft-log-replication"
 MVCC = "mvcc-snapshot-txn"
 RING = "consistent-hash-ring"
 GOSSIP = "swim-gossip-membership"
+ACTOR = "actor-supervision-tree"
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
 RAFT_SCENARIO = _handoff_scenario(Handoff(*suite_raft_handoff.DEAL))
 MVCC_SCENARIO = _handoff_scenario(Handoff(*suite_mvcc_handoff.DEAL))
 RING_SCENARIO = _handoff_scenario(Handoff(*suite_ring_handoff.DEAL))
 GOSSIP_SCENARIO = _handoff_scenario(Handoff(*suite_gossip_handoff.DEAL))
+ACTOR_SCENARIO = _handoff_scenario(Handoff(*suite_actor_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
+    ACTOR: ACTOR_SCENARIO,
 }
-EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP)
+EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR)

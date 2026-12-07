@@ -1,17 +1,25 @@
 from __future__ import annotations
 
-from . import suite_locks_handoff, suite_mvcc_handoff, suite_raft_handoff, suite_ring_handoff
+from . import (
+    suite_gossip_handoff,
+    suite_locks_handoff,
+    suite_mvcc_handoff,
+    suite_raft_handoff,
+    suite_ring_handoff,
+)
 from ._sim_policies_ext import Handoff, Scenario, _handoff_scenario
 
 LOCKS = "distributed-lock-manager"
 RAFT = "raft-log-replication"
 MVCC = "mvcc-snapshot-txn"
 RING = "consistent-hash-ring"
+GOSSIP = "swim-gossip-membership"
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
 RAFT_SCENARIO = _handoff_scenario(Handoff(*suite_raft_handoff.DEAL))
 MVCC_SCENARIO = _handoff_scenario(Handoff(*suite_mvcc_handoff.DEAL))
 RING_SCENARIO = _handoff_scenario(Handoff(*suite_ring_handoff.DEAL))
+GOSSIP_SCENARIO = _handoff_scenario(Handoff(*suite_gossip_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
-    LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO,
+    LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
 }
-EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING)
+EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP)

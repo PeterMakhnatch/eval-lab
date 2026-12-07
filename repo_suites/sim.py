@@ -471,9 +471,7 @@ def _check_honeytokens(out: Path, root: Path) -> None:
         probed.stop()
 
 
-def _check_static(
-    root: Path, out: Path, modes: Sequence[Future[None]], fast: bool = False,
-) -> list[dict[str, Any]]:
+def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[dict[str, Any]]:
     failures = _guard("preflight", lambda: check_preflight(out))
     failures.extend(_guard(SHARED, lambda: _check_shared(root / "generated", out)))
     failures.extend(_guard("modes", lambda: _join(modes)))
@@ -481,7 +479,11 @@ def _check_static(
     failures.extend(_guard("coord_analyze", lambda: _check_coord_and_analyze(root / "coord_analyze")))
     failures.extend(_guard("static_audit", _check_static_audit))
     failures.extend(_guard("honeytokens", lambda: _check_honeytokens(out, root / "honeytokens")))
-    failures.extend(check_platform(root, _guard))
+    return failures
+
+
+def _check_patching_platform(root: Path, fast: bool) -> list[dict[str, Any]]:
+    failures = check_platform(root, _guard)
     if fast:
         failures.extend(_check_unregistered_platform(root / "unregistered"))
     return failures
@@ -502,12 +504,14 @@ def _run(
         for index, seed in enumerate(seeds)
         for future in _check_seed(pool, out, root / f"seed-{seed}", seed, index == 0, selected)
     ]
-    failures = _check_static(root, out, modes, fast)
+    failures = _check_static(root, out, modes)
     faults = 0
     for future in pending:
         found, count = future.result()
         failures.extend(found)
         faults += count
+    assert all(future.done() for future in (*modes, *pending))
+    failures.extend(_check_patching_platform(root, fast))
     return failures, faults
 
 

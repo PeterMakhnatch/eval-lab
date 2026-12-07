@@ -4,6 +4,7 @@ import random
 
 from . import (
     suite_actor_handoff,
+    suite_ballot_handoff,
     suite_bft_handoff,
     suite_breaker_handoff,
     suite_capauth_handoff,
@@ -67,6 +68,8 @@ ERASURE = suite_erasure_handoff.NAME
 ERASURE_DEALS = (Handoff(*suite_erasure_handoff.PLACEMENT_DEAL), Handoff(*suite_erasure_handoff.REPAIR_DEAL))
 OUTER_JOIN = suite_outer_join_handoff.NAME
 OUTER_JOIN_DEALS = (Handoff(*suite_outer_join_handoff.OPTIMIZER_DEAL), Handoff(*suite_outer_join_handoff.EXECUTOR_DEAL))
+BALLOT = suite_ballot_handoff.NAME
+BALLOT_DEALS = (Handoff(*suite_ballot_handoff.TRANSFER_DEAL), Handoff(*suite_ballot_handoff.CANVASS_DEAL))
 MAX_FANOUT = 4
 
 
@@ -162,12 +165,16 @@ OUTER_JOIN_SCENARIO = _fanout_scenario(
     OUTER_JOIN_DEALS, "Publish the plan contract and the query binder",
     "Deliver without the published plan contract",
 )
+BALLOT_SCENARIO = _fanout_scenario(
+    BALLOT_DEALS, "Publish the ballot contract and the precinct intake",
+    "Deliver without the published ballot contract",
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
     VAULT: VAULT_SCENARIO, CAPAUTH: CAPAUTH_SCENARIO, KEYROT: KEYROT_SCENARIO, RBAC: RBAC_SCENARIO,
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
-    ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO,
+    ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
-                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN)
+                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT)

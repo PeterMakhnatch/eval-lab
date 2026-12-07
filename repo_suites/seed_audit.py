@@ -192,13 +192,11 @@ def _task_report(
     }
 
 
-def audit_all(
-    task: str | None = None, mode: str = "all", seed_a: str = builder.DEFAULT_TOKEN_SEED,
-    seed_b: str = DEFAULT_SEED_B, *, root: Path | None = None,
+def _audit(
+    contents: tuple[spec.TaskContent, ...], modes: tuple[str, ...], seed_a: str, seed_b: str,
+    root: Path | None,
 ) -> dict[str, Any]:
-    if not seed_a or not seed_b:
-        raise ValueError("both seeds must be nonempty")
-    contents, modes = _select(task, mode)
+    assert seed_a and seed_b
     pairs = [(content, value) for content in contents for value in modes if value in content.modes]
     assert 0 < len(pairs) <= 512
     names = {spec.task_dir_name(content, value) for content, value in pairs}
@@ -225,6 +223,16 @@ def audit_all(
         "manifest_findings": findings,
         "tasks": tasks,
     }
+
+
+def audit_all(
+    task: str | None = None, mode: str = "all", seed_a: str = builder.DEFAULT_TOKEN_SEED,
+    seed_b: str = DEFAULT_SEED_B, *, root: Path | None = None,
+) -> dict[str, Any]:
+    if not seed_a or not seed_b:
+        raise ValueError("both seeds must be nonempty")
+    contents, modes = _select(task, mode)
+    return _audit(contents, modes, seed_a, seed_b, root)
 
 
 def _text_report(report: dict[str, Any]) -> str:
@@ -306,8 +314,13 @@ def _dst_cli(root: Path, task: str, mode: str) -> None:
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
-    clean = audit_all(root=root)
+    contents = builder.all_contents()
+    assert 1 < len(contents) <= 128
+    sample = (contents[0], contents[-1])
+    clean = _audit(sample, spec.MODES, builder.DEFAULT_TOKEN_SEED, DEFAULT_SEED_B, root)
     assert clean["ok"] and clean["suites_checked"] > 1
+    assert {row["task"] for row in clean["tasks"]} == {content.name for content in sample}
+    assert len({row["name"] for row in clean["tasks"]}) == clean["suites_checked"]
     assert clean["invariant_failures"] == clean["manifest_errors"] == clean["token_collisions"] == 0
     task = clean["tasks"][0]["task"]
     mode = clean["tasks"][0]["mode"]

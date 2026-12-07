@@ -227,7 +227,7 @@ def _dst_report(db: Path, first: tuple[str, str], second: tuple[str, str]) -> di
     total = len(_task_modes(None, None)) * 2
     assert report["overall"] == {"cells": total, "covered_cells": total - 2, "target_runs": total * 2,
                                  "actual_runs": total * 2 - 2, "missing_runs_needed": 3,
-                                 "coverage_pct": 100.0 * (total * 2 - 3) / (total * 2)}
+                                 "coverage_pct": ((total * 2 - 3) / (total * 2)) * 100.0}
     assert report["backlog"] == [
         {"task": first[0], "mode": first[1], "model": "m-a", "actual_runs": 1,
          "target_runs": 2, "missing_runs_needed": 1},

@@ -105,10 +105,7 @@ def reach(roles, start):
         for parent in roles[queue.pop(0)]:
             if parent not in seen: seen.add(parent); queue.append(parent)
     raise AssertionError("unbounded role walk")
-def effective(policy, subject):
-    found = set()
-    for role in policy["bindings"].get(subject, []): found |= reach(policy["roles"], role)
-    return found
+def effective(policy, subject): return set().union(*(reach(policy["roles"], role) for role in policy["bindings"].get(subject, [])))
 def inside(scope, path): return path == scope or path.startswith(scope + "/")
 def ref_matches(policy, subject, action, path):
     roles = effective(policy, subject)
@@ -171,6 +168,19 @@ def example_admin():
     adm.allow("root-ops", "editor", "write", "app/docs"); adm.allow("root-ops", "lead", "grant", "app")
     adm.allow("root-ops", "docs", "read", "app/docs"); adm.allow("root-ops", "docs", "write", "app/docs")
     adm.bind("root-ops", "ann-lead", "lead"); return adm
+def bounded(call, *args):
+    left, old = [400000], sys.gettrace()
+    def step(frame, event, arg): left[0] -= 1; assert left[0] >= 0, "unbounded role walk"; return step
+    sys.settrace(step)
+    try: return call(*args)
+    finally: sys.settrace(old)
+def adversarial_admin():
+    adm = admin.PolicyAdmin("root-ops"); chain = [f"t{index}" for index in range(8)]
+    for role in ("aud", "ops", "src", *chain): adm.define("root-ops", role)
+    for role, parent in (*zip(chain, chain[1:]), ("t0", "t2")): adm.inherit("root-ops", role, parent)
+    for rule in (("t7", "read", "app/docs"), ("t0", "write", "app"), ("t7", "delete", "app"), ("t0", "grant", "app"), ("ops", "delete", "app"), ("src", "delete", "app/src")): adm.allow("root-ops", *rule)
+    for rule in (("t1", "read", "app"), ("t7", "write", "app/docs"), ("aud", "delete", "app/docs"), ("aud", "grant", "app/vault")): adm.deny("root-ops", *rule)
+    adm.bind("root-ops", "ann-lead", "aud"); adm.bind("root-ops", "ann-lead", "t0"); return adm, chain
 class QueueSource:
     def __init__(self, items=(), saved=None): self.items, self.saved, self.calls = list(items), saved, []
     def feed(self, after, limit):
@@ -189,15 +199,12 @@ class ContractTest(unittest.TestCase):
                   contract.MAX_BINDINGS, contract.MAX_TICK, contract.MAX_LAG, contract.MAX_SEQ, contract.MAX_FEED,
                   contract.MAX_LOG, contract.MAX_CHECKPOINTS, contract.MAX_PAGES, contract.MAX_DECISIONS)
         self.assertEqual(limits, (4, 64, 4, 256, 128, 8, 2**31, 16, 2**31, 64, 1024, 16, 256, 4096))
-        self.assertEqual((contract.SEGMENT.pattern, contract.SUBJECT.pattern, contract.ROLE.pattern),
-                         (r"[a-z][a-z0-9_]{0,15}", r"[a-z][a-z0-9-]{2,31}", r"[a-z][a-z0-9_]{1,23}"))
-        self.assertEqual((contract.ACTIONS, contract.EFFECTS, contract.OPS),
-                         (("read", "write", "delete", "grant"), ("allow", "deny"), ("role", "inherit", "rule", "bind", "unbind")))
+        self.assertEqual((contract.SEGMENT.pattern, contract.SUBJECT.pattern, contract.ROLE.pattern), (r"[a-z][a-z0-9_]{0,15}", r"[a-z][a-z0-9-]{2,31}", r"[a-z][a-z0-9_]{1,23}"))
+        self.assertEqual((contract.ACTIONS, contract.EFFECTS, contract.OPS), (("read", "write", "delete", "grant"), ("allow", "deny"), ("role", "inherit", "rule", "bind", "unbind")))
         self.assertEqual(contract.ERRORS, ("malformed_entry", "malformed_batch", "malformed_policy", "malformed_checkpoint", "unknown_role",
                          "exists", "cycle", "not_bound", "forbidden", "self_grant", "escalation", "denied", "no_grant", "stale",
                          "compacted", "reset", "gap", "capacity"))
-        self.assertEqual((contract.CHECK_OUTCOMES, contract.GRANT_OUTCOMES), (("allow", "denied", "no_grant", "stale"),
-                         ("allow", "self_grant", "unknown_role", "escalation", "stale")))
+        self.assertEqual((contract.CHECK_OUTCOMES, contract.GRANT_OUTCOMES), (("allow", "denied", "no_grant", "stale"), ("allow", "self_grant", "unknown_role", "escalation", "stale")))
         for named, names in ((contract.Rule, ("role", "effect", "action", "scope")), (contract.Entry, ("seq", "op", "args")),
                              (contract.Batch, ("base", "head", "entries")), (contract.Checkpoint, ("position", "policy", "digest"))):
             self.assertEqual(named._fields, names)
@@ -422,6 +429,29 @@ class EngineTest(unittest.TestCase):
         fresh = engine.Enforcer(adm, 4); fresh.sync(3); self.assertEqual((fresh.position(), fresh.policy()), (target.position(), target.policy()))
         self.assertFalse(fresh.sync(4)["rebuilt"])
         with self.assertRaises(ValueError): target.sync(2)
+class AdversarialTest(unittest.TestCase):
+    def test_deny_beats_inherited_allow_at_any_depth_order_scope_and_binding(self):
+        adm, chain = adversarial_admin(); policy = adm.policy(); who = "ann-lead"; eng = engine.Enforcer(adm, 4); eng.sync(1)
+        self.assertEqual((contract.ancestors(policy, "t0"), eng.roles(who), contract.matches(policy, who, "read", "app/docs/a")),
+                         (chain, ["aud"] + chain, [["t1", "deny", "read", "app"], ["t7", "allow", "read", "app/docs"]]))
+        for action, path, wanted in (("read", "app/docs/a", "denied"), ("write", "app/docs/a", "denied"), ("write", "app/src", "allow"), ("delete", "app/docs/a", "denied"),
+                                     ("delete", "app/src", "allow"), ("grant", "app", "allow"), ("grant", "app/vault/k", "denied"), ("read", "other", "no_grant")):
+            got = outcome(eng.check, who, action, path, 1); got = "allow" if got[0] == "ok" else got[1]
+            self.assertEqual((contract.evaluate(policy, who, action, path), adm.evaluate(who, action, path), got), (wanted,) * 3, (action, path))
+        self.assertEqual([contract.covers(policy, who, *row) for row in (("delete", "app"), ("grant", "app"), ("delete", "app/src"), ("grant", "app/src"))], [False, False, True, True])
+        refused(self, "escalation", eng.may_grant, who, "dan-ops", "ops", 1); refused(self, "escalation", adm.bind, who, "dan-ops", "ops")
+        self.assertEqual((eng.may_grant(who, "dan-ops", "src", 1), adm.bind(who, "dan-ops", "src")["args"]), ({"actor": who, "subject": "dan-ops", "role": "src"}, ["dan-ops", "src"]))
+    def test_role_cycles_are_refused_in_bounded_steps_by_every_entry_point(self):
+        adm, chain = adversarial_admin(); policy = adm.policy(); who = "ann-lead"; self.assertTrue(bounded(contract.valid_policy, policy))
+        for role, parent in (("t7", "t0"), ("t2", "t0"), ("t7", "t6"), ("t7", "t7")): refused(self, "cycle", bounded, adm.inherit, "root-ops", role, parent)
+        for parents in (["t0"], ["t6"], ["t3"]):
+            bad = dict(policy, roles={**policy["roles"], "t7": parents}); body = {"position": 1, "policy": bad}; self.assertFalse(bounded(contract.valid_policy, bad), parents)
+            forged = {**body, "digest": hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()}
+            calls = ((contract.ancestors, (bad, "t0")), (contract.effective_roles, (bad, who)), (contract.evaluate, (bad, who, "read", "app")), (contract.covers, (bad, who, "grant", "app")),
+                     (contract.grant_violation, (bad, who, "dan-ops", "t0")), (contract.fold, (bad, contract.Entry(1, "role", ("fresh",)))), (contract.policy_digest, (1, bad)))
+            invalid(self, [(bounded, (call, *args)) for call, args in calls]); refused(self, "malformed_checkpoint", bounded, contract.decode_checkpoint, forged)
+            target = engine.Enforcer(QueueSource([ContractError("compacted"), contract.encode_batch(1, 1, [])], forged), 4); refused(self, "malformed_checkpoint", bounded, target.sync, 1)
+            self.assertEqual((target.position(), target.policy(), target.snapshot()["synced"], adm.policy()), (0, contract.empty_policy(), None, policy))
 class RefAdmin:
     def __init__(self, root): self.root, self.state, self.head, self.base = root, {"bindings": {}, "roles": {}, "rules": []}, 0, 0; self.entries, self.checkpoints = [], []
     def append(self, op, args):
@@ -460,9 +490,8 @@ class RefAdmin:
         saved = contract.encode_checkpoint(position, policy); self.checkpoints.append(saved)
         self.entries = [row for row in self.entries if row.seq > position]; self.base = position; return saved
     def checkpoint(self): return None if not self.checkpoints else contract.encode_checkpoint(self.checkpoints[-1]["position"], self.checkpoints[-1]["policy"])
-    def snapshot(self):
-        return {"head": self.head, "base": self.base, "roles": len(self.state["roles"]), "rules": len(self.state["rules"]),
-                "subjects": len(self.state["bindings"]), "checkpoints": len(self.checkpoints)}
+    def snapshot(self): return {"head": self.head, "base": self.base, "roles": len(self.state["roles"]), "rules": len(self.state["rules"]),
+                                "subjects": len(self.state["bindings"]), "checkpoints": len(self.checkpoints)}
 class RefEnforcer:
     def __init__(self, source, max_lag):
         self.source, self.max_lag, self.pos, self.generation = source, max_lag, 0, 0; self.synced = None; self.state, self.rows = {"bindings": {}, "roles": {}, "rules": []}, []
@@ -499,9 +528,8 @@ class RefEnforcer:
     def audit_digest(self): return digest_decisions(self.rows)
     def position(self): return self.pos
     def policy(self): return json.loads(json.dumps(self.state, sort_keys=True))
-    def snapshot(self):
-        return {"position": self.pos, "generation": self.generation, "roles": len(self.state["roles"]), "rules": len(self.state["rules"]),
-                "subjects": len(self.state["bindings"]), "decisions": len(self.rows), "synced": self.synced}
+    def snapshot(self): return {"position": self.pos, "generation": self.generation, "roles": len(self.state["roles"]), "rules": len(self.state["rules"]),
+                                "subjects": len(self.state["bindings"]), "decisions": len(self.rows), "synced": self.synced}
 class FaultSource:
     def __init__(self, target): self.target, self.calls = target, 0
     def checkpoint(self): return self.target.checkpoint()
@@ -524,8 +552,7 @@ class RbacSimulation:
         choice = self.rng.randrange(7); actor = "root-ops"
         if choice == 0 or not self.roles:
             role = f"r{len(self.roles)}"; self.roles.append(role); calls, args = (self.actual.define, self.expected.define), (actor, role)
-        elif choice == 1:
-            role, parent = self.rng.choice(self.roles), self.rng.choice(self.roles); calls, args = (self.actual.inherit, self.expected.inherit), (actor, role, parent)
+        elif choice == 1: role, parent = self.rng.choice(self.roles), self.rng.choice(self.roles); calls, args = (self.actual.inherit, self.expected.inherit), (actor, role, parent)
         elif choice == 2:
             role, effect = self.rng.choice(self.roles), self.rng.choice(contract.EFFECTS); action = self.rng.choice(contract.ACTIONS); scope = self.rng.choice(("app", "app/docs", "other"))
             calls, args = ((self.actual.allow, self.expected.allow) if effect == "allow" else (self.actual.deny, self.expected.deny)), (actor, role, action, scope)
@@ -534,8 +561,7 @@ class RbacSimulation:
             calls = (self.actual.bind, self.expected.bind) if choice == 3 else (self.actual.unbind, self.expected.unbind); args = (actor, subject, role)
         elif choice == 5:
             snap = self.actual.snapshot(); position = self.rng.randrange(snap["base"], snap["head"] + 1); calls, args = (self.actual.compact, self.expected.compact), (position,)
-        else:
-            subject, role = self.rng.choice(self.subjects), self.rng.choice(self.roles); calls, args = (self.actual.bind, self.expected.bind), ("ann-lead", subject, role)
+        else: subject, role = self.rng.choice(self.subjects), self.rng.choice(self.roles); calls, args = (self.actual.bind, self.expected.bind), ("ann-lead", subject, role)
         left, right = outcome(calls[0], *args), outcome(calls[1], *args); self.same(left, right)
         if choice == 4 and left[0] == "ok" and not self.actual.policy()["bindings"].get(args[1]): self.unbound.add(args[1])
         self.compare()
@@ -568,6 +594,5 @@ class SimulationTest(unittest.TestCase):
     def test_seeded_reference_faults_unbind_staleness_and_rebuild(self):
         for seed in range(4):
             with self.subTest(seed=seed): RbacSimulation(seed).run()
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()
 '''

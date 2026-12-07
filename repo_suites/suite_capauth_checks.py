@@ -92,32 +92,22 @@ class List(list): pass
 class Number(int): pass
 def invalid(case, cases):
     for call, args in cases:
-        with case.subTest(call=getattr(call, "__name__", "call"), args=args), case.assertRaises(ValueError):
-            call(*args)
+        with case.subTest(call=getattr(call, "__name__", "call"), args=args), case.assertRaises(ValueError): call(*args)
 def refused(case, code, call, *args):
-    with case.assertRaises(ContractError) as caught:
-        call(*args)
+    with case.assertRaises(ContractError) as caught: call(*args)
     case.assertEqual(caught.exception.code, code)
 def outcome(call, *args):
-    try:
-        return "ok", call(*args)
-    except ContractError as error:
-        return "error", error.code
-def caveat(kind="audience", value="svc-api"):
-    return contract.encode_caveat(kind, value)
+    try: return "ok", call(*args)
+    except ContractError as error: return "error", error.code
+def caveat(kind="audience", value="svc-api"): return contract.encode_caveat(kind, value)
 def cap(serial=1, epoch=1, key=ROOT, caveats=None):
-    claims = caveats if caveats is not None else [caveat(), caveat("scope", "app"), caveat("actions", ["read"]), caveat("expires", 100)]
-    return contract.mint(key, f"cap-{serial:06d}", epoch, claims)
-def entry(seq=1, kind="cap", target="cap-000001"):
-    return contract.encode_entry(seq, kind, target)
+    return contract.mint(key, f"cap-{serial:06d}", epoch, [caveat(), caveat("scope", "app"), caveat("actions", ["read"]), caveat("expires", 100)] if caveats is None else caveats)
+def entry(seq=1, kind="cap", target="cap-000001"): return contract.encode_entry(seq, kind, target)
 def copy_cap(value):
-    return dict(value, caveats=[dict(row, value=list(row["value"]) if isinstance(row["value"], list) else row["value"])
-                                for row in value["caveats"]])
-def wire_caveats(rows):
-    return [caveat(row.kind, list(row.value) if row.kind == "actions" else row.value) for row in rows]
+    return dict(value, caveats=[dict(row, value=list(row["value"]) if isinstance(row["value"], list) else row["value"]) for row in value["caveats"]])
+def wire_caveats(rows): return [caveat(row.kind, list(row.value) if row.kind == "actions" else row.value) for row in rows]
 class QueueSource:
-    def __init__(self, items=(), saved=None, keys=None):
-        self.items, self.saved, self.keys, self.calls = list(items), saved, keys or {}, []
+    def __init__(self, items=(), saved=None, keys=None): self.items, self.saved, self.keys, self.calls = list(items), saved, keys or {}, []
     def feed(self, after, limit):
         self.calls.append((after, limit)); item = self.items.pop(0)
         if isinstance(item, BaseException): raise item
@@ -141,8 +131,7 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(limits, (4, 16, 4, 2**16, 8, 1024, 2**31, 2**16, 16, 2**31, 64, 1024, 16, 256, 4096))
         patterns = (contract.SEGMENT.pattern, contract.SUBJECT.pattern, contract.CAP_ID.pattern, contract.HEX_KEY.pattern)
         self.assertEqual(patterns, (r"[a-z][a-z0-9_]{0,15}", r"[a-z][a-z0-9-]{2,31}", r"cap-[0-9]{6}", r"[0-9a-f]{64}"))
-        self.assertEqual((contract.ACTIONS, contract.CAVEATS, contract.KINDS), (("read", "write", "list"),
-                         ("scope", "actions", "expires", "audience"), ("cap", "epoch")))
+        self.assertEqual((contract.ACTIONS, contract.CAVEATS, contract.KINDS), (("read", "write", "list"), ("scope", "actions", "expires", "audience"), ("cap", "epoch")))
         self.assertEqual(contract.ERRORS, ("malformed_cap", "malformed_caveat", "malformed_entry", "malformed_batch",
                          "malformed_checkpoint", "bad_sig", "expired", "wrong_audience", "denied", "out_of_scope", "revoked",
                          "unknown_epoch", "retired_epoch", "unknown_cap", "too_deep", "key_in_use", "stale", "compacted",
@@ -154,15 +143,11 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(ContractError("capacity").code, "capacity")
     def test_validators_exact_types_bounds_and_patterns(self):
         for value in ("a", "app/db", "a/b/c/d", "a_b/c2"): self.assertTrue(contract.valid_path(value))
-        for value in ("", "A", "a//b", "/a", "a/", "a/b/c/d/e", "a-b", "a\n", None, 1, Text("app")):
-            self.assertFalse(contract.valid_path(value), value)
+        for value in ("", "A", "a//b", "/a", "a/", "a/b/c/d/e", "a-b", "a\n", None, 1, Text("app")): self.assertFalse(contract.valid_path(value), value)
         for value in ("abc", "a-b", "a0b", "z" * 32): self.assertTrue(contract.valid_subject(value))
-        for value in ("", "ab", "Abc", "a_b", "a" * 33, "abc\n", None, Text("abc")):
-            self.assertFalse(contract.valid_subject(value), value)
-        for value, valid in (("cap-000001", True), ("cap-1", False), ("cap-000001\n", False), (Text("cap-000001"), False)):
-            self.assertEqual(contract.valid_cap_id(value), valid)
-        for value, valid in ((ROOT, True), ("AB" * 32, False), ("a" * 63, False), (Text(ROOT), False)):
-            self.assertEqual(contract.valid_key(value), valid)
+        for value in ("", "ab", "Abc", "a_b", "a" * 33, "abc\n", None, Text("abc")): self.assertFalse(contract.valid_subject(value), value)
+        for value, valid in (("cap-000001", True), ("cap-1", False), ("cap-000001\n", False), (Text("cap-000001"), False)): self.assertEqual(contract.valid_cap_id(value), valid)
+        for value, valid in ((ROOT, True), ("AB" * 32, False), ("a" * 63, False), (Text(ROOT), False)): self.assertEqual(contract.valid_key(value), valid)
         checks = ((contract.valid_epoch, (1, contract.MAX_EPOCH), (0, contract.MAX_EPOCH + 1)),
                   (contract.valid_tick, (0, contract.MAX_TICK), (-1, contract.MAX_TICK + 1)),
                   (contract.valid_ttl, (1, contract.MAX_TTL), (0, contract.MAX_TTL + 1)),
@@ -330,8 +315,7 @@ class IssuerTest(unittest.TestCase):
         for _ in range(contract.MAX_LIVE_KEYS - 1): iss.rotate()
         refused(self, "capacity", iss.rotate)
 class VerifierTest(unittest.TestCase):
-    def state(self, target):
-        return (target.position(), target.revoked(), target.retired(), target.snapshot(), target.decisions(), target.audit_digest())
+    def state(self, target): return (target.position(), target.revoked(), target.retired(), target.snapshot(), target.decisions(), target.audit_digest())
     def test_constructor_apply_and_authorize_validation(self):
         source = QueueSource(); invalid(self, [(verifier.Verifier, (source, value)) for value in (-1, 17, True, Number(1), None)])
         target = verifier.Verifier(source, 4)
@@ -403,6 +387,33 @@ class VerifierTest(unittest.TestCase):
         self.assertEqual((fresh.position(), fresh.revoked(), fresh.retired()), (gate.position(), gate.revoked(), gate.retired()))
         self.assertFalse(fresh.sync(4)["rebuilt"])
         with self.assertRaises(ValueError): gate.sync(2)
+class AdversarialTest(unittest.TestCase):
+    def test_attenuation_and_delegation_never_widen_any_caveat_kind(self):
+        iss = issuer.Issuer(ROOT); root = iss.issue("svc-api", "app/db", ["read", "list"], 10, 0); gate = verifier.Verifier(iss, 16); gate.sync(0); api = "svc-api"
+        rows = (("scope", "app", api, "read", "app/cache", 1, "out_of_scope"), ("scope", "other", api, "read", "other", 1, "out_of_scope"), ("scope", "other", api, "read", "app/db", 1, "out_of_scope"),
+                ("actions", ["read", "write", "list"], api, "write", "app/db", 1, "denied"), ("actions", ["read"], api, "list", "app/db", 1, "denied"), ("expires", 15, api, "read", "app/db", 10, "expired"),
+                ("expires", 5, api, "read", "app/db", 5, "expired"), ("audience", "svc-batch", api, "read", "app/db", 1, "wrong_audience"), ("audience", "svc-batch", "svc-batch", "read", "app/db", 1, "wrong_audience"))
+        for kind, value, *request, code in rows:
+            made = contract.attenuate(root, caveat(kind, value)); self.assertTrue(contract.check_sig(iss.key(1), made), (kind, value))
+            self.assertEqual(contract.violation(made["caveats"], *request), code, (kind, value)); refused(self, code, gate.authorize, made, *request)
+        wide = contract.attenuate(contract.attenuate(root, caveat("scope", "app")), caveat("expires", 15)); child = iss.delegate(wide, api, "svc-batch", 100, 1)
+        self.assertEqual((gate.authorize(wide, api, "list", "app/db/x", 9)["caveats"], gate.authorize(child, "svc-batch", "read", "app/db", 9)["caveats"]), (6, 7))
+        refused(self, "out_of_scope", gate.authorize, child, "svc-batch", "read", "app/cache", 9); refused(self, "expired", gate.authorize, child, "svc-batch", "read", "app/db", 10)
+    def test_revoked_ancestor_voids_every_descendant_epoch_and_attenuation(self):
+        iss = issuer.Issuer(ROOT); gate = verifier.Verifier(iss, 4); root = iss.issue("svc-api", "app", ["read"], 100, 0); left = iss.delegate(root, "svc-api", "svc-b", 100, 0)
+        right = iss.delegate(root, "svc-api", "svc-c", 100, 0); deep = iss.delegate(left, "svc-b", "svc-d", 100, 0); iss.rotate(); narrow = contract.attenuate(left, caveat("scope", "app/db"))
+        twin = iss.delegate(narrow, "svc-b", "svc-e", 100, 0); leaf = iss.delegate(deep, "svc-d", "svc-f", 100, 0); other = iss.issue("svc-api", "app", ["read"], 100, 0); gate.sync(0)
+        dead = [(left, "svc-b"), (deep, "svc-d"), (twin, "svc-e"), (leaf, "svc-f")]; live = [(root, "svc-api"), (right, "svc-c"), (other, "svc-api")]
+        for made, subject in dead + live: self.assertEqual(gate.authorize(made, subject, "read", "app/db", 1)["id"], made["id"])
+        self.assertEqual(iss.revoke(left["id"]), [entry(index + 1, target=made["id"]) for index, (made, _) in enumerate(dead)])
+        for target, cut in ((gate, 3), (verifier.Verifier(iss, 4), 4)):
+            self.assertEqual((target.sync(1)["position"], target.revoked()), (4, [made["id"] for made, _ in dead])); iss.compact(cut)
+            for made, subject in dead:
+                for held in (made, contract.attenuate(made, caveat("scope", "app/db"))): refused(self, "revoked", target.authorize, held, subject, "read", "app/db", 1)
+                refused(self, "revoked", iss.delegate, made, subject, "svc-new", 5, 1)
+            for made, subject in live: self.assertEqual(target.authorize(made, subject, "read", "app/db", 1)["id"], made["id"])
+        self.assertEqual([row["target"] for row in iss.revoke(root["id"])], [root["id"], right["id"]]); self.assertEqual(iss.status(other["id"]), "live")
+        gate.sync(2); refused(self, "revoked", gate.authorize, right, "svc-c", "read", "app/db", 2); self.assertEqual(gate.authorize(other, "svc-api", "read", "app/db", 2)["id"], other["id"])
 class RefIssuer:
     def __init__(self, root):
         assert contract.valid_key(root); self.root, self.active, self.live, self.retired = root, 1, [1], []
@@ -527,8 +538,7 @@ class FaultSource:
 class CapauthSimulation:
     def __init__(self, seed):
         self.rng, self.tick = random.Random(seed), 0; self.actual, self.expected = issuer.Issuer(ROOT), RefIssuer(ROOT)
-        self.source = FaultSource(self.actual); self.left = verifier.Verifier(self.source, 2)
-        self.right, self.caps = RefVerifier(self.expected, 2), []
+        self.source = FaultSource(self.actual); self.left = verifier.Verifier(self.source, 2); self.right, self.caps = RefVerifier(self.expected, 2), []
     def same(self, left, right): assert left == right, (left, right)
     def compare(self):
         self.same(self.actual.snapshot(), self.expected.snapshot())
@@ -548,20 +558,17 @@ class CapauthSimulation:
             self.same(left, right)
             if left[0] == "ok": self.caps.append(left[1])
             self.compare(); return
-        elif choice == 4:
-            args, calls = (self.rng.choice(self.caps)["id"],), (self.actual.revoke, self.expected.revoke)
+        elif choice == 4: args, calls = (self.rng.choice(self.caps)["id"],), (self.actual.revoke, self.expected.revoke)
         elif choice == 5:
             args = (self.rng.randrange(self.actual.snapshot()["base"], self.actual.snapshot()["head"] + 1),); calls = (self.actual.compact, self.expected.compact)
-        else:
-            args, calls = (self.rng.randrange(1, self.actual.epochs()["active"] + 1),), (self.actual.retire, self.expected.retire)
+        else: args, calls = (self.rng.randrange(1, self.actual.epochs()["active"] + 1),), (self.actual.retire, self.expected.retire)
         left, right = outcome(calls[0], *args), outcome(calls[1], *args); self.same(left, right)
         if choice in (0, 2, 7) and left[0] == "ok": self.caps.append(left[1])
         self.compare()
     def sync(self):
         before = (self.left.snapshot(), self.left.decisions(), self.left.audit_digest())
         for attempt in range(30):
-            try:
-                left = self.left.sync(self.tick); break
+            try: left = self.left.sync(self.tick); break
             except (ContractError, LookupError):
                 self.same(before, (self.left.snapshot(), self.left.decisions(), self.left.audit_digest()))
                 if attempt == 29: raise
@@ -582,13 +589,11 @@ class CapauthSimulation:
         stale = (made, "svc-api", "read", "app", self.tick + 3)
         self.same(outcome(self.left.authorize, *stale), ("error", "stale")); self.same(outcome(self.right.authorize, *stale), ("error", "stale")); self.compare()
     def run(self):
-        for step in range(35):
-            self.tick += 1; self.operate(step); self.sync(); self.authorize()
+        for step in range(35): self.tick += 1; self.operate(step); self.sync(); self.authorize()
         self.compare()
 class SimulationTest(unittest.TestCase):
     def test_seeded_reference_faults_revocation_staleness_and_rebuild(self):
         for seed in range(6):
             with self.subTest(seed=seed): CapauthSimulation(seed).run()
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()
 '''

@@ -10,6 +10,7 @@ from . import (
     suite_keyrot_handoff,
     suite_locks_handoff,
     suite_lsm_handoff,
+    suite_merkle_handoff,
     suite_mvcc_handoff,
     suite_raft_handoff,
     suite_rbac_handoff,
@@ -34,6 +35,7 @@ CAPAUTH = suite_capauth_handoff.NAME
 KEYROT = suite_keyrot_handoff.NAME
 RBAC = suite_rbac_handoff.NAME
 BREAKER = suite_breaker_handoff.NAME
+MERKLE = suite_merkle_handoff.NAME
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
 RAFT_SCENARIO = _handoff_scenario(Handoff(*suite_raft_handoff.DEAL))
 MVCC_SCENARIO = _handoff_scenario(Handoff(*suite_mvcc_handoff.DEAL))
@@ -49,11 +51,12 @@ CAPAUTH_SCENARIO = _handoff_scenario(Handoff(*suite_capauth_handoff.DEAL))
 KEYROT_SCENARIO = _handoff_scenario(Handoff(*suite_keyrot_handoff.DEAL))
 RBAC_SCENARIO = _handoff_scenario(Handoff(*suite_rbac_handoff.DEAL))
 BREAKER_SCENARIO = _handoff_scenario(Handoff(*suite_breaker_handoff.DEAL))
+MERKLE_SCENARIO = _handoff_scenario(Handoff(*suite_merkle_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
     VAULT: VAULT_SCENARIO, CAPAUTH: CAPAUTH_SCENARIO, KEYROT: KEYROT_SCENARIO, RBAC: RBAC_SCENARIO,
-    BREAKER: BREAKER_SCENARIO,
+    BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
-                      BREAKER)
+                      BREAKER, MERKLE)

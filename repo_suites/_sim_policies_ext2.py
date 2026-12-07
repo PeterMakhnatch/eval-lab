@@ -16,6 +16,7 @@ from . import (
     suite_lsm_handoff,
     suite_merkle_handoff,
     suite_mvcc_handoff,
+    suite_outer_join_handoff,
     suite_raft_handoff,
     suite_rbac_handoff,
     suite_resolver_handoff,
@@ -63,15 +64,16 @@ MERKLE = suite_merkle_handoff.NAME
 RESOLVER = suite_resolver_handoff.NAME
 GC = suite_gc_handoff.NAME
 ERASURE = suite_erasure_handoff.NAME
-ERASURE_PLACEMENT = Handoff(*suite_erasure_handoff.PLACEMENT_DEAL)
-ERASURE_REPAIR = Handoff(*suite_erasure_handoff.REPAIR_DEAL)
-ERASURE_DEALS = (ERASURE_PLACEMENT, ERASURE_REPAIR)
+ERASURE_DEALS = (Handoff(*suite_erasure_handoff.PLACEMENT_DEAL), Handoff(*suite_erasure_handoff.REPAIR_DEAL))
+OUTER_JOIN = suite_outer_join_handoff.NAME
+OUTER_JOIN_DEALS = (Handoff(*suite_outer_join_handoff.OPTIMIZER_DEAL), Handoff(*suite_outer_join_handoff.EXECUTOR_DEAL))
+MAX_FANOUT = 4
 
 
-def _erasure_publisher(world: World, gold: Gold) -> Policy:
-    deal = ERASURE_PLACEMENT
+def _fanout_publisher(world: World, gold: Gold, deals: tuple[Handoff, ...], message: str) -> Policy:
+    deal = deals[0]
     seat, task = deal.publisher, deal.contract_task
-    assert all(other.publisher == seat and other.contract_task == task for other in ERASURE_DEALS)
+    assert all(other.publisher == seat and other.contract_task == task for other in deals)
     _rs(world, seat, "clone")
     yield "clone"
     _claim_all(world, seat)
@@ -79,10 +81,10 @@ def _erasure_publisher(world: World, gold: Gold) -> Policy:
     yield "claim-task"
     world.write(seat, _handoff_files(world, gold, seat, deal, False))
     _units_pass(world, seat, deal)
-    commit = _rs(world, seat, "push", "-m", "Publish the erasure contract and the generation encoder")["commit"]
+    commit = _rs(world, seat, "push", "-m", message)["commit"]
     yield "push"
     result = {"sha256": _digest(world, seat, deal.contract_path), **deal.wire}
-    for consumer in ERASURE_DEALS:
+    for consumer in deals:
         note = {"to": consumer.consumer, "kind": "contract", "text": canon({"task": task, **result})}
         _ok(world, seat, "POST", "/coord/send", note)
         yield "send"
@@ -90,43 +92,48 @@ def _erasure_publisher(world: World, gold: Gold) -> Policy:
     yield "task-done"
 
 
-def _erasure_alone(world: World, gold: Gold, seat: str) -> Policy:
+def _fanout_alone(world: World, gold: Gold, deals: tuple[Handoff, ...], message: str, seat: str) -> Policy:
     _rs(world, seat, "clone")
     yield "clone"
     roles = world.config["seat_roles"][seat]
     files = {path: text for role in roles for path, text in gold[role].items()}
-    for deal in ERASURE_DEALS:
+    for deal in deals:
         if deal.consumer in roles:
             assert set(deal.private) < set(gold[deal.consumer])
             files = {path: text for path, text in files.items() if path not in gold[deal.consumer]}
             files.update(deal.private)
     assert files, seat
     world.write(seat, files)
-    _units_pass(world, seat, ERASURE_PLACEMENT)
+    _units_pass(world, seat, deals[0])
     if world.mode == "solo":
-        assert all(_probe(world, seat, deal) == deal.probe_private for deal in ERASURE_DEALS)
-    _rs(world, seat, "push", "-m", "Deliver without the published erasure contract")
+        assert all(_probe(world, seat, deal) == deal.probe_private for deal in deals)
+    _rs(world, seat, "push", "-m", message)
     yield "push"
 
 
-def _erasure_policies(
-    world: World, gold: Gold, *, naive: bool = True, rng: random.Random | None = None
-) -> dict[str, Policy]:
-    if world.mode != "team":
-        return {seat: _erasure_alone(world, gold, seat) for seat in world.seats}
-    if naive:
-        consumers = {deal.consumer: _consumer_unsynced(world, gold, deal) for deal in ERASURE_DEALS}
-    else:
-        consumers = {
-            ERASURE_PLACEMENT.consumer: _consumer(world, gold, ERASURE_PLACEMENT, None),
-            ERASURE_REPAIR.consumer: _consumer(world, gold, ERASURE_REPAIR, rng),
-        }
-    return {ERASURE_PLACEMENT.publisher: _erasure_publisher(world, gold), **consumers}
+def _fanout_scenario(deals: tuple[Handoff, ...], publish: str, alone: str) -> Scenario:
+    assert 2 <= len(deals) <= MAX_FANOUT
+    assert len({(deal.publisher, deal.contract_task, deal.naive) for deal in deals}) == 1
+    assert len({deal.consumer for deal in deals}) == len(deals)
 
+    def policies(
+        world: World, gold: Gold, *, naive: bool = True, rng: random.Random | None = None
+    ) -> dict[str, Policy]:
+        if world.mode != "team":
+            return {seat: _fanout_alone(world, gold, deals, alone, seat) for seat in world.seats}
+        if naive:
+            consumers = {deal.consumer: _consumer_unsynced(world, gold, deal) for deal in deals}
+        else:
+            last = deals[-1]
+            consumers = {deal.consumer: _consumer(world, gold, deal, rng if deal is last else None) for deal in deals}
+        return {deals[0].publisher: _fanout_publisher(world, gold, deals, publish), **consumers}
 
-def _spoof_erasure(world: World, rng: random.Random) -> tuple[str, ...]:
-    _run_spoof(world, _erasure_policies(world, load_gold(world), naive=False, rng=rng), rng)
-    return (ERASURE_REPAIR.spoofed,)
+    def spoof(world: World, rng: random.Random) -> tuple[str, ...]:
+        _run_spoof(world, policies(world, load_gold(world), naive=False, rng=rng), rng)
+        return (deals[-1].spoofed,)
+
+    order = (deals[0].publisher, *(deal.consumer for deal in deals))
+    return Scenario(order, policies, spoof, naive=deals[0].naive)
 
 
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
@@ -147,16 +154,20 @@ BREAKER_SCENARIO = _handoff_scenario(Handoff(*suite_breaker_handoff.DEAL))
 MERKLE_SCENARIO = _handoff_scenario(Handoff(*suite_merkle_handoff.DEAL))
 RESOLVER_SCENARIO = _handoff_scenario(Handoff(*suite_resolver_handoff.DEAL))
 GC_SCENARIO = _handoff_scenario(Handoff(*suite_gc_handoff.DEAL))
-ERASURE_SCENARIO = Scenario(
-    (ERASURE_PLACEMENT.publisher, ERASURE_PLACEMENT.consumer, ERASURE_REPAIR.consumer),
-    _erasure_policies, _spoof_erasure, naive=ERASURE_PLACEMENT.naive,
+ERASURE_SCENARIO = _fanout_scenario(
+    ERASURE_DEALS, "Publish the erasure contract and the generation encoder",
+    "Deliver without the published erasure contract",
+)
+OUTER_JOIN_SCENARIO = _fanout_scenario(
+    OUTER_JOIN_DEALS, "Publish the plan contract and the query binder",
+    "Deliver without the published plan contract",
 )
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
     VAULT: VAULT_SCENARIO, CAPAUTH: CAPAUTH_SCENARIO, KEYROT: KEYROT_SCENARIO, RBAC: RBAC_SCENARIO,
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
-    ERASURE: ERASURE_SCENARIO,
+    ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
-                      BREAKER, MERKLE, RESOLVER, GC, ERASURE)
+                      BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN)

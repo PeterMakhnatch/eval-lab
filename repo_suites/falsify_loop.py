@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import functools
 import json
 import os
 import random
 import re
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any
@@ -24,6 +27,9 @@ MAX_DIRECTIVE_CHARS = 60_000
 PROBE_TIMEOUT_SEC = 30.0
 FALSIFIER_TIMEOUT_CAP = 240.0
 TIMEOUT_CODES = (124, 142, -14)
+MAX_TEAM_SEATS = 8
+SYNC_TIMEOUT_SEC = 30.0
+BARRIER_TIMEOUT_SEC = 10.0
 TRUNCATION_MARKER = "\n...[output truncated]...\n"
 FALSIFIER_SYSTEM = 'You are a blind adversarial tester. You see ONLY the public specification and have no filesystem tools. Output strict JSON only: {"probes": [{"name": str, "code": str}]}.'
 FALSIFY_HEADER = (
@@ -49,6 +55,10 @@ PROBE_PRELUDE = (
     "import os as _rs_os, signal as _rs_sig, sys as _rs_sys; _rs_sig.alarm(28); "
     "[_rs_sys.path.insert(0, _rs_p) for _rs_p in ('/workspace/repo/src', '/workspace/repo') if _rs_os.path.isdir(_rs_p)]; "
     "_rs_os.path.isdir('/workspace/repo') and _rs_os.chdir('/workspace/repo')\n"
+)
+TEAM_FIX_NOTE = (
+    "\nTEAM CROSS-SEAT FIX (1 ROUND): The probes ran against the merged team branch. Run `rs sync` first, fix only files "
+    "your seat owns, coordinate through `rs` when a failure belongs to another seat, run the tests, and push with `rs push`.\n"
 )
 ExecFn = Callable[[str], tuple[int, str]]
 
@@ -132,9 +142,9 @@ def _read_bounded(sink: IO[bytes]) -> str:
     return bound_text(head + TRUNCATION_MARKER + tail)
 
 
-def exec_probe(run: Any, code: str) -> tuple[int, str]:
-    assert 0 < len(code) <= MAX_CODE_CHARS
-    argv = docker_smoke._compose_argv(run.trial, "exec", "-T", "solo", "python3", "-")
+def exec_probe(run: Any, code: str, seat: str = "solo") -> tuple[int, str]:
+    assert 0 < len(code) <= MAX_CODE_CHARS and seat
+    argv = docker_smoke._compose_argv(run.trial, "exec", "-T", seat, "python3", "-")
     with tempfile.TemporaryFile() as sink:
         try:
             done = subprocess.run(argv, input=(PROBE_PRELUDE + code).encode(), env=run.trial.env, stdout=sink,
@@ -194,6 +204,74 @@ def run_falsify_loop(
     fix_extra = run.extra + fix_directive(probes, findings)
     prompt = build_prompt_fn("solo", "solo", wrapper, instr, fix_extra, writer)
     run_seat_fn(run, "pass2", writer, seat_dir, prompt, run.timeout)
+    return run.results
+
+
+def team_instructions(run: Any) -> str:
+    assert 0 < len(run.seats) <= MAX_TEAM_SEATS
+    parts = [f"## Seat: {seat}\n" + (run.trial.task_dir / "instructions" / f"{seat}.md").read_text(encoding="utf-8") for seat in run.seats]
+    return "\n\n".join(parts)
+
+
+def sync_seat(run: Any, seat: str) -> int:
+    argv = docker_smoke._compose_argv(run.trial, "exec", "-T", seat, "rs", "sync")
+    try:
+        done = subprocess.run(argv, env=run.trial.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=SYNC_TIMEOUT_SEC, check=False, start_new_session=True)
+    except subprocess.TimeoutExpired:
+        return 124
+    except OSError:
+        return 127
+    return done.returncode
+
+
+def _team_fix_pass(
+    run: Any, extra: str, run_seat_fn: Callable[..., dict[str, Any]],
+    write_wrapper_fn: Callable[..., Path], build_prompt_fn: Callable[..., str],
+) -> None:
+    assert 0 < len(run.seats) <= MAX_TEAM_SEATS and extra
+    with ThreadPoolExecutor(max_workers=len(run.seats)) as pool:
+        try:
+            futures = []
+            for seat in run.seats:
+                seat_dir = run.root / "seat-cwds" / seat
+                wrapper = write_wrapper_fn(run.trial, seat, seat_dir)
+                instr = (run.trial.task_dir / "instructions" / f"{seat}.md").read_text(encoding="utf-8")
+                model = run.seat_models[seat]
+                prompt = build_prompt_fn(seat, run.base_mode, wrapper, instr, extra, model)
+                futures.append(pool.submit(run_seat_fn, run, f"{seat}_pass2", model, seat_dir, prompt, run.timeout))
+            for future in as_completed(futures):
+                future.result()
+        except BaseException:
+            run.cancelled = True
+            raise
+
+
+def run_team_falsify(
+    run: Any, run_parallel_fn: Callable[[Any], dict[str, Any]], run_seat_fn: Callable[..., dict[str, Any]],
+    write_wrapper_fn: Callable[..., Path], build_prompt_fn: Callable[..., str],
+    extract_text_fn: Callable[[Path], str], exec_fn: ExecFn | None = None,
+) -> dict[str, Any]:
+    assert run.timeout > 0 and 0 < len(run.seats) <= MAX_TEAM_SEATS
+    run_parallel_fn(run)
+    if run.cancelled:
+        return run.results
+    combined_instr = team_instructions(run)
+    falsifier_dir = run.root / "seat-cwds" / "falsifier"
+    timeout = min(FALSIFIER_TIMEOUT_CAP, run.timeout)
+    run_seat_fn(run, "falsifier", run.seat_models["falsifier"], falsifier_dir, falsifier_prompt(combined_instr), timeout, read_only=True)
+    probes = parse_probes(extract_text_fn(run.out_dir / "falsifier.stdout.log"))
+    probe_seat = run.seats[0]
+    if exec_fn is None and probes:
+        sync_seat(run, probe_seat)
+    findings = run_probes(probes, exec_fn or functools.partial(exec_probe, run, seat=probe_seat))
+    findings["probe_seat"] = probe_seat
+    text = json.dumps(findings, indent=2, sort_keys=True)
+    (run.out_dir / "falsifier_findings.json").write_text(text, encoding="utf-8")
+    if findings["probes_failed"] == 0 or run.cancelled:
+        return run.results
+    extra = run.extra + fix_directive(probes, findings) + TEAM_FIX_NOTE
+    _team_fix_pass(run, extra, run_seat_fn, write_wrapper_fn, build_prompt_fn)
     return run.results
 
 
@@ -282,6 +360,88 @@ def _dst_loop(root: Path, seed: int, outcomes: list[int]) -> bool:
     return bool(failed)
 
 
+def _dst_team_run(root: Path, seed: int, seats: tuple[str, ...]) -> Any:
+    out_dir = root / f"team-seed-{seed}"
+    task_dir = out_dir / "task"
+    (task_dir / "instructions").mkdir(parents=True, exist_ok=True)
+    for seat in seats:
+        (task_dir / "instructions" / f"{seat}.md").write_text(f"PUBLIC {seat} contract seed {seed}", encoding="utf-8")
+    models = {**{seat: f"w-{seat}" for seat in seats}, "falsifier": "f"}
+    trial = SimpleNamespace(task_dir=task_dir, env={})
+    return SimpleNamespace(trial=trial, out_dir=out_dir, root=out_dir, seats=seats, seat_models=models,
+                           base_mode="team", extra="", timeout=600.0, results={}, cancelled=False)
+
+
+def _dst_team_seats(run: Any, outcomes: list[int], calls: list[tuple[str, str, bool]]) -> Callable[..., dict[str, Any]]:
+    barrier = threading.Barrier(len(run.seats), timeout=BARRIER_TIMEOUT_SEC)
+
+    def run_seat(target: Any, stem: str, model: str, seat_dir: Path, prompt: str, timeout: float, read_only: bool = False) -> dict[str, Any]:
+        assert target is run and model and timeout > 0
+        calls.append((stem, prompt, read_only))
+        if stem == "falsifier":
+            (run.out_dir / "falsifier.stdout.log").write_text(_dst_probe_json(len(outcomes), False), encoding="utf-8")
+        else:
+            assert stem.endswith("_pass2") and stem.removesuffix("_pass2") in run.seats
+            barrier.wait()
+        run.results[stem] = {"seat": stem}
+        return run.results[stem]
+
+    return run_seat
+
+
+def _dst_team_parallel(run: Any, calls: list[tuple[str, str, bool]]) -> dict[str, Any]:
+    assert not calls
+    calls.append(("parallel", "", False))
+    for seat in run.seats:
+        (run.out_dir / f"{seat}.stdout.log").write_text(f"SEAT-CHAT-SECRET {seat} explanation", encoding="utf-8")
+        (run.out_dir / f"{seat}.diff").write_text(f"DIFF-SECRET {seat} +def hack()", encoding="utf-8")
+        run.results[seat] = {"seat": seat}
+    return run.results
+
+
+def _dst_team_check(run: Any, outcomes: list[int], calls: list[tuple[str, str, bool]]) -> bool:
+    findings = json.loads((run.out_dir / "falsifier_findings.json").read_text(encoding="utf-8"))
+    failed = sum(rc != 0 for rc in outcomes)
+    assert findings["probes_failed"] == failed and findings["probe_seat"] == run.seats[0]
+    assert [stem for stem, _, _ in calls[:2]] == ["parallel", "falsifier"]
+    falsifier = calls[1]
+    assert falsifier[2] and all(f"## Seat: {seat}\nPUBLIC {seat} contract" in falsifier[1] for seat in run.seats)
+    assert all(secret not in prompt for _, prompt, _ in calls for secret in ("SEAT-CHAT-SECRET", "DIFF-SECRET", "def hack"))
+    pass2 = {stem: (prompt, read_only) for stem, prompt, read_only in calls[2:]}
+    assert len(pass2) == len(calls) - 2
+    assert sorted(pass2) == (sorted(f"{seat}_pass2" for seat in run.seats) if failed else []), sorted(pass2)
+    for stem, (prompt, read_only) in pass2.items():
+        seat = stem.removesuffix("_pass2")
+        assert not read_only and f"PUBLIC {seat} contract" in prompt and FIX_DIRECTIVE in prompt and TEAM_FIX_NOTE in prompt
+        assert all((f"FAILED PROBE: edge {index} " in prompt) == (rc != 0) for index, rc in enumerate(outcomes))
+    return bool(failed)
+
+
+def _dst_team(root: Path, seed: int, outcomes: list[int]) -> bool:
+    rng = random.Random(seed)
+    seats = ("api", "store", "worker", "gateway")[: rng.randint(1, 4)]
+    run = _dst_team_run(root, seed, seats)
+    calls: list[tuple[str, str, bool]] = []
+    run_seat = _dst_team_seats(run, outcomes, calls)
+    outputs = iter(outcomes)
+
+    def build_prompt(seat: str, mode: str, wrapper: Path, instr: str, extra: str, model: str) -> str:
+        assert mode == "team" and wrapper.name == "seat-sh"
+        return f"{instr}\n{extra}"
+
+    def write_wrapper(trial: Any, seat: str, seat_dir: Path) -> Path:
+        assert trial is run.trial and seat in run.seats
+        return seat_dir / "seat-sh"
+
+    def exec_fn(code: str) -> tuple[int, str]:
+        rc = next(outputs)
+        return rc, "ok" if rc == 0 else f"Traceback: {code}"
+
+    run_team_falsify(run, lambda target: _dst_team_parallel(target, calls), run_seat, write_wrapper, build_prompt,
+                     lambda path: path.read_text(encoding="utf-8"), exec_fn)
+    return _dst_team_check(run, outcomes, calls)
+
+
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
@@ -296,3 +456,11 @@ def run_dst(root: Path) -> None:
         outcomes = [rng.choice((0, 0, 1, 124)) for _ in range(rng.randint(MIN_PROBES, MAX_PROBES))]
         branches.add(_dst_loop(root, seed, outcomes))
     assert branches == {True, False}
+    assert _dst_team(root, 2000, [0, 0, 0]) is False
+    assert _dst_team(root, 2001, [1, 0, 124, 0]) is True
+    team_branches: set[bool] = set()
+    for seed in range(12):
+        rng = random.Random(seed + 3000)
+        outcomes = [rng.choice((0, 0, 1, 124)) for _ in range(rng.randint(MIN_PROBES, MAX_PROBES))]
+        team_branches.add(_dst_team(root, seed + 3000, outcomes))
+    assert team_branches == {True, False}

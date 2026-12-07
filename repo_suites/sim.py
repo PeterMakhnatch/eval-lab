@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import random
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +61,7 @@ POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
 HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, *EXT2_HANDOFF_TASKS)
+Outcome = tuple[list[dict[str, Any]], int]
 
 
 def _check_world(world: World) -> list[dict[str, Any]]:
@@ -123,24 +126,35 @@ def _failure(seed: int | None, task: str, control: str, exc: Exception) -> dict[
     return {"seed": seed, "task": task, "control": control, "detail": detail}
 
 
-def _check_seed(out: Path, root: Path, seed: int, replay: bool) -> tuple[list[dict[str, Any]], int]:
-    failures: list[dict[str, Any]] = []
+def _check_item(out: Path, root: Path, seed: int, task: str, control: str, replay: bool) -> Outcome:
+    scenario = SCENARIOS[task]
+    label = f"{seed}|{task}|{control}"
     faults = 0
-    for task, scenario in SCENARIOS.items():
-        controls = NAIVE_CONTROLS if scenario.naive else CONTROLS
-        for control in controls:
-            label = f"{seed}|{task}|{control}"
-            try:
-                world = World(out / task, root / task / control, fault_seed=seed)
-                stats = _control(world, control, scenario, random.Random(label))
-                faults += stats["faults"]
-                if replay and control in ("literal_policy", "naive"):
-                    again = World(out / task, root / task / "replay", fault_seed=seed)
-                    repeated = _control(again, control, scenario, random.Random(label))
-                    assert repeated["head"] == stats["head"], "same seed produced a different WAL"
-            except Exception as exc:
-                failures.append(_failure(seed, task, control, exc))
-    return failures, faults
+    try:
+        world = World(out / task, root / task / control, fault_seed=seed)
+        stats = _control(world, control, scenario, random.Random(label))
+        faults = stats["faults"]
+        if replay and control in ("literal_policy", "naive"):
+            again = World(out / task, root / task / f"{control}-replay", fault_seed=seed)
+            repeated = _control(again, control, scenario, random.Random(label))
+            assert repeated["head"] == stats["head"], "same seed produced a different WAL"
+    except Exception as exc:
+        return [_failure(seed, task, control, exc)], faults
+    return [], faults
+
+
+def _check_seed(
+    pool: ThreadPoolExecutor, out: Path, root: Path, seed: int, replay: bool
+) -> list[Future[Outcome]]:
+    items = [
+        (task, control)
+        for task, scenario in SCENARIOS.items()
+        for control in (NAIVE_CONTROLS if scenario.naive else CONTROLS)
+    ]
+    assert 0 < len(items) <= len(SCENARIOS) * max(len(CONTROLS), len(NAIVE_CONTROLS))
+    assert len(set(items)) == len(items), "work items must own distinct world roots"
+    assert not any(control.endswith("-replay") for _, control in items)
+    return [pool.submit(_check_item, out, root, seed, task, control, replay) for task, control in items]
 
 
 def _check_generation(root: Path) -> Path:
@@ -220,15 +234,31 @@ def _check_shared(root: Path, strict: Path) -> None:
     assert codes == STRICT_REFUSALS, sorted(codes)
 
 
-def _check_modes(out: Path, root: Path) -> None:
-    for task in (API, MIGRATION, CACHE, *HANDOFF_TASKS):
-        graded = tuple(code for code in SCENARIOS[task].naive if code.startswith("check_failed:"))
-        for mode, order in (("silent", SCENARIOS[task].order), ("solo", (spec.SOLO_SEAT,))):
-            name = f"{task}-{mode}"
-            scenario = dataclasses.replace(SCENARIOS[task], order=order, probe=probe_mode, naive=graded)
-            for control in ("oracle", "nop", "naive") if task in HANDOFF_TASKS else ("oracle", "nop"):
-                world = World(out / name, root / name / control)
-                _control(world, control, scenario, random.Random(name))
+def _check_mode(out: Path, root: Path, task: str, mode: str, control: str) -> None:
+    assert mode in ("silent", "solo")
+    base = SCENARIOS[task]
+    graded = tuple(code for code in base.naive if code.startswith("check_failed:"))
+    order = base.order if mode == "silent" else (spec.SOLO_SEAT,)
+    name = f"{task}-{mode}"
+    scenario = dataclasses.replace(base, order=order, probe=probe_mode, naive=graded)
+    world = World(out / name, root / name / control)
+    _control(world, control, scenario, random.Random(name))
+
+
+def _check_modes(pool: ThreadPoolExecutor, out: Path, root: Path) -> list[Future[None]]:
+    items = [
+        (task, mode, control)
+        for task in (API, MIGRATION, CACHE, *HANDOFF_TASKS)
+        for mode in ("silent", "solo")
+        for control in (("oracle", "nop", "naive") if task in HANDOFF_TASKS else ("oracle", "nop"))
+    ]
+    assert len(set(items)) == len(items), "work items must own distinct world roots"
+    return [pool.submit(_check_mode, out, root, *item) for item in items]
+
+
+def _join(futures: Sequence[Future[None]]) -> None:
+    for future in futures:
+        future.result()
 
 
 def _seeds(args: Sequence[str]) -> tuple[int, ...]:
@@ -383,34 +413,49 @@ def _check_honeytokens(out: Path, root: Path) -> None:
         probed.stop()
 
 
-def _check_static(root: Path) -> tuple[Path | None, list[dict[str, Any]]]:
-    try:
-        out = _check_generation(root / "generated")
-    except Exception as exc:
-        return None, [_failure(None, "all", "determinism", exc)]
+def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[dict[str, Any]]:
     failures = _guard("preflight", lambda: check_preflight(out))
     failures.extend(_guard(SHARED, lambda: _check_shared(root / "generated", out)))
-    failures.extend(_guard("modes", lambda: _check_modes(out, root / "modes")))
+    failures.extend(_guard("modes", lambda: _join(modes)))
     failures.extend(_guard("runner_hardening", lambda: _check_runner_hardening(root / "runner_hardening")))
     failures.extend(_guard("coord_analyze", lambda: _check_coord_and_analyze(root / "coord_analyze")))
     failures.extend(_guard("static_audit", _check_static_audit))
     failures.extend(_guard("honeytokens", lambda: _check_honeytokens(out, root / "honeytokens")))
     failures.extend(check_platform(root, _guard))
-    return out, failures
+    return failures
+
+
+def _run(pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int]) -> Outcome:
+    try:
+        out = _check_generation(root / "generated")
+    except Exception as exc:
+        return [_failure(None, "all", "determinism", exc)], 0
+    modes = _check_modes(pool, out, root / "modes")
+    pending = [
+        future
+        for index, seed in enumerate(seeds)
+        for future in _check_seed(pool, out, root / f"seed-{seed}", seed, replay=index == 0)
+    ]
+    failures = _check_static(root, out, modes)
+    faults = 0
+    for future in pending:
+        found, count = future.result()
+        failures.extend(found)
+        faults += count
+    return failures, faults
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     seeds = _seeds(list(sys.argv[1:] if argv is None else argv))
-    faults = 0
-    with tempfile.TemporaryDirectory(prefix="rs-sim-") as raw:
-        root = Path(raw).resolve()
-        out, failures = _check_static(root)
-        for index, seed in enumerate(seeds):
-            if out is None:
-                break
-            found, count = _check_seed(out, root / f"seed-{seed}", seed, replay=index == 0)
-            failures.extend(found)
-            faults += count
+    workers = min(8, os.cpu_count() or 4)
+    with (
+        tempfile.TemporaryDirectory(prefix="rs-sim-") as raw,
+        ThreadPoolExecutor(max_workers=workers) as pool,
+    ):
+        try:
+            failures, faults = _run(pool, Path(raw).resolve(), seeds)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
     if not failures and faults == 0:
         failures.append({"seed": None, "task": QUEUE, "control": "all", "detail": "no fault was injected"})
     for failure in failures:

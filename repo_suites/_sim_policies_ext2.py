@@ -24,6 +24,7 @@ from . import (
     suite_raft_handoff,
     suite_raster_handoff,
     suite_rbac_handoff,
+    suite_reasm_handoff,
     suite_resolver_handoff,
     suite_ring_handoff,
     suite_sched_handoff,
@@ -85,6 +86,8 @@ FLAC = suite_flac_handoff.NAME
 FLAC_DEALS = (Handoff(*suite_flac_handoff.RICE_DEAL), Handoff(*suite_flac_handoff.PREDICT_DEAL))
 PROTOWIRE = suite_protowire_handoff.NAME
 PROTOWIRE_DEALS = (Handoff(*suite_protowire_handoff.MERGE_DEAL), Handoff(*suite_protowire_handoff.RELAY_DEAL))
+REASM = suite_reasm_handoff.NAME
+REASM_DEALS = (Handoff(*suite_reasm_handoff.OVERLAP_DEAL), Handoff(*suite_reasm_handoff.WINDOW_DEAL))
 MAX_FANOUT = 4
 
 
@@ -204,6 +207,10 @@ PROTOWIRE_SCENARIO = _fanout_scenario(
     PROTOWIRE_DEALS, "Publish the Protobuf wire contract and the record scanner",
     "Deliver without the published Protobuf wire contract",
 )
+REASM_SCENARIO = _fanout_scenario(
+    REASM_DEALS, "Publish the reassembly contract and the segment orderer",
+    "Deliver without the published reassembly contract",
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
@@ -211,7 +218,8 @@ EXT2_SCENARIOS: dict[str, Scenario] = {
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
     TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO, PROTOWIRE: PROTOWIRE_SCENARIO,
+    REASM: REASM_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
                       BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC,
-                      PROTOWIRE)
+                      PROTOWIRE, REASM)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from . import (
     suite_actor_handoff,
+    suite_bft_handoff,
     suite_cqrs_handoff,
     suite_gossip_handoff,
     suite_locks_handoff,
@@ -18,6 +19,7 @@ RING = "consistent-hash-ring"
 GOSSIP = "swim-gossip-membership"
 ACTOR = "actor-supervision-tree"
 CQRS = "cqrs-event-projection"
+BFT = "bft-quorum-commit"
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
 RAFT_SCENARIO = _handoff_scenario(Handoff(*suite_raft_handoff.DEAL))
 MVCC_SCENARIO = _handoff_scenario(Handoff(*suite_mvcc_handoff.DEAL))
@@ -25,8 +27,9 @@ RING_SCENARIO = _handoff_scenario(Handoff(*suite_ring_handoff.DEAL))
 GOSSIP_SCENARIO = _handoff_scenario(Handoff(*suite_gossip_handoff.DEAL))
 ACTOR_SCENARIO = _handoff_scenario(Handoff(*suite_actor_handoff.DEAL))
 CQRS_SCENARIO = _handoff_scenario(Handoff(*suite_cqrs_handoff.DEAL))
+BFT_SCENARIO = _handoff_scenario(Handoff(*suite_bft_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
-    ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO,
+    ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO,
 }
-EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS)
+EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT)

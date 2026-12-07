@@ -23,6 +23,7 @@ from . import (
     drift,
     economics,
     export_data,
+    failure_taxonomy,
     flaky,
     gate_timing,
     harbor_export,
@@ -256,6 +257,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("manifest_diff", manifest_diff.run_dst),
     ("index_verify", index_verify.run_dst),
     ("sandbox_audit", sandbox_audit.run_dst),
+    ("failure_taxonomy", failure_taxonomy.run_dst),
 )
 
 

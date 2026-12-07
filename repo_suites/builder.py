@@ -30,7 +30,7 @@ def all_contents() -> tuple[TaskContent, ...]:
              "suite_raft", "suite_mvcc", "suite_ring", "suite_gossip", "suite_actor", "suite_cqrs", "suite_bft",
              "suite_lsm", "suite_sched", "suite_vault", "suite_capauth", "suite_keyrot", "suite_rbac", "suite_breaker",
              "suite_merkle", "suite_resolver", "suite_gc", "suite_erasure", "suite_outer_join", "suite_ballot",
-             "suite_raster", "suite_transit", "suite_polytype")
+             "suite_raster", "suite_transit", "suite_polytype", "suite_flac")
     for name in names:
         module = importlib.import_module(f".{name}", __package__)
         content = module.CONTENT

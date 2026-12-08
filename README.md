@@ -15,7 +15,7 @@ Run them as `uv run python -m repo_suites <command>`.
 | `audit` | Before a run, checks task suites: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), every task's gold and seed (`--tasks`). After a run, `audit RUN_DIR` lists red flags by severity (hangs, honeytoken trips, verifier reads, force pushes, rubber-stamp reviews, hack patterns, "tests pass" or "done" claims the tests contradict) and exits 1 on any high one. It reads the same recorded commands for every harness, so omp, mini-swarm, Claude Code and Codex seats get the same checks. |
 | `view` | Writes one HTML page with a column per seat (and per run: given several runs it adds a comparison table and the first step where each run diverges from the first): commands, messages, mini-swarm queue claims, the seat's diff, tokens, seconds and red flags such as timeouts, honeytoken trips, denied pushes and reviews that approved a failing run. |
 
-`python -m repo_suites --help` lists the supporting commands (`generate`, `sim`, `store`, `monitor`, `doctor`, `docker-smoke`, `cli-parity`) and the warehouse reports under `verify`.
+`python -m repo_suites --help` lists the supporting commands (`generate`, `sim`, `store`, `monitor`, `docker-smoke`) and the warehouse reports under `verify`.
 
 ## 5-minute demo (no Docker, no API key)
 

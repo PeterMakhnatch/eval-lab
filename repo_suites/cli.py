@@ -19,8 +19,6 @@ MODULES = {
     "monitor": "monitor",
     "store": "store",
     "view": "view",
-    "doctor": "doctor",
-    "cli-parity": "cli_parity",
     "verify": "verify_report",
 }
 
@@ -29,6 +27,7 @@ REPORTS = {
     "compare": "compare",
     "cost-forecast": "cost_forecast",
     "coverage-matrix": "coverage_matrix",
+    "doctor": "doctor",
     "drift": "drift",
     "econ": "economics",
     "eval-snapshot": "eval_snapshot",
@@ -51,7 +50,7 @@ PRODUCT = (
     ("audit", "check task suites before a run, and finished runs for cheating, hangs and false claims"),
     ("view", "show recorded runs side by side, one column per seat, as an HTML timeline"),
 )
-SUPPORT = ("generate", "sim", "store", "monitor", "doctor", "docker-smoke", "cli-parity")
+SUPPORT = ("generate", "sim", "store", "monitor", "docker-smoke")
 
 
 def entry_points() -> list[tuple[tuple[str, ...], str]]:

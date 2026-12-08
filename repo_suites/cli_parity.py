@@ -20,7 +20,7 @@ _JSON_COMMANDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "store": ("store", ("stats",)),
     "health": ("verify", ("health",)),
     "economics": ("verify", ("econ",)),
-    "doctor": ("doctor", ("--json",)),
+    "doctor": ("verify", ("doctor", "--json")),
     "matrix": ("verify", ("matrix", "--json")),
     "compare": ("verify", ("compare", "--a", "solo", "--b", "team")),
     "triage": ("verify", ("triage", "--json")),

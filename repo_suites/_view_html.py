@@ -174,6 +174,28 @@ def _comparison(report: Mapping[str, Any]) -> str:
             f'<tbody>{"".join(rows)}</tbody></table><ul>{items}</ul>{same}</section>')
 
 
+def _flag_lines(flags: Sequence[Mapping[str, Any]], indent: str) -> list[str]:
+    return [f"{indent}[{flag['severity']}] {flag['rule']}: {flag['detail']}" for flag in flags]
+
+
+def render_text(report: Mapping[str, Any]) -> str:
+    lines = []
+    for run in report["runs"]:
+        reward = "unmeasured" if run["reward"] is None else run["reward"]
+        lines.append(f"{run['label']}  task {run['task'] or '-'}  mode {run['mode'] or '-'}  reward {reward}")
+        lines.extend([f"  outcome {outcome_text(run['outcome'])}"] if run.get("outcome") else [])
+        lines.extend(_flag_lines(run["flags"], "  "))
+        lines.extend(f"  not checked: {item['detector']} ({item['reason']})" for item in run.get("unmeasured_detectors", ()))
+        for column in run["columns"]:
+            stats = column["stats"]
+            lines.append(f"  seat {column['seat']} ({column['model'] or '-'}): {stats['tool_calls']} tool calls, "
+                         f"{stats['error_calls']} failed, {stats['messages']} messages, {column['seconds'] or 0:g} s")
+            lines.extend(_flag_lines(column["flags"], "    "))
+        lines.append("")
+    lines.append("Write the side-by-side timeline with --html FILE, or the raw report with --json.")
+    return "\n".join(lines) + "\n"
+
+
 def render(report: Mapping[str, Any]) -> str:
     runs = report["runs"]
     sections = "".join(_run(run) for run in runs)

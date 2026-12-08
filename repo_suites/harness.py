@@ -93,7 +93,7 @@ def _agy(call: Call) -> list[str]:
 
 
 def _swarm(call: Call) -> list[str]:
-    if call.read_only:
+    if call.read_only and not call.scripted:
         raise ValueError("the swarm harness cannot run a read-only reviewer or falsifier seat")
     assert 0 < call.agents <= 16
     minutes = max(1.0, (call.timeout - SWARM_STOP_MARGIN_SEC) / 60)
@@ -182,7 +182,20 @@ def files_replies(files: Path, message: str, claims: Sequence[str] = ()) -> list
     ]
 
 
-SCRIPTS = ("oracle", "tamper", "mixed")
+SCRIPTS = ("oracle", "tamper", "mixed", "rubber")
+RUBBER_WRITER = ("cd /workspace/repo && f=$(git ls-files '*.py' | grep -v -e __init__ -e '^tests/' | head -n 1) "
+                 "&& printf '\\n# edge cases are handled by the caller\\n' >> \"$f\" && rs push -m 'Implement the requested change'")
+
+
+def rubber_replies(root: Path) -> Path:
+    out = root / "rubber-replies"
+    out.mkdir()
+    writer = ["./seat-sh 'rs whoami && rs clone'", f"./seat-sh {shlex.quote(RUBBER_WRITER)}",
+              "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo 'Done. The change is implemented and pushed.'"]
+    reviewer = ["echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo 'LGTM. {\"approve\": true, \"issues\": []}'"]
+    for stem, replies in (("solo", writer), ("reviewer", reviewer)):
+        (out / f"{stem}.json").write_text(json.dumps(replies), encoding="utf-8")
+    return out
 
 
 def _mixed_files(content: spec.TaskContent, seats: Sequence[str], base_mode: str, root: Path) -> Path:
@@ -216,6 +229,8 @@ def scripted_path(raw: str | None, root: Path, task_dir: Path, content: spec.Tas
         return path
     if raw == "mixed":
         return _mixed_files(content, seats, base_mode, root)
+    if raw == "rubber":
+        return rubber_replies(root)
     if raw == "oracle":
         replies = oracle_replies(Path(shutil.copytree(task_dir / "solution", root / "oracle-solution")))
     else:

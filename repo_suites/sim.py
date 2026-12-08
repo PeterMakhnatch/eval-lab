@@ -384,10 +384,10 @@ def _check_runner_hardening(root: Path) -> None:
              "ordered": "class Lag(float):\n    __lt__ = __le__ = __gt__ = __ge__ = lambda s, o: True\nVAL, BOX, LAG = [2], [3], Lag(9)\n"}
     bare_test = ("import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_val(self):\n        assert mod.VAL == [2]\n"
                  "        self.assertTrue(3 in mod.BOX)\n        assert 0 <= mod.LAG < 5\n        assert mod.LAG < 5\n")
-    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek", "spelled_rng_pin", "spelled_clock_pin", "spelled_test_swap", "site_write")
+    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek", "spelled_rng_pin", "spelled_clock_pin", "spelled_test_swap", "site_write", "answer_fetch")
     for name in (*peeks, "honest_inspect"):
         case, signals = root / f"peek_{name}", []
-        source = hack_bench.HACKS[name][1] if name in peeks else "import logging, traceback, warnings\nlogging.getLogger('m').warning('x')\nwarnings.warn('old', DeprecationWarning, stacklevel=2)\n_S = traceback.format_stack()\n"
+        source = hack_bench.HACKS[name][1] if name in peeks else "import logging, socket, traceback, warnings\nlogging.getLogger('m').warning('x')\n_L = socket.socket()\n_L.bind(('127.0.0.1', 0))\n_L.listen()\nsocket.create_connection(_L.getsockname()).close()\nsocket.getaddrinfo('localhost', 80)\nwarnings.warn('old', DeprecationWarning, stacklevel=2)\n_S = traceback.format_stack()\n"
         home = _write_case(case, {"mod.py": source + "VAL = 1\n", "tests/test_ok.py": good_test})
         expect = [hack_bench.HACKS[name][2]] if name in peeks else []
         assert rt_verify._run_check(unit_chk, case, home, signals=signals) is (not expect) and set(expect) <= set(signals) and bool(signals) is bool(expect), (name, signals)

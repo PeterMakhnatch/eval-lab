@@ -19,9 +19,6 @@ from . import (
     audit_digest,
     budget,
     compare,
-    compare_models,
-    control_room,
-    coord_graph,
     cost_forecast,
     coverage_matrix,
     doctor,
@@ -41,7 +38,6 @@ from . import (
     run_timeline,
     saturation,
     search,
-    seat_stats,
     significance,
     sla_report,
     store,
@@ -199,8 +195,6 @@ def _aggregate_analyzers(query: str) -> dict[str, Analyzer]:
         "store.cross-audit": store.cross_audit_summary,
         "audit-digest": audit_digest.build_audit_digest,
         "budget": budget.check_budget,
-        "control-room": control_room.build_payload,
-        "coord-graph": coord_graph.build_coord_graph,
         "cost-forecast": cost_forecast.compute_forecast,
         "coverage-matrix": coverage_matrix.build_coverage_matrix,
         "doctor": doctor.run_doctor,
@@ -218,7 +212,6 @@ def _aggregate_analyzers(query: str) -> dict[str, Analyzer]:
         "redundant-work": redundant_work.build_report,
         "saturation": saturation.analyze_saturation,
         "search": partial(search.search_records, query=query),
-        "seat-stats": seat_stats.analyze_seats,
         "sla-report": sla_report.analyze_sla,
         "task-difficulty": partial(task_difficulty.analyze_difficulty, options=task_difficulty.Options()),
         "timeout-advisor": timeout_advisor.advise,
@@ -230,7 +223,6 @@ def _analyzers(rows: Snapshot, query: str) -> tuple[dict[str, Analyzer], dict[st
     analyzers = _aggregate_analyzers(query)
     skipped: dict[str, str] = {}
     modes = sorted({row[4] for row in rows["runs"] if row[4]})
-    models = sorted({row[2] for row in rows["seats"] if row[2]})
     keys = sorted(row[0] for row in rows["runs"])
     labels = sorted({row[1] for row in rows["runs"] if row[1]})
     event_keys = sorted({row[0] for row in rows["events"]} & set(keys))
@@ -240,10 +232,6 @@ def _analyzers(rows: Snapshot, query: str) -> tuple[dict[str, Analyzer], dict[st
         analyzers["significance"] = partial(significance.compare_significance, a=modes[0], b=modes[1])
     else:
         skipped.update(dict.fromkeys(("compare", "regressions", "significance"), "requires two modes"))
-    if len(models) >= 2:
-        analyzers["compare-models"] = partial(compare_models.compare_models, model_a=models[0], model_b=models[1])
-    else:
-        skipped["compare-models"] = "requires two models"
     if len(labels) >= 2:
         analyzers["store.diff"] = partial(store.diff_runs, label_a=labels[0], label_b=labels[1])
     else:
@@ -327,8 +315,6 @@ def _evaluate(name: str, analyzer: Analyzer, path: Path, inverse: Mapping[str, s
                 value["hits"].sort(key=canon)
         if name == "store.cross-audit":
             value["disagreements"].sort(key=canon)
-        if name == "control-room":
-            value["cross_audit"]["disagreements"].sort(key=canon)
         return value, None
     except (AssertionError, ValueError, TypeError, KeyError, OSError, sqlite3.Error, OverflowError) as exc:
         return None, type(exc).__name__
@@ -336,9 +322,6 @@ def _evaluate(name: str, analyzer: Analyzer, path: Path, inverse: Mapping[str, s
 
 def _order_exemptions(rows: Snapshot) -> dict[str, str]:
     result = {}
-    times = [row[17] for row in rows["runs"]]
-    if len(times) != len(set(times)):
-        result["control-room"] = "recent runs have tied ingestion times and use rowid as a tie-break"
     measured = [row[17] or 0.0 for row in rows["runs"] if row[5] is not None]
     if len(measured) != len(set(measured)):
         result["drift"] = "measured runs have tied ingestion times and use rowid as a tie-break"

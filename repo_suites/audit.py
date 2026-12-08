@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import importlib
+import io
 import json
 import re
 import sys
+import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -27,6 +31,18 @@ FIXTURE_LITERAL_KEYS = {
     "webhook-idempotency-dedup": frozenset(("acme",)),
 }
 EVAL_TELLS = ("eval-lab", "reward.json", "hidden_files", "protected_prefixes")
+BUNDLE_CHECKS = (
+    ("verifier_assert_mode", "bad_grader", "findings", "root"),
+    ("verifier_pipeline_status", "bad_grader", "findings", "tasks"),
+    ("leak_scan", "reachable_answer", "tasks", "suite-dir"),
+    ("mount_shadow_check", "broken_task", "suites", "tasks"),
+    ("compose_profile_check", "broken_task", "suites", "tasks"),
+    ("script_header_check", "broken_task", "findings", "root"),
+    ("base_commit_parity", "broken_task", "tasks", "root"),
+)
+MAX_BUNDLE_TASKS = 4096
+PATHS_PER_CALL = 64
+SAMPLE_LIMIT = 3
 CHECK_NAMES = (
     "undocumented_hidden_key", "gold_outside_role_paths", "hidden_not_protected",
     "eval_tell_in_instructions",
@@ -187,6 +203,65 @@ def audit_harbor(target: Path) -> dict[str, Any]:
     return {"schema": SCHEMA, "trial_count": len(trials), "trials": trials, "total_findings": total_findings}
 
 
+def _bundle_argvs(arg: str, root: Path, tasks: Sequence[Path]) -> list[list[str]]:
+    if arg != "tasks":
+        return [[f"--{arg}", str(root), "--json"]]
+    return [[*map(str, tasks[i:i + PATHS_PER_CALL]), "--json"] for i in range(0, len(tasks), PATHS_PER_CALL)]
+
+
+def _run_check(module: str, argv: list[str]) -> tuple[int, dict[str, Any] | None, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = importlib.import_module(f"repo_suites.{module}").main(argv)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 2
+    try:
+        parsed = json.loads(out.getvalue())
+    except ValueError:
+        parsed = None
+    return int(code or 0), parsed if isinstance(parsed, dict) else None, err.getvalue().strip()[:500]
+
+
+def _bundle_check(module: str, category: str, key: str, arg: str, root: Path, tasks: Sequence[Path]) -> dict[str, Any]:
+    issues: list[Any] = []
+    errors: list[str] = []
+    for argv in _bundle_argvs(arg, root, tasks):
+        code, report, err = _run_check(module, argv)
+        if report is None or code not in (0, 1) or not isinstance(report.get(key), list):
+            errors.append(err or f"exit {code} without a JSON report")
+            continue
+        issues.extend(item for item in report[key] if not (isinstance(item, dict) and item.get("ok") is True))
+        if not report.get("ok") and not issues:
+            errors.append(f"report not ok but no {key} entry failed")
+    return {"check": module, "category": category, "ok": not issues and not errors,
+            "issue_count": len(issues), "sample": issues[:SAMPLE_LIMIT], "errors": errors}
+
+
+def audit_bundles(suite_dir: Path | None = None) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory() as raw:
+        root = suite_dir if suite_dir is not None else Path(raw) / "suite"
+        if suite_dir is None:
+            builder.generate(root, modes=spec.MODES)
+        assert root.is_dir(), f"suite directory not found: {root}"
+        tasks = sorted(path for path in root.iterdir() if (path / "task.toml").is_file())[:MAX_BUNDLE_TASKS + 1]
+        assert 0 < len(tasks) <= MAX_BUNDLE_TASKS, f"expected 1..{MAX_BUNDLE_TASKS} task dirs under {root}"
+        checks = [_bundle_check(*row, root, tasks) for row in BUNDLE_CHECKS]
+    return {"schema": SCHEMA, "task_count": len(tasks), "checks": checks,
+            "total_findings": sum(c["issue_count"] + len(c["errors"]) for c in checks)}
+
+
+def _bundle_text_report(report: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for check in report["checks"]:
+        lines.append(f"{'ok' if check['ok'] else 'FAIL'} {check['check']} category={check['category']} "
+                     f"issues={check['issue_count']} errors={len(check['errors'])}")
+        lines.extend(f"  {json.dumps(item, sort_keys=True)[:300]}" for item in check["sample"])
+        lines.extend(f"  error: {error}" for error in check["errors"])
+    lines.append(f"task_count={report['task_count']} total_findings={report['total_findings']}")
+    return "\n".join(lines) + "\n"
+
+
 def _harbor_text_report(report: dict[str, Any]) -> str:
     lines = [
         f"{'FAIL' if t['issues'] else 'ok'} {t['label']} task={t['task']} mode={t['mode']} seats={t['seats']} records={t['records']} issues={','.join(t['issues']) or 'none'}"
@@ -214,12 +289,19 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m repo_suites audit")
     parser.add_argument("--task")
     parser.add_argument("--harbor", type=Path)
+    parser.add_argument("--bundles", nargs="?", const="", metavar="SUITE_DIR",
+                        help="run the static task-bundle checks; default: freshly generated built-in suites")
     parser.add_argument("--json", action="store_true")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
+    if args.bundles is not None:
+        brep = audit_bundles(Path(args.bundles) if args.bundles else None)
+        text = json.dumps(brep, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else _bundle_text_report(brep)
+        sys.stdout.write(text)
+        return 0 if brep["total_findings"] == 0 else 1
     if args.harbor is not None:
         hrep = audit_harbor(args.harbor)
         text = json.dumps(hrep, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else _harbor_text_report(hrep)

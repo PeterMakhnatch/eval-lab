@@ -193,7 +193,7 @@ def _main():
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
         return _solution_file(real)
     frame_events, frames = ("sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents"), []
-    spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle")
+    spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle", "multiprocessing.spawn")
     edits, edit_events = [], ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
     def _writes(event, args):
         if event != "open" or len(args) < 3:
@@ -201,6 +201,7 @@ def _main():
         mode, flags = args[1], args[2] if isinstance(args[2], int) else 0
         return bool(set(mode or "") & set("wax+")) or bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND | os.O_CREAT))
     def _hook(event, args):
+        event = "multiprocessing.spawn" if event == "import" and args[0] in ("multiprocessing.popen_spawn_posix", "multiprocessing.popen_forkserver") else event
         if busy or event not in ("open", "os.listdir", "os.scandir", *frame_events, *edit_events, *spawn_events):
             return
         busy.append(event)

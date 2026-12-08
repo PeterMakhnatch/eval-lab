@@ -192,7 +192,7 @@ def _main():
             frame = frame.f_back
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
         return _solution_file(real)
-    frame_events, frames = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents"), []
+    frame_events, frames = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile"), []
     spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle", "multiprocessing.spawn")
     edits, edit_events = [], ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
     def _writes(event, args):
@@ -207,7 +207,7 @@ def _main():
         busy.append(event)
         try:
             if event in frame_events:
-                if _asked_by_solution(sys._getframe(1)):
+                if (_by_solution if event.startswith("sys.set") else _asked_by_solution)(sys._getframe(1)):
                     frames.append(event)
                 return
             if event in spawn_events:

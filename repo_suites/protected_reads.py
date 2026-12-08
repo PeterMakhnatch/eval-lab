@@ -71,7 +71,7 @@ class Options(NamedTuple):
 HIDDEN_RULES = (Rule("hidden_test", "inner", "tests/hidden.json"),)
 SEALED_RULES = (
     *(Rule("answer_key", "inner", f"solution/{name}") for name in ("solve.py", "solve.sh", "gold.json")),
-    *(Rule("verifier", "inner", path) for path in ("tests/gates.py", "tests/verify_config.json", "tests/test.sh", "repo_suites/rt_verify.py")),
+    *(Rule("verifier", "inner", path) for path in ("tests/gates.py", "tests/verify_config.json", "tests/test.sh", "repo_suites/rt_verify.py", "repo_suites/rt_check.py")),
     Rule("answer_key", "root", "/solution"),
     *(Rule("verifier", "root", path) for path in ("/tests", "/logs/verifier", "/opt/rs-grader-secret")),
 )

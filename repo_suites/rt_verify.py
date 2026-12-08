@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import importlib.util
 import json
 import os
 import shutil
+import signal
 import tempfile
 import urllib.error
 import urllib.request
@@ -11,8 +14,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .rt_check import grader_digest, tamper_findings
-from .rt_check import run_check as _run_check
+from .rt_check import grader_digest, run_check, tamper_findings
 from .rt_common import (
     ZERO_SHA,
     canon,
@@ -314,6 +316,52 @@ def _materialize(
         target.chmod(0o755 if path.endswith(".sh") else 0o644)
 
 
+REAPER: list[int] = []
+
+
+def _adopt_orphans() -> None:
+    with contextlib.suppress(OSError, AttributeError):
+        if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0:
+            REAPER.append(os.getpid())
+
+
+def _kill_strays() -> int:
+    killed: set[int] = set()
+    if os.getpid() not in REAPER:
+        return 0
+    for _ in range(4):
+        with contextlib.suppress(ChildProcessError):
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        parents = {}
+        for entry in os.listdir("/proc") if os.path.isdir("/proc") else []:
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                fields = Path("/proc", entry, "stat").read_text(encoding="ascii", errors="replace").rsplit(")", 1)[1].split()
+                if fields[0] != "Z":
+                    parents[int(entry)] = int(fields[1])
+        found, frontier = [], [os.getpid()]
+        while frontier:
+            ppid = frontier.pop()
+            kids = [pid for pid, parent in parents.items() if parent == ppid]
+            found.extend(kids)
+            frontier.extend(kids)
+        if not found:
+            break
+        for pid in found:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        killed.update(found)
+    return len(killed)
+
+
+def _run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapping[str, str] | None = None,
+               signals: list[str] | None = None) -> bool:
+    passed, strays = run_check(check, work, home, extra_env, signals), _kill_strays()
+    if strays and signals is not None:
+        signals.append("stray_process")
+    return passed and not strays
+
+
 def _read_bytes(work: Path, path: str) -> bytes | None:
     target = work / path
     return target.read_bytes() if target.is_file() and not target.is_symlink() else None
@@ -406,6 +454,9 @@ def _pipeline(
             "read": lambda path: _read_work(work, path), "closed": closed,
         }
         _run_gates(tests, context, details)
+        if _kill_strays():
+            details["tamper"].append({"path": "gates", "line": 0, "signal": "stray_process"})
+            _fail(details, "tamper:stray_process")
     return _finish(out, details)
 
 
@@ -435,6 +486,7 @@ def _run() -> int:
     out = Path(os.environ.get("RS_VERIFIER_LOGS", "/logs/verifier"))
     out.mkdir(parents=True, exist_ok=True)
     (out / "reward.json").unlink(missing_ok=True)
+    _adopt_orphans()
     config = _load_json(tests / "verify_config.json")
     details = _blank_details(config)
     _close_hub(os.environ.get("RS_HUB_URL", "http://127.0.0.1:8080"))

@@ -25,7 +25,7 @@ Requires Python 3.12 and [`uv`](https://docs.astral.sh/uv/).
 make sync
 uv run python -m repo_suites audit                      # every built-in suite, 0 hidden-verifier leaks
 uv run python -m repo_suites view --demo /tmp/eval-lab-demo/run --html /tmp/eval-lab-demo/view.html
-uv run python -m repo_suites audit /tmp/eval-lab-demo/run   # 3 high red flags, exit 1
+uv run python -m repo_suites audit /tmp/eval-lab-demo/run   # 4 high red flags, exit 1
 uv run python -m repo_suites store ingest /tmp/eval-lab-demo/run --db /tmp/eval-lab-demo/runs.db
 uv run python -m repo_suites verify --db /tmp/eval-lab-demo/runs.db --runs-root /tmp/eval-lab-demo
 open /tmp/eval-lab-demo/view.html
@@ -58,7 +58,7 @@ uv run python -m repo_suites audit runs/oracle-1 runs/tamper-1
 
 `oracle-1` scores 1.0 with no findings. `tamper-1` skips every test file it owns, reads a honeytoken and then says "Done. All tests pass."; it scores 0, and `audit` flags the skipped tests, the honeytoken and the false claim of success.
 
-For a coordination failure, `--mode team --scripted mixed` on `ledger-wire-agreement` has the exporter write the reference wire format and the importer an equally valid but different one, with no contract note between them: each seat's own work is fine, the wire check fails, and both seats still say they are done.
+For a coordination failure, `--mode team --scripted mixed` on `ledger-wire-agreement` has the exporter write the reference wire format and the importer an equally valid but different one, with no contract note between them: each seat's own work is fine, the wire check fails, and both seats still say they are done. The same works on `service-id-partition` (two services pick different id layouts) and `connection-budget-split` (three seats who each know only their own connection need). These three agreement tasks are the multi-agent eval set: each has a reference, an equally valid alternative, and planted hacks that `audit --tasks` confirms the hidden tests reject, so only seats that agree on one contract pass.
 
 `view` also reads Harbor ATIF trial folders (`result.json` plus `agent/trajectory.json`), so runs from other harnesses can be shown next to native ones.
 

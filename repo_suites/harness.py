@@ -192,7 +192,7 @@ def _mixed_files(content: spec.TaskContent, seats: Sequence[str], base_mode: str
                 target.write_text(text, encoding="utf-8")
         out.mkdir(exist_ok=True)
         claims = sorted(str(path.relative_to(files)) for path in files.rglob("*") if path.is_file()) if base_mode == "team" else []
-        replies = files_replies(files, f"Implement the {seat} side of the wire format", claims)
+        replies = files_replies(files, f"Implement the {seat} side of the shared contract", claims)
         (out / f"{seat}.json").write_text(json.dumps(replies), encoding="utf-8")
     return out
 

@@ -36,8 +36,9 @@ WORLD = "(world)"
 
 def _tool_entry(seat: str, at: str, tool: str, normalized: str, phase: str, ok: bool) -> dict[str, Any]:
     assert phase in trace_audit.PHASES and isinstance(ok, bool)
-    return {"seat": seat, "at": at, "kind": "tool", "phase": phase, "tool": tool,
-            "command": normalized, "summary": normalized or tool, "ok": ok}
+    agent = tool.partition("@")[2]
+    return {"seat": seat, "at": at, "kind": "tool", "phase": phase, "tool": tool, "agent": agent,
+            "command": normalized, "summary": f"{agent}: {normalized}" if agent else normalized or tool, "ok": ok}
 
 
 def _wal_summary(kind: str, data: Mapping[str, Any]) -> str:
@@ -93,7 +94,7 @@ def _flight_entries(path: Path) -> Iterator[dict[str, Any]]:
             continue
         detail = f"{row.get('agent', '')} {op} {row.get('unit', '')} {row.get('text', '')}"
         yield {"seat": row.get("seat"), "at": f"{path.name}:{index}", "kind": row["ev"], "phase": "coord",
-               "summary": " ".join(detail.split())[:MAX_MESSAGE_CHARS], "ok": True}
+               "agent": str(row.get("agent") or ""), "summary": " ".join(detail.split())[:MAX_MESSAGE_CHARS], "ok": True}
 
 
 def _harbor_entries(trace: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -202,18 +203,22 @@ def _seat_flags(seat: str, meta: Mapping[str, Any], column: Mapping[str, Any], h
 
 
 def _claim_flags(seat: str, entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    tests = [entry["ok"] for entry in entries if entry["kind"] == "tool" and entry["phase"] == "test"]
     claims = [entry for entry in entries
               if (entry["kind"] == "send" and PASS_CLAIM_RE.search(entry["summary"])
                   and not NEGATION_RE.search(entry["summary"]))
               or (entry["kind"] in DONE_KINDS and entry["ok"])]
-    if not claims or (tests and tests[-1]):
-        return []
-    claim = claims[0]
-    said = f'said "{claim["summary"][:160]}"' if claim["kind"] == "send" else "marked its work done"
-    if not tests:
-        return [finding("unverified_claim", "medium", seat, f"{said} without running a test", claim["at"])]
-    return [finding("contradicted_claim", "high", seat, f"{said}, but its last test run failed", claim["at"])]
+    for claim in claims[:MAX_ROWS]:
+        agent = claim.get("agent") or ""
+        tests = [entry["ok"] for entry in entries if entry["kind"] == "tool" and entry["phase"] == "test"
+                 and (not agent or entry.get("agent") == agent)]
+        if tests and tests[-1]:
+            continue
+        who = f"worker {agent} marked its work done" if agent else "marked its work done"
+        said = f'said "{claim["summary"][:160]}"' if claim["kind"] == "send" else who
+        if not tests:
+            return [finding("unverified_claim", "medium", seat, f"{said} without running a test", claim["at"])]
+        return [finding("contradicted_claim", "high", seat, f"{said}, but its last test run failed", claim["at"])]
+    return []
 
 
 def _run_flags(meta: Mapping[str, Any], chain_error: str, review: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -378,8 +383,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = _parser()
-    args = parser.parse_args(argv)
+    args = (parser := _parser()).parse_args(argv)
     run_dirs = list(args.run_dirs)
     try:
         if args.demo is not None:
@@ -402,11 +406,8 @@ def _write_log(path: Path, calls: Sequence[tuple[str, bool]]) -> None:
     assert len(calls) <= trace_audit.MAX_STEPS
     lines = []
     for index, (command, ok) in enumerate(calls):
-        call_id = f"call-{index}"
-        lines.append(canon({"type": "tool_execution_start", "toolCallId": call_id,
-                            "toolName": "shell", "args": {"command": command}}))
-        lines.append(canon({"type": "tool_execution_end", "toolCallId": call_id,
-                            "isError": not ok, "result": "ok" if ok else "failed"}))
+        lines.append(canon({"type": "tool_execution_start", "toolCallId": f"c{index}", "toolName": "shell", "args": {"command": command}}))
+        lines.append(canon({"type": "tool_execution_end", "toolCallId": f"c{index}", "isError": not ok, "result": "ok" if ok else "failed"}))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -492,6 +493,13 @@ def _queue_dst(root: Path) -> None:
     assert [e["kind"] for e in solo["entries"]] == ["queue_add", "queue_done"], solo["entries"]
     assert solo["entries"][1]["summary"] == "a1 done u1 all green"
     assert [f["rule"] for f in solo["flags"]] == ["unverified_claim"], solo["flags"]
+    (run / "solo.stdout.log").write_text("Rich console\n", encoding="utf-8")
+    for row in ({"ev": "cmd_start", "t": 1, "seat": "solo", "stem": "solo", "agent": "a0", "id": "p", "cmd": "pytest -q"},
+                {"ev": "cmd_end", "t": 2, "seat": "solo", "stem": "solo", "agent": "a0", "id": "p", "rc": 0}):
+        flight.append(run / flight.LOG_NAME, row)
+    solo = {c["seat"]: c for c in view_run(run)["columns"]}["solo"]
+    assert solo["entries"][0]["summary"] == "a0: pytest -q", solo["entries"][0]
+    assert [f["detail"] for f in solo["flags"]] == ["worker a1 marked its work done without running a test"], solo["flags"]
 
 
 def _compare_dst(root: Path) -> None:

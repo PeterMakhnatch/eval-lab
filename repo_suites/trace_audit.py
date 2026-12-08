@@ -170,7 +170,8 @@ def _flight_steps(log_path: Path, steps: list[dict[str, Any]]) -> list[str]:
             continue
         end = ends.get(row.get("id"))
         command, tail = str(row.get("cmd", "")), str(end.get("tail", "")) if end else ""
-        _step(steps, "tool", tool="seat-sh", command=command, output=tail, is_error=end is None or end.get("rc") != 0)
+        tool = f"seat-sh@{row['agent']}" if row.get("agent") else "seat-sh"
+        _step(steps, "tool", tool=tool, command=command, output=tail, is_error=end is None or end.get("rc") != 0)
         hits.extend(HONEYTOKEN_RE.findall(command + "\n" + tail))
     return hits
 

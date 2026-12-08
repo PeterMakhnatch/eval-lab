@@ -232,7 +232,7 @@ def _seat_metrics(
             "first_action_sec": first_action,
             "first_push_sec": first_push,
             "handoff_wait_sec": wait_sec,
-            "free_rider": mode != "solo" and not did_work,
+            "free_rider": len(seats) > 1 and mode != "solo" and not did_work,
         }
     return out
 

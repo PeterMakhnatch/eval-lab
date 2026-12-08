@@ -462,6 +462,8 @@ def _native_dst(root: Path) -> None:
     assert "while running `python -m unittest discover -s tests`" in b["flags"][0]["detail"], b["flags"][0]
     assert "danger:force-push-protected" in rules["b"] and rules[WORLD] == ["push_denied"] and world["diff"] is None
     assert "contradicted_claim" in rules["b"] and "contradicted_claim" not in rules["a"]
+    lone = _audit_runs.analyze._seat_metrics(["a"], [], [], {"seat_diff": {}}, "", 0.0)
+    assert lone["a"]["free_rider"] is False, "one seat alone is not a free rider"
     assert "rubber_stamp" not in [f["rule"] for f in result["flags"]]
     assert "rubber_stamp" in [f["rule"] for f in _run_flags({"reward": 0.0}, "", {"approve": True})]
     assert "edit_conflicts" in [item["detector"] for item in result["unmeasured_detectors"]]

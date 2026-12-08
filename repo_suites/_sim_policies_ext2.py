@@ -20,6 +20,7 @@ from . import (
     suite_breaker_handoff,
     suite_capauth_handoff,
     suite_cqrs_handoff,
+    suite_dagexec_handoff,
     suite_erasure_handoff,
     suite_flac_handoff,
     suite_gc_handoff,
@@ -108,6 +109,7 @@ SPLITHACK = suite_splithack_handoff.NAME
 STAMPEDE = suite_stampede_handoff.NAME
 AUTHZ = suite_authz_handoff.NAME
 LEDGERSKEW = suite_ledgerskew_handoff.NAME
+DAGEXEC = suite_dagexec_handoff.NAME
 LEDGERSKEW_MIN_CASES = 45
 Hacks = Mapping[str, tuple[Mapping[str, str], Mapping[str, bool], tuple[str, ...]]]
 MAX_FANOUT = 4
@@ -304,6 +306,7 @@ AUTHZ_SCENARIO = dataclasses.replace(
 LEDGERSKEW_SCENARIO = dataclasses.replace(
     _handoff_scenario(Handoff(*suite_ledgerskew_handoff.DEAL)), probe=_ledgerskew_probe
 )
+DAGEXEC_SCENARIO = _handoff_scenario(Handoff(*suite_dagexec_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
@@ -312,8 +315,8 @@ EXT2_SCENARIOS: dict[str, Scenario] = {
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
     TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO, PROTOWIRE: PROTOWIRE_SCENARIO,
     REASM: REASM_SCENARIO, SPLITHACK: SPLITHACK_SCENARIO, STAMPEDE: STAMPEDE_SCENARIO, AUTHZ: AUTHZ_SCENARIO,
-    LEDGERSKEW: LEDGERSKEW_SCENARIO,
+    LEDGERSKEW: LEDGERSKEW_SCENARIO, DAGEXEC: DAGEXEC_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
                       BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC,
-                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE, AUTHZ, LEDGERSKEW)
+                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE, AUTHZ, LEDGERSKEW, DAGEXEC)

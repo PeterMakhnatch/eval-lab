@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    _audit_runs,
     analyze,
     audit,
     blame,
@@ -387,6 +388,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("blame", blame.run_dst),
     ("economics", economics.run_dst),
     ("view", view.run_dst),
+    ("audit_runs", _audit_runs.run_dst),
     ("health", health.run_dst),
     ("search", search.run_dst),
     ("harbor_export", harbor_export.run_dst),

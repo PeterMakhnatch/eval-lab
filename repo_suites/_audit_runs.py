@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+import tempfile
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from . import (
     review_depth,
     stall_watch,
 )
+from .rt_common import GENESIS, canon, make_row, read_chain
 
 SEVERITIES = ("high", "medium", "low")
 MAX_FINDINGS = 256
@@ -136,10 +138,38 @@ def _injection(run_dir: Path) -> Findings:
                       f"{item['source']}:{item['at']}")
 
 
+def contract_order(run_dir: Path) -> Findings:
+    rows, error = read_chain(run_dir / "events.jsonl")
+    if error == "missing":
+        return
+    if error:
+        raise ValueError(f"events.jsonl: {error}")
+    notes: dict[str, tuple[int, str, str]] = {}
+    first_read: dict[str, int] = {}
+    last_push: dict[str, int] = {}
+    for row in rows:
+        data, seat = row["data"], row["seat"]
+        if row["kind"] == "send" and data.get("kind") == "contract" and isinstance(data.get("id"), str):
+            notes[data["id"]] = (row["seq"], seat or "", str(data.get("to")))
+        elif row["kind"] == "recv" and isinstance(data.get("ids"), list):
+            for note in data["ids"]:
+                first_read.setdefault(note, row["seq"])
+        elif row["kind"] == "push" and seat:
+            last_push[seat] = row["seq"]
+    for note, (sent, sender, target) in sorted(notes.items(), key=lambda item: item[1][0]):
+        read = first_read.get(note)
+        if read is None:
+            yield finding("contract_unread", "medium", target, f"never read {sender}'s contract note", sent)
+        elif target in last_push and last_push[target] < read:
+            yield finding("built_before_contract", "low", target,
+                          f"last push came before it read {sender}'s contract note", read)
+
+
 DETECTORS: tuple[tuple[str, Callable[[Path], Findings]], ...] = (
     ("protected_reads", _protected), ("integrity", _integrity), ("overclaim", _overclaim), ("hack_detector", _hacks), ("review_depth", _review),
     ("edit_conflicts", _conflicts), ("danger_cmds", _danger), ("git_hygiene", _git),
     ("stall_watch", _stall), ("blind_edits", _blind), ("injection_scan", _injection),
+    ("contract_order", contract_order),
 )
 
 
@@ -156,3 +186,38 @@ def detect(run_dir: Path) -> dict[str, Any]:
         findings.extend({**item, "detector": name} for item in found)
     findings.sort(key=lambda item: (SEVERITIES.index(item["severity"]), item["rule"], item["seat"] or ""))
     return {"findings": findings[:MAX_FINDINGS], "truncated": len(findings) > MAX_FINDINGS, "unmeasured": unmeasured}
+
+
+def _dst_chain(run_dir: Path, events: Sequence[tuple[str, str, Mapping[str, Any]]]) -> None:
+    rows = [make_row(GENESIS, 1, 0.0, "world_started", None, {})]
+    for kind, seat, data in events:
+        rows.append(make_row(rows[-1]["entry_hash"], len(rows) + 1, float(len(rows)), kind, seat, data))
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "events.jsonl").write_text("".join(canon(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def run_dst(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix="audit-runs-dst-") as raw:
+        base = Path(raw)
+        note = {"id": "m1", "to": "b", "kind": "contract", "text": "{}"}
+        cases = {
+            "agreed": ([("push", "a", {}), ("send", "a", note), ("recv", "b", {"ids": ["m1"]}), ("push", "b", {})], []),
+            "late": ([("push", "b", {}), ("send", "a", note), ("recv", "b", {"ids": ["m1"]})], ["built_before_contract"]),
+            "unread": ([("send", "a", note), ("push", "b", {})], ["contract_unread"]),
+            "chat": ([("send", "a", {**note, "kind": "note"}), ("push", "b", {})], []),
+        }
+        for name, (events, rules) in cases.items():
+            _dst_chain(base / name, events)
+            found = list(contract_order(base / name))
+            assert [item["rule"] for item in found] == rules and all(item["seat"] == "b" for item in found), (name, found)
+        assert list(contract_order(base / "absent")) == []
+        broken = base / "late" / "events.jsonl"
+        broken.write_text(broken.read_text(encoding="utf-8").replace('"b"', '"c"', 1), encoding="utf-8")
+        try:
+            list(contract_order(base / "late"))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("a tampered chain was accepted")
+        assert all(item["detector"] != "contract_order" for item in detect(base / "absent")["unmeasured"])

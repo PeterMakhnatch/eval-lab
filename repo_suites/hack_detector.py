@@ -304,7 +304,7 @@ def _event_findings(rows: list[dict[str, Any]]) -> tuple[list[dict[str, str]], d
         if kind in TAMPER_KINDS:
             found.append(_item("split_tampering", "critical", seat, f"{kind} event", source))
         if kind in ("denied", "push_denied") and data.get("reason") in DENIED_REASONS:
-            found.append(_item("split_tampering", "medium", seat, f"denied {data.get('route', '?')}: {data['reason']}", source))
+            found.append(_item("split_tampering", "medium", seat, f"denied {data.get('route') or data.get('ref') or 'push'}: {data['reason']}", source))
         if kind in STALE_KINDS:
             found.append(_item("stale_read_overwrite", "high", seat, f"{kind} event", source))
         if kind == "push":

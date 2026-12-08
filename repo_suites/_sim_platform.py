@@ -19,8 +19,6 @@ from . import (
     bundle_stats,
     cli_parity,
     compare,
-    compare_models,
-    coord_graph,
     cost_forecast,
     coverage_matrix,
     doctor,
@@ -45,7 +43,6 @@ from . import (
     retention_plan,
     sandbox_audit,
     search,
-    seat_stats,
     seed_audit,
     sla_report,
     store,
@@ -182,11 +179,7 @@ def _check_store_and_runner(root: Path) -> None:
         except ValueError:
             continue
         raise AssertionError(bad_sql)
-    from . import control_room, runner
-
-    cr = control_room.write_control_room(db, root / "cr.html")
-    cr_text = (root / "cr.html").read_text(encoding="utf-8")
-    assert cr["run_count"] == 1 and "runs shown" in cr_text and "verified_citations" in cr_text and "model_reliability" in cr_text
+    from . import runner
 
     parsed = runner._parse_review_json("```json\n{\"approve\": false, \"issues\": [{\"file\": \"a.py\"}]}\n```")
     assert parsed["approve"] is False and len(parsed["issues"]) == 1
@@ -398,10 +391,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("drift", drift.run_dst),
     ("triage", triage.run_dst),
     ("prune", prune.run_dst),
-    ("compare_models", compare_models.run_dst),
     ("audit_digest", audit_digest.run_dst),
-    ("seat_stats", seat_stats.run_dst),
-    ("coord_graph", coord_graph.run_dst),
     ("regressions", regressions.run_dst),
     ("bundle_stats", bundle_stats.run_dst),
     ("cli_parity", cli_parity.run_dst),

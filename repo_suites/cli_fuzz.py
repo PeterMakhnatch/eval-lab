@@ -36,7 +36,8 @@ ROOT_COMMAND = "<root>"
 ROOT_MARK = "<root>"
 POISON = "--zz-cli-fuzz"
 TRACEBACK_MARK = "Traceback (most recent call last)"
-KNOWN_FINDINGS = frozenset({("store", "control-room", "traceback")})
+KNOWN_FINDINGS: frozenset[tuple[str, str, str]] = frozenset()
+DST_KNOWN = frozenset({("store", "drift", "traceback")})
 HOSTILE_TOKENS = (
     "", " ", "-", "---", "--=", "-x", "--db", "--db=", "--out", "--json", "--strict", "--seed",
     "--task", "--mode", "--limit", "--sql", "check", "stats", "query", "-1", "0", "nan", "1e999",
@@ -56,9 +57,6 @@ STORE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("audit-digest", ()),
     ("budget", ()),
     ("compare", ("--a", "solo", "--b", "team")),
-    ("compare-models", ("--a", "model-a", "--b", "model-b")),
-    ("control-room", ("--out", "{out}/control-room.html")),
-    ("coord-graph", ()),
     ("cost-forecast", ()),
     ("coverage-matrix", ()),
     ("doctor", ()),
@@ -76,7 +74,6 @@ STORE_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("regressions", ("--baseline-mode", "solo", "--candidate-mode", "team")),
     ("retention-plan", ("--runs-dir", "{runs}")),
     ("search", ("--query", "completed")),
-    ("seat-stats", ()),
     ("sla-report", ()),
     ("triage", ()),
     ("wal-verify", ()),
@@ -324,7 +321,7 @@ def _tally(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _report(
-    rows: Sequence[Mapping[str, Any]], root: Path, seed: int, cases: int, baseline: bool
+    rows: Sequence[Mapping[str, Any]], root: Path, seed: int, cases: int, known_set: frozenset[tuple[str, str, str]]
 ) -> dict[str, Any]:
     prefix = str(root)
     shown = [[arg.replace(prefix, ROOT_MARK) for arg in row["argv"]] for row in rows]
@@ -332,7 +329,7 @@ def _report(
     known: list[dict[str, Any]] = []
     for row, argv in zip(rows, shown, strict=True):
         for kind in row["kinds"]:
-            listed = baseline and (row["family"], row["command"], kind) in KNOWN_FINDINGS
+            listed = (row["family"], row["command"], kind) in known_set
             (known if listed else findings).append({
                 "family": row["family"], "command": row["command"], "index": row["index"],
                 "state": row["state"], "kind": kind, "exit_code": row["exit_code"],
@@ -350,13 +347,14 @@ def _report(
 def fuzz(
     root: Path, seed: int = 0, cases: int = DEFAULT_CASES, family: str = "all",
     command: str | None = None, baseline: bool = True, entry: Entry | None = None,
+    known: frozenset[tuple[str, str, str]] = KNOWN_FINDINGS,
 ) -> dict[str, Any]:
     plan = plan_cases(root, seed, cases, family, command)
     root.mkdir(parents=True, exist_ok=True)
     if any(case[0] == "store" for case in plan):
         _build_states(root, seed)
     rows = _execute(cli.main if entry is None else entry, plan, root / "states")
-    return _report(rows, root, seed, cases, baseline)
+    return _report(rows, root, seed, cases, known if baseline else frozenset())
 
 
 def format_text(report: Mapping[str, Any]) -> str:
@@ -445,7 +443,7 @@ def _dst_faulty_entry(argv: list[str]) -> Any:
 
 def _dst_store_entry(missing: Path) -> Entry:
     def entry(argv: list[str]) -> Any:
-        if argv[0] == "control-room":
+        if argv[0] == "drift":
             raise sqlite3.DatabaseError("injected store fault")
         if argv[0] == "health" and argv[-1].endswith("seeded.db"):
             missing.write_bytes(b"created by a faulty command")
@@ -513,15 +511,15 @@ def _dst_faults(root: Path) -> None:
     assert text.count("\nFAIL ") == 7 and "kind=traceback state=none exit=None detail=RuntimeError" in text
     store_root = root / "store-faults"
     entry = _dst_store_entry(_state_paths(store_root)["missing"])
-    report = fuzz(store_root, family="store", entry=entry)
+    report = fuzz(store_root, family="store", entry=entry, known=DST_KNOWN)
     assert [(row["command"], row["kind"], row["state"]) for row in report["findings"]] == [
         ("health", "mutated-store", "seeded")
     ]
     assert not report["ok"] and len(report["known_findings"]) == len(STATE_NAMES)
     assert all(row["detail"] == "DatabaseError" for row in report["known_findings"])
-    assert "KNOWN store control-room[" in format_text(report)
+    assert "KNOWN store drift[" in format_text(report)
     entry = _dst_store_entry(root / "unused")
-    report = fuzz(root / "no-baseline", family="store", command="control-room", baseline=False, entry=entry)
+    report = fuzz(root / "no-baseline", family="store", command="drift", baseline=False, entry=entry, known=DST_KNOWN)
     assert not report["ok"] and not report["known_findings"]
     assert [row["state"] for row in report["findings"]] == list(STATE_NAMES)
 

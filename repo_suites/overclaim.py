@@ -11,7 +11,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from . import trace_audit
+from . import harness, trace_audit
 from .rt_common import GENESIS, canon, make_row, read_chain
 
 MAX_RUNS = 256
@@ -181,6 +181,8 @@ def _roster(summary: dict[str, Any], started: dict[str, Any]) -> dict[str, str]:
 def _seat_row(run: Path, seat: str, model: str, summary: dict[str, Any], gate: str) -> dict[str, Any]:
     log = run / f"{seat}.stdout.log"
     text, line = _terminal_text(log)
+    if text is None:
+        text = harness.swarm_submission(run, seat)
     outcome = (summary.get("seats") or {}).get(seat)
     if isinstance(outcome, dict) and (outcome.get("timed_out") or outcome.get("exit_code", 0) != 0):
         text, line = None, None

@@ -280,7 +280,7 @@ class KeystoreTest(unittest.TestCase):
         self.assertEqual((first["version"], second["version"], ks.get("app/db"), ks.get("app/db", 1)), (1, 2, "two", "one"))
         refused(self, "unknown_secret", ks.get, "app/missing"); refused(self, "unknown_secret", ks.get, "app/db", 3)
         versions = ks.sealed("app/db"); versions.clear(); self.assertEqual(len(ks.sealed("app/db")), 2)
-        for version in range(3, contract.MAX_VERSIONS + 1): ks.put("app/db", str(version), version - 1)
+        refused(self, "unknown_secret", ks.sealed, "app/missing"); [ks.put("app/db", str(v), v - 1) for v in range(3, contract.MAX_VERSIONS + 1)]
         refused(self, "capacity", ks.put, "app/db", "overflow", contract.MAX_VERSIONS)
         full = keystore.Keystore(ROOT)
         for index in range(contract.MAX_SECRETS): full.put(f"p{index}", "x", 0)

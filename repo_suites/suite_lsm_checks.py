@@ -440,6 +440,13 @@ class CompactorTest(unittest.TestCase):
         self.assertEqual(target.scan(), {"a": "1", "b": "2", "c": "3"})
         self.assertEqual(target.snapshot()["generation"], 1)
         assert_levels(self, target)
+    def test_compact_stops_at_max_steps_with_capacity(self):
+        source = tree.LsmTree(memtable=contract.MAX_TABLE)
+        for index in range(320): source.put(f"k{index:03d}", "v"); index % 64 == 63 and source.flush()
+        target = compactor.Compactor(batch=contract.MAX_BATCH, table_size=1, trigger=5, fanout=2); target.sync(source)
+        refused(self, "capacity", target.compact); self.assertEqual(target.snapshot()["compactions"], contract.MAX_STEPS)
+        refused(self, "capacity", target.compact); self.assertLess(target.compact(), contract.MAX_STEPS)
+        self.assertEqual(target.scan(), source.scan()); assert_levels(self, target)
     def test_spec_worked_example_verbatim_and_reset_backfill(self):
         source = tree.LsmTree(memtable=2)
         self.assertEqual(source.put("a", "1"), entry())

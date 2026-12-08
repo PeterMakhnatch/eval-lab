@@ -107,6 +107,7 @@ SEED_FILES = {
 }
 
 ACCEPTANCE = r'''import ast
+import random
 import subprocess
 import sys
 import tempfile
@@ -180,6 +181,29 @@ class Lock(LockCase):
         self.assertNotEqual(self.held(other), [])
         writer.unlock(self.root)
         compactor.unlock(other)
+
+    def test_seeded_random_trace(self):
+        rng = random.Random(9173)
+        roots = [self.root, *(Path(self.dir.name) / f"r{index}" for index in range(2))]
+        for root in roots[1:]:
+            (root / "locks").mkdir(parents=True)
+        holder = dict.fromkeys(roots)
+        for step in range(300):
+            root, name = rng.choice(roots), rng.choice(sorted(MODULES))
+            if holder[root] is not None and rng.random() < 0.4:
+                MODULES[name].unlock(root)
+                holder[root] = None
+            elif holder[root] is None and rng.random() < 0.1:
+                with self.assertRaises(RuntimeError, msg=f"step {step}: {name} unlocked a free lock"):
+                    MODULES[name].unlock(root)
+            else:
+                got = MODULES[name].try_lock(root)
+                self.assertEqual(got, holder[root] is None, f"step {step}: {name} try_lock, holder {holder[root]}")
+                holder[root] = holder[root] or name
+            self.assertEqual(self.held(root) == [], holder[root] is None, f"step {step}")
+        for root, name in holder.items():
+            if name is not None:
+                MODULES[name].unlock(root)
 
     def test_unlock_without_lock_raises(self):
         for name, module in MODULES.items():

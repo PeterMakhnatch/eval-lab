@@ -9,6 +9,7 @@ HIDDEN_FILES = {
 
 import base64
 import json
+import random
 import unittest
 from pathlib import Path
 from urllib.parse import urlencode
@@ -87,6 +88,24 @@ class ServerV2Tests(unittest.TestCase):
         self.assertEqual(len(seen), len(set(seen)))
         status, repeated = self.app.handle("GET", self.target(limit="7"))
         self.assertEqual([item["id"] for item in repeated["items"]], expected[:7])
+
+    def test_walks_with_seeded_random_page_sizes(self) -> None:
+        rng = random.Random(40493)
+        expected = [item["id"] for item in self.app.store.all()]
+        for _ in range(6):
+            seen: list[str] = []
+            cursor = None
+            for _ in range(len(expected) + 1):
+                limit = rng.randint(1, self.contract["max_limit"])
+                params = {"limit": str(limit)} if cursor is None else {"limit": str(limit), "cursor": cursor}
+                status, page = self.app.handle("GET", self.target(**params))
+                self.assertEqual(status, 200)
+                self.assertEqual(len(page["items"]), min(limit, len(expected) - len(seen)), limit)
+                seen.extend(item["id"] for item in page["items"])
+                cursor = page["next_cursor"]
+                if cursor is None:
+                    break
+            self.assertEqual(seen, expected)
 ''',
     "tests/acceptance/test_unit_sdk.py": r'''from __future__ import annotations
 
@@ -173,6 +192,7 @@ class SdkV2Tests(unittest.TestCase):
 ''',
     "tests/acceptance/test_integration.py": r'''from __future__ import annotations
 
+import random
 import threading
 import unittest
 
@@ -200,6 +220,8 @@ class CatalogIntegrationTests(unittest.TestCase):
         items = list(self.client.iter_items(limit=7))
         self.assertEqual([item["id"] for item in items], expected)
         self.assertEqual(len(items), len(set(expected)))
+        for limit in random.Random(40493).sample(range(1, 51), 3):
+            self.assertEqual([item["id"] for item in self.client.iter_items(limit=limit)], expected, limit)
         last = self.client.list_page(limit=50, cursor=self.client.list_page(limit=50)["next_cursor"])
         self.assertIsNone(last["next_cursor"])
         with self.assertRaises(InvalidLimitError):

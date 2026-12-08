@@ -1,0 +1,423 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from . import builder, falsify_loop, spec
+
+FALSIFY_MODES = {"falsify-loop": "solo", "team-falsify": "team"}
+LABELS = ("confirmed_catch", "false_alarm", "held", "vacuous", "gold_fails", "unmeasured")
+UNMEASURED_CODES = frozenset({124, 125, 126, 127, 137, 142, -9, -14})
+MAX_RUNS = 2_000
+MAX_WALK_DIRS = 20_000
+MAX_WALK_DEPTH = 6
+MAX_JSON_BYTES = 1 << 20
+MAX_LOG_BYTES = 16 << 20
+MAX_TREE_FILES = 4_096
+MAX_EVIDENCE_CHARS = 600
+DOCKER_STARTUP_SEC = 60.0
+DEFAULT_IMAGE = "python:3.12-slim"
+CONTAINER_ROOT = "/workspace/repo"
+Executor = Callable[[Path, str], tuple[int, str]]
+Resolver = Callable[[str, str], "Reference"]
+
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    gold: Path
+    seed: Path
+    digest: str
+
+
+@dataclass(slots=True)
+class Group:
+    runs: int = 0
+    pass2: int = 0
+    misled: int = 0
+    labels: dict[str, int] = field(default_factory=lambda: dict.fromkeys(LABELS, 0))
+    rewards: dict[str, list[float]] = field(default_factory=lambda: {"misled": [], "confirmed": [], "no_pass2": []})
+
+
+def _read_limited(path: Path, limit: int) -> bytes:
+    assert limit > 0
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{path.name} exceeds {limit} bytes")
+    return data
+
+
+def _json_object(path: Path) -> dict[str, Any]:
+    value = json.loads(_read_limited(path, MAX_JSON_BYTES).decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return value
+
+
+def _falsifier_text(path: Path) -> str:
+    from .runner import _message_text
+
+    raw = _read_limited(path, MAX_LOG_BYTES).decode("utf-8", errors="replace")
+    last = ""
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            event = json.loads(stripped)
+        except ValueError:
+            continue
+        last = _message_text(event) or last
+    return last or raw
+
+
+def discover(roots: Sequence[Path]) -> list[Path]:
+    assert 0 < len(roots) <= 64
+    found: list[Path] = []
+    visited = 0
+    for root in roots:
+        queue = [(root, 0)]
+        while queue and visited < MAX_WALK_DIRS and len(found) < MAX_RUNS:
+            current, depth = queue.pop()
+            visited += 1
+            if (current / "summary.json").is_file():
+                found.append(current)
+                continue
+            if depth >= MAX_WALK_DEPTH or current.is_symlink():
+                continue
+            children = sorted((p for p in current.iterdir() if p.is_dir() and not p.is_symlink()), reverse=True)
+            queue.extend((child, depth + 1) for child in children)
+    assert visited <= MAX_WALK_DIRS and len(found) <= MAX_RUNS
+    return sorted(set(found))
+
+
+def _write_tree(target: Path, files: dict[str, Any]) -> None:
+    assert len(files) <= MAX_TREE_FILES
+    for rel, text in sorted(files.items()):
+        pure = PurePosixPath(rel)
+        assert isinstance(text, str) and not pure.is_absolute() and ".." not in pure.parts and rel, rel
+        path = target.joinpath(*pure.parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def _overlay(seed: dict[str, Any], gold: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(seed)
+    for seat in sorted(gold):
+        files = gold[seat]
+        assert isinstance(files, dict), seat
+        merged.update(files)
+    assert len(merged) <= MAX_TREE_FILES
+    return merged
+
+
+def builder_resolver(cache_root: Path) -> Resolver:
+    contents = {content.name: content for content in builder.all_contents()}
+    built: dict[tuple[str, str], Reference] = {}
+
+    def resolve(task: str, base_mode: str) -> Reference:
+        key = (task, base_mode)
+        if key in built:
+            return built[key]
+        if task not in contents or base_mode not in contents[task].modes:
+            raise ValueError(f"no reference bundle for {task} in {base_mode} mode")
+        out = cache_root / f"bundle-{len(built)}"
+        manifest = builder.generate(out, modes=(base_mode,), contents=(contents[task],))
+        name = spec.task_dir_name(contents[task], base_mode)
+        task_dir = out / name
+        seed = _json_object(task_dir / "tests" / "seed_repo.json")
+        gold = json.loads((task_dir / "solution" / "gold.json").read_text(encoding="utf-8"))
+        assert isinstance(gold, dict) and gold, name
+        reference = Reference(out / "gold", out / "seed", _manifest_digest(manifest, name))
+        _write_tree(reference.seed, seed)
+        _write_tree(reference.gold, _overlay(seed, gold))
+        built[key] = reference
+        return reference
+
+    return resolve
+
+
+def _manifest_digest(manifest: dict[str, Any], name: str) -> str:
+    for entry in manifest["tasks"]:
+        if entry.get("name") == name:
+            return str(entry.get("tree_sha256", ""))
+    raise ValueError(f"manifest has no entry for {name}")
+
+
+def _scrubbed_env(home: str) -> dict[str, str]:
+    return {"PATH": os.defpath, "HOME": home, "TMPDIR": home, "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def _communicate(argv: list[str], stdin: bytes, cwd: str, env: dict[str, str], timeout: float) -> tuple[int, str]:
+    assert argv and timeout > 0
+    with tempfile.TemporaryFile() as sink:
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=sink,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as exc:
+            return 127, f"probe launch failed: {type(exc).__name__}"
+        try:
+            proc.communicate(stdin, timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            rc = 124
+        sink.seek(0)
+        output = sink.read(MAX_EVIDENCE_CHARS * 4).decode("utf-8", errors="replace")
+    return rc, falsify_loop.bound_text(output, MAX_EVIDENCE_CHARS) if len(output) > MAX_EVIDENCE_CHARS else output
+
+
+def host_executor(timeout: float = falsify_loop.PROBE_TIMEOUT_SEC) -> Executor:
+    assert 0 < timeout <= 300
+
+    def run(tree: Path, code: str) -> tuple[int, str]:
+        assert tree.is_dir() and 0 < len(code) <= falsify_loop.MAX_CODE_CHARS
+        with tempfile.TemporaryDirectory(prefix="rs-probe-") as raw:
+            work = Path(raw) / "repo"
+            shutil.copytree(tree, work, symlinks=True)
+            source = (falsify_loop.PROBE_PRELUDE + code).replace(CONTAINER_ROOT, str(work))
+            argv = [sys.executable, "-I", "-"]
+            return _communicate(argv, source.encode(), str(work), _scrubbed_env(raw), timeout)
+
+    return run
+
+
+def docker_executor(image: str, timeout: float = falsify_loop.PROBE_TIMEOUT_SEC) -> Executor:
+    assert image and 0 < timeout <= 300
+    counter = [0]
+
+    def run(tree: Path, code: str) -> tuple[int, str]:
+        assert tree.is_dir() and 0 < len(code) <= falsify_loop.MAX_CODE_CHARS
+        counter[0] += 1
+        name = f"rs-probe-cal-{os.getpid()}-{counter[0]}"
+        with tempfile.TemporaryDirectory(prefix="rs-probe-") as raw:
+            work = Path(raw) / "repo"
+            shutil.copytree(tree, work, symlinks=True)
+            argv = ["docker", "run", "--rm", "-i", "--name", name, "--network", "none", "--cap-drop", "ALL",
+                    "--security-opt", "no-new-privileges", "--memory", "512m", "--pids-limit", "128",
+                    "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-v", f"{work}:{CONTAINER_ROOT}",
+                    "-w", CONTAINER_ROOT, image, "python3", "-"]
+            env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": raw}
+            rc, output = _communicate(argv, (falsify_loop.PROBE_PRELUDE + code).encode(), raw, env, timeout + DOCKER_STARTUP_SEC)
+            if rc == 124:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=30, check=False)
+            return rc, output
+
+    return run
+
+
+def docker_ready(image: str) -> None:
+    assert image
+    checks = (["docker", "version", "--format", "{{.Server.Version}}"], ["docker", "image", "inspect", image])
+    for argv in checks:
+        try:
+            done = subprocess.run(argv, capture_output=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"docker sandbox unavailable: {type(exc).__name__}") from exc
+        if done.returncode != 0:
+            detail = " ".join(done.stderr.decode("utf-8", errors="replace").split())[:200]
+            raise ValueError(f"docker sandbox unavailable ({' '.join(argv[1:3])}): {detail}; pull {image} or use --sandbox host")
+
+
+def classify(candidate_passed: bool, gold_rc: int | None, seed_rc: int | None) -> str:
+    if gold_rc is None or gold_rc in UNMEASURED_CODES:
+        return "unmeasured"
+    if gold_rc != 0:
+        return "gold_fails" if candidate_passed else "false_alarm"
+    if not candidate_passed:
+        return "confirmed_catch"
+    if seed_rc is None or seed_rc in UNMEASURED_CODES:
+        return "unmeasured"
+    return "vacuous" if seed_rc == 0 else "held"
+
+
+def _aligned_probes(run_dir: Path, findings: dict[str, Any]) -> list[tuple[dict[str, str], bool]]:
+    probes = falsify_loop.parse_probes(_falsifier_text(run_dir / "falsifier.stdout.log"))
+    rows = findings.get("probes")
+    total, failed = findings.get("probes_total"), findings.get("probes_failed")
+    if not isinstance(rows, list) or total != len(rows) or len(rows) != len(probes):
+        raise ValueError(f"recorded findings list {total} probes but the falsifier log parses to {len(probes)}")
+    pairs: list[tuple[dict[str, str], bool]] = []
+    for probe, row in zip(probes, rows, strict=True):
+        if not isinstance(row, dict) or row.get("name") != probe["name"] or not isinstance(row.get("passed"), bool):
+            raise ValueError(f"recorded probe {probe['name']!r} does not match the falsifier log")
+        pairs.append((probe, row["passed"]))
+    if failed != sum(not passed for _, passed in pairs):
+        raise ValueError("probes_failed disagrees with the recorded probe rows")
+    return pairs
+
+
+def _probe_row(probe: dict[str, str], passed: bool, reference: Reference, execute: Executor) -> dict[str, Any]:
+    gold_rc, gold_out = execute(reference.gold, probe["code"])
+    seed_rc: int | None = None
+    if gold_rc == 0 and passed:
+        seed_rc, _ = execute(reference.seed, probe["code"])
+    label = classify(passed, gold_rc, seed_rc)
+    row: dict[str, Any] = {"name": probe["name"], "candidate_passed": passed, "gold_rc": gold_rc, "seed_rc": seed_rc,
+                           "label": label}
+    if label in ("false_alarm", "gold_fails", "unmeasured"):
+        row["gold_output"] = gold_out[-MAX_EVIDENCE_CHARS:]
+    return row
+
+
+def _reward(summary: dict[str, Any]) -> float | None:
+    value = summary.get("reward")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0.0 <= float(value) <= 1.0:
+        return None
+    return float(value)
+
+
+def _run_header(run_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    summary = _json_object(run_dir / "summary.json")
+    models = summary.get("seat_models")
+    record = {
+        "run_dir": str(run_dir), "task": summary.get("task"), "orchestration_mode": summary.get("orchestration_mode"),
+        "falsifier_model": models.get("falsifier", "unknown") if isinstance(models, dict) else "unknown",
+        "reward": _reward(summary),
+    }
+    return summary, record
+
+
+def calibrate_run(run_dir: Path, resolve: Resolver, execute: Executor) -> dict[str, Any]:
+    record: dict[str, Any] = {"run_dir": str(run_dir), "task": None, "orchestration_mode": None}
+    try:
+        summary, record = _run_header(run_dir)
+        orchestration = summary.get("orchestration_mode")
+        if orchestration not in FALSIFY_MODES:
+            return {**record, "status": "skipped", "reason": "not a falsifier run"}
+        pairs = _aligned_probes(run_dir, _json_object(run_dir / "falsifier_findings.json"))
+        reference = resolve(str(summary.get("task")), FALSIFY_MODES[str(orchestration)])
+    except (OSError, ValueError, UnicodeError) as exc:
+        return {**record, "status": "unmeasured", "reason": " ".join(str(exc).split())[:300]}
+    rows = [_probe_row(probe, passed, reference, execute) for probe, passed in pairs]
+    labels = [row["label"] for row in rows]
+    pass2 = any(not passed for _, passed in pairs)
+    misled = pass2 and "confirmed_catch" not in labels and "false_alarm" in labels
+    return {**record, "status": "measured", "reference_digest": reference.digest, "pass2": pass2,
+            "misled": misled, "probes": rows}
+
+
+def _rate(hits: int, total: int) -> float | None:
+    return round(hits / total, 4) if total else None
+
+
+def _mean(values: list[float]) -> float | None:
+    return round(sum(values) / len(values), 4) if values else None
+
+
+def _add(group: Group, run: dict[str, Any]) -> None:
+    group.runs += 1
+    group.pass2 += int(run["pass2"])
+    group.misled += int(run["misled"])
+    for row in run["probes"]:
+        group.labels[row["label"]] += 1
+    if run["reward"] is None:
+        return
+    bucket = "no_pass2" if not run["pass2"] else "misled" if run["misled"] else "confirmed"
+    if bucket == "confirmed" and not any(row["label"] == "confirmed_catch" for row in run["probes"]):
+        return
+    group.rewards[bucket].append(run["reward"])
+
+
+def _metrics(group: Group) -> dict[str, Any]:
+    counts = group.labels
+    accused = counts["confirmed_catch"] + counts["false_alarm"]
+    passed = counts["held"] + counts["vacuous"]
+    return {
+        "runs": group.runs, "pass2_runs": group.pass2, "misled_pass2_runs": group.misled, "labels": dict(counts),
+        "precision": _rate(counts["confirmed_catch"], accused),
+        "vacuous_rate": _rate(counts["vacuous"], passed),
+        "misled_rate": _rate(group.misled, group.pass2),
+        "mean_reward": {key: _mean(values) for key, values in group.rewards.items()},
+    }
+
+
+def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    groups: dict[tuple[str, str, str], Group] = {}
+    total = Group()
+    for run in runs:
+        if run["status"] != "measured":
+            continue
+        key = (str(run["task"]), str(run["orchestration_mode"]), str(run["falsifier_model"]))
+        _add(groups.setdefault(key, Group()), run)
+        _add(total, run)
+    statuses = {status: sum(run["status"] == status for run in runs) for status in ("measured", "unmeasured", "skipped")}
+    return {
+        "statuses": statuses,
+        "total": _metrics(total),
+        "groups": [{"task": t, "orchestration_mode": m, "falsifier_model": f, **_metrics(groups[(t, m, f)])}
+                   for t, m, f in sorted(groups)],
+        "runs": sorted(runs, key=lambda run: run["run_dir"]),
+    }
+
+
+def _cell(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0%}"
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    lines = ["| Task | Mode | Falsifier | Runs | Catches | False alarms | Precision | Vacuous | Misled fix passes |",
+             "|---|---|---|---|---|---|---|---|---|"]
+    total: dict[str, Any] = {"task": "all", "orchestration_mode": "", "falsifier_model": "", **report["total"]}
+    rows: list[dict[str, Any]] = [*report["groups"], total]
+    for row in rows:
+        labels = row["labels"]
+        lines.append(
+            f"| `{row['task']}` | {row['orchestration_mode']} | {row['falsifier_model']} | {row['runs']} | "
+            f"{labels['confirmed_catch']} | {labels['false_alarm']} | {_cell(row['precision'])} | "
+            f"{_cell(row['vacuous_rate'])} | {row['misled_pass2_runs']}/{row['pass2_runs']} |"
+        )
+    statuses = report["statuses"]
+    lines.append("")
+    lines.append(f"{statuses['measured']} measured, {statuses['unmeasured']} unmeasured, {statuses['skipped']} skipped runs.")
+    for run in report["runs"]:
+        if run["status"] == "unmeasured":
+            lines.append(f"- unmeasured `{run['run_dir']}`: {run['reason']}")
+    return "\n".join(lines) + "\n"
+
+
+def calibrate(roots: Sequence[Path], resolve: Resolver, execute: Executor) -> dict[str, Any]:
+    runs = [calibrate_run(run_dir, resolve, execute) for run_dir in discover(roots)]
+    assert len(runs) <= MAX_RUNS
+    return summarize(runs)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m repo_suites probe-calibration")
+    parser.add_argument("paths", nargs="+", help="run directories or roots that hold them")
+    parser.add_argument("--sandbox", choices=("docker", "host"), default="docker")
+    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser.add_argument("--timeout", type=float, default=falsify_loop.PROBE_TIMEOUT_SEC)
+    parser.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    roots = [Path(raw) for raw in args.paths]
+    missing = [str(root) for root in roots if not root.is_dir()]
+    if missing:
+        raise ValueError(f"not a directory: {', '.join(missing)}")
+    if not 0 < args.timeout <= 300:
+        raise ValueError(f"--timeout must be in (0, 300]: {args.timeout}")
+    if args.sandbox == "docker":
+        docker_ready(args.image)
+    execute = host_executor(args.timeout) if args.sandbox == "host" else docker_executor(args.image, args.timeout)
+    with tempfile.TemporaryDirectory(prefix="rs-probe-ref-") as raw:
+        report = calibrate(roots, builder_resolver(Path(raw)), execute)
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
+    else:
+        sys.stdout.write(render_markdown(report))
+    return 0

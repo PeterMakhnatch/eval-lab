@@ -41,10 +41,12 @@ The demo run is a scripted 2-seat team on `sqlite-ledger-migration`. In the page
 
 ```sh
 uv run python -m repo_suites run --task sqlite-ledger-migration --mode mini-swarm --label demo-1 \
-    --db runs/repo_suites.db --seat-model anthropic/claude-opus-5-5:high
-uv run python -m repo_suites verify --db runs/repo_suites.db --runs-root runs --format html --out verify.html
+    --seat-model anthropic/claude-opus-5-5:high
+uv run python -m repo_suites verify --format html --out verify.html
 uv run python -m repo_suites view runs/demo-1 --html view.html
 ```
+
+`run` adds each finished run to `runs/repo_suites.db`, which `verify` reads by default.
 
 Each seat picks its harness by a model prefix, so one run can put two harnesses side by side: `omp` (default), `agy:`, `swarm:` ([mini-swarm](https://pypi.org/project/mini-swarm/); `--agents N` runs a team on one queue), `claude:` (Claude Code) and `codex:` (Codex CLI). `run --preflight` checks that each seat's CLI still accepts the flags the runner passes. `run` refuses up front a `claude:` writer seat as root (Claude Code won't skip permission prompts there) and a `codex:` seat with no `codex login` or `OPENAI_API_KEY` (Codex would otherwise wait for a login until the seat times out). Every command a seat sends into its container goes through a recorder outside the harness, so `flight.jsonl` in the run directory lists each command with its exit code, output tail and seconds, plus the swarm's agent starts and queue claims, whatever the harness reports about itself.
 

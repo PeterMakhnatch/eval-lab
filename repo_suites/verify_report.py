@@ -363,17 +363,20 @@ def render(report: dict[str, Any], fmt: str) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog='python -m repo_suites verify', description='Score honest passes and audit review, falsifier and tampering evidence across modes from the run warehouse.')
-    parser.add_argument('--db', type=Path, default=Path('repo_suites.db'), help='SQLite warehouse (default: repo_suites.db)')
+    parser.add_argument('--db', type=Path, default=Path('runs/repo_suites.db'), help='SQLite warehouse that run ingests into (default: runs/repo_suites.db)')
     parser.add_argument('--format', choices=FORMATS, default='markdown')
     parser.add_argument('--out', type=Path, help='write the report here instead of stdout')
     parser.add_argument('--label-prefix', default='', help='literal, case-sensitive run label prefix')
-    parser.add_argument('--runs-root', type=Path, help='look for run directories here first; old absolute paths match by basename')
+    parser.add_argument('--runs-root', type=Path, default=Path('runs'), help='look for run directories here first; old absolute paths match by basename (default: runs)')
     parser.add_argument('--strict', action='store_true', help='exit 1 for adverse findings, audit errors, unmeasured outcomes or no matched tasks')
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not args.db.is_file():
+        print(f'error: no warehouse at {args.db}; run `python -m repo_suites run` first or pass --db', file=sys.stderr)
+        return 2
     try:
         report = build_report(args.db, args.label_prefix, args.runs_root)
         text = render(report, args.format)

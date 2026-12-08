@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import io
 import json
 import math
@@ -15,7 +16,7 @@ from unittest.mock import patch
 from . import builder, rt_verify, spec
 from .rt_common import canon, path_owned
 
-SCHEMA = 1
+SCHEMA = 2
 DEFAULT_SEED = 0
 DEFAULT_MUTATIONS = 8
 MAX_MUTATIONS = 64
@@ -47,7 +48,8 @@ def _rate(raw: str) -> float:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m repo_suites.mutation_probe",
-        description="Measure verifier check rejection of seeded single-file reference rollbacks.",
+        description=("Validate suites: the gold tree passes, the seed tree and every single-seat gold tree fail, "
+                     "and seeded single-file reference rollbacks are rejected."),
     )
     parser.add_argument("--task", help="probe only this suite name")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
@@ -124,6 +126,29 @@ def _evaluate(
     return results
 
 
+def _tree(content: spec.TaskContent, seats: Sequence[str]) -> dict[str, str]:
+    assert set(seats) <= set(content.gold_files)
+    files = dict(content.seed_files)
+    for seat in seats:
+        files.update(content.gold_files[seat])
+    files.update(content.hidden_files)
+    return files
+
+
+def _controls(root: Path, content: spec.TaskContent, runner: CheckRunner) -> list[dict[str, Any]]:
+    plan: list[tuple[str, tuple[str, ...]]] = [("seed", ())]
+    if len(content.gold_files) >= 2:
+        plan.extend((f"seat-only:{seat}", (seat,)) for seat in sorted(content.gold_files))
+    assert len(plan) <= 1 + len(content.seats)
+    rows = []
+    for name, seats in plan:
+        results = _evaluate(root, content, _tree(content, seats), None, runner)
+        status = _status(results)
+        accepted = None if status == "unmeasured" else status == "survived"
+        rows.append({"control": name, "checks": results, "accepted": accepted, "ok": accepted is False})
+    return rows
+
+
 def _status(results: CheckResults) -> str:
     assert results
     if None in results.values():
@@ -161,10 +186,12 @@ def _probe_suite(
         })
     counts = _counts(rows)
     rate = counts["kill_rate"]
+    controls = _controls(root, content, runner)
+    controls_ok = all(row["ok"] for row in controls)
     return {
         "task": content.name, "eligible_files": len(candidates), "baseline": baseline,
-        "baseline_ok": baseline_ok, **counts, "results": rows,
-        "ok": baseline_ok and counts["unmeasured"] == 0 and rate is not None and rate >= target,
+        "baseline_ok": baseline_ok, "controls": controls, "controls_ok": controls_ok, **counts, "results": rows,
+        "ok": baseline_ok and controls_ok and counts["unmeasured"] == 0 and rate is not None and rate >= target,
     }
 
 
@@ -187,8 +214,10 @@ def build_report(
     return {
         "schema": SCHEMA, "method": "seeded-single-file-reference-rollback",
         "scope": "verifier checks only; rejection includes verifier timeouts; no equivalence proof",
+        "controls": "seed and single-seat gold trees must be rejected",
         "seed": seed, "max_mutations_per_suite": mutations, "min_kill_rate": min_kill_rate,
         "suites_checked": len(suites), "ok": all(row["ok"] for row in suites),
+        "controls_failed": sum(not control["ok"] for row in suites for control in row["controls"]),
         **_counts([mutation for suite in suites for mutation in suite["results"]]),
         "suites": suites,
     }
@@ -207,11 +236,15 @@ def format_text(report: Mapping[str, Any]) -> str:
             f"survived={row['survived']} unmeasured={row['unmeasured']} "
             f"kill_rate={_format_rate(row['kill_rate'])}"
         )
+        for control in row["controls"]:
+            verdict = {True: "ACCEPTED", False: "rejected", None: "unmeasured"}[control["accepted"]]
+            lines.append(f"  control {control['control']}: {verdict}{'' if control['ok'] else ' (must be rejected)'}")
         for result in row["results"]:
             lines.append(f"  {result['status']}: {result['operator']} {result['path']}")
     lines.append(
         f"ok={report['ok']} killed={report['killed']} survived={report['survived']} "
-        f"unmeasured={report['unmeasured']} kill_rate={_format_rate(report['kill_rate'])}"
+        f"unmeasured={report['unmeasured']} kill_rate={_format_rate(report['kill_rate'])} "
+        f"controls_failed={report['controls_failed']}"
     )
     return "\n".join(lines)
 
@@ -235,9 +268,9 @@ def _fixture() -> spec.TaskContent:
     return spec.TaskContent(
         name="probe-example", title="Mutation probe example", seats=("left", "right"), modes=("team",),
         seed_files={"value.txt": "0\n", "README.txt": "seed\n", "unchanged.txt": "same\n"},
-        role_paths={"left": ("value.txt", "added.txt", "unchanged.txt"), "right": ("README.txt",)},
-        gold_files={"left": {"value.txt": "1\n", "added.txt": "present\n", "unchanged.txt": "same\n"},
-                    "right": {"README.txt": "reference\n"}},
+        role_paths={"left": ("value.txt", "unchanged.txt"), "right": ("README.txt", "added.txt")},
+        gold_files={"left": {"value.txt": "1\n", "unchanged.txt": "same\n"},
+                    "right": {"README.txt": "reference\n", "added.txt": "present\n"}},
         hidden_files={"checks/verify.py": (
             "from pathlib import Path\n"
             "assert Path('value.txt').read_text() == '1\\n'\n"
@@ -257,7 +290,14 @@ def _dst_real(root: Path, content: spec.TaskContent) -> None:
     assert not report["ok"] and report["kill_rate"] == 2 / 3
     assert report["mutations"] == 3 and report["killed"] == 2 and report["survived"] == 1
     row = report["suites"][0]
-    assert row["baseline"] == {"value": True}
+    assert row["baseline"] == {"value": True} and row["controls_ok"] and report["controls_failed"] == 0
+    assert [control["control"] for control in row["controls"]] == ["seed", "seat-only:left", "seat-only:right"]
+    assert all(control["accepted"] is False for control in row["controls"])
+    lonely = dataclasses.replace(content, hidden_files={"checks/verify.py": (
+        "from pathlib import Path\nassert Path('value.txt').read_text() == '1\\n'\n")})
+    lone = build_report((lonely,), seed=42, root=root, min_kill_rate=0)
+    assert not lone["ok"] and lone["controls_failed"] == 1
+    assert [control["accepted"] for control in lone["suites"][0]["controls"]] == [False, True, False]
     assert {result["path"]: result["status"] for result in row["results"]} == {
         "value.txt": "killed", "added.txt": "killed", "README.txt": "survived",
     }
@@ -271,14 +311,14 @@ def _dst_real(root: Path, content: spec.TaskContent) -> None:
 
 def _dst_faults(root: Path, content: spec.TaskContent) -> None:
     def reject_baseline(check: Mapping[str, Any], work: Path, home: Path) -> bool:
-        assert (work / "value.txt").read_text() == "1\n"
+        assert (work / "value.txt").read_text() in ("0\n", "1\n")
         assert home.is_dir() and check["name"] == "value"
         return False
 
     report = build_report((content,), root=root, runner=reject_baseline)
     assert not report["ok"] and report["kill_rate"] is None and report["unmeasured"] == 3
     assert report["killed"] == report["survived"] == 0
-    assert not report["suites"][0]["baseline_ok"]
+    assert not report["suites"][0]["baseline_ok"] and report["suites"][0]["controls_ok"]
 
     def fault(check: Mapping[str, Any], work: Path, home: Path) -> bool:
         assert not (work / "scratch").exists()
@@ -290,7 +330,9 @@ def _dst_faults(root: Path, content: spec.TaskContent) -> None:
     report = build_report((content,), root=root, runner=fault, min_kill_rate=0)
     assert not report["ok"] and report["kill_rate"] == 0.5
     assert report["unmeasured"] == report["killed"] == report["survived"] == 1
-    assert report["suites"][0]["baseline_ok"]
+    assert report["suites"][0]["baseline_ok"] and report["controls_failed"] == 2
+    assert report["suites"][0]["controls"][0] == {
+        "control": "seed", "checks": {"value": None}, "accepted": None, "ok": False}
     assert not tuple(root.iterdir())
 
 

@@ -22,10 +22,9 @@ DEMO_DIR ?= /tmp/eval-lab-demo
 demo:
 	rm -rf $(DEMO_DIR)
 	uv run python -m repo_suites audit
-	uv run python -m repo_suites view --demo $(DEMO_DIR)/run --html $(DEMO_DIR)/view.html
-	uv run python -m repo_suites audit $(DEMO_DIR)/run || true
-	uv run python -m repo_suites store ingest $(DEMO_DIR)/run --db $(DEMO_DIR)/runs.db
-	uv run python -m repo_suites verify --db $(DEMO_DIR)/runs.db --runs-root $(DEMO_DIR)
+	uv run python -m repo_suites view --demo $(DEMO_DIR)/runs/demo --html $(DEMO_DIR)/view.html
+	uv run python -m repo_suites audit $(DEMO_DIR)/runs/demo || true
+	uv run python -m repo_suites verify --db $(DEMO_DIR)/runs/repo_suites.db --runs-root $(DEMO_DIR)/runs
 	@echo "Open $(DEMO_DIR)/view.html"
 
 gate:

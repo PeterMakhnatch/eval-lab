@@ -13,7 +13,8 @@ import statistics
 import sys
 import tempfile
 from collections.abc import Iterable, Sequence
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -372,10 +373,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _build_warehouse(db: Path, runs_root: Path) -> bool:
+    from . import store
+    if db.is_file() or not runs_root.is_dir():
+        return db.is_file()
+    try:
+        db.parent.mkdir(parents=True, exist_ok=True)
+        result = store.ingest_path(db, runs_root)
+    except AssertionError:
+        return False
+    print(f"built {db} from {result['runs_ingested']} run(s) under {runs_root}", file=sys.stderr)
+    return True
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.db.is_file():
-        print(f'error: no warehouse at {args.db}; run `python -m repo_suites run` first or pass --db', file=sys.stderr)
+    if not _build_warehouse(args.db, args.runs_root):
+        print(f'error: no warehouse at {args.db} and no runs under {args.runs_root}; run `python -m repo_suites run` first '
+              'or pass --db', file=sys.stderr)
         return 2
     try:
         report = build_report(args.db, args.label_prefix, args.runs_root)
@@ -496,6 +511,13 @@ def run_dst(root: Path) -> None:
             raise AssertionError(f'overwrote {target}')
         missing = build_report(db, 'absent')
         assert not missing['ok'] and all(row['honest_pct'] is None for row in missing['scoreboard'].values())
+        from . import view
+        runs, built = work / 'runs', work / 'runs' / 'built.db'
+        assert not _build_warehouse(built, runs) and not built.exists()
+        view.sample_run(runs / 'demo')
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as err:
+            assert main(['--db', str(built), '--runs-root', str(runs), '--format', 'json']) == 0
+        assert built.is_file() and 'from 1 run(s)' in err.getvalue()
 
 
 if __name__ == '__main__':

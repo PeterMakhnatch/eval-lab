@@ -13,7 +13,17 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import builder, harbor_import, mutation_probe, rt_common, spec, templates, view
+from . import (
+    builder,
+    harbor_import,
+    mutation_probe,
+    rt_common,
+    seed_audit,
+    spec,
+    suite_linter,
+    templates,
+    view,
+)
 
 SCHEMA = 1
 MAX_AST_NODES = 500_000
@@ -177,9 +187,18 @@ def audit_all(task_name: str | None = None) -> dict[str, Any]:
             raise ValueError(f"unknown task: {task_name}; expected one of {', '.join(names)}")
         contents = tuple(content for content in contents if content.name == task_name)
     tasks = [audit_content(content) for content in contents]
-    total = sum(len(task["findings"]) for task in tasks)
+    lint = suite_linter.lint_all(task_name)
+    seeds = seed_audit.audit_all(task_name)
+    seed_issues = [
+        *(f"{row['task']}/{row['mode']}: {check}" for row in seeds["tasks"] for check, ok in row["checks"].items() if not ok),
+        *seeds["manifest_findings"],
+    ]
+    if not seeds["ok"] and not seed_issues:
+        seed_issues.append(f"token_collisions={seeds['token_collisions']}")
+    total = sum(len(task["findings"]) for task in tasks) + len(lint["findings"]) + len(seed_issues)
     assert tasks and total >= 0
-    return {"schema": SCHEMA, "tasks": tasks, "total_findings": total}
+    return {"schema": SCHEMA, "tasks": tasks, "lint_findings": lint["findings"],
+            "seed_findings": seed_issues, "total_findings": total}
 
 
 def audit_harbor(target: Path) -> dict[str, Any]:
@@ -286,6 +305,9 @@ def _text_report(report: dict[str, Any]) -> str:
         for finding in task["findings"]:
             detail = " ".join(f"{key}={value}" for key, value in finding.items() if key != "check")
             lines.append(f"  {finding['check']} {detail}")
+    lines.extend(f"FAIL lint {row['task']} {row['code']} {row['location']}" for row in report["lint_findings"])
+    lines.extend(f"FAIL seed {issue}" for issue in report["seed_findings"])
+    lines.append(f"lint_findings={len(report['lint_findings'])} seed_findings={len(report['seed_findings'])}")
     lines.append(f"total_findings={report['total_findings']}")
     return "\n".join(lines) + "\n"
 

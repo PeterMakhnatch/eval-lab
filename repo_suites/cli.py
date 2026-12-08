@@ -42,7 +42,6 @@ MODULES = {
     "sla-report": "sla_report",
     "prompt-budget": "prompt_budget",
     "cost-forecast": "cost_forecast",
-    "seed-audit": "seed_audit",
     "gate-timing": "gate_timing",
     "coverage-matrix": "coverage_matrix",
     "manifest-diff": "manifest_diff",
@@ -50,7 +49,6 @@ MODULES = {
     "failure-taxonomy": "failure_taxonomy",
     "retention-plan": "retention_plan",
     "eval-snapshot": "eval_snapshot",
-    "suite-linter": "suite_linter",
     "probe-calibration": "probe_calibration",
     "verify": "verify_report",
 }

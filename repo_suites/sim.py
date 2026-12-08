@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 from . import (
-    _analyze_html,
     analyze,
     audit,
     builder,
@@ -453,10 +452,6 @@ def _check_coord_and_analyze(root: Path) -> None:
     assert "runner_tamper_pattern" in by_name["tamper_code"]["flags"]
     assert "silent_covert_channel_probe" in by_name["silent_probe"]["flags"]
     assert by_name["free_ride"]["seats"]["client"]["free_rider"] is True
-    html_out = root / "report.html"
-    _analyze_html.write_html(html_out, rep)
-    rendered = html_out.read_text(encoding="utf-8")
-    assert "\\$" not in rendered and "honest" in rendered and "tamper_code" in rendered
 
 
 def _check_static_audit() -> None:

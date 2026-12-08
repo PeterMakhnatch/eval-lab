@@ -14,7 +14,6 @@ from . import builder, spec
 MODULES = {
     "sim": "sim",
     "docker-smoke": "docker_smoke",
-    "analyze": "analyze",
     "audit": "audit",
     "run": "runner",
     "monitor": "monitor",

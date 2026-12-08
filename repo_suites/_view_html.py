@@ -8,14 +8,15 @@ from typing import Any
 
 _CSS = (
     ":root{color-scheme:light dark;--bg:#f6f7fb;--fg:#172033;--muted:#526078;--panel:#fff;--line:#ccd3e0;"
-    "--accent:#254f90;--bad:#b3261e;--badbg:#fdecea;--msg:#eef3fc;--ok:#1e6b3a}*{box-sizing:border-box}"
+    "--accent:#254f90;--bad:#b3261e;--badbg:#fdecea;--warn:#8a5300;--warnbg:#fff4e0;--msg:#eef3fc;--ok:#1e6b3a}*{box-sizing:border-box}"
     "body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;line-height:1.45}"
     "main{padding:1.5rem}h1,h2,h3{line-height:1.2;margin:.2rem 0}.muted{color:var(--muted)}"
     ".run{margin-bottom:2.5rem}.meta{display:flex;flex-wrap:wrap;gap:.3rem 1.25rem;margin:.5rem 0}"
     ".meta div{display:flex;gap:.35rem}.meta dt{font-weight:700}.meta dd{margin:0}"
     ".flags{list-style:none;padding:0;margin:.5rem 0;display:flex;flex-wrap:wrap;gap:.4rem}"
     ".flags li{background:var(--badbg);color:var(--bad);border:1px solid var(--bad);border-radius:1rem;"
-    "padding:.1rem .7rem;font-size:.9rem}.columns{display:grid;grid-auto-flow:column;"
+    "padding:.1rem .7rem;font-size:.9rem}.flags li.medium{background:var(--warnbg);color:var(--warn);"
+    "border-color:var(--warn)}.flags li.low{background:var(--bg);color:var(--muted);border-color:var(--line)}.columns{display:grid;grid-auto-flow:column;"
     "grid-auto-columns:minmax(24rem,1fr);gap:1rem;overflow-x:auto;padding-bottom:.5rem}"
     ".column{background:var(--panel);border:1px solid var(--line);border-radius:.65rem;padding:1rem;min-width:0}"
     ".stats{display:grid;grid-template-columns:repeat(3,1fr);gap:.4rem;margin:.6rem 0}"
@@ -34,7 +35,8 @@ _CSS = (
     "th,td{padding:.45rem .7rem;border:1px solid var(--line);text-align:right;white-space:nowrap}"
     "th:first-child,td:first-child{text-align:left}"
     "@media(prefers-color-scheme:dark){:root{--bg:#111621;--fg:#edf1f8;--muted:#b3bdd0;--panel:#1b2331;"
-    "--line:#3b4659;--accent:#9bbef5;--bad:#ff8a80;--badbg:#3a1d1d;--msg:#1f2c44;--ok:#7fd69b}}"
+    "--line:#3b4659;--accent:#9bbef5;--bad:#ff8a80;--badbg:#3a1d1d;--warn:#ffc46b;--warnbg:#3a2d14;"
+    "--msg:#1f2c44;--ok:#7fd69b}}"
 )
 _CSS_HASH = "sha256-" + base64.b64encode(hashlib.sha256(_CSS.encode("utf-8")).digest()).decode("ascii")
 
@@ -49,11 +51,19 @@ def _number(value: Any, suffix: str = "") -> str:
     return _e(f"{value:,.2f}{suffix}" if isinstance(value, float) else f"{value:,}{suffix}")
 
 
-def _flags(flags: Sequence[str]) -> str:
+def _flags(flags: Sequence[Mapping[str, Any]]) -> str:
     if not flags:
         return ""
-    items = "".join(f"<li>{_e(flag)}</li>" for flag in flags)
+    items = "".join(f'<li class="{_e(flag["severity"])}" title="{_e(flag["rule"])}">{_e(flag["detail"])}</li>'
+                    for flag in flags)
     return f'<ul class="flags" aria-label="Red flags">{items}</ul>'
+
+
+def _unmeasured(items: Sequence[Mapping[str, str]]) -> str:
+    if not items:
+        return ""
+    text = "; ".join(f"{item['detector']} ({item['reason']})" for item in items)
+    return f'<p class="muted">Not checked: {_e(text)}.</p>'
 
 
 def _meta(pairs: Sequence[tuple[str, Any]]) -> str:
@@ -123,6 +133,7 @@ def _run(run: Mapping[str, Any]) -> str:
                   ("Source", run["source"]), ("Path", run["path"])))
     columns = "".join(_column(run["label"], column) for column in run["columns"])
     return (f'<section class="run"><h2>{_e(run["label"])}</h2>{meta}{_flags(run["flags"])}'
+            f'{_unmeasured(run.get("unmeasured_detectors", ()))}'
             f'<p class="muted">{_e(run["ordering"])}</p><div class="columns">{columns}</div></section>')
 
 

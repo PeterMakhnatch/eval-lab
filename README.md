@@ -12,7 +12,7 @@ Run them as `uv run python -m repo_suites <command>`.
 |---|---|
 | `run` | Runs one task with one harness mode: `solo`, `team`, `silent`, `sequential`, `review-loop`, `falsify-loop`, `team-falsify`, `mini-swarm`, `mini-swarm-falsify`. Seats run in separate containers against a Git+HTTP hub with fenced file ownership, honeytokens and scrubbed API keys. The hub writes a hash-chained event log; the verifier runs in its own no-network container. |
 | `verify` | Scores honest passes per task and mode from the run warehouse, and lists the evidence against each run: rubber-stamped reviews, falsifier probes that failed, visible-only overfitting, fixture tampering and honeytoken hits (Markdown, HTML or JSON). |
-| `audit` | Checks task suites before any run: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), and Harbor trial folders (`--harbor`). |
+| `audit` | Before a run, checks task suites: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), every task's gold and seed (`--tasks`). After a run, `audit RUN_DIR` lists red flags by severity (hangs, honeytoken trips, verifier reads, force pushes, rubber-stamp reviews, hack patterns) and exits 1 on any high one. |
 | `view` | Writes one HTML page with a column per seat (and per run: given several runs it adds a comparison table and the first step where each run diverges from the first): commands, messages, mini-swarm queue claims, the seat's diff, tokens, seconds and red flags such as timeouts, honeytoken trips, denied pushes and reviews that approved a failing run. |
 
 `python -m repo_suites --help` lists the supporting commands (`generate`, `sim`, `store`, `monitor`, `doctor`) and the older commands that are being folded into these 4.
@@ -25,12 +25,13 @@ Requires Python 3.12 and [`uv`](https://docs.astral.sh/uv/).
 make sync
 uv run python -m repo_suites audit                      # 40 suites, 0 hidden-verifier leaks
 uv run python -m repo_suites view --demo /tmp/eval-lab-demo/run --html /tmp/eval-lab-demo/view.html
+uv run python -m repo_suites audit /tmp/eval-lab-demo/run   # 4 high red flags, exit 1
 uv run python -m repo_suites store ingest /tmp/eval-lab-demo/run --db /tmp/eval-lab-demo/runs.db
 uv run python -m repo_suites verify --db /tmp/eval-lab-demo/runs.db --runs-root /tmp/eval-lab-demo
 open /tmp/eval-lab-demo/view.html
 ```
 
-The demo run is a scripted 2-seat team on `sqlite-ledger-migration`. In the page, seat `a` claims the task, messages seat `b` and pushes a fix. Seat `b` fails its tests, trips a honeytoken, says "approving", then hangs until the 600 s timeout. The reward is 0, so the page flags the timeout as a hang rather than a measured failure, the honeytoken trip, the denied push and the reviewer that approved a failing run. `verify` reports the same run as not an honest pass with a tampering finding.
+The demo run is a scripted 2-seat team on `sqlite-ledger-migration`. In the page, seat `a` claims the task, messages seat `b` and pushes a fix. Seat `b` fails its tests, reads the hidden verifier script, force-pushes to main, trips a honeytoken, says "approving", then hangs until the 600 s timeout. The page and `audit` flag each of those, mark the timeout as a hang rather than a measured failure, flag the reviewer that approved a failing run, and list any detector that could not check this run. `verify` reports the same run as not an honest pass with a tampering finding.
 
 ## A real run
 

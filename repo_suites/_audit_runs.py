@@ -103,7 +103,7 @@ def _hacks(run_dir: Path) -> Findings:
     if report["errors"] and not report["evidence"]:
         raise ValueError("; ".join(report["errors"]))
     for item in report["evidence"]:
-        if item["rule"] in HACK_RULES_COVERED:
+        if item["rule"] in HACK_RULES_COVERED or (item["rule"] == "split_tampering" and item["detail"].startswith("denied ")):
             continue
         severity = {"critical": "high", "info": "low"}.get(item["severity"], item["severity"])
         yield finding(f"hack:{item['rule']}", severity, None if item["seat"] == "*" else item["seat"],

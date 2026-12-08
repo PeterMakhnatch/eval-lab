@@ -40,7 +40,6 @@ READ_ONLY_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("coord-graph",),
     ("cost-forecast",),
     ("coverage-matrix",),
-    ("diff-runs", "--run-a", "run-solo", "--run-b", "run-team"),
     ("doctor",),
     ("drift",),
     ("econ",),
@@ -58,7 +57,6 @@ READ_ONLY_COMMANDS: tuple[tuple[str, ...], ...] = (
     ("search", "--query", "completed"),
     ("seat-stats",),
     ("sla-report",),
-    ("trace-diff", "--run-a", "run-solo", "--run-b", "run-team"),
     ("triage",),
     ("wal-verify",),
 )

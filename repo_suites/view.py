@@ -235,11 +235,47 @@ def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
             "flags": _run_flags(meta, chain_error, _read_json(run_dir / "review_findings.json"))}
 
 
+def _total(columns: Sequence[Mapping[str, Any]], *keys: str) -> float | None:
+    values = [c[key] for c in columns for key in keys
+              if isinstance(c.get(key), int | float) and not isinstance(c.get(key), bool)]
+    return sum(values) if values else None
+
+
+def _totals(run: Mapping[str, Any]) -> dict[str, Any]:
+    columns = run["columns"]
+    files = {name for c in columns if c["diff"] for name in c["diff"]["files"]}
+    return {"label": run["label"], "mode": run["mode"], "reward": run["reward"],
+            "seats": sum(c["seat"] != WORLD for c in columns),
+            "tool_calls": sum(c["stats"]["tool_calls"] for c in columns),
+            "failed_calls": sum(c["stats"]["error_calls"] for c in columns),
+            "messages": sum(c["stats"]["messages"] for c in columns),
+            "tokens": _total(columns, "tokens_in", "tokens_out"), "seat_seconds": _total(columns, "seconds"),
+            "files_changed": len(files), "red_flags": len(run["flags"]) + sum(len(c["flags"]) for c in columns)}
+
+
+def _divergence(base: Mapping[str, Any], other: Mapping[str, Any]) -> dict[str, Any] | None:
+    others = {c["seat"]: c for c in other["columns"]}
+    for column in base["columns"]:
+        left = [(e["kind"], e["summary"]) for e in column["entries"]]
+        right = [(e["kind"], e["summary"]) for e in others.get(column["seat"], {"entries": ()})["entries"]]
+        for step in range(max(len(left), len(right))):
+            a = left[step] if step < len(left) else None
+            b = right[step] if step < len(right) else None
+            if a != b:
+                return {"run": other["label"], "seat": column["seat"], "step": step + 1,
+                        "a": a[1] if a else None, "b": b[1] if b else None}
+    return None
+
+
 def view(run_dirs: Sequence[Path], compact: bool = False) -> dict[str, Any]:
     assert 0 < len(run_dirs) <= MAX_RUNS, "view takes 1 to 8 run directories"
     runs = [view_run(path, compact) for path in run_dirs]
     flags = sum(len(run["flags"]) + sum(len(c["flags"]) for c in run["columns"]) for run in runs)
-    return {"runs": runs, "flag_count": flags}
+    report: dict[str, Any] = {"runs": runs, "flag_count": flags}
+    if len(runs) > 1:
+        report["comparison"] = {"base": runs[0]["label"], "rows": [_totals(run) for run in runs],
+                                "divergence": [_divergence(runs[0], run) for run in runs[1:]]}
+    return report
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -352,6 +388,20 @@ def _queue_dst(root: Path) -> None:
     assert columns[WORLD]["entries"][-1]["summary"] == "add #1 fix ledger"
 
 
+def _compare_dst(root: Path) -> None:
+    other = sample_run(root / "other")
+    _write_log(other / "a.stdout.log", [("rg apply src", True), ("pytest -q", True)])
+    report = view([root / "native", other, root / "native"])
+    rows = report["comparison"]["rows"]
+    assert [row["tool_calls"] for row in rows] == [6, 4, 6] and rows[0]["tokens"] == 2520
+    assert rows[0]["files_changed"] == 1 and rows[0]["seats"] == 2 and rows[0]["seat_seconds"] == 641.5
+    first, same = report["comparison"]["divergence"]
+    assert first == {"run": "sample-team", "seat": "a", "step": 2, "a": "ls", "b": "pytest -q"}
+    assert same is None and "comparison" not in view([other])
+    page = _view_html.render(report)
+    assert "Compared runs" in page and "at step 2: <code>ls</code> vs <code>pytest -q</code>" in page
+
+
 def _harbor_step(index: int, command: str, ok: bool) -> dict[str, Any]:
     call_id = f"call-{index}"
     return {"step_id": index, "source": "agent", "tool_calls": [
@@ -395,6 +445,7 @@ def run_dst(root: Path) -> None:
     harbor = _harbor_dst(root / "harbor")
     _cap_dst(root / "cap")
     _queue_dst(root)
+    _compare_dst(root)
     page = _view_html.render(view([root / "native", harbor]))
     assert page.count('class="column"') == 5 and "honeytoken trip" in page and "Content-Security-Policy" in page
     assert "<script" not in page and "src/ledger.py" in page

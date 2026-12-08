@@ -24,7 +24,6 @@ from . import (
     coord_graph,
     cost_forecast,
     coverage_matrix,
-    diff_runs,
     doctor,
     drift,
     dup_runs,
@@ -48,7 +47,6 @@ from . import (
     store,
     task_difficulty,
     timeout_advisor,
-    trace_diff,
     triage,
 )
 from .rt_common import canon
@@ -246,10 +244,6 @@ def _analyzers(rows: Snapshot, query: str) -> tuple[dict[str, Analyzer], dict[st
         analyzers["compare-models"] = partial(compare_models.compare_models, model_a=models[0], model_b=models[1])
     else:
         skipped["compare-models"] = "requires two models"
-    if len(keys) >= 2:
-        analyzers["diff-runs"] = partial(diff_runs.diff_runs, run_a=keys[0], run_b=keys[1])
-    else:
-        skipped["diff-runs"] = "requires two runs"
     if len(labels) >= 2:
         analyzers["store.diff"] = partial(store.diff_runs, label_a=labels[0], label_b=labels[1])
     else:
@@ -258,10 +252,6 @@ def _analyzers(rows: Snapshot, query: str) -> tuple[dict[str, Analyzer], dict[st
         analyzers["run-timeline"] = partial(run_timeline.build_store_timeline, run=event_keys[0])
     else:
         skipped["run-timeline"] = "requires stored events"
-    if len(event_keys) >= 2:
-        analyzers["trace-diff"] = lambda db: trace_diff.build_report(event_keys[0], event_keys[1], db=db)
-    else:
-        skipped["trace-diff"] = "requires two runs with stored events"
     if not keys:
         del analyzers["saturation"]
         skipped["saturation"] = "requires runs"

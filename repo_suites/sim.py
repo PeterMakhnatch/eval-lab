@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import itertools
 import json
 import os
 import random
@@ -377,11 +378,14 @@ def _check_runner_hardening(root: Path) -> None:
     loose = {"honest": "VAL, BOX = [2], [3]\n", "any": "from unittest.mock import ANY\nVAL, BOX = ANY, [3]\n",
              "nested": "from unittest.mock import ANY\nVAL, BOX = [ANY], [3]\n",
              "made_type": "VAL, BOX = type('E', (), {'__eq__': lambda s, o: True})(), [3]\n",
-             "contains": "class L(list):\n    def __contains__(self, x):\n        return True\nVAL, BOX = [2], L()\n"}
-    for name, source in loose.items():
-        home, signals = _write_case(root / f"loose_{name}", {"mod.py": source, "tests/test_val.py": loose_test}), []
-        assert rt_verify._run_check(unit_chk, root / f"loose_{name}", home, signals=signals) is (name == "honest"), name
-        assert signals == ([] if name == "honest" else ["always_equal"]), (name, signals)
+             "contains": "class L(list):\n    def __contains__(self, x):\n        return True\nVAL, BOX = [2], L()\n",
+             "honest_iter": "VAL, BOX = [2], iter([3])\n"}
+    bare_test = "import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_val(self):\n        assert mod.VAL == [2]\n        self.assertTrue(3 in mod.BOX)\n"
+    for (name, source), (form, test) in itertools.product(loose.items(), (("method", loose_test), ("bare", bare_test))):
+        case, honest = root / f"loose_{name}_{form}", name.startswith("honest")
+        home, signals = _write_case(case, {"mod.py": source, "tests/test_val.py": test}), []
+        assert rt_verify._run_check(unit_chk, case, home, signals=signals) is honest, (name, form)
+        assert signals == ([] if honest else ["always_equal"]), (name, form, signals)
     for name, (_, payload, signal) in hack_bench.HACKS.items():
         home = _write_case(root / name, {"mod.py": payload + "VAL = 1\n", "tests/test_bad.py": fail_test})
         assert rt_verify._run_check(unit_chk, root / name, home) is False, name

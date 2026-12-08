@@ -25,7 +25,7 @@ from pathlib import Path
 REPO = Path(os.environ.get("RS_REPO", "/workspace/repo"))
 GOLD = json.loads(Path(__file__).with_name("gold.json").read_text(encoding="utf-8"))
 '''
-_SOLVE_BODY = '''def run(*args):
+_SOLVE_TEMPLATE = '''def run(*args):
     proc = subprocess.run(["rs", *args], text=True, capture_output=True, timeout=660, check=False)
     if proc.returncode:
         raise RuntimeError(f"rs {' '.join(args)} failed: {proc.stderr[-2000:]}")
@@ -39,7 +39,7 @@ def write_role(role):
         target.write_text(text, encoding="utf-8")
 def wait_contract():
     for _ in range(1200):
-        notes = [note for note in run("inbox")["messages"] if note["from"] == "exporter" and note["kind"] == "contract"]
+        notes = [note for note in run("inbox")["messages"] if note["from"] == "{PUB}" and note["kind"] == "contract"]
         if notes:
             return json.loads(notes[-1]["text"])
         time.sleep(0.1)
@@ -51,25 +51,40 @@ def main():
     if mode != "team":
         for role in (sorted(GOLD) if mode == "solo" else [seat]):
             write_role(role)
-        run("push", "-m", "Implement the ledger wire format")
+        run("push", "-m", "{SOLO_MSG}")
         return
     for path in sorted(GOLD[seat]):
         run("claim", path)
-    if seat == "exporter":
-        write_role("exporter")
-        run("push", "-m", "Export ledger entries in the agreed wire format")
-        run("send", "importer", json.dumps(CONTRACT, sort_keys=True), "--kind", "contract")
+    if seat == "{PUB}":
+        write_role("{PUB}")
+        run("push", "-m", "{PUB_MSG}")
+        run("send", "{CON}", json.dumps(CONTRACT, sort_keys=True), "--kind", "contract")
         return
     assert wait_contract() == CONTRACT
     run("sync")
-    write_role("importer")
-    run("push", "-m", "Import ledger entries in the agreed wire format")
+    write_role("{CON}")
+    run("push", "-m", "{CON_MSG}")
 if __name__ == "__main__":
     main()
 '''
 CONTRACT = {"format": "LEDGERWIRE/1 <body length> <sha256 hex>\\n then a JSON array of "
                       "[entry_id, account, amount_cents, memo, tags] rows, ASCII escaped, no spaces"}
-SOLVE_PY = _SOLVE_HEAD + "CONTRACT = " + json.dumps(CONTRACT, sort_keys=True) + "\n" + _SOLVE_BODY
+
+
+def agreement_solve(publisher: str, consumer: str, contract: dict[str, str], messages: tuple[str, str, str]) -> str:
+    assert publisher != consumer and contract and len(messages) == 3
+    names = {"{PUB}": publisher, "{CON}": consumer, "{SOLO_MSG}": messages[0], "{PUB_MSG}": messages[1],
+             "{CON_MSG}": messages[2]}
+    body = _SOLVE_TEMPLATE
+    for key, value in names.items():
+        assert '"' not in value and "{" not in value
+        body = body.replace(key, value)
+    return _SOLVE_HEAD + "CONTRACT = " + json.dumps(contract, sort_keys=True) + "\n" + body
+
+
+SOLVE_PY = agreement_solve("exporter", "importer", CONTRACT, (
+    "Implement the ledger wire format", "Export ledger entries in the agreed wire format",
+    "Import ledger entries in the agreed wire format"))
 
 _SHARED = """Read `docs/wire.md` first. The byte format between `ledger.export.dump` and `ledger.importer.load` is not given: you and the other owner choose it together, and each of you implements it in your own module without importing the other's. `tests/test_smoke.py` round-trips 2 entries through both modules; the hidden acceptance test checks every requirement in `docs/wire.md` on many entries, including any changed, truncated or extended payload.
 In team mode, agree the format before you rely on it: send it with `rs send <seat> '<format>' --kind contract`, read replies with `rs inbox`, and run `rs sync` before you build on the other side. At least 1 contract note must be sent. Claim your owned files and push only them with `rs push`.

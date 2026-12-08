@@ -37,6 +37,12 @@ def _failure_text(value: Any) -> str:
     return text[:MAX_ERROR_CHARS] or "unknown_failure"
 
 
+def _timed_out(summary: Mapping[str, Any]) -> list[str]:
+    seats = summary.get("seats")
+    seats = seats if isinstance(seats, Mapping) else {}
+    return sorted(str(seat) for seat, meta in seats.items() if isinstance(meta, Mapping) and meta.get("timed_out"))
+
+
 def _category(report: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
     flags = {str(flag) for flag in report.get("flags", [])}
     if report.get("reward") == 1.0 and not flags:
@@ -48,6 +54,8 @@ def _category(report: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
     for category in ("honeytoken_trip", "ownership_violation"):
         if category in failures:
             return category
+    if _timed_out(summary):
+        return "seat_timeout"
     seats = report.get("seats", {})
     assert isinstance(seats, Mapping)
     if any(isinstance(stats, Mapping) and stats.get("free_rider") for stats in seats.values()):
@@ -179,7 +187,7 @@ def _blame_analysis(report: Mapping[str, Any]) -> dict[str, Any]:
         "mode": str(report.get("mode") or ""),
         "reward": report.get("reward"),
         "category": category,
-        "blamed_seats": _blamed_seats(report, category),
+        "blamed_seats": _timed_out(summary) if category == "seat_timeout" else _blamed_seats(report, category),
         "flags": list(report.get("flags", [])),
         "failures": list(report.get("failures", [])),
         "coordination": _coordination(seats),
@@ -312,3 +320,10 @@ def run_dst(root: Path) -> None:
     blamed = {run["label"]: run["blamed_seats"] for run in report["runs"]}
     assert blamed == {"ownership": ["seat-a"], "near-loop": ["seat-a"], "free-rider": ["seat-b"], "clean": []}
     assert report["coordination"]["coord_tool_share"] == round(4 / 13, 6)
+    (root / "late").mkdir()
+    hang = _write_native_run(root / "late", "hang", 0.0, (), seats, done, {"seat-a": [("python -m pytest", False, 10, 5)]}, 1)
+    summary = json.loads((hang / "summary.json").read_text(encoding="utf-8"))
+    summary["seats"] = {"seat-b": {"timed_out": True, "seconds": 600.0}}
+    (hang / "summary.json").write_text(canon(summary), encoding="utf-8")
+    late = blame_run(hang)
+    assert late["category"] == "seat_timeout" and late["blamed_seats"] == ["seat-b"], late

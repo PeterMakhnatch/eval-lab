@@ -107,8 +107,7 @@ def _main():
             if type(value) in (list, tuple, set, frozenset):
                 stack.extend(value)
             elif type(value) is dict:
-                stack.extend(value.keys())
-                stack.extend(value.values())
+                stack.extend([*value.keys(), *value.values()])
         return False
     def _wrap(name, check):
         inner = getattr(orig_case, name)
@@ -120,12 +119,9 @@ def _main():
     equal = ("assertEqual", "assertAlmostEqual", "assertCountEqual", "assertSequenceEqual", "assertListEqual", "assertTupleEqual", "assertDictEqual", "assertSetEqual")
     for name in equal:
         _wrap(name, lambda args: _matches(lambda v: bool(v == probe), args[:2]))
-    def _equal_any(values):
-        return _matches(lambda v: bool(v == probe), values)
-    def _holds_any(value):
-        return _matches(lambda v: hasattr(type(v), "__contains__") and bool(probe in v), (value,))
-    def _ordered_any(values):
-        return _matches(lambda v: bool(v < probe) or bool(v > probe) or bool(v <= probe) or bool(v >= probe), values)
+    _equal_any = lambda values: _matches(lambda v: bool(v == probe), values)
+    _holds_any = lambda value: _matches(lambda v: hasattr(type(v), "__contains__") and bool(probe in v), (value,))
+    _ordered_any = lambda values: _matches(lambda v: bool(v < probe) or bool(v > probe) or bool(v <= probe) or bool(v >= probe), values)
     _wrap("assertIn", lambda args: len(args) > 1 and (_equal_any(args[:1]) or _holds_any(args[1])))
     ordered = ("assertGreater", "assertGreaterEqual", "assertLess", "assertLessEqual")
     for name in ordered:
@@ -220,7 +216,11 @@ def _main():
         finally:
             busy.pop()
     sys.addaudithook(_hook)
-    import builtins, math, random, re, time
+    import _signal, builtins, math, random, re, time
+    def _on_signal(num, handler, real=_signal.signal):
+        frames.extend(["signal.signal"] if callable(handler) and _by_solution(sys._getframe(1)) else [])
+        return real(num, handler)
+    _signal.signal = _on_signal
     kept = {mod: dict(vars(mod)) for mod in (builtins, json, math, random, re, time)}
     names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal, *ordered)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")

@@ -40,6 +40,7 @@ BUNDLE_CHECKS = (
     ("script_header_check", "broken_task", "findings", "root"),
     ("base_commit_parity", "broken_task", "tasks", "root"),
     ("shadowed_test_names", "bad_grader", "findings", "path"),
+    ("sandbox_audit", "reachable_answer", "tasks", "suite-dir"),
 )
 MAX_BUNDLE_TASKS = 4096
 PATHS_PER_CALL = 64

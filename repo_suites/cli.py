@@ -48,7 +48,6 @@ MODULES = {
     "coverage-matrix": "coverage_matrix",
     "manifest-diff": "manifest_diff",
     "index-verify": "index_verify",
-    "sandbox-audit": "sandbox_audit",
     "failure-taxonomy": "failure_taxonomy",
     "retention-plan": "retention_plan",
     "eval-snapshot": "eval_snapshot",

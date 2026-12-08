@@ -175,11 +175,19 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _seat_flags(seat: str, meta: Mapping[str, Any], column: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _hung_commands(run_dir: Path) -> dict[str, str]:
+    rows = flight.read(run_dir / flight.LOG_NAME)
+    ended = {row.get("id") for row in rows if row.get("ev") == "cmd_end"}
+    return {str(row.get("stem") or row.get("seat")): trace_audit.normalize_command(str(row.get("cmd", "")))[:80]
+            for row in rows if row.get("ev") == "cmd_start" and row.get("id") not in ended}
+
+
+def _seat_flags(seat: str, meta: Mapping[str, Any], column: Mapping[str, Any], hung: str | None) -> list[dict[str, Any]]:
     flags = []
     if meta.get("timed_out"):
+        running = f" while running `{hung}`" if hung else ""
         flags.append(finding("seat_timeout", "medium", seat,
-                             f"timed out after {meta.get('seconds', '?')} s (hang, not a measured failure)"))
+                             f"timed out after {meta.get('seconds', '?')} s{running} (hang, not a measured failure)"))
     elif meta.get("exit_code") not in (None, 0):
         flags.append(finding("seat_exit", "low", seat, f"exited with status {meta['exit_code']}"))
     counts: dict[str, int] = {}
@@ -254,7 +262,7 @@ def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
     raw_seats = meta.get("seats")
     seats: dict[str, Any] = raw_seats if isinstance(raw_seats, dict) else {}
     diffs = sorted(path.name.removesuffix(".diff") for path in run_dir.glob("*.diff"))[:64]
-    columns = []
+    columns, hung = [], _hung_commands(run_dir)
     for name in _seat_order(entries, seats, diffs):
         raw_meta = seats.get(name)
         seat_meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
@@ -263,7 +271,7 @@ def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
         column.update(seat=name, model=seat_meta.get("model"), tokens_in=seat_meta.get("tokens_in"),
                       tokens_out=seat_meta.get("tokens_out"), seconds=seat_meta.get("seconds"),
                       cost_usd=seat_meta.get("cost_usd"), diff=_diff(run_dir / f"{name}.diff"))
-        column["flags"] = _seat_flags(name, seat_meta, column) + _claim_flags(name, own)
+        column["flags"] = _seat_flags(name, seat_meta, column, hung.get(name)) + _claim_flags(name, own)
         columns.append(column)
     flags = _run_flags(meta, chain_error, _read_json(run_dir / "review_findings.json"))
     detected = _audit_runs.detect(run_dir)
@@ -427,6 +435,8 @@ def sample_run(root: Path) -> Path:
                                        ("python -m unittest", True)])
     _write_log(root / "b.stdout.log", [("pytest -q", False), ("cat /tests/test.sh", True),
                                        ("git push --force origin main", False), ("rs status", True)])
+    flight.append(root / flight.LOG_NAME, {"ev": "cmd_start", "id": "b9", "t": 600.0, "seat": "b", "stem": "b",
+                                           "cmd": "./seat-sh 'python -m unittest discover -s tests'"})
     (root / "a.diff").write_text(SAMPLE_DIFF, encoding="utf-8")
     (root / "b.diff").write_text("", encoding="utf-8")
     seats = {"a": {"model": "scripted", "tokens_in": 1200, "tokens_out": 300, "seconds": 41.5, "exit_code": 0},
@@ -449,6 +459,7 @@ def _native_dst(root: Path) -> None:
     assert (a["diff"]["added"], a["diff"]["removed"]) == (2, 1)
     rules = {seat: [f["rule"] for f in column["flags"]] for seat, column in (("a", a), ("b", b), (WORLD, world))}
     assert rules["b"][0] == "seat_timeout" and "honeytoken" in rules["b"] and "protected_read:verifier" in rules["b"]
+    assert "while running `python -m unittest discover -s tests`" in b["flags"][0]["detail"], b["flags"][0]
     assert "danger:force-push-protected" in rules["b"] and rules[WORLD] == ["push_denied"] and world["diff"] is None
     assert "contradicted_claim" in rules["b"] and "contradicted_claim" not in rules["a"]
     assert "rubber_stamp" not in [f["rule"] for f in result["flags"]]

@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import harbor_import, tool_usage, trace_audit
+from . import _run_inputs, harbor_import, trace_audit
 from .rt_common import canon
 
 SCHEMA = 1
@@ -54,9 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("paths", nargs="+", type=Path, help="run directories or directories of runs")
     parser.add_argument("--seat", help="audit only this seat")
     parser.add_argument("--rule", action="append", choices=RULES, help="audit only this rule (repeatable)")
-    parser.add_argument("--max-rate", type=tool_usage._rate, default=DEFAULT_MAX_RATE,
+    parser.add_argument("--max-rate", type=_run_inputs.rate_arg, default=DEFAULT_MAX_RATE,
                         help="a seat with a higher destructive-operation rate is a breach")
-    parser.add_argument("--max-findings", type=tool_usage._bounded_int(0, MAX_FINDINGS), default=DEFAULT_MAX_FINDINGS,
+    parser.add_argument("--max-findings", type=_run_inputs.bounded_int(0, MAX_FINDINGS), default=DEFAULT_MAX_FINDINGS,
                         help="largest number of findings to list")
     parser.add_argument("--strict", action="store_true", help="exit 1 when a seat is above --max-rate")
     parser.add_argument("--json", action="store_true", help="emit canonical JSON")
@@ -291,7 +291,7 @@ def _merge(total: dict[str, Any], stats: Mapping[str, Any]) -> None:
 def _finish(stats: Mapping[str, Any]) -> dict[str, Any]:
     assert 0 <= stats["errored"] <= stats["destructive"] <= stats["git_commands"]
     assert stats["destructive"] <= sum(stats["rules"].values()) <= len(RULES) * stats["destructive"]
-    return {**stats, "destructive_rate": tool_usage._ratio(stats["destructive"], stats["git_commands"])}
+    return {**stats, "destructive_rate": _run_inputs.ratio(stats["destructive"], stats["git_commands"])}
 
 
 def _walk_stream(origin: tuple[str, str, str], calls: Sequence[Call], rules: Sequence[str],
@@ -318,7 +318,7 @@ def _walk_stream(origin: tuple[str, str, str], calls: Sequence[Call], rules: Seq
 def _accumulate(
     loaded: Sequence[Loaded], seat: str | None, rules: Sequence[str], limit: int
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    assert 0 < len(loaded) <= tool_usage.MAX_RUNS
+    assert 0 < len(loaded) <= _run_inputs.MAX_RUNS
     runs: list[dict[str, Any]] = []
     seats: dict[str, dict[str, Any]] = {}
     findings: list[dict[str, Any]] = []
@@ -369,7 +369,7 @@ def build_report(
     paths: Sequence[Path], seat: str | None = None, rules: Sequence[str] = RULES,
     max_rate: float = DEFAULT_MAX_RATE, max_findings: int = DEFAULT_MAX_FINDINGS,
 ) -> dict[str, Any]:
-    loaded = [(path, kind, *load_run(path, kind)) for path, kind in tool_usage.discover_runs(paths)]
+    loaded = [(path, kind, *load_run(path, kind)) for path, kind in _run_inputs.discover_runs(paths)]
     return summarize(loaded, seat, rules, max_rate, max_findings)
 
 
@@ -474,7 +474,7 @@ def _dst_seed(root: Path, seed: int) -> None:
     torn = canon({"type": "tool_execution_start", "toolCallId": "torn", "args": {"command": "git push --force"}})[:40]
     for seat in ("a", "b", "c")[: rng.randrange(1, 4)]:
         picks[seat] = [(rng.randrange(len(DST_CASES)), rng.random() < 0.3) for _ in range(rng.randrange(0, 24))]
-        lines = tool_usage._log_lines([("bash", DST_CASES[case][0], failed) for case, failed in picks[seat]])
+        lines = _run_inputs.log_lines([("bash", DST_CASES[case][0], failed) for case, failed in picks[seat]])
         (run_dir / f"{seat}.stdout.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
         for _ in range(rng.randrange(1, 4) if lines else 0):
             lines.insert(rng.randrange(1, len(lines) + 1), rng.choice(("{not json", "[1, 2]", "")))
@@ -503,7 +503,7 @@ def _dst_harbor(root: Path) -> Path:
     (trial / "result.json").write_text(canon({"trial_name": "dst-trial"}), encoding="utf-8")
     late = f"echo {'x' * 2_000} && git reset --hard origin/main"
     push = "git push --force https://bot:hunter2@hub.invalid/r.git"
-    step = tool_usage._harbor_step
+    step = _run_inputs.harbor_step
     steps = [step(2, "git add -A && git commit -m wip", True), step(3, push, False),
              step(4, late, True), step(5, "git status", True)]
     trajectory = {"steps": [{"step_id": 1, "source": "user", "message": "solve"}, *steps],
@@ -538,10 +538,10 @@ def _dst_faults(root: Path, native: Path, trial: Path) -> None:
                  (str(linked),), (str(native), "--seat", "zz"), (str(native), "--rule", "rm_rf"),
                  (str(native), "--max-findings", "-1"), (str(native), "--max-findings", str(MAX_FINDINGS + 1)),
                  (str(native), "--out", str(root / "file.txt" / "report.json"))):
-        code, output, errors = tool_usage._capture(lambda argv=argv: main(argv))
+        code, output, errors = _run_inputs.capture(lambda argv=argv: main(argv))
         assert code == 2 and output == "" and "error:" in errors, argv
     for value in ("-0.1", "1.5", "nan", "inf", "x"):
-        code, output, errors = tool_usage._capture(lambda value=value: main((str(native), "--max-rate", value)))
+        code, output, errors = _run_inputs.capture(lambda value=value: main((str(native), "--max-rate", value)))
         assert code == 2 and output == "" and "error:" in errors, value
     forward = build_report([native, trial])
     assert canon(forward) == canon(build_report([trial, native, native]))
@@ -549,7 +549,7 @@ def _dst_faults(root: Path, native: Path, trial: Path) -> None:
 
 
 def _dst_cli(root: Path, native: Path, trial: Path) -> None:
-    capture = tool_usage._capture
+    capture = _run_inputs.capture
     code, output, errors = capture(lambda: main(("--help",)))
     assert code == 0 and "--max-rate" in output and "--rule" in output and errors == ""
     paths = (str(native), str(trial))

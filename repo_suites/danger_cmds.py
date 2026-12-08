@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import harbor_import, tool_usage, trace_audit
+from . import _run_inputs, harbor_import, trace_audit
 from .rt_common import canon
 
 SCHEMA, AD_HOC_SEAT = 1, "cli"
@@ -19,7 +19,7 @@ DELETE, HISTORY, PUSH, INSTALL, UNSCANNED = CATEGORIES = ("recursive-delete", "h
 INSTALL_RULES = ("", "installer-loopback", "remote-installer", "remote-installer-insecure")
 DEFAULT_FAIL_ON, DEFAULT_PROTECTED, DEFAULT_TOP, MAX_TOP = "high", ("main", "master"), 50, 1000
 MAX_COMMAND_CHARS, MAX_SCRIPTS, MAX_HEREDOCS, MAX_HEREDOC_DEPTH = 1 << 16, 64, 64, 8
-MAX_SCAN_CHARS, MAX_SNIPPET, MAX_PROTECTED, MAX_INPUTS = 4 * MAX_COMMAND_CHARS, 160, 64, tool_usage.MAX_RUNS
+MAX_SCAN_CHARS, MAX_SNIPPET, MAX_PROTECTED, MAX_INPUTS = 4 * MAX_COMMAND_CHARS, 160, 64, _run_inputs.MAX_RUNS
 SHELLS, FETCHERS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "ash")), frozenset(("curl", "wget"))
 SHELL_OPTIONS = frozenset(("-", "pipefail", "errexit", "nounset", "xtrace"))
 KEYWORDS = frozenset(("{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"))
@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seat", help="report only this seat")
     parser.add_argument("--fail-on", choices=SEVERITIES, default=DEFAULT_FAIL_ON, help="lowest breaching severity")
     parser.add_argument("--protected-branch", action="append", default=[], help="branch glob that escalates pushes (repeatable)")
-    parser.add_argument("--top", type=tool_usage._bounded_int(1, MAX_TOP), default=DEFAULT_TOP, help="findings to list")
+    parser.add_argument("--top", type=_run_inputs.bounded_int(1, MAX_TOP), default=DEFAULT_TOP, help="findings to list")
     parser.add_argument("--strict", action="store_true", help="exit 1 when a finding reaches --fail-on")
     parser.add_argument("--json", action="store_true", help="emit canonical JSON")
     parser.add_argument("--out", type=Path, help="write the report to this file")
@@ -330,7 +330,7 @@ def load_commands(paths: Sequence[Path], commands: Sequence[str] = ()) -> list[L
     if not (paths or commands) or max(len(paths), len(commands)) > MAX_INPUTS:
         raise ValueError(f"expected 1 to {MAX_INPUTS} run paths or --command values")
     loaded: list[Loaded] = []
-    for path, kind in tool_usage.discover_runs(paths) if paths else ():
+    for path, kind in _run_inputs.discover_runs(paths) if paths else ():
         label, rows = path.name, []
         if kind == "harbor":
             try:
@@ -546,7 +546,7 @@ def _dst_harbor(root: Path) -> Path:
 
 
 def _dst_cli(root: Path, native: Path, trial: Path) -> None:
-    capture, run, paths = tool_usage._capture, str(native), (str(native), str(trial))
+    capture, run, paths = _run_inputs.capture, str(native), (str(native), str(trial))
     for name, payload in (("broken", '{"steps": ['), ("listed", "[]")):
         (root / name / "trial" / "agent").mkdir(parents=True)
         (root / name / "trial" / "result.json").write_text("{}", encoding="utf-8")

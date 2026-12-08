@@ -535,10 +535,10 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     seat_models = _mode_models(args.mode, seats, raw_specs)
     if args.preflight:
         return _preflight(seat_models, args)
-    if missing := harness.seat_problems(seat_models):
+    env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()
+    if missing := harness.seat_problems(seat_models, env):
         raise ValueError("; ".join(missing))
     overlay = Path(args.omp_overlay) if args.omp_overlay and Path(args.omp_overlay).is_file() else None
-    env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()
     if out_dir.exists():
         out_dir.rename(state / f"previous-{secrets.token_hex(8)}")
     out_dir.mkdir()

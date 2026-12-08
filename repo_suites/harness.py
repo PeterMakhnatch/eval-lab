@@ -63,7 +63,7 @@ def split_spec(spec: str) -> tuple[str, str]:
     return "omp", spec
 
 
-def seat_problems(seat_models: Mapping[str, str]) -> list[str]:
+def seat_problems(seat_models: Mapping[str, str], env: Mapping[str, str]) -> list[str]:
     names = sorted({split_spec(spec)[0] for spec in seat_models.values()})
     problems = [f"{name} seats need `{EXECUTABLES[name][0]}` on PATH" + (f" ({INSTALL[name]})" if name in INSTALL else "")
                 for name in names if shutil.which(EXECUTABLES[name][0]) is None]
@@ -71,6 +71,9 @@ def seat_problems(seat_models: Mapping[str, str]) -> list[str]:
     if "claude" in writers and os.geteuid() == 0:
         problems.append("claude writer seats cannot run as root, because Claude Code refuses --dangerously-skip-permissions there; "
                         "run eval-lab as a normal user")
+    codex_home = Path(env.get("CODEX_HOME") or Path(env.get("HOME") or Path.home()) / ".codex")
+    if "codex" in names and not env.get("OPENAI_API_KEY") and not env.get("CODEX_API_KEY") and not (codex_home / "auth.json").is_file():
+        problems.append("codex seats need a login, or Codex waits for one until the seat times out: run `codex login` or set OPENAI_API_KEY")
     return problems
 
 

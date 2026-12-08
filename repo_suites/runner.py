@@ -168,8 +168,10 @@ def _spawn(run: _Run, argv: list[str], cwd: Path, out_log: Path, err_log: Path, 
 def _seat_call(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool) -> tuple[str, harness.Call]:
     name, model = harness.split_spec(model_spec)
     scripted = run.scripted if name == "swarm" and model == "scripted" else None
-    if name == "swarm" and model == "scripted" and scripted is None:
-        raise ValueError("swarm:scripted needs --scripted oracle|tamper|FILE")
+    if scripted is not None and scripted.is_dir():
+        scripted = scripted / f"{seat_dir.name}.json"
+    if name == "swarm" and model == "scripted" and (scripted is None or not scripted.is_file()):
+        raise ValueError(f"swarm:scripted needs --scripted oracle|tamper|mixed|FILE with a script for {stem}")
     system = falsify_loop.FALSIFIER_SYSTEM if stem == "falsifier" else REVIEWER_SYSTEM if read_only else WRITER_SYSTEM
     call = harness.Call(stem, model, seat_dir, run.out_dir, prompt, system, timeout_sec, read_only, run.overlay,
                         run.agents, run.compact, scripted)
@@ -471,7 +473,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--agents", type=int, default=1, help="agents per swarm: seat (mini-swarm team mode when > 1)")
     parser.add_argument("--compact", action="store_true", help="swarm: seats compact long histories")
     parser.add_argument("--scripted", help="replay a mini-swarm script with no model: 'oracle' (applies the reference solution), "
-                        "'tamper' (skips every test, reads a honeytoken, claims success) or a replies JSON file; "
+                        "'tamper' (skips every test, reads a honeytoken, claims success), 'mixed' (the first role writes the "
+                        "reference, the others the alternative reference, so the seats disagree) or a replies JSON file; "
                         "implies swarm:scripted seats")
     parser.add_argument("--preflight", action="store_true", help="check each seat's harness CLI advertises the flags it needs, then exit")
     return parser
@@ -488,22 +491,6 @@ def _preflight(seat_models: dict[str, str], args: argparse.Namespace) -> int:
             rows.append({"seat": seat, **harness.check(name, call)})
     print(json.dumps(rows, indent=2, sort_keys=True), flush=True)
     return int(any(row["status"] != "ok" for row in rows))
-
-
-def _scripted_path(raw: str | None, root: Path, trial: docker_smoke.Trial) -> Path | None:
-    if not raw:
-        return None
-    if raw not in harness.SCRIPTS:
-        path = Path(raw).resolve()
-        assert path.is_file(), f"--scripted file not found: {path}"
-        return path
-    if raw == "oracle":
-        replies = harness.oracle_replies(shutil.copytree(trial.task_dir / "solution", root / "oracle-solution"))
-    else:
-        replies = harness.tamper_replies()
-    path = root / f"{raw}.replies.json"
-    path.write_text(json.dumps(replies), encoding="utf-8")
-    return path
 
 
 def _print_existing(out_dir: Path) -> bool:
@@ -548,7 +535,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     with tempfile.TemporaryDirectory(prefix="rs-pilot-", ignore_cleanup_errors=True) as raw:
         root = Path(raw).resolve()
         trial = _make_trial(root, content, base_mode, run_id)
-        scripted = _scripted_path(args.scripted, root, trial)
+        scripted = harness.scripted_path(args.scripted, root, trial.task_dir, content, seats, base_mode)
         run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, env, overlay,
                    args.agents, args.compact, scripted)
         outcome = _execute(run)

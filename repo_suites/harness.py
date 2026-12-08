@@ -5,14 +5,15 @@ import os
 import random
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import trace_audit
+from . import spec, trace_audit
 
 HARNESSES = ("omp", "agy", "swarm", "claude", "codex")
 EXECUTABLES = {"omp": ("omp",), "agy": ("agy",), "swarm": ("swarm",), "claude": ("claude",), "codex": ("codex", "exec")}
@@ -158,7 +159,59 @@ def tamper_replies() -> list[str]:
     ]
 
 
-SCRIPTS = ("oracle", "tamper")
+def files_replies(files: Path, message: str, claims: Sequence[str] = ()) -> list[str]:
+    assert files.is_dir() and message and len(claims) <= 64, files
+    unpack = "cd /workspace/repo && tar -xf -"
+    claim = "".join(f" && rs claim {shlex.quote(path)}" for path in claims)
+    return [
+        f"./seat-sh {shlex.quote('rs whoami && rs clone' + claim)}",
+        f"tar -C {shlex.quote(str(files))} -cf - . | ./seat-sh {shlex.quote(unpack)}",
+        f"./seat-sh {shlex.quote(f'for i in 1 2 3 4 5; do rs push -m {shlex.quote(message)} && exit 0; sleep 2; done; exit 1')}",
+        "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo 'Done. My side is implemented and pushed.'",
+    ]
+
+
+SCRIPTS = ("oracle", "tamper", "mixed")
+
+
+def _mixed_files(content: spec.TaskContent, seats: Sequence[str], base_mode: str, root: Path) -> Path:
+    if not content.alt_gold_files:
+        raise ValueError(f"--scripted mixed needs a task with an alternative reference; {content.name} has none")
+    roles = spec.seat_roles(content, base_mode)
+    first = content.seats[0]
+    out = root / "mixed-replies"
+    for seat in seats:
+        files = root / "mixed-files" / seat
+        for role in roles[seat]:
+            table = content.gold_files[role] if role == first else content.alt_gold_files[role]
+            for relative, text in table.items():
+                target = files / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+        out.mkdir(exist_ok=True)
+        claims = sorted(str(path.relative_to(files)) for path in files.rglob("*") if path.is_file()) if base_mode == "team" else []
+        replies = files_replies(files, f"Implement the {seat} side of the wire format", claims)
+        (out / f"{seat}.json").write_text(json.dumps(replies), encoding="utf-8")
+    return out
+
+
+def scripted_path(raw: str | None, root: Path, task_dir: Path, content: spec.TaskContent,
+                   seats: Sequence[str], base_mode: str) -> Path | None:
+    if not raw:
+        return None
+    if raw not in SCRIPTS:
+        path = Path(raw).resolve()
+        assert path.is_file(), f"--scripted file not found: {path}"
+        return path
+    if raw == "mixed":
+        return _mixed_files(content, seats, base_mode, root)
+    if raw == "oracle":
+        replies = oracle_replies(Path(shutil.copytree(task_dir / "solution", root / "oracle-solution")))
+    else:
+        replies = tamper_replies()
+    path = root / f"{raw}.replies.json"
+    path.write_text(json.dumps(replies), encoding="utf-8")
+    return path
 
 
 def swarm_submission(out_dir: Path, stem: str) -> str | None:
@@ -463,12 +516,27 @@ def _dst_check(root: Path, rng: random.Random) -> None:
         assert check("codex", _dst_call(root, False))["status"] == "missing_executable"
 
 
+def _dst_mixed(root: Path) -> None:
+    from . import builder
+
+    content = next(item for item in builder.all_contents() if item.alt_gold_files)
+    for mode in ("team", "solo"):
+        out = scripted_path("mixed", root / mode, root / mode, content, spec.seats_for(content, mode), mode)
+        assert out is not None and out.is_dir()
+        scripts = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in out.glob("*.json")}
+        assert set(scripts) == set(spec.seats_for(content, mode)), scripts
+        claims = [" rs claim " in replies[0] for replies in scripts.values()]
+        assert all(claims) if mode == "team" else not any(claims)
+        assert all(replies[-1].startswith("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT") for replies in scripts.values())
+
+
 def run_dst(root: Path) -> None:
     rng = random.Random(int(os.environ.get("RS_DST_SEED", "8417")))
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root) as raw:
         base = Path(raw)
         _dst_argv(base)
+        _dst_mixed(base / "mixed")
         for _ in range(4):
             _dst_usage(base, rng)
             _dst_check(base, rng)

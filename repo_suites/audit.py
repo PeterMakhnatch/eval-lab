@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import builder, harbor_import, rt_common, spec, templates
+from . import builder, harbor_import, mutation_probe, rt_common, spec, templates
 
 SCHEMA = 1
 MAX_AST_NODES = 500_000
@@ -291,26 +291,27 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--harbor", type=Path)
     parser.add_argument("--bundles", nargs="?", const="", metavar="SUITE_DIR",
                         help="run the static task-bundle checks; default: freshly generated built-in suites")
+    parser.add_argument("--tasks", action="store_true",
+                        help="validate each task: gold passes, seed and single-seat gold fail, file rollbacks are caught")
     parser.add_argument("--json", action="store_true")
     return parser
 
 
+def _emit(report: dict[str, Any], as_json: bool, text: str, ok: bool) -> int:
+    sys.stdout.write(json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if as_json else text)
+    return 0 if ok else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
+    if args.tasks:
+        trep = mutation_probe.build_report(builder.all_contents(), task=args.task)
+        return _emit(trep, args.json, mutation_probe.format_text(trep) + "\n", trep["ok"])
     if args.bundles is not None:
         brep = audit_bundles(Path(args.bundles) if args.bundles else None)
-        text = json.dumps(brep, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else _bundle_text_report(brep)
-        sys.stdout.write(text)
-        return 0 if brep["total_findings"] == 0 else 1
+        return _emit(brep, args.json, _bundle_text_report(brep), brep["total_findings"] == 0)
     if args.harbor is not None:
         hrep = audit_harbor(args.harbor)
-        text = json.dumps(hrep, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if args.json else _harbor_text_report(hrep)
-        sys.stdout.write(text)
-        return 0 if hrep["total_findings"] == 0 else 1
+        return _emit(hrep, args.json, _harbor_text_report(hrep), hrep["total_findings"] == 0)
     report = audit_all(args.task)
-    if args.json:
-        text = json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-    else:
-        text = _text_report(report)
-    sys.stdout.write(text)
-    return 0 if report["total_findings"] == 0 else 1
+    return _emit(report, args.json, _text_report(report), report["total_findings"] == 0)

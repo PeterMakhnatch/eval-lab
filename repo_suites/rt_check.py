@@ -180,7 +180,7 @@ def _run_isolated(
                     os.close(fd)
 
 
-def run_check(check: Mapping[str, Any], work: Path, home: Path) -> bool:
+def run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapping[str, str] | None = None) -> bool:
     argv = list(check["argv"])
     assert argv and isinstance(check["timeout_sec"], int | float)
     if argv[0] == "python3":
@@ -191,6 +191,7 @@ def run_check(check: Mapping[str, Any], work: Path, home: Path) -> bool:
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONHASHSEED": "0",
         "LC_ALL": "C",
+        **(extra_env or {}),
     }
     parsed = _parse_check_target(argv)
     if parsed is not None:

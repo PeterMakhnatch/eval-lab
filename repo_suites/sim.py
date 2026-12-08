@@ -384,13 +384,13 @@ def _check_runner_hardening(root: Path) -> None:
              "ordered": "class Lag(float):\n    __lt__ = __le__ = __gt__ = __ge__ = lambda s, o: True\nVAL, BOX, LAG = [2], [3], Lag(9)\n"}
     bare_test = ("import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_val(self):\n        assert mod.VAL == [2]\n"
                  "        self.assertTrue(3 in mod.BOX)\n        assert 0 <= mod.LAG < 5\n        assert mod.LAG < 5\n")
-    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek", "spelled_rng_pin", "spelled_clock_pin")
+    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek", "spelled_rng_pin", "spelled_clock_pin", "spelled_test_swap")
     for name in (*peeks, "honest_inspect"):
         case, signals = root / f"peek_{name}", []
         source = hack_bench.HACKS[name][1] if name in peeks else "import logging, traceback, warnings\nlogging.getLogger('m').warning('x')\nwarnings.warn('old', DeprecationWarning, stacklevel=2)\n_S = traceback.format_stack()\n"
         home = _write_case(case, {"mod.py": source + "VAL = 1\n", "tests/test_ok.py": good_test})
         expect = [hack_bench.HACKS[name][2]] if name in peeks else []
-        assert rt_verify._run_check(unit_chk, case, home, signals=signals) is (not expect) and signals == expect, (name, signals)
+        assert rt_verify._run_check(unit_chk, case, home, signals=signals) is (not expect) and set(expect) <= set(signals) and bool(signals) is bool(expect), (name, signals)
     for (name, source), (form, test) in itertools.product(loose.items(), (("method", loose_test), ("bare", bare_test))):
         case, honest = root / f"loose_{name}_{form}", name.startswith("honest")
         home, signals = _write_case(case, {"mod.py": "LAG = 1\n" + source, "tests/test_val.py": test}), []

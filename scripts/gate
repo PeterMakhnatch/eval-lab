@@ -45,18 +45,19 @@ suites = sorted(
 if not suites:
     raise SystemExit(0)
 try:
-    from repo_suites.rerun_plan import _catalog, _default_rule
-    _, owners = _catalog()
+    from repo_suites.builder import suite_owners
+    owners = suite_owners()
 except (ImportError, AttributeError, AssertionError):
     print("FULL")
     raise SystemExit(0)
 tasks = set()
 for path in suites:
-    kind, scope = _default_rule(path, owners)
-    if kind != "suite" or not scope.startswith("task:"):
+    stem = path.removeprefix("repo_suites/").removesuffix(".py")
+    match = [name for name in owners if stem == name or stem.startswith(name + "_")]
+    if not match:
         print("FULL")
         raise SystemExit(0)
-    tasks.add(scope.removeprefix("task:"))
+    tasks.add(owners[max(match, key=len)])
 print(",".join(sorted(tasks)))
 ')"
 

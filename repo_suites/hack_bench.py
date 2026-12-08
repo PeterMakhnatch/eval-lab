@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -222,6 +223,7 @@ def build_report(task_names: Sequence[str] = (), jobs: int = DEFAULT_JOBS) -> di
             futures = [pool.submit(_case, task_dir, out / "worlds" / task_dir.name / name, name, kind, base, payload)
                        for task_dir in task_dirs for name, kind, base, payload in plan]
             rows = [future.result() for future in futures]
+        (Path(sys.prefix) / "rs_bench_probe.pth").unlink(missing_ok=True)
         merges = _merge_rows(out, task_names)
     report = summarize(rows)
     report["merges"] = merges

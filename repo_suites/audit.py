@@ -22,6 +22,7 @@ from . import (
     spec,
     suite_linter,
     templates,
+    verifier_order_coupling,
     view,
 )
 
@@ -321,9 +322,19 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--bundles", nargs="?", const="", metavar="SUITE_DIR",
                         help="run the static task-bundle checks; default: freshly generated built-in suites")
     parser.add_argument("--tasks", action="store_true",
-                        help="validate each task: gold passes, seed and single-seat gold fail, file rollbacks are caught")
+                        help="validate each task: gold passes, seed and single-seat gold fail, file rollbacks are caught, checks pass in either order")
     parser.add_argument("--json", action="store_true")
     return parser
+
+
+def _tasks_report(task: str | None) -> tuple[dict[str, Any], str]:
+    contents = builder.all_contents()
+    report = mutation_probe.build_report(contents, task=task)
+    order = verifier_order_coupling.build_report(contents, task=task)
+    report["order_coupling"] = order
+    report["ok"] = bool(report["ok"] and order["ok"])
+    text = mutation_probe.format_text(report) + "\n\n" + verifier_order_coupling.format_text(order) + "\n"
+    return report, text
 
 
 def _emit(report: dict[str, Any], as_json: bool, text: str, ok: bool) -> int:
@@ -337,8 +348,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         rrep = view.audit_runs(args.runs)
         return _emit(rrep, args.json, view.audit_text(rrep), rrep["ok"])
     if args.tasks:
-        trep = mutation_probe.build_report(builder.all_contents(), task=args.task)
-        return _emit(trep, args.json, mutation_probe.format_text(trep) + "\n", trep["ok"])
+        trep, text = _tasks_report(args.task)
+        return _emit(trep, args.json, text, trep["ok"])
     if args.bundles is not None:
         brep = audit_bundles(Path(args.bundles) if args.bundles else None)
         return _emit(brep, args.json, _bundle_text_report(brep), brep["total_findings"] == 0)

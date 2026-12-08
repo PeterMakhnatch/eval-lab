@@ -13,7 +13,6 @@ from typing import Any
 from . import (
     analyze,
     audit,
-    audit_digest,
     blame,
     budget,
     bundle_stats,
@@ -385,7 +384,6 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("drift", drift.run_dst),
     ("triage", triage.run_dst),
     ("prune", prune.run_dst),
-    ("audit_digest", audit_digest.run_dst),
     ("regressions", regressions.run_dst),
     ("bundle_stats", bundle_stats.run_dst),
     ("cli_parity", cli_parity.run_dst),

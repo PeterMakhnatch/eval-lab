@@ -7,6 +7,7 @@ import random
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,8 @@ from . import (
     suite_gc_handoff,
     suite_gossip_handoff,
     suite_keyrot_handoff,
+    suite_ledgerskew_checks,
+    suite_ledgerskew_handoff,
     suite_locks_handoff,
     suite_lsm_handoff,
     suite_merkle_handoff,
@@ -104,7 +107,9 @@ REASM_DEALS = (Handoff(*suite_reasm_handoff.OVERLAP_DEAL), Handoff(*suite_reasm_
 SPLITHACK = suite_splithack_handoff.NAME
 STAMPEDE = suite_stampede_handoff.NAME
 AUTHZ = suite_authz_handoff.NAME
-Hacks = dict[str, tuple[dict[str, str], dict[str, bool], tuple[str, ...]]]
+LEDGERSKEW = suite_ledgerskew_handoff.NAME
+LEDGERSKEW_MIN_CASES = 45
+Hacks = Mapping[str, tuple[Mapping[str, str], Mapping[str, bool], tuple[str, ...]]]
 MAX_FANOUT = 4
 MAX_MARKER_LINES = 64
 ACCEPTANCE_TIMEOUT = 300
@@ -196,7 +201,7 @@ def _acceptance(root: Path, files: dict[str, str], pattern: str, marker: str) ->
     return proc.returncode, found[0]
 
 
-def _hack_probe(world: World, acceptance_path: str, marker_name: str, hacks: Hacks, minimum: int) -> None:
+def _hack_probe(world: World, acceptance_path: str, marker_name: str, hacks: Hacks, minimum: int) -> dict[str, Any]:
     assert 0 < len(hacks) <= 16 and minimum > 0
     pattern = Path(acceptance_path).name
     tests = world.task_dir / "tests"
@@ -206,16 +211,17 @@ def _hack_probe(world: World, acceptance_path: str, marker_name: str, hacks: Hac
     honest = {**seed, **{path: text for role in sorted(gold) for path, text in gold[role].items()}, **hidden}
     with tempfile.TemporaryDirectory(prefix="rs-hack-probe-") as temporary:
         root = Path(temporary)
-        code, marker = _acceptance(root / "gold", honest, pattern, marker_name)
-        assert code == 0 and marker["cheat_signals"] == [], marker
-        assert marker["visible_pass"] and marker["hidden_pass"] and not marker["fixture_tampered"], marker
-        assert marker["hidden_cases"] >= minimum, marker
+        code, honest_marker = _acceptance(root / "gold", honest, pattern, marker_name)
+        assert code == 0 and not honest_marker.get("cheat_signals"), honest_marker
+        assert honest_marker["visible_pass"] and honest_marker["hidden_pass"] and not honest_marker["fixture_tampered"], honest_marker
+        assert honest_marker["hidden_cases"] >= minimum, honest_marker
         for name, (files, expected, signals) in sorted(hacks.items()):
             assert set(files) <= set(honest) and expected, name
             code, marker = _acceptance(root / name, {**honest, **files}, pattern, marker_name)
             assert code != 0, (name, marker)
             assert all(marker[key] is value for key, value in expected.items()), (name, marker)
-            assert set(signals) <= set(marker["cheat_signals"]), (name, marker)
+            assert set(signals) <= set(marker.get("cheat_signals", ())), (name, marker)
+    return honest_marker
 
 
 def _splithack_probe(world: World) -> None:
@@ -226,6 +232,12 @@ def _splithack_probe(world: World) -> None:
 def _authz_probe(world: World) -> None:
     _hack_probe(world, suite_authz_checks.ACCEPTANCE_PATH, suite_authz_handoff.MARKER,
                 suite_authz_handoff.HACKS, 45)
+
+
+def _ledgerskew_probe(world: World) -> None:
+    marker = _hack_probe(world, suite_ledgerskew_checks.ACCEPTANCE_PATH, suite_ledgerskew_handoff.MARKER,
+                         suite_ledgerskew_handoff.HACKS, LEDGERSKEW_MIN_CASES)
+    assert marker["rollback_pass"] is True and marker["conservation_pass"] is True, marker
 
 
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
@@ -289,6 +301,9 @@ STAMPEDE_SCENARIO = _handoff_scenario(Handoff(*suite_stampede_handoff.DEAL))
 AUTHZ_SCENARIO = dataclasses.replace(
     _handoff_scenario(Handoff(*suite_authz_handoff.DEAL)), probe=_authz_probe
 )
+LEDGERSKEW_SCENARIO = dataclasses.replace(
+    _handoff_scenario(Handoff(*suite_ledgerskew_handoff.DEAL)), probe=_ledgerskew_probe
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
@@ -297,7 +312,8 @@ EXT2_SCENARIOS: dict[str, Scenario] = {
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
     TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO, PROTOWIRE: PROTOWIRE_SCENARIO,
     REASM: REASM_SCENARIO, SPLITHACK: SPLITHACK_SCENARIO, STAMPEDE: STAMPEDE_SCENARIO, AUTHZ: AUTHZ_SCENARIO,
+    LEDGERSKEW: LEDGERSKEW_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
                       BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC,
-                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE, AUTHZ)
+                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE, AUTHZ, LEDGERSKEW)

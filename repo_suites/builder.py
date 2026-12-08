@@ -30,7 +30,7 @@ SUITE_MODULES = ("suite_api", "suite_queue", "suite_incident", "suite_migration"
                  "suite_breaker", "suite_merkle", "suite_resolver", "suite_gc", "suite_erasure", "suite_outer_join",
                  "suite_ballot", "suite_raster", "suite_transit", "suite_polytype", "suite_flac", "suite_protowire",
                  "suite_reasm", "suite_splithack", "suite_stampede", "suite_wire", "suite_idpart", "suite_budget",
-                 "suite_lock", "suite_authz")
+                 "suite_lock", "suite_authz", "suite_ledgerskew")
 
 
 def suite_owners() -> dict[str, str]:

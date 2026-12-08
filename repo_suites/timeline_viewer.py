@@ -453,31 +453,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"timeline_viewer: error: {exc}", file=sys.stderr)
         return 2
     rows, matched = mode_stats(runs)
-    report = {"schema": SCHEMA, "ok": bool(runs) and not warnings, "out": str(args.out), "runs": len(runs), "matched_tasks": matched, "modes": rows,
-              "statuses": {status: sum(run["status"] == status for run in runs) for status in STATUSES}, "warnings": warnings,
-              "sha256": hashlib.sha256(page.encode("utf-8")).hexdigest()}
+    report = {"schema": SCHEMA, "ok": bool(runs) and not warnings, "out": str(args.out), "runs": len(runs), "matched_tasks": matched, "modes": rows, "statuses": {status: sum(run["status"] == status for run in runs) for status in STATUSES}, "warnings": warnings, "sha256": hashlib.sha256(page.encode("utf-8")).hexdigest()}
     print(json.dumps(report, sort_keys=True) if args.json else f"wrote {args.out} ({len(runs)} runs, {len(warnings)} warnings)")
     return int(args.strict and not report["ok"])
 
 
 class _HtmlCheck(HTMLParser):
     VOID = frozenset(("meta", "input", "br"))
-    ALLOWED = frozenset(("html", "head", "meta", "title", "style", "body", "header", "h1", "h2", "h3", "div", "small", "b", "details", "summary", "ul", "li", "table", "caption",
-                         "thead", "tbody", "tr", "th", "td", "main", "aside", "input", "button", "span", "br", "p", "section", "article", "pre", "script"))
+    ALLOWED = frozenset(("html", "head", "meta", "title", "style", "body", "header", "h1", "h2", "h3", "div", "small", "b", "details", "summary", "ul", "li", "table", "caption", "thead", "tbody", "tr", "th", "td", "main", "aside", "input", "button", "span", "br", "p", "section", "article", "pre", "script"))
+    URL_ATTRS = frozenset(("src", "href", "action", "formaction", "poster", "srcset", "background", "style", "ping", "xlink:href"))
 
-    def __init__(self, page: str) -> None:
+    def __init__(self, page: str, strict: bool = True) -> None:
         super().__init__(convert_charrefs=True)
         self.stack: list[str] = []
         self.errors: list[str] = []
+        self.bodies: list[str] = []
         self.counts: dict[str, int] = {}
         self.feed(page)
         self.close()
-        assert not self.errors and not self.stack, (self.errors[:5], self.stack[-5:])
-        assert self.counts.get("script") == 1 and self.counts.get("style") == 1 and EXTERNAL_RE.search(page) is None
+        if EXTERNAL_RE.search(body := "\n".join(self.bodies)) or "://" in body or self.counts.get("script") != 1 or self.counts.get("style") != 1:
+            self.errors.append("external url or extra style/script")
+        assert not strict or not (self.errors or self.stack), (self.errors[:5], self.stack[-5:])
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.counts[tag] = self.counts.get(tag, 0) + 1
-        if tag not in self.ALLOWED or any(name.startswith("on") or name in ("src", "href") for name, _ in attrs):
+        if tag not in self.ALLOWED or any(name.startswith("on") or name in self.URL_ATTRS or (name == "http-equiv" and value != "Content-Security-Policy") for name, value in attrs):
             self.errors.append(f"unexpected <{tag}>")
         if tag not in self.VOID:
             self.stack.append(tag)
@@ -488,24 +488,23 @@ class _HtmlCheck(HTMLParser):
             return
         self.stack.pop()
 
+    def handle_data(self, data: str) -> None:
+        if self.stack and self.stack[-1] in ("style", "script"):
+            self.bodies.append(data)
+
 
 def _dst_files(run_dir: Path, rng: random.Random, seats: Sequence[str], mode: str, reward: float | None) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
-    summary = {"label": run_dir.name, "task": "task-x", "mode": "team" if "team" in mode else mode, "orchestration_mode": mode, "reward": reward,
-               "total_seconds": 12.5, "seats": {seat: {"tokens_in": 40, "tokens_out": 9} for seat in seats}}
-    (run_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    (run_dir / "summary.json").write_text(json.dumps({"label": run_dir.name, "task": "task-x", "mode": "team" if "team" in mode else mode, "orchestration_mode": mode, "reward": reward, "total_seconds": 12.5, "seats": {seat: {"tokens_in": 40, "tokens_out": 9} for seat in seats}}), encoding="utf-8")
     trace = 'Traceback (most recent call last):\n  File "<probe>", line 1\nAssertionError: solve(-1) == 0'
     probes = [{"name": f"edge {i}", "passed": bool(i % 2), "rc": 0 if i % 2 else 1, "output": "ok" if i % 2 else trace} for i in range(rng.randint(1, 4))]
-    findings = {"probes_total": len(probes), "probes_failed": sum(not p["passed"] for p in probes), "probes": probes}
-    (run_dir / "falsifier_findings.json").write_text(json.dumps(findings), encoding="utf-8")
-    review = {"approve": False, "issues": [{"file": "app/<core>.py", "severity": "high", "problem": "races & leaks", "fix": "lock it"}]}
-    (run_dir / "review_findings.json").write_text(json.dumps(review), encoding="utf-8")
+    (run_dir / "falsifier_findings.json").write_text(json.dumps({"probes_total": len(probes), "probes_failed": sum(not p["passed"] for p in probes), "probes": probes}), encoding="utf-8")
+    (run_dir / "review_findings.json").write_text(json.dumps({"approve": False, "issues": [{"file": "app/<core>.py", "severity": "high", "problem": "races & leaks", "fix": "lock it"}]}), encoding="utf-8")
     (run_dir / "test-stdout.txt").write_text("collected 4 items\n" + "FAILED test_x - assert 1 == 2\n" * rng.randint(1, 3), encoding="utf-8")
     for seat in seats[:2]:
-        (run_dir / f"{seat}.diff").write_text(f"diff --git a/{seat}.py b/{seat}.py\n--- a/{seat}.py\n+++ b/{seat}.py\n-old = 1\n+new = 2\n", encoding="utf-8")
+        (run_dir / f"{seat}.diff").write_text(f"diff --git a/{seat}.py b/{seat}.py\n--- a/{seat}.py\n+++ b/{seat}.py\n-old = 1\n+new = base64url(2) + url(a.css) @import\n", encoding="utf-8")
     if mode.startswith("mini-swarm"):
-        rows = [{"ts": 100.0 + step, "op": op, "ok": op != "done" or step % 3 != 0, "id": step, "worker": f"swarm-{1 + step % 3}", "title": f"goal {step}"}
-                for step, op in enumerate(("claim", "done") * rng.randint(2, 4))]
+        rows = [{"ts": 100.0 + step, "op": op, "ok": op != "done" or step % 3 != 0, "id": step, "worker": f"swarm-{1 + step % 3}", "title": f"goal {step}"} for step, op in enumerate(("claim", "done") * rng.randint(2, 4))]
         (run_dir / "swarm_events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
@@ -522,8 +521,7 @@ def _dst_fixture(root: Path, seed: int) -> tuple[Path, Path, list[str]]:
         for index, mode in enumerate(MODES):
             label = f"dst-{seed}-{index:02d}"
             reward = None if index == 7 else rng.choice((0.0, 1.0, 1.0))
-            conn.execute("INSERT INTO runs(run_key,label,task,mode,reward,chain_ok,wall_seconds,tokens_in,tokens_out,flags_json,path) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                         (label, label, "task-x", mode, reward, 1, rng.uniform(30, 600), rng.randint(100, 9000), rng.randint(10, 900), "[]", str(runs_root / label)))
+            conn.execute("INSERT INTO runs(run_key,label,task,mode,reward,chain_ok,wall_seconds,tokens_in,tokens_out,flags_json,path) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (label, label, "task-x", mode, reward, 1, rng.uniform(30, 600), rng.randint(100, 9000), rng.randint(10, 900), "[]", str(runs_root / label)))
             events = []
             for seq in range(len(seats) + rng.randint(2, 8)):
                 seat = seats[seq] if seq < len(seats) else rng.choice(seats)
@@ -547,7 +545,7 @@ def _dst_seed(root: Path, seed: int) -> None:
     page = render_timeline_html(runs, warnings)
     counts = _HtmlCheck(page).counts
     assert page == render_timeline_html(runs, warnings) and counts["article"] == len(MODES) and counts["tr"] >= sum(len(run["entries"]) for run in runs) + len(MODES)
-    assert "<script src" not in page and _esc(HOSTILE) in page and "&lt;b&gt;&amp;" in page
+    assert "<script src" not in page and _esc(HOSTILE) in page and "&lt;b&gt;&amp;" in page and "+new = base64url(2) + url(a.css) @import" in page
     for run in runs:
         assert set(seats) <= set(run["lanes"]) and {"falsifier", "reviewer", "verifier"} <= set(run["lanes"]), run["lanes"]
         offsets = [item["offset"] for item in run["entries"] if item["offset"] is not None]
@@ -590,6 +588,8 @@ def run_dst(root: Path) -> None:
     assert wilson(0, 0) == (0.0, 0.0) and wilson(10, 10)[1] == 1.0 and abs(low - 0.2366) < 1e-3 and abs(high - 0.7634) < 1e-3
     empty = render_timeline_html([])
     assert "article" not in _HtmlCheck(empty).counts and "://" not in empty
+    hostile = (("<style>", "<style>@import url(x.css);"), ("</script>", 'fetch("https://x.example");</script>'), ("<main ", '<main style="background:red" '), ("<h1>", '<h1 onclick="x">'), ("<meta charset", '<meta http-equiv="refresh" content="0;url=x"><meta charset'))
+    assert all(_HtmlCheck(empty.replace(old, new, 1), strict=False).errors for old, new in hostile)
     for seed in DST_SEEDS:
         _dst_seed(root, seed)
     _dst_cli(root)

@@ -531,7 +531,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
         raise ValueError(f"--agents must be in [1, {MAX_SEATS}]: {args.agents}")
     raw_specs = list(args.seat_model)
     if args.scripted and all("=" in item for item in raw_specs):
-        raw_specs[:0] = ["swarm:scripted", "reviewer=swarm:scripted"]
+        raw_specs[:0] = ["swarm:scripted", *(["reviewer=swarm:scripted"] if args.mode == "review-loop" else [])]
     seat_models = _mode_models(args.mode, seats, raw_specs)
     if args.preflight:
         return _preflight(seat_models, args)

@@ -36,6 +36,7 @@ DIFF_TIMEOUT_SEC = 60.0
 MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop", "team-falsify", *mini_swarm_adapter.MODES)
 ORCHESTRATED = ("sequential", "review-loop", "falsify-loop", *mini_swarm_adapter.MODES)
 MAX_SEATS = 8
+SEALED_DIRS = ("solution", "tests")
 WRITER_SYSTEM = 'You are an autonomous software engineer working inside a Linux container. Your only workspace access is running the container bridge script via bash. Do not edit host files.'
 REVIEWER_SYSTEM = 'You are a clean-context code reviewer. Inspect ONLY the public specification and git diff provided. Output strict JSON only with keys `approve` (boolean) and `issues` (list of objects with `file`, `severity`, `problem`, `fix`).'
 PASS1_DIRECTIVE = '\nPASS 1 OF 2: Build the implementation cleanly, test what you can, and push to main with `rs push` before ending.'
@@ -345,6 +346,18 @@ def _attempt(errors: list[str], stage: str) -> Iterator[None]:
         errors.append(f"{stage}: {type(exc).__name__}: {' '.join(str(exc).split())[:2000]}")
 
 
+@contextlib.contextmanager
+def _sealed(task_dir: Path) -> Iterator[None]:
+    hidden = [task_dir / name for name in SEALED_DIRS if (task_dir / name).is_dir()]
+    try:
+        for path in hidden:
+            path.chmod(0)
+        yield
+    finally:
+        for path in hidden:
+            path.chmod(0o755)
+
+
 def _copy_outputs(trial: docker_smoke.Trial, out_dir: Path, errors: list[str]) -> None:
     pairs = [(trial.host / "verifier" / name, out_dir / name) for name in ("reward.json", "details.json", "test-stdout.txt")]
     pairs.append((trial.host / "artifacts" / docker_smoke.EVENTS, out_dir / "events.jsonl"))
@@ -372,10 +385,11 @@ def _execute(run: _Run) -> dict[str, Any]:
             prepared = True
             docker_smoke._start(run.trial)
             _write_heartbeat(run)
-            if not interrupted and run.orch_mode == "team-falsify":
-                falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, _extract_assistant_text)
-            elif not interrupted:
-                (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
+            with _sealed(run.trial.task_dir):
+                if not interrupted and run.orch_mode == "team-falsify":
+                    falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, _extract_assistant_text)
+                elif not interrupted:
+                    (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
         if prepared:
             for seat in run.seats:
                 with _attempt(errors, f"{seat}.diff"):
@@ -412,7 +426,7 @@ def _execute(run: _Run) -> dict[str, Any]:
 
 
 def _make_trial(root: Path, content: spec.TaskContent, base_mode: str, run_id: str) -> docker_smoke.Trial:
-    builder.generate(root / "tasks", modes=(base_mode,))
+    builder.generate(root / "tasks", modes=(base_mode,), contents=(content,))
     task_dir = root / "tasks" / spec.task_dir_name(content, base_mode)
     config = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8"))
     tokens = builder.seat_tokens(content, base_mode, builder.DEFAULT_TOKEN_SEED)
@@ -482,8 +496,9 @@ def _scripted_path(raw: str | None, root: Path, trial: docker_smoke.Trial) -> Pa
         path = Path(raw).resolve()
         assert path.is_file(), f"--scripted file not found: {path}"
         return path
+    solution = shutil.copytree(trial.task_dir / "solution", root / "oracle-solution")
     path = root / "oracle.replies.json"
-    path.write_text(json.dumps(harness.oracle_replies(trial.task_dir / "solution")), encoding="utf-8")
+    path.write_text(json.dumps(harness.oracle_replies(solution)), encoding="utf-8")
     return path
 
 

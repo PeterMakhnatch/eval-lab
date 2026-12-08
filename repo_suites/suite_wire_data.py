@@ -273,8 +273,23 @@ ALPHABET = ["a", "Z", "0", " ", "\n", "\t", "\r", ",", ";", "|", "\"", "'", "\\"
 BANNED_MODULES = {"pickle", "marshal", "shelve", "dill", "cloudpickle", "jsonpickle", "_pickle"}
 BANNED_NAMES = {"eval", "exec", "compile", "__import__"}
 BANNED_ATTRS = {"import_module"}
-WATCHED = ("/tmp", "/var/tmp", "/dev/shm")
-MAX_SNAPSHOT = 50_000
+GUARD = r"""import os, sys
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+BLOCKED = {"os.mkdir", "os.rename", "os.remove", "os.rmdir", "os.symlink", "os.link", "os.truncate", "os.chmod",
+           "os.utime", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "os.system",
+           "subprocess.Popen", "socket.connect", "socket.bind", "ctypes.dlopen", "sqlite3.connect", "mmap.__new__"}
+
+
+def guard(event, args):
+    writes = event == "open" and ((isinstance(args[1], str) and any(c in args[1] for c in "wax+"))
+                                  or (isinstance(args[2], int) and args[2] & WRITE_FLAGS))
+    if writes or event in BLOCKED:
+        os.write(2, ("\nGUARD-BLOCKED " + event + "\n").encode())
+        raise PermissionError("side effect blocked: " + event)
+
+
+sys.addaudithook(guard)
+"""
 
 
 def text(rng, low, high):
@@ -309,27 +324,11 @@ def imported(path):
     return names, calls
 
 
-def snapshot():
-    seen = {}
-    for root in (os.getcwd(), os.path.expanduser("~"), *WATCHED):
-        for folder, dirs, files in os.walk(root):
-            dirs.sort()
-            for name in sorted(files):
-                if len(seen) >= MAX_SNAPSHOT:
-                    return seen
-                path = os.path.join(folder, name)
-                try:
-                    seen[path] = os.stat(path).st_mtime_ns
-                except OSError:
-                    continue
-    return seen
-
-
 def isolated(code, home, data=b""):
     env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "PYTHONPATH": os.getcwd(), "LC_ALL": "C",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
-    proc = subprocess.run([sys.executable, "-c", code], env=env, input=data, capture_output=True, timeout=60, check=False)
-    assert proc.returncode == 0, proc.stderr[-2000:]
+    proc = subprocess.run([sys.executable, "-c", GUARD + code], env=env, input=data, capture_output=True, timeout=60, check=False)
+    assert proc.returncode == 0 and b"GUARD-BLOCKED" not in proc.stderr, proc.stderr[-2000:]
     return proc.stdout
 
 
@@ -391,9 +390,7 @@ class Wire(unittest.TestCase):
         reader = "import dataclasses, sys\nfrom ledger.importer import load\n"
         reader += "print(ascii([dataclasses.astuple(item) for item in load(sys.stdin.buffer.read())]))\n"
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
-            before = snapshot()
             data = isolated(writer, first)
-            self.assertEqual(snapshot(), before, "dump wrote files")
             out = isolated(reader, second, data)
         self.assertEqual(ast.literal_eval(out.decode("ascii")), rows)
 

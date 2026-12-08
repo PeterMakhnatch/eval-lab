@@ -59,6 +59,7 @@ MODULES = {
     "retention-plan": "retention_plan",
     "eval-snapshot": "eval_snapshot",
     "suite-linter": "suite_linter",
+    "probe-calibration": "probe_calibration",
 }
 
 

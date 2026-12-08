@@ -92,6 +92,7 @@ Run subcommands as `uv run python -m repo_suites <subcommand>`.
 | `prune` | `prune` | Prune stored run data |
 | `compare-models` | `compare_models` | Compare model results |
 | `audit-digest` | `audit_digest` | Summarize audit results |
+| `probe-calibration` | `probe_calibration` | Replay recorded falsifier probes against each task's gold and unsolved seed trees |
 
 ## 60-Second Quickstart
 

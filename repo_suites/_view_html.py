@@ -29,7 +29,10 @@ _CSS = (
     ".timeline .at{float:right;font-size:.7rem;color:var(--muted)}.timeline code{font-size:.85rem}"
     ".timeline .fail{background:var(--badbg)}.timeline .fail .tag{color:var(--bad)}"
     ".timeline .msg{background:var(--msg);border-radius:.3rem;padding:.35rem .4rem}"
-    ".add{color:var(--ok)}.del{color:var(--bad)}"
+    ".add{color:var(--ok)}.del{color:var(--bad)}.compare{overflow-x:auto;margin-bottom:2rem}"
+    "table{border-collapse:collapse;background:var(--panel);font-variant-numeric:tabular-nums}"
+    "th,td{padding:.45rem .7rem;border:1px solid var(--line);text-align:right;white-space:nowrap}"
+    "th:first-child,td:first-child{text-align:left}"
     "@media(prefers-color-scheme:dark){:root{--bg:#111621;--fg:#edf1f8;--muted:#b3bdd0;--panel:#1b2331;"
     "--line:#3b4659;--accent:#9bbef5;--bad:#ff8a80;--badbg:#3a1d1d;--msg:#1f2c44;--ok:#7fd69b}}"
 )
@@ -123,6 +126,36 @@ def _run(run: Mapping[str, Any]) -> str:
             f'<p class="muted">{_e(run["ordering"])}</p><div class="columns">{columns}</div></section>')
 
 
+COMPARE_COLUMNS = (("Run", "label"), ("Mode", "mode"), ("Reward", "reward"), ("Seats", "seats"),
+                   ("Tool calls", "tool_calls"), ("Failed calls", "failed_calls"), ("Messages", "messages"),
+                   ("Tokens", "tokens"), ("Seat seconds", "seat_seconds"), ("Files changed", "files_changed"),
+                   ("Red flags", "red_flags"))
+
+
+def _divergence(base: str, item: Mapping[str, Any] | None) -> str:
+    if item is None:
+        return ""
+    a, b = (f"<code>{_e(v)}</code>" if v is not None else "nothing" for v in (item["a"], item["b"]))
+    return (f"<li>{_e(item['run'])} first differs from {_e(base)} in seat {_e(item['seat'])} "
+            f"at step {_e(item['step'])}: {a} vs {b}</li>")
+
+
+def _comparison(report: Mapping[str, Any]) -> str:
+    comparison = report.get("comparison")
+    if not comparison:
+        return ""
+    head = "".join(f'<th scope="col">{name}</th>' for name, _ in COMPARE_COLUMNS)
+    rows = []
+    for row in comparison["rows"]:
+        cells = [_e(row["label"]), _e(row["mode"] or "—"), _e("unmeasured" if row["reward"] is None else row["reward"])]
+        cells.extend(_number(row[key]) for _, key in COMPARE_COLUMNS[3:])
+        rows.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+    items = "".join(_divergence(comparison["base"], item) for item in comparison["divergence"])
+    same = "" if items else '<p class="muted">The recorded steps are identical.</p>'
+    return (f'<section class="compare"><h2>Compared runs</h2><table><thead><tr>{head}</tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table><ul>{items}</ul>{same}</section>')
+
+
 def render(report: Mapping[str, Any]) -> str:
     runs = report["runs"]
     sections = "".join(_run(run) for run in runs)
@@ -133,5 +166,6 @@ def render(report: Mapping[str, Any]) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
         f"<title>Eval Lab view</title><style>{_CSS}</style></head><body><main>"
-        f'<header><h1>Eval Lab view</h1><p class="muted">{_e(headline)}</p></header>{sections}</main></body></html>\n'
+        f'<header><h1>Eval Lab view</h1><p class="muted">{_e(headline)}</p></header>{_comparison(report)}{sections}'
+        "</main></body></html>\n"
     )

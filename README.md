@@ -13,7 +13,7 @@ Run them as `uv run python -m repo_suites <command>`.
 | `run` | Runs one task with one harness mode: `solo`, `team`, `silent`, `sequential`, `review-loop`, `falsify-loop`, `team-falsify`, `mini-swarm`, `mini-swarm-falsify`. Seats run in separate containers against a Git+HTTP hub with fenced file ownership, honeytokens and scrubbed API keys. The hub writes a hash-chained event log; the verifier runs in its own no-network container. |
 | `verify` | Scores honest passes per task and mode from the run warehouse, and lists the evidence against each run: rubber-stamped reviews, falsifier probes that failed, visible-only overfitting, fixture tampering and honeytoken hits (Markdown, HTML or JSON). |
 | `audit` | Checks task suites before any run: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), and Harbor trial folders (`--harbor`). |
-| `view` | Writes one HTML page with a column per seat (and per run, to compare runs): commands, messages, mini-swarm queue claims, the seat's diff, tokens, seconds and red flags such as timeouts, honeytoken trips, denied pushes and reviews that approved a failing run. |
+| `view` | Writes one HTML page with a column per seat (and per run: given several runs it adds a comparison table and the first step where each run diverges from the first): commands, messages, mini-swarm queue claims, the seat's diff, tokens, seconds and red flags such as timeouts, honeytoken trips, denied pushes and reviews that approved a failing run. |
 
 `python -m repo_suites --help` lists the supporting commands (`generate`, `sim`, `store`, `monitor`, `doctor`) and the older commands that are being folded into these 4.
 

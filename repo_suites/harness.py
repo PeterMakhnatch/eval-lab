@@ -8,7 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -17,6 +17,8 @@ from . import spec, trace_audit
 
 HARNESSES = ("omp", "agy", "swarm", "claude", "codex")
 EXECUTABLES = {"omp": ("omp",), "agy": ("agy",), "swarm": ("swarm",), "claude": ("claude",), "codex": ("codex", "exec")}
+INSTALL = {"swarm": "uv tool install mini-swarm", "claude": "npm install -g @anthropic-ai/claude-code",
+           "codex": "npm install -g @openai/codex"}
 SWARM_COMMAND_TIMEOUT = 600
 SWARM_STOP_MARGIN_SEC = 30.0
 HELP_TIMEOUT_SECONDS = 10
@@ -59,6 +61,12 @@ def split_spec(spec: str) -> tuple[str, str]:
         assert rest, f"empty model after harness prefix: {spec!r}"
         return head, rest
     return "omp", spec
+
+
+def missing_executables(specs: Iterable[str]) -> list[str]:
+    names = sorted({split_spec(spec)[0] for spec in specs})
+    return [f"{name} seats need `{EXECUTABLES[name][0]}` on PATH" + (f" ({INSTALL[name]})" if name in INSTALL else "")
+            for name in names if shutil.which(EXECUTABLES[name][0]) is None]
 
 
 def stdout_log(call: Call) -> Path:

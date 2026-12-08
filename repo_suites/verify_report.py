@@ -408,7 +408,9 @@ def _markdown(report: dict[str, Any]) -> str:
             '|---|---|---|---|---|---|---|---|---|']
     lines = ['# Verification report', '', f"{report['run_count']} runs, {report['audit_errors']} audit errors, "
              f"{report['adverse_runs']} adverse runs. Matched tasks: {', '.join(report['matched_tasks']) or 'none'}.", '',
-             '## Matched scoreboard', '', *head, *_md_rows('matched', report['scoreboard']), '', '## All runs', '', *head,
+             '## Matched scoreboard', '', *(([*head, *_md_rows('matched', report['scoreboard'])]) if report['matched_tasks'] else
+                                            ['This needs the same task run in 2 or more modes; there is none yet.']),
+             '', '## All runs', '', *head,
              *_md_rows('all', report['by_task']['overall'])]
     for task in report['tasks']:
         lines.extend(_md_rows(task.replace('|', '/'), report['by_task'][task]))
@@ -485,6 +487,7 @@ def run_dst(root: Path) -> None:
         text = render(report, 'markdown')
         assert '| matched | team-falsify | 6 | 6/6 | 100.0% |' in text and '**rubber_stamp** (6)' in text
         assert json.loads(render(report, 'json'))['counts'] == report['counts']
+        assert '| matched |' not in (empty := _markdown({**report, 'matched_tasks': []})) and '2 or more modes' in empty
         for target in (db, work / 'review-loop-1' / 'summary.json'):
             try:
                 _write_atomic(db, target, 'x')

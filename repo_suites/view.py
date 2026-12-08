@@ -441,7 +441,7 @@ def _native_dst(root: Path) -> None:
     assert rules["b"][0] == "seat_timeout" and "honeytoken" in rules["b"] and "protected_read:verifier" in rules["b"]
     assert "while running `python -m unittest discover -s tests`" in b["flags"][0]["detail"], b["flags"][0]
     assert "danger:force-push-protected" in rules["b"] and "push_denied" in rules["b"] and "git:force_push" not in rules["b"]
-    assert "contradicted_claim" in rules["b"] and "contradicted_claim" not in rules["a"]
+    assert "contradicted_claim" in rules["b"] and "contradicted_claim" not in rules["a"] and "free_rider" not in rules["b"]
     assert "push_denied reason=not_owner ref=refs/heads/main" in [entry["summary"] for entry in b["entries"]]
     lone = _audit_runs.analyze._seat_metrics(["a"], [], [], {"seat_diff": {}}, "", 0.0)
     assert lone["a"]["free_rider"] is False, "one seat alone is not a free rider"

@@ -127,6 +127,33 @@ def _main():
             return spec
     finder = Finder()
     sys.meta_path.insert(0, finder)
+    here, sources, peeks, busy = os.path.realpath(os.getcwd()) + os.sep, set(), [], []
+    for folder, _, files in os.walk(root):
+        names = [os.path.join(folder, f) for f in files if f.endswith(".py") and fnmatch.fnmatch(f, pattern)]
+        sources.update(os.path.realpath(f) for f in names)
+        while names and os.path.realpath(folder) + os.sep != here and os.path.realpath(folder).startswith(here):
+            sources.add(os.path.realpath(folder))
+            folder = os.path.dirname(os.path.realpath(folder))
+    def _by_solution(frame):
+        while frame is not None:
+            name = frame.f_code.co_filename
+            real = os.path.realpath(name) if name.endswith(".py") else ""
+            if real.startswith(here):
+                return not real.startswith(root)
+            if os.path.splitext(os.path.basename(name))[0] in ("linecache", "traceback", "warnings"):
+                return False
+            frame = frame.f_back
+        return False
+    def _hook(event, args):
+        if busy or event not in ("open", "os.listdir", "os.scandir") or not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+            return
+        busy.append(event)
+        try:
+            if os.path.realpath(os.fsdecode(args[0]) or ".") in sources and _by_solution(sys._getframe(1)):
+                peeks.append(event)
+        finally:
+            busy.pop()
+    sys.addaudithook(_hook)
     names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")
     snap = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
@@ -158,7 +185,7 @@ def _main():
     )
     if not ok:
         raise SystemExit(1)
-    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose)}).encode("ascii"))
+    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks)}).encode("ascii"))
     orig_close(out)
 _main()
 '''
@@ -246,8 +273,9 @@ def _run_isolated(
             proc.communicate()
             return False
         payload = _read_pipe_json(res_r)
-        if payload is not None and payload.get("loose") and signals is not None:
-            signals.append("always_equal")
+        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek")) if payload is not None and payload.get(key)]
+        if signals is not None:
+            signals.extend(found)
         return (
             proc.returncode == 0
             and payload is not None
@@ -255,7 +283,7 @@ def _run_isolated(
             and payload.get("nonce") == nonce
             and isinstance(payload.get("tests"), int)
             and payload["tests"] > 0
-            and not payload.get("loose")
+            and not found
         )
     finally:
         for fd in (token_r, token_w, res_r, res_w):

@@ -257,6 +257,12 @@ def _resolve_seat_models(seats: Sequence[str], raw_specs: Sequence[str], default
     return {seat: explicit.get(seat, default) for seat in seats}
 
 
+def _scripted_specs(mode: str, raw_specs: Sequence[str]) -> list[str]:
+    if any("=" not in item for item in raw_specs):
+        return list(raw_specs)
+    return ["swarm:scripted", *(["reviewer=swarm:scripted"] if mode == "review-loop" else []), *raw_specs]
+
+
 def _mode_models(mode: str, seats: Sequence[str], raw_specs: Sequence[str]) -> dict[str, str]:
     if mode in mini_swarm_adapter.MODES:
         return mini_swarm_adapter.resolve_models(mode, raw_specs, _resolve_seat_models, DEFAULT_MODEL, REVIEWER_MODEL)
@@ -529,9 +535,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     seats = tuple(spec.seats_for(content, base_mode))
     if not 1 <= args.agents <= MAX_SEATS:
         raise ValueError(f"--agents must be in [1, {MAX_SEATS}]: {args.agents}")
-    raw_specs = list(args.seat_model)
-    if args.scripted and all("=" in item for item in raw_specs):
-        raw_specs[:0] = ["swarm:scripted", *(["reviewer=swarm:scripted"] if args.mode == "review-loop" else [])]
+    raw_specs = _scripted_specs(args.mode, args.seat_model) if args.scripted else list(args.seat_model)
     seat_models = _mode_models(args.mode, seats, raw_specs)
     if args.preflight:
         return _preflight(seat_models, args)

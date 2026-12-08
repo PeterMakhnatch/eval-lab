@@ -13,6 +13,7 @@ from . import (
     analyze,
     audit,
     blame,
+    builder,
     cli_parity,
     compare,
     cost_forecast,
@@ -36,6 +37,7 @@ from . import (
     sandbox_audit,
     seed_audit,
     sla_report,
+    spec,
     store,
     suite_linter,
     trace_audit,
@@ -189,6 +191,13 @@ def _check_store_and_runner(root: Path) -> None:
     parsed = runner._parse_review_json("```json\n{\"approve\": false, \"issues\": [{\"file\": \"a.py\"}]}\n```")
     assert parsed["approve"] is False and len(parsed["issues"]) == 1
     assert runner._resolve_seat_models(["a", "b"], ["a=m1", "m2"], "def") == {"a": "m1", "b": "m2"}
+    for content in builder.all_contents():
+        for mode in ("solo", "team", "review-loop"):
+            if (base := "team" if mode == "team" else "solo") not in content.modes:
+                continue
+            seats = spec.seats_for(content, base)
+            models = runner._mode_models(mode, seats, runner._scripted_specs(mode, []))
+            assert set(models.values()) == {"swarm:scripted"}, (content.name, mode, models)
 
 
 def _check_harbor_import(root: Path) -> None:

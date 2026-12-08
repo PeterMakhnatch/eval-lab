@@ -227,8 +227,8 @@ def _run_flags(meta: Mapping[str, Any], chain_error: str, review: Mapping[str, A
         flags.append(finding("chain_broken", "high", None, f"event log chain: {chain_error}"))
     if review.get("approve") is True and reward is not None and float(reward) < 1.0:
         flags.append(finding("rubber_stamp", "high", None, "reviewer approved a failing run (rubber stamp)"))
-    flags.extend(finding("harness_flag", "medium", None, f"harness flag: {flag}") for flag in meta.get("flags", ())[:16])
-    flags.extend(finding("failure", "low", None, f"failure: {item}") for item in meta.get("failures", ())[:16])
+    flags.extend(finding("harness_flag", "medium", None, f"harness flag: {flag}") for flag in (meta.get("flags") or ())[:16])
+    flags.extend(finding("failure", "low", None, f"failure: {item}") for item in (meta.get("failures") or ())[:16])
     return flags
 
 
@@ -562,6 +562,7 @@ def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
     _claims_dst()
+    assert _run_flags({"error": "trial: TimeoutError", "failures": None, "flags": None}, "", {})[0]["rule"] == "run_error"
     _native_dst(root)
     harbor = _harbor_dst(root / "harbor")
     _cap_dst(root / "cap")

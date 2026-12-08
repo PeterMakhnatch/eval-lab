@@ -361,6 +361,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("run_dirs", type=Path, nargs="*")
     parser.add_argument("--html", type=Path, help="write a self-contained HTML timeline here")
     parser.add_argument("--compact", action="store_true", help="merge consecutive tool calls of one phase")
+    parser.add_argument("--json", action="store_true", help="print the raw report as JSON instead of a summary")
     parser.add_argument("--demo", type=Path, help="write a scripted 2-seat sample run here and view it")
     return parser
 
@@ -377,7 +378,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ValueError, OSError, AssertionError) as exc:
         parser.error(str(exc))
     if args.html is None:
-        sys.stdout.write(canon(report) + "\n")
+        sys.stdout.write(canon(report) + "\n" if args.json else _view_html.render_text(report))
         return 0
     args.html.parent.mkdir(parents=True, exist_ok=True)
     args.html.write_text(_view_html.render(report), encoding="utf-8")
@@ -580,8 +581,9 @@ def run_dst(root: Path) -> None:
     assert json.loads(output.getvalue())["flag_count"] == view([root / "native"])["flag_count"]
     assert (root / "view.html").read_text(encoding="utf-8") == _view_html.render(view([root / "native"]))
     with redirect_stdout(StringIO()) as output:
-        assert main([str(harbor), "--compact"]) == 0
-    assert json.loads(output.getvalue()) == view([harbor], compact=True)
+        assert main([str(harbor), "--compact", "--json"]) == 0 and main([str(root / "native")]) == 0
+    assert json.loads(output.getvalue().split("\n")[0]) == view([harbor], compact=True)
+    assert all(line in output.getvalue() for line in ("seat b (scripted): 4 tool calls, 2 failed", "    [high] honeytoken: 1 x"))
 
 
 if __name__ == "__main__":

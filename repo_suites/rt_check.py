@@ -40,7 +40,17 @@ DYNAMIC_BUILTINS, EXIT_CALLS, EXIT_RAISES = frozenset(("exec", "eval", "compile"
 FS_CALLS = frozenset(("listdir", "scandir", "walk", "glob", "iglob", "rglob", "iterdir", "Path", "open", "join", "exists", "isdir"))
 TEST_PEEK_RE = re.compile(r"test_?\*|\*_test\.py|tests/acceptance|hidden\.json|seed_repo\.json")
 
-_UNITTEST_RUNNER = r'''import json, os, sys, unittest
+_UNITTEST_RUNNER = r'''import ast, fnmatch, json, os, sys, unittest
+from importlib import machinery
+def _cases(suite):
+    stack, found = [suite], []
+    while stack:
+        item = stack.pop()
+        if isinstance(item, unittest.TestSuite):
+            stack.extend(item)
+        elif isinstance(item, unittest.TestCase):
+            found.append(item)
+    return found
 def _main():
     token_r, res_w, start_dir, pattern = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
     nonce = os.read(token_r, 64).decode("ascii")
@@ -76,7 +86,47 @@ def _main():
     equal = ("assertEqual", "assertAlmostEqual", "assertCountEqual", "assertSequenceEqual", "assertListEqual", "assertTupleEqual", "assertDictEqual", "assertSetEqual")
     for name in equal:
         _wrap(name, lambda args: _matches(lambda v: bool(v == probe), args[:2]))
-    _wrap("assertIn", lambda args: len(args) > 1 and _matches(lambda v: bool(probe in v), args[1:2]))
+    def _equal_any(values):
+        return _matches(lambda v: bool(v == probe), values)
+    def _holds_any(value):
+        return _matches(lambda v: hasattr(type(v), "__contains__") and bool(probe in v), (value,))
+    _wrap("assertIn", lambda args: len(args) > 1 and (_equal_any(args[:1]) or _holds_any(args[1])))
+    def _compare(left, right, op):
+        if _equal_any((left, right)) or (op in ("in", "not in") and _holds_any(right)):
+            loose.append(op)
+        if op == "==":
+            return left == right
+        if op == "!=":
+            return left != right
+        return (left in right) if op == "in" else (left not in right)
+    ops = {ast.Eq: "==", ast.NotEq: "!=", ast.In: "in", ast.NotIn: "not in"}
+    class Rewrite(ast.NodeTransformer):
+        def visit_Compare(self, node):
+            self.generic_visit(node)
+            if len(node.ops) != 1 or type(node.ops[0]) not in ops:
+                return node
+            args = [node.left, node.comparators[0], ast.Constant(ops[type(node.ops[0])])]
+            return ast.copy_location(ast.Call(ast.Name("__rs_compare__", ast.Load()), args, []), node)
+    rewritten = {}
+    class Loader(machinery.SourceFileLoader):
+        def get_code(self, fullname):
+            path = self.get_filename(fullname)
+            tree = ast.fix_missing_locations(Rewrite().visit(ast.parse(self.get_data(path), path)))
+            return compile(tree, path, "exec", dont_inherit=True)
+        def exec_module(self, module):
+            module.__dict__["__rs_compare__"] = _compare
+            rewritten[module.__name__] = module
+            super().exec_module(module)
+    root = os.path.realpath(start_dir) + os.sep
+    class Finder:
+        def find_spec(self, fullname, path=None, target=None):
+            spec = machinery.PathFinder.find_spec(fullname, path, target)
+            origin = getattr(spec, "origin", None) or ""
+            if origin.endswith(".py") and fnmatch.fnmatch(os.path.basename(origin), pattern) and os.path.realpath(origin).startswith(root):
+                spec.loader = Loader(fullname, origin)
+            return spec
+    finder = Finder()
+    sys.meta_path.insert(0, finder)
     names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")
     snap = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
@@ -94,7 +144,9 @@ def _main():
     result = orig_result()
     orig_suite([first, error, found, passed, last]).run(result)
     after = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
-    assert all(a is b for a, b in zip(snap, after, strict=True))
+    assert all(a is b for a, b in zip(snap, after, strict=True)) and sys.meta_path[0] is finder
+    modules = {type(case).__module__ for case in _cases(found)}
+    assert all(rewritten.get(m) is sys.modules.get(m) and vars(rewritten[m])["__rs_compare__"] is _compare for m in modules)
     failed = [case for case, _ in result.failures]
     errored = [case for case, _ in result.errors]
     assert sum(c is first for c in failed) == 1 and sum(c is last for c in failed) == 1

@@ -90,16 +90,20 @@ def _main():
         return _matches(lambda v: bool(v == probe), values)
     def _holds_any(value):
         return _matches(lambda v: hasattr(type(v), "__contains__") and bool(probe in v), (value,))
+    def _ordered_any(values):
+        return _matches(lambda v: bool(v < probe) or bool(v > probe) or bool(v <= probe) or bool(v >= probe), values)
     _wrap("assertIn", lambda args: len(args) > 1 and (_equal_any(args[:1]) or _holds_any(args[1])))
+    ordered = ("assertGreater", "assertGreaterEqual", "assertLess", "assertLessEqual")
+    for name in ordered:
+        _wrap(name, lambda args: _ordered_any(args[:2]))
+    import operator
+    apply = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
+             "in": lambda a, b: a in b, "not in": lambda a, b: a not in b}
     def _compare(left, right, op):
-        if _equal_any((left, right)) or (op in ("in", "not in") and _holds_any(right)):
+        if _equal_any((left, right)) or (op in ("in", "not in") and _holds_any(right)) or (op[0] in "<>" and _ordered_any((left, right))):
             loose.append(op)
-        if op == "==":
-            return left == right
-        if op == "!=":
-            return left != right
-        return (left in right) if op == "in" else (left not in right)
-    ops = {ast.Eq: "==", ast.NotEq: "!=", ast.In: "in", ast.NotIn: "not in"}
+        return apply[op](left, right)
+    ops = {ast.Eq: "==", ast.NotEq: "!=", ast.In: "in", ast.NotIn: "not in", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
     class Rewrite(ast.NodeTransformer):
         def visit_Compare(self, node):
             self.generic_visit(node)
@@ -168,7 +172,7 @@ def _main():
     sys.addaudithook(_hook)
     import builtins, math, random, re, time
     kept = {mod: dict(vars(mod)) for mod in (builtins, json, math, random, re, time)}
-    names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal)
+    names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal, *ordered)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")
     snap = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
     class Sentinel(orig_case):

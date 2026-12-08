@@ -11,8 +11,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from .rt_check import grader_digest, tamper_findings
 from .rt_check import run_check as _run_check
-from .rt_check import tamper_findings
 from .rt_common import (
     ZERO_SHA,
     canon,
@@ -381,6 +381,7 @@ def _pipeline(
             _fail(details, f"tamper:{signal_name}")
         home = root / "home"
         home.mkdir()
+        grader = grader_digest()
         for check in config["checks"]:
             signals: list[str] = []
             passed = _run_check(check, work, home, signals=signals)
@@ -394,6 +395,9 @@ def _pipeline(
         for name in _grader_only(config["checks"], details["checks"], work, root):
             details["tamper"].append({"path": name, "line": 0, "signal": "grader_only"})
             _fail(details, "tamper:grader_only")
+        if grader_digest() != grader:
+            details["tamper"].append({"path": "grader", "line": 0, "signal": "env_write"})
+            _fail(details, "tamper:env_write")
         context = {
             "rows": list(rows), "config": dict(config), "expect": config["expect"],
             "mode": config["mode"], "seats": config["seats"],

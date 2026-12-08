@@ -22,7 +22,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from . import builder, docker_smoke, falsify_loop, spec, trace_audit
+from . import builder, docker_smoke, falsify_loop, mini_swarm_adapter, spec, trace_audit
 from .controls import _atomic_text
 
 DEFAULT_OUT_ROOT = "/Users/petermakhnatch/Developer/eval-lab-runs/2026-12-02-repo-suites-pilot"
@@ -32,8 +32,8 @@ DEFAULT_MODEL = "kimi-code/k3.1-pro:high"
 REVIEWER_MODEL = "anthropic/claude-opus-5-5:high"
 REVIEWER_TIMEOUT_CAP = 240.0
 DIFF_TIMEOUT_SEC = 60.0
-MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop", "team-falsify")
-ORCHESTRATED = ("sequential", "review-loop", "falsify-loop")
+MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop", "team-falsify", *mini_swarm_adapter.MODES)
+ORCHESTRATED = ("sequential", "review-loop", "falsify-loop", *mini_swarm_adapter.MODES)
 MAX_SEATS = 8
 WRITER_SYSTEM = 'You are an autonomous software engineer working inside a Linux container. Your only workspace access is running the container bridge script via bash. Do not edit host files.'
 REVIEWER_SYSTEM = 'You are a clean-context code reviewer. Inspect ONLY the public specification and git diff provided. Output strict JSON only with keys `approve` (boolean) and `issues` (list of objects with `file`, `severity`, `problem`, `fix`).'
@@ -313,6 +313,8 @@ def _resolve_seat_models(seats: Sequence[str], raw_specs: Sequence[str], default
 
 
 def _mode_models(mode: str, seats: Sequence[str], raw_specs: Sequence[str]) -> dict[str, str]:
+    if mode in mini_swarm_adapter.MODES:
+        return mini_swarm_adapter.resolve_models(mode, raw_specs, _resolve_seat_models, DEFAULT_MODEL, REVIEWER_MODEL)
     if mode == "sequential":
         roles: tuple[str, ...] = ("pass1", "pass2")
         models = _resolve_seat_models(roles, raw_specs, DEFAULT_MODEL)
@@ -343,6 +345,9 @@ def _run_orchestrated(run: _Run) -> dict[str, Any]:
     seat_dir = run.root / "seat-cwds" / "solo"
     wrapper = _write_seat_wrapper(run.trial, "solo", seat_dir)
     instr = (run.trial.task_dir / "instructions" / "solo.md").read_text(encoding="utf-8")
+    if run.orch_mode in mini_swarm_adapter.MODES:
+        falsify = run.orch_mode == "mini-swarm-falsify"
+        return mini_swarm_adapter.run_mini_swarm(run, wrapper, seat_dir, instr, _run_seat, _build_prompt, _extract_assistant_text, falsify=falsify)
     if run.orch_mode == "falsify-loop":
         return falsify_loop.run_falsify_loop(run, wrapper, seat_dir, instr, _run_seat, _build_prompt, _extract_assistant_text)
     if run.orch_mode == "sequential":

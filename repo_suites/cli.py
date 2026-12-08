@@ -23,7 +23,6 @@ MODULES = {
 }
 
 REPORTS = {
-    "budget": "budget",
     "compare": "compare",
     "cost-forecast": "cost_forecast",
     "coverage-matrix": "coverage_matrix",

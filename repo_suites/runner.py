@@ -35,6 +35,15 @@ REVIEWER_TIMEOUT_CAP = 240.0
 DIFF_TIMEOUT_SEC = 60.0
 MODES = ("team", "silent", "solo", "sequential", "review-loop", "falsify-loop", "team-falsify")
 ORCHESTRATED = ("sequential", "review-loop", "falsify-loop")
+MODE_HELP = """modes:
+  solo          one seat does the whole task
+  team          seats split the task by file ownership and can message each other
+  silent        seats split the task by file ownership with no messages
+  sequential    one seat, then a second fresh-context pass that finishes the work
+  review-loop   one seat, then a clean-context reviewer reads the diff, then one fix pass unless it approves
+  falsify-loop  one seat, then a falsifier writes probes that run against it, then one fix pass if any fail
+  team-falsify  team, then falsify-loop's probes and one team fix pass"""
+assert all(f"\n  {mode} " in MODE_HELP for mode in MODES)
 MAX_SEATS = 8
 SEALED_DIRS = ("solution", "tests")
 WRITER_SYSTEM = 'You are an autonomous software engineer working inside a Linux container. Your only workspace access is running the container bridge script via bash. Do not edit host files.'
@@ -468,8 +477,9 @@ def _maybe_ingest(db: str | None, out_dir: Path) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites run",
-                                     description="Run one task in isolated Docker seats and write the run directory OUT_ROOT/LABEL.")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites run", formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     description="Run one task in isolated Docker seats and write the run directory OUT_ROOT/LABEL.",
+                                     epilog=MODE_HELP)
     parser.add_argument("--task", required=True, help="task id from the built-in suites, e.g. sqlite-ledger-migration")
     parser.add_argument("--mode", choices=MODES, required=True, help="how the seats share the task")
     parser.add_argument("--label", required=True, help="name of the run directory")

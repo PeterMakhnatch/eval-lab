@@ -207,9 +207,7 @@ def _main():
                     frames.append(event)
                 return
             if event in spawn_events:
-                if _by_solution(sys._getframe(1)):
-                    spawns.append(event)
-                return
+                return spawns.extend([event] if _by_solution(sys._getframe(1)) else [])
             paths = [os.path.realpath(args[0].__code__.co_filename)] if event == "code_attr" else [os.path.realpath(os.fsdecode(a) or ".") for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
             if any(p in sources for p in paths) and _by_solution(sys._getframe(1)):
                 (edits if _writes(event, args) else peeks).append(event)
@@ -223,10 +221,12 @@ def _main():
             linecache.cache.pop(filename, None)
         return lines
     linecache.updatecache = _uncached
+    shown = {}
     def _on_signal(num, handler, real=_signal.signal):
-        frames.extend(["signal.signal"] if callable(handler) and _by_solution(sys._getframe(1)) else [])
-        return real(num, handler)
-    _signal.signal = _on_signal
+        hidden = (lambda signum, frame, h=handler: h(signum, None)) if callable(handler) and _by_solution(sys._getframe(1)) else handler
+        shown[id(hidden)] = (hidden, handler)
+        return shown.get(id(old := real(num, hidden)), (old, old))[1]
+    _signal.signal, _signal.getsignal = _on_signal, lambda num, real=_signal.getsignal: shown.get(id(old := real(num)), (old, old))[1]
     kept = {mod: dict(vars(mod)) for mod in (builtins, json, math, random, re, time)}
     names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal, *ordered)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")

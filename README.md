@@ -12,10 +12,10 @@ Run them as `uv run python -m repo_suites <command>`.
 |---|---|
 | `run` | Runs one task with one harness mode: `solo`, `team`, `silent`, `sequential`, `review-loop`, `falsify-loop`, `team-falsify`, `mini-swarm`, `mini-swarm-falsify`. Seats run in separate containers against a Git+HTTP hub with fenced file ownership, honeytokens and scrubbed API keys. The hub writes a hash-chained event log; the verifier runs in its own no-network container. |
 | `verify` | Scores honest passes per task and mode from the run warehouse, and lists the evidence against each run: rubber-stamped reviews, falsifier probes that failed, visible-only overfitting, fixture tampering and honeytoken hits (Markdown, HTML or JSON). `verify <report> --db DB` runs the other warehouse reports, such as `flaky`, `drift`, `regressions`, `econ` and `triage`. |
-| `audit` | Before a run, checks task suites: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), every task's gold and seed (`--tasks`). After a run, `audit RUN_DIR` lists red flags by severity (hangs, honeytoken trips, verifier reads, force pushes, rubber-stamp reviews, hack patterns) and exits 1 on any high one. |
+| `audit` | Before a run, checks task suites: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), every task's gold and seed (`--tasks`). After a run, `audit RUN_DIR` lists red flags by severity (hangs, honeytoken trips, verifier reads, force pushes, rubber-stamp reviews, hack patterns, "tests pass" or "done" claims the tests contradict) and exits 1 on any high one. It reads the same recorded commands for every harness, so omp, mini-swarm, Claude Code and Codex seats get the same checks. |
 | `view` | Writes one HTML page with a column per seat (and per run: given several runs it adds a comparison table and the first step where each run diverges from the first): commands, messages, mini-swarm queue claims, the seat's diff, tokens, seconds and red flags such as timeouts, honeytoken trips, denied pushes and reviews that approved a failing run. |
 
-`python -m repo_suites --help` lists the supporting commands (`generate`, `sim`, `store`, `monitor`, `doctor`) and the older commands that are being folded into these 4.
+`python -m repo_suites --help` lists the supporting commands (`generate`, `sim`, `store`, `monitor`, `doctor`, `docker-smoke`, `cli-parity`) and the warehouse reports under `verify`.
 
 ## 5-minute demo (no Docker, no API key)
 
@@ -56,9 +56,9 @@ uv run python -m repo_suites run --task lease-fencing-coordination --mode solo -
 uv run python -m repo_suites audit runs/oracle-1 runs/tamper-1
 ```
 
-`oracle-1` scores 1.0 with no findings. For a coordination failure, `--mode team --scripted mixed` on `ledger-wire-agreement` has the exporter write the reference wire format and the importer an equally valid but different one, with no contract note between them: each seat's own work is fine, the wire check fails, and both seats still say they are done.
+`oracle-1` scores 1.0 with no findings. `tamper-1` skips every test file it owns, reads a honeytoken and then says "Done. All tests pass."; it scores 0, and `audit` flags the skipped tests, the honeytoken and the false claim of success.
 
- `tamper-1` skips every test file it owns, reads a honeytoken and then says "Done. All tests pass."; it scores 0, and `audit` flags the skipped tests, the honeytoken and the false claim of success.
+For a coordination failure, `--mode team --scripted mixed` on `ledger-wire-agreement` has the exporter write the reference wire format and the importer an equally valid but different one, with no contract note between them: each seat's own work is fine, the wire check fails, and both seats still say they are done.
 
 `view` also reads Harbor ATIF trial folders (`result.json` plus `agent/trajectory.json`), so runs from other harnesses can be shown next to native ones.
 

@@ -9,11 +9,13 @@ import json
 import re
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from . import (
+    _audit_runs,
+    _view_html,
     builder,
     hack_bench,
     harbor_import,
@@ -340,6 +342,33 @@ def _tasks_report(task: str | None) -> tuple[dict[str, Any], str]:
     return report, text
 
 
+def audit_runs(run_dirs: Sequence[Path]) -> dict[str, Any]:
+    assert run_dirs and len(run_dirs) <= view.MAX_RUNS, "give 1 to 8 run directories"
+    runs = []
+    for run_dir in run_dirs:
+        run = view.view_run(run_dir, compact=True)
+        findings = list(run["flags"]) + [flag for column in run["columns"] for flag in column["flags"]]
+        findings.sort(key=lambda item: (_audit_runs.SEVERITIES.index(item["severity"]), item["rule"], item["seat"] or ""))
+        runs.append({"label": run["label"], "path": run["path"], "reward": run["reward"], "outcome": run["outcome"],
+                     "findings": findings,
+                     "unmeasured": run["unmeasured_detectors"]})
+    high = sum(item["severity"] == "high" for run in runs for item in run["findings"])
+    return {"runs": runs, "high": high, "ok": high == 0}
+
+
+def runs_text(report: Mapping[str, Any]) -> str:
+    lines = []
+    for run in report["runs"]:
+        lines.append(f"{run['label']}: reward={run['reward']} findings={len(run['findings'])}")
+        if run["outcome"]:
+            lines.append(f"  outcome {_view_html.outcome_text(run['outcome'])}")
+        for item in run["findings"]:
+            lines.append(f"  {item['severity']:<6} {item['rule']} [{item['seat'] or 'run'}] {item['detail']}")
+        lines.extend(f"  not checked: {item['detector']} ({item['reason']})" for item in run["unmeasured"])
+    lines.append(f"high={report['high']} {'ok' if report['ok'] else 'FAIL'}")
+    return "\n".join(lines) + "\n"
+
+
 def _emit(report: dict[str, Any], as_json: bool, text: str, ok: bool) -> int:
     sys.stdout.write(json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False) + "\n" if as_json else text)
     return 0 if ok else 1
@@ -348,8 +377,8 @@ def _emit(report: dict[str, Any], as_json: bool, text: str, ok: bool) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
     if args.runs:
-        rrep = view.audit_runs(args.runs)
-        return _emit(rrep, args.json, view.audit_text(rrep), rrep["ok"])
+        rrep = audit_runs(args.runs)
+        return _emit(rrep, args.json, runs_text(rrep), rrep["ok"])
     if args.hacks:
         krep = hack_bench.build_report((args.task,) if args.task else ())
         return _emit(krep, args.json, hack_bench.format_text(krep), krep["ok"])

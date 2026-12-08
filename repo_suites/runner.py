@@ -169,7 +169,7 @@ def _seat_call(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: st
     name, model = harness.split_spec(model_spec)
     scripted = run.scripted if name == "swarm" and model == "scripted" else None
     if name == "swarm" and model == "scripted" and scripted is None:
-        raise ValueError("swarm:scripted needs --scripted oracle|FILE")
+        raise ValueError("swarm:scripted needs --scripted oracle|tamper|FILE")
     system = falsify_loop.FALSIFIER_SYSTEM if stem == "falsifier" else REVIEWER_SYSTEM if read_only else WRITER_SYSTEM
     call = harness.Call(stem, model, seat_dir, run.out_dir, prompt, system, timeout_sec, read_only, run.overlay,
                         run.agents, run.compact, scripted)
@@ -470,7 +470,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-scrub-env", action="store_true")
     parser.add_argument("--agents", type=int, default=1, help="agents per swarm: seat (mini-swarm team mode when > 1)")
     parser.add_argument("--compact", action="store_true", help="swarm: seats compact long histories")
-    parser.add_argument("--scripted", help="replay a mini-swarm script with no model: 'oracle' or a replies JSON file; "
+    parser.add_argument("--scripted", help="replay a mini-swarm script with no model: 'oracle' (applies the reference solution), "
+                        "'tamper' (skips every test, reads a honeytoken, claims success) or a replies JSON file; "
                         "implies swarm:scripted seats")
     parser.add_argument("--preflight", action="store_true", help="check each seat's harness CLI advertises the flags it needs, then exit")
     return parser
@@ -492,13 +493,16 @@ def _preflight(seat_models: dict[str, str], args: argparse.Namespace) -> int:
 def _scripted_path(raw: str | None, root: Path, trial: docker_smoke.Trial) -> Path | None:
     if not raw:
         return None
-    if raw != "oracle":
+    if raw not in harness.SCRIPTS:
         path = Path(raw).resolve()
         assert path.is_file(), f"--scripted file not found: {path}"
         return path
-    solution = shutil.copytree(trial.task_dir / "solution", root / "oracle-solution")
-    path = root / "oracle.replies.json"
-    path.write_text(json.dumps(harness.oracle_replies(solution)), encoding="utf-8")
+    if raw == "oracle":
+        replies = harness.oracle_replies(shutil.copytree(trial.task_dir / "solution", root / "oracle-solution"))
+    else:
+        replies = harness.tamper_replies()
+    path = root / f"{raw}.replies.json"
+    path.write_text(json.dumps(replies), encoding="utf-8")
     return path
 
 

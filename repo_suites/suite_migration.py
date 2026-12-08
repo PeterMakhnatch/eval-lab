@@ -145,6 +145,7 @@ class MigrationTests(unittest.TestCase):
 ''',
     "tests/acceptance/test_service.py": r'''from __future__ import annotations
 
+import random
 import sqlite3
 import unittest
 
@@ -231,6 +232,23 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(LedgerError):
             store.replay([{"account_id": "b", "kind": "credit", "amount_cents": 1, "currency": "USD", "idempotency_key": ""}])
         self.assertFalse(conn.in_transaction)
+
+    def test_seeded_random_postings_match_a_model(self) -> None:
+        store, rng, balances, keyed = LedgerStore(self.connection()), random.Random(73151), {}, {}
+        for step in range(400):
+            account, currency, kind = rng.choice("xyz"), rng.choice(("EUR", "GBP", "USD")), rng.choice(("credit", "debit"))
+            amount, key = rng.randrange(1, 10**rng.randrange(1, 13)), rng.choice((None, f"k{rng.randrange(60)}"))
+            fields, held = (account, kind, amount, currency), balances.get((account, currency), 0)
+            if key in keyed and keyed[key] != fields:
+                self.assertRaises(IdempotencyConflict, store.post, *fields, idempotency_key=key)
+            elif key not in keyed and kind == "debit" and amount > held:
+                self.assertRaises(InsufficientFunds, store.post, *fields, idempotency_key=key)
+            else:
+                self.assertEqual(store.post(account, kind, amount, f" {currency.lower()} ", idempotency_key=key).replayed, key in keyed)
+                if key not in keyed:
+                    balances[(account, currency)] = held + (amount if kind == "credit" else -amount)
+                    keyed.update({key: fields} if key else {})
+            self.assertEqual(store.balance(account, currency), balances.get((account, currency), 0), step)
 ''',
     "tests/acceptance/test_integration.py": r'''from __future__ import annotations
 

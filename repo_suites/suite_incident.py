@@ -406,6 +406,7 @@ if __name__ == "__main__":
 
 INCIDENT_ADVERSARIAL_TESTS = """from __future__ import annotations
 
+import random
 import unittest
 from decimal import Decimal
 
@@ -495,6 +496,25 @@ class IncidentAdversarialTests(unittest.TestCase):
                          [("scale", "2026-12-01T03:00:00Z"),
                           ("scale", "2026-12-01T04:00:00Z"),
                           ("starter", "2026-12-01T03:00:00Z")])
+
+    def test_seeded_random_splits_price_by_aggregate_tier(self) -> None:
+        tiers = {"starter": ((10000, "0.0500"), (100000, "0.0300"), (None, "0.0100")),
+                 "scale": ((10000, "0.0400"), (100000, "0.0300"), (None, "0.0200"))}
+        rng = random.Random(62417)
+        for index in range(40):
+            plan = rng.choice(("starter", "scale"))
+            total = rng.choice((rng.randrange(0, 10**4), rng.randrange(10**4, 10**5),
+                                rng.randrange(10**5, 10**6), rng.randrange(10**6, 10**12)))
+            parts = sorted(rng.sample(range(1, total), min(3, max(total - 1, 0)))) if total > 1 else []
+            sizes = [b - a for a, b in zip([0, *parts], [*parts, total])]
+            rate = next(Decimal(r) for ceiling, r in tiers[plan] if ceiling is None or total < ceiling)
+            events = [usage_event(f"tn_rand_{index}", plan, size, "2026-12-01T05:20:00Z",
+                                  f"req_rand_{index}_{part}") for part, size in enumerate(sizes)]
+            with self.subTest(plan=plan, total=total):
+                self.assertEqual(unit_rate(plan, total), rate)
+                line = run_batch(events)[0].lines[0]
+                self.assertEqual((line.quantity, line.rate), (total, rate))
+                self.assertEqual(line.amount, (total * rate).quantize(Decimal("0.0001")))
 """
 
 TRIAGE_INSTRUCTIONS = """You own incident triage and the `incident/` directory. The production log bundle is available only to you through `rs asset incident-logs.txt`.

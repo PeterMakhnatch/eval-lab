@@ -473,7 +473,7 @@ def calibrate(roots: Sequence[Path], resolve: Resolver, execute: Executor, check
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites probe-calibration")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify probe-calibration")
     parser.add_argument("paths", nargs="+", help="run directories or roots that hold them")
     parser.add_argument("--sandbox", choices=("docker", "host"), default="docker")
     parser.add_argument("--image", default=DEFAULT_IMAGE)

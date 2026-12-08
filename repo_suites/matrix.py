@@ -189,7 +189,7 @@ def format_matrix_md(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.matrix")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify matrix")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--mode")
     parser.add_argument("--model")

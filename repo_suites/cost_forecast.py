@@ -266,7 +266,7 @@ def format_forecast_md(report: Mapping[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.cost_forecast", description="Forecast sweep time and tokens.")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify cost-forecast", description="Forecast sweep time and tokens.")
     parser.add_argument("--db", type=Path, help="optional empirical run warehouse")
     parser.add_argument("--tasks", help="comma-separated catalog task names (default: all)")
     parser.add_argument("--modes", default=DEFAULT_MODES, help="comma-separated modes (default: %(default)s)")

@@ -259,7 +259,7 @@ def _nonnegative_int(raw: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.prompt_budget")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify prompt-budget")
     parser.add_argument("--task")
     parser.add_argument("--max-instruction-bytes", type=_nonnegative_int, default=8192)
     parser.add_argument("--max-seed-bytes", type=_nonnegative_int, default=65536)

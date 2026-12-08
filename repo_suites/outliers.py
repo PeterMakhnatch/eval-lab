@@ -167,7 +167,7 @@ def format_outliers_md(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.outliers")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify outliers")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--metric", choices=tuple(_METRICS), default="wall_seconds")
     parser.add_argument("--z", type=float, default=3.5)

@@ -180,7 +180,7 @@ def format_budget_md(report: Mapping[str, Any]) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.budget")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify budget")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--min-pass-rate", type=float)
     parser.add_argument("--max-median-sec", type=float)

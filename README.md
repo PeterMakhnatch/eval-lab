@@ -24,10 +24,9 @@ Requires Python 3.12 and [`uv`](https://docs.astral.sh/uv/).
 ```sh
 make sync
 uv run python -m repo_suites audit                      # every built-in suite, 0 hidden-verifier leaks
-uv run python -m repo_suites view --demo /tmp/eval-lab-demo/run --html /tmp/eval-lab-demo/view.html
-uv run python -m repo_suites audit /tmp/eval-lab-demo/run   # 4 high red flags, exit 1
-uv run python -m repo_suites store ingest /tmp/eval-lab-demo/run --db /tmp/eval-lab-demo/runs.db
-uv run python -m repo_suites verify --db /tmp/eval-lab-demo/runs.db --runs-root /tmp/eval-lab-demo
+uv run python -m repo_suites view --demo /tmp/eval-lab-demo/runs/demo --html /tmp/eval-lab-demo/view.html
+uv run python -m repo_suites audit /tmp/eval-lab-demo/runs/demo   # 4 high red flags, exit 1
+uv run python -m repo_suites verify --db /tmp/eval-lab-demo/runs/repo_suites.db --runs-root /tmp/eval-lab-demo/runs
 open /tmp/eval-lab-demo/view.html
 ```
 
@@ -46,7 +45,7 @@ uv run python -m repo_suites verify --format html --out verify.html
 uv run python -m repo_suites view runs/demo-1 --html view.html
 ```
 
-`run` adds each finished run to `runs/repo_suites.db`, which `verify` reads by default.
+`run` adds each finished run to `runs/repo_suites.db`, which `verify` reads by default; with no warehouse yet, `verify` builds it from the run directories under `--runs-root`.
 
 Each seat picks its harness by a model prefix, so one run can put two harnesses side by side: `omp` (default), `agy:`, `swarm:` ([mini-swarm](https://pypi.org/project/mini-swarm/); `--agents N` runs a team on one queue), `claude:` (Claude Code) and `codex:` (Codex CLI). `run --preflight` checks that each seat's CLI still accepts the flags the runner passes. `run` refuses up front a `claude:` writer seat as root (Claude Code won't skip permission prompts there) and a `codex:` seat with no `codex login` or `OPENAI_API_KEY` (Codex would otherwise wait for a login until the seat times out). Every command a seat sends into its container goes through a recorder outside the harness, so `flight.jsonl` in the run directory lists each command with its exit code, output tail and seconds, plus the swarm's agent starts and queue claims, whatever the harness reports about itself.
 

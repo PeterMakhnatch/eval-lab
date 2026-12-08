@@ -10,7 +10,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-from . import _audit_runs, _view_html, blame, harbor_import, trace_audit
+from . import _audit_runs, _view_html, blame, flight, harbor_import, trace_audit
 from ._audit_runs import finding
 from .rt_common import GENESIS, MAX_ROWS, canon, make_row, read_chain
 
@@ -84,6 +84,16 @@ def _queue_entries(path: Path) -> Iterator[dict[str, Any]]:
         yield {"seat": record.get("worker"), "at": f"{path.name}:{index}", "kind": f"queue_{record['op']}",
                "phase": "coord", "summary": summary,
                "ok": record.get("ok") is True or record.get("error") == "nothing to claim"}
+
+
+def _flight_entries(path: Path) -> Iterator[dict[str, Any]]:
+    for index, row in enumerate(flight.read(path)[:MAX_ROWS], start=1):
+        op = str(row.get("ev", "")).removeprefix("queue_")
+        if op not in (*QUEUE_OPS, "release") or not row["ev"].startswith("queue_"):
+            continue
+        detail = f"{row.get('agent', '')} {op} {row.get('unit', '')} {row.get('text', '')}"
+        yield {"seat": row.get("seat"), "at": f"{path.name}:{index}", "kind": row["ev"], "phase": "coord",
+               "summary": " ".join(detail.split())[:MAX_MESSAGE_CHARS], "ok": True}
 
 
 def _harbor_entries(trace: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -219,7 +229,8 @@ def _load(run_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str, str
         rows, chain_error = read_chain(run_dir / "events.jsonl")
         meta = _read_json(run_dir / "summary.json")
         meta.setdefault("label", run_dir.name)
-        entries = [*_native_entries(run_dir, rows), *_queue_entries(run_dir / "swarm_events.jsonl")]
+        entries = [*_native_entries(run_dir, rows), *_queue_entries(run_dir / "swarm_events.jsonl"),
+                   *_flight_entries(run_dir / flight.LOG_NAME)]
         return meta, entries, chain_error, "native"
     if (run_dir / "result.json").is_file() and (run_dir / "agent" / "trajectory.json").is_file():
         report, trace = harbor_import.load_harbor_run(run_dir)
@@ -460,6 +471,14 @@ def _queue_dst(root: Path) -> None:
     assert columns["swarm-1"]["flags"] == [] and columns["swarm-1"]["entries"][0]["kind"] == "queue_claim"
     assert [f["rule"] for f in columns["swarm-2"]["flags"]] == ["duplicate_done"]
     assert columns[WORLD]["entries"][-1]["summary"] == "add #1 fix ledger"
+    rows = [{"ev": "queue_add", "t": 1, "seat": "solo", "agent": "a0", "unit": "u1", "text": "fix ledger"},
+            {"ev": "queue_done", "t": 2, "seat": "solo", "agent": "a1", "unit": "u1", "text": "all green"},
+            {"ev": "cmd_start", "t": 3, "seat": "solo", "id": "x", "cmd": "ls"}]
+    (run / flight.LOG_NAME).write_text("".join(canon(r) + "\n" for r in rows), encoding="utf-8")
+    solo = {c["seat"]: c for c in view_run(run)["columns"]}["solo"]
+    assert [e["kind"] for e in solo["entries"]] == ["queue_add", "queue_done"], solo["entries"]
+    assert solo["entries"][1]["summary"] == "a1 done u1 all green"
+    assert [f["rule"] for f in solo["flags"]] == ["unverified_claim"], solo["flags"]
 
 
 def _compare_dst(root: Path) -> None:

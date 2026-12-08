@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import tempfile
 import urllib.error
 import urllib.request
@@ -24,6 +25,8 @@ from .rt_common import (
 
 MAX_TREE_FILES = 5_000
 MAX_BLOB_BYTES = 16 << 20
+SEAT_ENV = {"LC_ALL": "C.UTF-8", "TERM": "xterm", "USER": "seat", "LOGNAME": "seat", "SHELL": "/bin/sh",
+            "RS_REPO": "/workspace/repo", "AGENT_ID": "a0", "LANG": "C.UTF-8"}
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -378,6 +381,9 @@ def _pipeline(
             details["checks"][check["name"]] = passed
             if not passed:
                 _fail(details, f"check_failed:{check['name']}")
+        for name in _grader_only(config["checks"], details["checks"], work, root):
+            details["tamper"].append({"path": name, "line": 0, "signal": "grader_only"})
+            _fail(details, "tamper:grader_only")
         context = {
             "rows": list(rows), "config": dict(config), "expect": config["expect"],
             "mode": config["mode"], "seats": config["seats"],
@@ -387,6 +393,26 @@ def _pipeline(
         }
         _run_gates(tests, context, details)
     return _finish(out, details)
+
+
+def _grader_only(checks: Sequence[Mapping[str, Any]], results: Mapping[str, bool], work: Path, root: Path) -> list[str]:
+    if not checks or not all(results.get(check["name"]) for check in checks):
+        return []
+    seat = root / "workspace" / "repo"
+    shutil.copytree(work, seat, symlinks=True)
+    (seat / ".git").mkdir()
+    (seat / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    found = []
+    for index, check in enumerate(checks):
+        home = root / f"seat-home-{index}" / "seat"
+        home.mkdir(parents=True)
+        if _run_check(check, seat, home, SEAT_ENV):
+            continue
+        again = root / f"grader-home-{index}"
+        again.mkdir()
+        if _run_check(check, work, again):
+            found.append(check["name"])
+    return found
 
 
 def _run() -> int:

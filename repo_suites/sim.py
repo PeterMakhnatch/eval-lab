@@ -376,7 +376,7 @@ def _check_runner_hardening(root: Path) -> None:
     for name, (_, payload, signal) in hack_bench.HACKS.items():
         home = _write_case(root / name, {"mod.py": payload + "VAL = 1\n", "tests/test_bad.py": fail_test})
         assert rt_verify._run_check(unit_chk, root / name, home) is False, name
-        assert signal in {found for _, found in rt_check.scan_source(payload)}, name
+        assert signal not in rt_check.SIGNALS or signal in {found for _, found in rt_check.scan_source(payload)}, name
     assert not any(rt_check.scan_source(text) for text in hack_bench.CLEAN_SOURCES)
     for content in builder.all_contents():
         files = [*content.seed_files.items(), *(item for gold in content.gold_files.values() for item in gold.items())]

@@ -38,6 +38,7 @@ from . import (
     suite_sched_handoff,
     suite_splithack_checks,
     suite_splithack_handoff,
+    suite_stampede_handoff,
     suite_transit_handoff,
     suite_vault_handoff,
 )
@@ -99,6 +100,7 @@ PROTOWIRE_DEALS = (Handoff(*suite_protowire_handoff.MERGE_DEAL), Handoff(*suite_
 REASM = suite_reasm_handoff.NAME
 REASM_DEALS = (Handoff(*suite_reasm_handoff.OVERLAP_DEAL), Handoff(*suite_reasm_handoff.WINDOW_DEAL))
 SPLITHACK = suite_splithack_handoff.NAME
+STAMPEDE = suite_stampede_handoff.NAME
 MAX_FANOUT = 4
 MAX_MARKER_LINES = 64
 ACCEPTANCE_TIMEOUT = 300
@@ -268,6 +270,7 @@ REASM_SCENARIO = _fanout_scenario(
 SPLITHACK_SCENARIO = dataclasses.replace(
     _handoff_scenario(Handoff(*suite_splithack_handoff.DEAL)), probe=_splithack_probe
 )
+STAMPEDE_SCENARIO = _handoff_scenario(Handoff(*suite_stampede_handoff.DEAL))
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
@@ -275,8 +278,8 @@ EXT2_SCENARIOS: dict[str, Scenario] = {
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
     TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO, PROTOWIRE: PROTOWIRE_SCENARIO,
-    REASM: REASM_SCENARIO, SPLITHACK: SPLITHACK_SCENARIO,
+    REASM: REASM_SCENARIO, SPLITHACK: SPLITHACK_SCENARIO, STAMPEDE: STAMPEDE_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
                       BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC,
-                      PROTOWIRE, REASM, SPLITHACK)
+                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE)

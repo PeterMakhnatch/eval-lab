@@ -362,7 +362,7 @@ def render(report: dict[str, Any], fmt: str) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog='python -m repo_suites verify-report', description='Score honest passes and audit review, falsifier and tampering evidence across modes from the run warehouse.')
+    parser = argparse.ArgumentParser(prog='python -m repo_suites verify', description='Score honest passes and audit review, falsifier and tampering evidence across modes from the run warehouse.')
     parser.add_argument('--db', type=Path, default=Path('repo_suites.db'), help='SQLite warehouse (default: repo_suites.db)')
     parser.add_argument('--format', choices=FORMATS, default='markdown')
     parser.add_argument('--out', type=Path, help='write the report here instead of stdout')

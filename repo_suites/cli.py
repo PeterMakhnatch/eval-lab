@@ -60,8 +60,28 @@ MODULES = {
     "eval-snapshot": "eval_snapshot",
     "suite-linter": "suite_linter",
     "probe-calibration": "probe_calibration",
-    "verify-report": "verify_report",
+    "verify": "verify_report",
 }
+
+
+PRODUCT = (
+    ("run", "run one task in isolated Docker seats with a harness (solo, team, review-loop, mini-swarm, ...)"),
+    ("verify", "score honest passes and review, falsifier and tampering evidence per task and mode"),
+    ("audit", "check task suites, task bundles and Harbor trials for leaks and weak graders"),
+    ("view", "show recorded runs side by side, one column per seat, as an HTML timeline"),
+)
+SUPPORT = ("generate", "sim", "store", "monitor", "doctor", "docker-smoke")
+
+
+def usage() -> str:
+    width = max(len(name) for name, _ in PRODUCT)
+    lines = ["usage: python -m repo_suites <command> [args]", "", "Commands:"]
+    lines.extend(f"  {name.ljust(width)}  {text}" for name, text in PRODUCT)
+    lines.extend(("", "Supporting: " + ", ".join(SUPPORT)))
+    rest = sorted(set(MODULES) - {name for name, _ in PRODUCT} - set(SUPPORT))
+    lines.extend(("Being folded into the 4 commands: " + ", ".join(rest), "",
+                  "Run python -m repo_suites <command> --help for its options."))
+    return "\n".join(lines) + "\n"
 
 
 class UsageError(Exception):
@@ -160,8 +180,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         if not args:
-            raise UsageError("expected generate, sim, docker-smoke, analyze, audit, run, monitor, store, or control-room")
+            sys.stderr.write(usage())
+            return 2
         command, rest = args[0], args[1:]
+        if command in ("-h", "--help", "help"):
+            sys.stdout.write(usage())
+            return 0
         if command == "generate":
             return _generate(rest)
         if command in MODULES:

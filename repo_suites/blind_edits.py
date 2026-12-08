@@ -11,7 +11,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import builder, harbor_import, localization_score, spec, store, trace_audit
+from . import _access_paths, builder, harbor_import, spec, store, trace_audit
 from .rt_common import GENESIS, canon, make_row, normalize_claim, read_chain
 
 SCHEMA = 1
@@ -79,13 +79,13 @@ def _verdict(reward: Any) -> tuple[float | None, str]:
 
 
 def _optional_object(path: Path) -> dict[str, Any]:
-    return localization_score._object(path) if path.is_file() else {}
+    return _access_paths.read_object(path) if path.is_file() else {}
 
 
 def _override(path: Path | None) -> set[str] | None:
     if path is None:
         return None
-    value = json.loads(localization_score._read_text(path))
+    value = json.loads(_access_paths.read_text(path))
     if not isinstance(value, list) or not 0 < len(value) <= MAX_OVERRIDE_FILES:
         raise ValueError("existing files must be a nonempty JSON array")
     if any(not isinstance(item, str) or normalize_claim(item) != item or item.endswith("/") for item in value):
@@ -120,13 +120,13 @@ def _existing(
 
 
 def _file_access(tool: str, args: Mapping[str, Any], known: set[str]) -> tuple[set[str], set[str]]:
-    reads, writes = localization_score._access(tool, args, known)
+    reads, writes = _access_paths.access(tool, args, known)
     assert len(reads) <= spec.MAX_FILES and len(writes) <= spec.MAX_FILES
     return reads, writes
 
 
 def _native_accesses(path: Path, seat: str, known: set[str]) -> list[Access]:
-    text = localization_score._read_text(path)
+    text = _access_paths.read_text(path)
     pending: dict[str, tuple[int | None, str, Mapping[str, Any]]] = {}
     result: list[Access] = []
     for number, line in enumerate(StringIO(text), 1):
@@ -142,7 +142,7 @@ def _native_accesses(path: Path, seat: str, known: set[str]) -> list[Access]:
             args, call_id = event.get("args"), event.get("toolCallId")
             if not isinstance(args, dict) or not isinstance(call_id, str) or not call_id or call_id in pending:
                 raise ValueError(f"invalid tool call: {path}:{number}")
-            if len(pending) >= localization_score.MAX_CALLS:
+            if len(pending) >= _access_paths.MAX_CALLS:
                 raise ValueError(f"too many pending tool calls: {path}")
             pending[call_id] = (_native_stamp(event.get("timestamp")), str(event.get("toolName", "")), args)
         elif kind == "tool_execution_end":
@@ -179,7 +179,7 @@ def _native_logs(run: Path, seat: str, models: Mapping[str, str]) -> list[Path]:
 def _native(
     path: Path, catalog: Mapping[str, spec.TaskContent], override: set[str] | None, task_override: str | None
 ) -> dict[str, Any]:
-    summary = localization_score._object(path / "summary.json")
+    summary = _access_paths.read_object(path / "summary.json")
     details = _optional_object(path / "details.json")
     rows, error = read_chain(path / "events.jsonl")
     if error or not rows or rows[0].get("kind") != "world_started":
@@ -219,10 +219,10 @@ def _harbor_accesses(trajectory: Mapping[str, Any], seat: str, known: set[str]) 
             continue
         calls = step.get("tool_calls") or []
         observation = step.get("observation") or {}
-        if not isinstance(calls, list) or len(calls) > localization_score.MAX_CALLS or not isinstance(observation, dict):
+        if not isinstance(calls, list) or len(calls) > _access_paths.MAX_CALLS or not isinstance(observation, dict):
             raise ValueError("invalid trajectory tool calls")
         raw_results = observation.get("results") or []
-        if not isinstance(raw_results, list) or len(raw_results) > localization_score.MAX_CALLS:
+        if not isinstance(raw_results, list) or len(raw_results) > _access_paths.MAX_CALLS:
             raise ValueError("invalid trajectory tool results")
         results = {item.get("source_call_id"): item for item in raw_results
                    if isinstance(item, dict) and isinstance(item.get("source_call_id"), str)}
@@ -260,8 +260,8 @@ def _harbor_reward(result: Mapping[str, Any]) -> Any:
 def _harbor(
     path: Path, catalog: Mapping[str, spec.TaskContent], override: set[str] | None, task_override: str | None
 ) -> dict[str, Any]:
-    result = localization_score._object(path / "result.json")
-    trajectory = localization_score._object(path / "agent" / "trajectory.json")
+    result = _access_paths.read_object(path / "result.json")
+    trajectory = _access_paths.read_object(path / "agent" / "trajectory.json")
     task = str(task_override or result.get("task_name") or path.parent.name)
     existing = _existing(task, catalog, override)
     default_model = harbor_import._extract_model(result, trajectory)

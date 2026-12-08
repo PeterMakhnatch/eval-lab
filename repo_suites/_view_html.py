@@ -192,6 +192,11 @@ def render_text(report: Mapping[str, Any]) -> str:
                          f"{stats['error_calls']} failed, {stats['messages']} messages, {column['seconds'] or 0:g} s")
             lines.extend(_flag_lines(column["flags"], "    "))
         lines.append("")
+    comparison: Mapping[str, Any] = report.get("comparison") or {}
+    divergence: list[Mapping[str, Any]] = [item for item in comparison.get("divergence", ()) if item]
+    lines.extend(f"{item['run']} first differs from {comparison['base']} in seat {item['seat']} at step {item['step']}: "
+                 f"{item['a'] or 'nothing'} vs {item['b'] or 'nothing'}" for item in divergence)
+    lines.extend([""] if divergence else [])
     lines.append("Write the side-by-side timeline with --html FILE, or the raw report with --json.")
     return "\n".join(lines) + "\n"
 

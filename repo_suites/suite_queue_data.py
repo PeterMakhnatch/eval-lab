@@ -310,13 +310,40 @@ if __name__ == "__main__":
     unittest.main()
 '''
 
-HIDDEN_CHECK_PY = '''import hashlib
-import json
+HIDDEN_CHECK_PY = '''import json
+import random
 import sys
+import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path("tools").resolve()))
-import manifest_lint as lint
+import manifest_lint as repo_lint
+
+lint = types.ModuleType("reference_lint")
+exec(REFERENCE, lint.__dict__)
+rng = random.Random(51893)
+for case in range(60):
+    name = f"r{case:03d}"
+    lines = []
+    for number in range(rng.randrange(0, 11)):
+        line = {"line": rng.choice((f"L{number:02d}", f"L{max(number - 1, 0):02d}")),
+                "sku": rng.choice(("SKU-1", "SKU-2", "")), "region": rng.choice(lint.REGIONS + ("MARS",)),
+                "quantity": rng.choice((rng.randrange(1, 50), 0, -3, True)),
+                "unit_price_cents": rng.choice((rng.randrange(0, 9000), -1))}
+        if rng.random() < 0.1:
+            del line["sku"]
+        lines.append(line)
+    raw = {"manifest": name, "lines": lines, "checksum": lint.digest(lines) if rng.random() < 0.85 else "0" * 64}
+    valid, bad = lint.validate_manifest(name, json.loads(json.dumps(raw)))
+    assert repo_lint.validate_manifest(name, json.loads(json.dumps(raw))) == (valid, bad), name
+    graph = lint.build_items([name], valid)
+    assert repo_lint.build_items([name], valid) == graph, name
+    done, repo_done = {}, {}
+    for item in graph:
+        if item["kind"] != "release":
+            done[item["id"]] = lint.result_for(item, done)
+            repo_done[item["id"]] = repo_lint.result_for(item, repo_done)
+    assert repo_done == done, name
 
 root = Path(".")
 names, valid, rejected = lint.validate_tree(root)
@@ -346,7 +373,7 @@ assert signoff["rejected_count"] == len(rejected)
 assert signoff["fence_high_water"] >= len(items)
 assert len(signoff["digest"]) == 64
 int(signoff["digest"], 16)
-'''
+'''.replace("exec(REFERENCE,", f"exec({TOOLS_PY!r},")
 
 README = """# Stateful fulfilment queue
 

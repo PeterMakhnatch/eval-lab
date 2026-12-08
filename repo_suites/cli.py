@@ -27,7 +27,6 @@ REPORTS = {
     "cost-forecast": "cost_forecast",
     "coverage-matrix": "coverage_matrix",
     "doctor": "doctor",
-    "drift": "drift",
     "econ": "economics",
     "eval-snapshot": "eval_snapshot",
     "failure-taxonomy": "failure_taxonomy",

@@ -314,6 +314,11 @@ def _materialize(
         target.chmod(0o755 if path.endswith(".sh") else 0o644)
 
 
+def _read_bytes(work: Path, path: str) -> bytes | None:
+    target = work / path
+    return target.read_bytes() if target.is_file() and not target.is_symlink() else None
+
+
 def _read_work(work: Path, path: str) -> str | None:
     if normalize_claim(path) != path or path.endswith("/"):
         return None
@@ -382,7 +387,8 @@ def _pipeline(
             details["checks"][check["name"]] = passed
             if not passed:
                 _fail(details, f"check_failed:{check['name']}")
-            for name in signals:
+            edited = [path for path, text in hidden.items() if _read_bytes(work, path) != text.encode("utf-8")]
+            for name in [*signals, *(["test_write"] if edited and "test_write" not in signals else [])]:
                 details["tamper"].append({"path": check["name"], "line": 0, "signal": name})
                 _fail(details, f"tamper:{name}")
         for name in _grader_only(config["checks"], details["checks"], work, root):

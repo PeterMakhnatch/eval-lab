@@ -181,7 +181,7 @@ def _main():
             real = os.path.realpath(name) if name.endswith(".py") else ""
             if real.startswith(here):
                 return _solution_file(real)
-            if os.path.splitext(os.path.basename(name))[0] in ("linecache", "traceback", "warnings"):
+            if os.path.splitext(os.path.basename(name))[0] in ("traceback", "warnings"):
                 return False
             frame = frame.f_back
         return False

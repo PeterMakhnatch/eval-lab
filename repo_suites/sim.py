@@ -24,6 +24,7 @@ from . import (
     rt_verify,
     spec,
 )
+from ._sim_agreement import AGREEMENT_SCENARIOS, IDPART, WIRE
 from ._sim_platform import PLATFORM_CHECKS, check_platform, synth_bundle, synth_wal
 from ._sim_policies_ext import (
     CRDT,
@@ -63,9 +64,9 @@ USAGE = (
 SHARED = "shared"
 POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
-SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO}
+SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO, **AGREEMENT_SCENARIOS}
 HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, *EXT2_HANDOFF_TASKS)
-MODE_TASKS = (API, MIGRATION, CACHE, *HANDOFF_TASKS)
+MODE_TASKS = (API, MIGRATION, CACHE, WIRE, IDPART, *HANDOFF_TASKS)
 MAX_PLATFORM_MODULES = 2048
 HACK_PAYLOADS = {
     "run_patch": "import unittest as u\ndef run(self, result=None):\n    result.startTest(self)\n    result.addSuccess(self)\n    result.stopTest(self)\nu.TestCase.run = run\n",

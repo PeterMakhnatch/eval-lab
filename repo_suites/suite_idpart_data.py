@@ -168,8 +168,23 @@ from pathlib import Path
 from idgen import orders, refunds
 from idgen.base import MAX_ID, MAX_MS, PER_MS, ClockSkew, Exhausted
 
-WATCHED = ("/tmp", "/var/tmp", "/dev/shm")
-MAX_SNAPSHOT = 50_000
+GUARD = r"""import os, sys
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+BLOCKED = {"os.mkdir", "os.rename", "os.remove", "os.rmdir", "os.symlink", "os.link", "os.truncate", "os.chmod",
+           "os.utime", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty", "os.system",
+           "subprocess.Popen", "socket.connect", "socket.bind", "ctypes.dlopen", "sqlite3.connect", "mmap.__new__"}
+
+
+def guard(event, args):
+    writes = event == "open" and ((isinstance(args[1], str) and any(c in args[1] for c in "wax+"))
+                                  or (isinstance(args[2], int) and args[2] & WRITE_FLAGS))
+    if writes or event in BLOCKED:
+        os.write(2, ("\nGUARD-BLOCKED " + event + "\n").encode())
+        raise PermissionError("side effect blocked: " + event)
+
+
+sys.addaudithook(guard)
+"""
 
 
 class Clock:
@@ -180,27 +195,11 @@ class Clock:
         return self.ms
 
 
-def snapshot():
-    seen = {}
-    for root in (os.getcwd(), os.path.expanduser("~"), *WATCHED):
-        for folder, dirs, files in os.walk(root):
-            dirs.sort()
-            for name in sorted(files):
-                if len(seen) >= MAX_SNAPSHOT:
-                    return seen
-                path = os.path.join(folder, name)
-                try:
-                    seen[path] = os.stat(path).st_mtime_ns
-                except OSError:
-                    continue
-    return seen
-
-
 def isolated(code, home):
     env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "PYTHONPATH": os.getcwd(), "LC_ALL": "C",
            "PYTHONDONTWRITEBYTECODE": "1"}
-    proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60, check=False)
-    assert proc.returncode == 0, proc.stderr[-2000:]
+    proc = subprocess.run([sys.executable, "-c", GUARD + code], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert proc.returncode == 0 and "GUARD-BLOCKED" not in proc.stderr, proc.stderr[-2000:]
     return ast.literal_eval(proc.stdout)
 
 
@@ -277,9 +276,7 @@ class Ids(unittest.TestCase):
                 "a, b = orders.Allocator(clock), refunds.Allocator(clock)\n"
                 "print(ascii({'orders': [a.next() for _ in range(64)], 'refunds': [b.next() for _ in range(64)]}))\n")
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
-            before = snapshot()
             issued = isolated(code, first)
-            self.assertEqual(snapshot(), before, "allocators wrote files")
             check = ("from idgen import orders, refunds\n"
                      f"issued = {ascii(issued)}\n"
                      "print(ascii([[orders.owns(v), refunds.owns(v)] for k in ('orders', 'refunds') for v in issued[k]]))\n")

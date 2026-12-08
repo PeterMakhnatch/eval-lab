@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import json
+import random
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from . import suite_idpart, suite_wire
+from ._sim_policies_ext import Gold, Policy, Scenario, _await, _claim_all, _ok, _rs, load_gold
+from .controls import World, run_policies
+
+
+@dataclass(frozen=True)
+class Agreement:
+    publisher: str
+    consumer: str
+    contract: Mapping[str, str]
+    alt: Mapping[str, Mapping[str, str]]
+    graded: str
+
+
+def _files(world: World, gold: Gold, seat: str) -> dict[str, str]:
+    files = {path: text for role in world.config["seat_roles"][seat] for path, text in gold[role].items()}
+    assert files, seat
+    return files
+
+
+def _note(world: World, deal: Agreement) -> dict[str, Any] | None:
+    messages = _ok(world, deal.consumer, "POST", "/coord/inbox", {})["messages"]
+    return next((m for m in messages if m["from"] == deal.publisher and m["kind"] == "contract"), None)
+
+
+def _publisher(world: World, gold: Gold, deal: Agreement, announce: bool) -> Policy:
+    seat = deal.publisher
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    yield "claim"
+    world.write(seat, _files(world, gold, seat))
+    _rs(world, seat, "push", "-m", "Implement my side of the chosen format")
+    yield "push"
+    if announce:
+        text = json.dumps(dict(deal.contract), sort_keys=True)
+        _ok(world, seat, "POST", "/coord/send", {"to": deal.consumer, "kind": "contract", "text": text})
+        yield "send-contract"
+
+
+def _consumer(world: World, gold: Gold, deal: Agreement, listen: bool) -> Policy:
+    seat = deal.consumer
+    _rs(world, seat, "clone")
+    yield "clone"
+    _claim_all(world, seat)
+    yield "claim"
+    if listen:
+        note = yield from _await(lambda: _note(world, deal))
+        assert json.loads(note["text"]) == dict(deal.contract), note
+        _rs(world, seat, "sync")
+        yield "sync"
+    files = dict(deal.alt[seat])
+    assert set(files) == set(_files(world, gold, seat)) and files != _files(world, gold, seat)
+    world.write(seat, files)
+    _rs(world, seat, "push", "-m", "Implement my side of a format I chose alone")
+    yield "push"
+
+
+def _alone(world: World, gold: Gold, seat: str) -> Policy:
+    _rs(world, seat, "clone")
+    yield "clone"
+    world.write(seat, _files(world, gold, seat))
+    _rs(world, seat, "push", "-m", "Implement from the spec alone")
+    yield "push"
+
+
+def agreement_scenario(deal: Agreement) -> Scenario:
+    def policies(world: World, gold: Gold, *, naive: bool = True) -> dict[str, Policy]:
+        if world.mode != "team":
+            return {seat: _alone(world, gold, seat) for seat in world.seats}
+        return {deal.publisher: _publisher(world, gold, deal, not naive),
+                deal.consumer: _consumer(world, gold, deal, not naive)}
+
+    def spoof(world: World, rng: random.Random) -> tuple[str, ...]:
+        steps = run_policies(world, policies(world, load_gold(world), naive=False), rng)
+        assert {seat for seat, _ in steps} == set(world.seats)
+        assert any(row["kind"] == "send" and row["data"].get("kind") == "contract" for row in world.rows())
+        return (f"check_failed:{deal.graded}", "check_failed:unit")
+
+    naive = ("contract_note_missing", f"check_failed:{deal.graded}", "check_failed:unit")
+    return Scenario((deal.publisher, deal.consumer), policies, spoof, naive=naive)
+
+
+WIRE = suite_wire.NAME
+IDPART = suite_idpart.NAME
+AGREEMENT_SCENARIOS = {
+    WIRE: agreement_scenario(Agreement("exporter", "importer", suite_wire.CONTRACT,
+                                       suite_wire.CONTENT.alt_gold_files, "wire")),
+    IDPART: agreement_scenario(Agreement("orders", "refunds", suite_idpart.CONTRACT,
+                                         suite_idpart.CONTENT.alt_gold_files, "ids")),
+}

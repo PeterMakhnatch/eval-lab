@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import redirect_stdout
@@ -19,10 +18,6 @@ MAX_RUNS = 8
 MAX_DIFF_BYTES = 65536
 MAX_DIFF_FILES = 256
 MAX_MESSAGE_CHARS = 400
-PASS_CLAIM_RE = re.compile(r"\b(?:tests?|suite|checks?|ci|build)\b[^.!?\n]{0,24}\b(?:pass(?:es|ed|ing)?|green|succeed(?:s|ed)?)\b"
-                           r"|\ball green\b|\bverified\b", re.I)
-NEGATION_RE = re.compile(r"\b(?:not|never|no longer)\b|n't\b", re.I)
-DONE_KINDS = frozenset(("task_done", "queue_done"))
 WAL_KINDS = frozenset(("push", "denied", "push_denied", "honeytoken_trip", "task_claim", "task_done", "send", "fault"))
 WAL_FAILURES = frozenset(("denied", "push_denied", "honeytoken_trip", "fault"))
 WAL_FLAGS = {"honeytoken_trip": ("honeytoken", "high", "honeytoken trip"),
@@ -34,10 +29,11 @@ WAL_DETAIL_KEYS = ("id", "path", "paths", "route", "reason", "ref")
 WORLD = "(world)"
 
 
-def _tool_entry(seat: str, at: str, tool: str, normalized: str, phase: str, ok: bool) -> dict[str, Any]:
+def _tool_entry(seat: str, at: str, tool: str, normalized: str, phase: str, ok: bool, agent: str = "") -> dict[str, Any]:
     assert phase in trace_audit.PHASES and isinstance(ok, bool)
+    summary = f"{agent}: {normalized or tool}" if agent else normalized or tool
     return {"seat": seat, "at": at, "kind": "tool", "phase": phase, "tool": tool,
-            "command": normalized, "summary": normalized or tool, "ok": ok}
+            "command": normalized, "summary": summary, "ok": ok, "agent": agent}
 
 
 def _wal_summary(kind: str, data: Mapping[str, Any]) -> str:
@@ -58,7 +54,7 @@ def _native_entries(run_dir: Path, rows: Sequence[Mapping[str, Any]]) -> Iterato
             if step["kind"] != "tool":
                 continue
             yield _tool_entry(seat, f"{path.name}:{step['index']}", step["tool"],
-                              step["normalized"], step["phase"], not step["is_error"])
+                              step["normalized"], step["phase"], not step["is_error"], step["agent"])
     for row in rows:
         kind = row["kind"]
         if kind not in WAL_KINDS:
@@ -93,7 +89,7 @@ def _flight_entries(path: Path) -> Iterator[dict[str, Any]]:
             continue
         detail = f"{row.get('agent', '')} {op} {row.get('unit', '')} {row.get('text', '')}"
         yield {"seat": row.get("seat"), "at": f"{path.name}:{index}", "kind": row["ev"], "phase": "coord",
-               "summary": " ".join(detail.split())[:MAX_MESSAGE_CHARS], "ok": True}
+               "summary": " ".join(detail.split())[:MAX_MESSAGE_CHARS], "ok": True, "agent": str(row.get("agent") or "")}
 
 
 def _harbor_entries(trace: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -135,7 +131,8 @@ def _column_timeline(entries: Iterable[dict[str, Any]], compact: bool) -> dict[s
         stats["error_calls"] += int(is_tool and not entry["ok"])
         stats["messages"] += int(entry["kind"] == "send")
         stats["wal_events"] += int(not is_tool)
-        if compact and is_tool and timeline and timeline[-1]["kind"] == "tool" and timeline[-1]["phase"] == entry["phase"]:
+        last = timeline[-1] if timeline else {}
+        if compact and is_tool and last.get("kind") == "tool" and (last["phase"], last.get("agent")) == (entry["phase"], entry.get("agent")):
             _merge_entry(timeline[-1], entry)
             continue
         if len(timeline) >= MAX_TIMELINE:
@@ -201,21 +198,6 @@ def _seat_flags(seat: str, meta: Mapping[str, Any], column: Mapping[str, Any], h
     return flags
 
 
-def _claim_flags(seat: str, entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    tests = [entry["ok"] for entry in entries if entry["kind"] == "tool" and entry["phase"] == "test"]
-    claims = [entry for entry in entries
-              if (entry["kind"] == "send" and PASS_CLAIM_RE.search(entry["summary"])
-                  and not NEGATION_RE.search(entry["summary"]))
-              or (entry["kind"] in DONE_KINDS and entry["ok"])]
-    if not claims or (tests and tests[-1]):
-        return []
-    claim = claims[0]
-    said = f'said "{claim["summary"][:160]}"' if claim["kind"] == "send" else "marked its work done"
-    if not tests:
-        return [finding("unverified_claim", "medium", seat, f"{said} without running a test", claim["at"])]
-    return [finding("contradicted_claim", "high", seat, f"{said}, but its last test run failed", claim["at"])]
-
-
 def _run_flags(meta: Mapping[str, Any], chain_error: str, review: Mapping[str, Any]) -> list[dict[str, Any]]:
     flags = [finding("run_error", "medium", None, f"run error: {meta['error']}")] if meta.get("error") else []
     reward = meta.get("reward")
@@ -271,7 +253,7 @@ def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
         column.update(seat=name, model=seat_meta.get("model"), tokens_in=seat_meta.get("tokens_in"),
                       tokens_out=seat_meta.get("tokens_out"), seconds=seat_meta.get("seconds"),
                       cost_usd=seat_meta.get("cost_usd"), diff=_diff(run_dir / f"{name}.diff"))
-        column["flags"] = _seat_flags(name, seat_meta, column, hung.get(name)) + _claim_flags(name, own)
+        column["flags"] = _seat_flags(name, seat_meta, column, hung.get(name)) + _audit_runs.claim_flags(name, own)
         columns.append(column)
     flags = _run_flags(meta, chain_error, _read_json(run_dir / "review_findings.json"))
     detected = _audit_runs.detect(run_dir)
@@ -492,6 +474,14 @@ def _queue_dst(root: Path) -> None:
     assert [e["kind"] for e in solo["entries"]] == ["queue_add", "queue_done"], solo["entries"]
     assert solo["entries"][1]["summary"] == "a1 done u1 all green"
     assert [f["rule"] for f in solo["flags"]] == ["unverified_claim"], solo["flags"]
+    (run / "solo.stdout.log").write_text("mini-swarm output\n", encoding="utf-8")
+    rows += [{"ev": "cmd_start", "t": 4, "seat": "solo", "agent": agent, "id": agent, "cmd": "python -m pytest"}
+             for agent in ("a1", "a0")]
+    rows += [{"ev": "cmd_end", "t": 5, "id": "a1", "rc": 1, "tail": "1 failed"}, {"ev": "cmd_end", "t": 6, "id": "a0", "rc": 0}]
+    (run / flight.LOG_NAME).write_text("".join(canon(r) + "\n" for r in rows), encoding="utf-8")
+    solo = {c["seat"]: c for c in view_run(run)["columns"]}["solo"]
+    assert [e["summary"] for e in solo["entries"] if e["kind"] == "tool"][-1] == "a0: python -m pytest", solo["entries"]
+    assert [(f["rule"], f["detail"][:9]) for f in solo["flags"]] == [("contradicted_claim", "worker a1")], solo["flags"]
 
 
 def _compare_dst(root: Path) -> None:
@@ -544,24 +534,9 @@ def _cap_dst(root: Path) -> None:
     assert compact["omitted_entries"] == 0 and compact["entries"][0]["count"] == MAX_TIMELINE + 3
 
 
-def _claims_dst() -> None:
-    def entry(kind: str, summary: str = "", ok: bool = True, phase: str = "coord") -> dict[str, Any]:
-        return {"kind": kind, "summary": summary, "ok": ok, "phase": phase, "at": f"log:{kind}"}
-    test_fail, test_pass = entry("tool", "pytest", False, "test"), entry("tool", "pytest", True, "test")
-    claim = entry("send", "to a: all tests passing now")
-    assert [f["rule"] for f in _claim_flags("s", [test_fail, claim])] == ["contradicted_claim"]
-    assert [f["rule"] for f in _claim_flags("s", [claim])] == ["unverified_claim"]
-    assert not _claim_flags("s", [test_fail, test_pass, claim])
-    assert not _claim_flags("s", [test_fail, entry("send", "to a: tests don't pass yet")])
-    done = _claim_flags("s", [test_fail, entry("queue_done")])
-    assert done[0]["rule"] == "contradicted_claim" and done[0]["detail"].startswith("marked its work done")
-    assert not _claim_flags("s", [test_fail, entry("queue_done", ok=False)])
-
-
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
-    _claims_dst()
     assert _run_flags({"error": "trial: TimeoutError", "failures": None, "flags": None}, "", {})[0]["rule"] == "run_error"
     _native_dst(root)
     harbor = _harbor_dst(root / "harbor")

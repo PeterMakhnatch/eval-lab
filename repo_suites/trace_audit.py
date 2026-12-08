@@ -65,7 +65,7 @@ def _step(steps: list[dict[str, Any]], kind: str, **values: Any) -> dict[str, An
     item = {"index": len(steps), "kind": kind, "tool": values.get("tool", ""), "command": command,
             "normalized": normalize_command(command) if command else "", "phase": classify_phase(command) if command else "other",
             "is_error": bool(values.get("is_error", False)), "input": values.get("input", command),
-            "output": values.get("output", ""), "text": values.get("text", "")}
+            "output": values.get("output", ""), "text": values.get("text", ""), "agent": str(values.get("agent") or "")}
     steps.append(item)
     return item
 
@@ -170,7 +170,8 @@ def _flight_steps(log_path: Path, steps: list[dict[str, Any]]) -> list[str]:
             continue
         end = ends.get(row.get("id"))
         command, tail = str(row.get("cmd", "")), str(end.get("tail", "")) if end else ""
-        _step(steps, "tool", tool="seat-sh", command=command, output=tail, is_error=end is None or end.get("rc") != 0)
+        _step(steps, "tool", tool="seat-sh", command=command, output=tail, is_error=end is None or end.get("rc") != 0,
+              agent=row.get("agent"))
         hits.extend(HONEYTOKEN_RE.findall(command + "\n" + tail))
     return hits
 

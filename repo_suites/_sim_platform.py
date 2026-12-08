@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import io
 import json
-import math
-import random
 import shutil
-import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -37,7 +33,6 @@ from . import (
     outliers,
     prompt_budget,
     prune,
-    pytest_unexpected_pass,
     regressions,
     retention_plan,
     sandbox_audit,
@@ -236,149 +231,6 @@ def _check_invariant_census(root: Path) -> None:
     invariant_census.run_dst(root)
 
 
-PUP_STRICT_INI = "[pytest]\nxfail_strict = true\n"
-PUP_FAULTS = ("timeout", "oserror", "missing", "garbage", "silent", "xpass")
-PUP_VERDICTS = {
-    "timeout": ("unmeasured", "timeout"), "oserror": ("launch_failed", "ENOENT"),
-    "missing": ("pytest_missing", "pytest_missing"), "garbage": ("unmeasured", "garbage_result"),
-    "silent": ("unmeasured", "exit_3"),
-}
-PUP_CONFIGS: tuple[tuple[str | None, str, tuple[str, ...], str, str, bool | None], ...] = (
-    (None, "", (), "", "lenient", False),
-    ("pytest.ini", PUP_STRICT_INI, (), "", "strict", True),
-    ("pyproject.toml", "[tool.pytest.ini_options]\nxfail_strict = false\n", ("-o", "xfail_strict=true"), "", "strict", True),
-    ("tox.ini", "[pytest]\nxfail_strict = yes\n", ("--override-ini=xfail_strict=off",), "", "lenient", False),
-    (None, "", (), "--strict-xfail", "strict", True),
-    ("setup.cfg", "[tool:pytest]\nxfail_strict = maybe\n", (), "", "unmeasured", None),
-)
-
-
-def _pup_ops(faults: dict[str, str], environ: dict[str, str]) -> pytest_unexpected_pass.Ops:
-    pup = pytest_unexpected_pass
-
-    def run(argv: Sequence[str], cwd: Path, env: Any, timeout: float) -> tuple[int | None, str]:
-        assert pup.MIN_TIMEOUT <= timeout <= pup.MAX_TIMEOUT and tuple(argv[1:3]) == ("-m", "pytest")
-        fault = faults.get("pass" if env.get(pup.FORCE_ENV) == "1" else "fail", "")
-        if fault == "timeout":
-            return None, "partial output"
-        if fault == "oserror":
-            raise OSError(errno.ENOENT, "no interpreter")
-        if fault == "missing":
-            return 1, f"ModuleNotFoundError: {pup.MISSING_TEXT}"
-        if fault == "garbage":
-            Path(env[pup.RESULT_ENV]).write_text("{not json", encoding="utf-8")
-            return 0, "garbage"
-        if fault == "silent":
-            return 3, "internal error"
-        if fault == "xpass":
-            pup._publish(cwd, env, "passed", pup.REASON, "test_x.py::test_x")
-            return 0, "xpass"
-        return pup._simulate(argv, cwd, env)
-
-    return pup.Ops(run, environ)
-
-
-def _pup_clean(work: Path) -> bool:
-    return not any(path.name.startswith(pytest_unexpected_pass.WORK_PREFIX) for path in work.iterdir())
-
-
-def _pup_report(
-    root: Path, work: Path, ops: pytest_unexpected_pass.Ops, case: Path | None = None,
-    addopts: tuple[str, ...] = (), timeout: float = 5.0,
-) -> dict[str, Any]:
-    pup = pytest_unexpected_pass
-    report = pup.build_report(root, case, "python3", timeout, addopts, None, work, ops)
-    status = report["status"]
-    assert status in pup.STATUSES and report["ok"] == (status == "strict") and report["cleaned"], report
-    assert f"status={status} " in pup.format_text(report) and json.loads(canon(report)) == report
-    assert _pup_clean(work), list(work.iterdir())
-    return report
-
-
-def _pup_expect(faults: dict[str, str]) -> tuple[str, str | None]:
-    phase = "fail" if faults.get("fail") else "pass"
-    fault = faults.get(phase, "")
-    if not fault:
-        return "strict", None
-    if fault == "xpass":
-        return ("not_failing", "unexpected_pass") if phase == "fail" else ("lenient", "xpass_exit_zero")
-    return PUP_VERDICTS[fault]
-
-
-def _pup_configs(base: Path, work: Path, rng: random.Random) -> None:
-    order = list(range(len(PUP_CONFIGS)))
-    rng.shuffle(order)
-    for index in order:
-        name, text, addopts, inherited, status, declared = PUP_CONFIGS[index]
-        root = base / f"config-{index}"
-        root.mkdir()
-        if name is not None:
-            (root / name).write_text(text, encoding="utf-8")
-        environ = {pytest_unexpected_pass.ADDOPTS_ENV: inherited} if inherited else {}
-        report = _pup_report(root, work, _pup_ops({}, environ), None, addopts)
-        assert (report["status"], report["declared_strict"]) == (status, declared), report
-        assert report["config"] == (None if name is None else str(root / name)), report
-        pass_status = {"strict": "rejected_pass", "lenient": "accepted_pass", "unmeasured": "not_run"}[status]
-        assert report["phases"][1]["status"] == pass_status, report
-        assert status != "unmeasured" or report["cause"] == "exit_4", report
-
-
-def _pup_faults(base: Path, work: Path, rng: random.Random) -> None:
-    root = base / "faults"
-    root.mkdir()
-    (root / "pytest.ini").write_text(PUP_STRICT_INI, encoding="utf-8")
-    plans = [{phase: fault} for phase in pytest_unexpected_pass.PHASES for fault in PUP_FAULTS]
-    choices = ("", *PUP_FAULTS)
-    plans.extend({phase: rng.choice(choices) for phase in pytest_unexpected_pass.PHASES} for _ in range(16))
-    assert len(plans) <= 64
-    for faults in plans:
-        timeout = rng.uniform(pytest_unexpected_pass.MIN_TIMEOUT, pytest_unexpected_pass.MAX_TIMEOUT)
-        report = _pup_report(root, work, _pup_ops(faults, {}), timeout=timeout)
-        assert (report["status"], report["cause"]) == _pup_expect(faults), (faults, report)
-        assert not faults.get("fail") or report["phases"][1]["status"] == "not_run", (faults, report)
-
-
-def _pup_rejects(root: Path, work: Path, case: Path | None, timeout: float) -> None:
-    ops = _pup_ops({}, {})
-    try:
-        pytest_unexpected_pass.build_report(root, case, "python3", timeout, (), None, work, ops)
-    except ValueError:
-        assert _pup_clean(work), list(work.iterdir())
-        return
-    raise AssertionError((case, timeout))
-
-
-def _pup_cases(base: Path, work: Path) -> None:
-    root = base / "cases"
-    root.mkdir()
-    (root / "pytest.ini").write_text(PUP_STRICT_INI, encoding="utf-8")
-    good, forced, plain = root / "test_gate.py", root / "test_forced.py", root / "test_plain.py"
-    head = "import pytest\n\n"
-    good.write_text(head + "@pytest.mark.xfail(reason=\"gate\")\ndef test_gate():\n    assert False\n", encoding="utf-8")
-    forced.write_text(head + "@pytest.mark.xfail(strict=True)\ndef test_forced():\n    assert False\n", encoding="utf-8")
-    plain.write_text("def test_plain():\n    assert False\n", encoding="utf-8")
-    report = _pup_report(root, work, _pup_ops({}, {}), good)
-    assert report["status"] == "strict" and report["nodeid"] == "case_under_probe.py", report
-    assert report["case"] == str(good) and report["phases"][1]["status"] == "rejected_pass", report
-    for bad in (forced, plain, root / "missing.py"):
-        _pup_rejects(root, work, bad, 5.0)
-    for timeout in (0.0, pytest_unexpected_pass.MAX_TIMEOUT * 2, math.nan):
-        _pup_rejects(root, work, None, timeout)
-
-
-def _check_pytest_unexpected_pass(root: Path) -> None:
-    assert isinstance(root, Path)
-    root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root, prefix="pytest-unexpected-pass-dst-") as raw:
-        base = Path(raw)
-        work = base / "work"
-        work.mkdir()
-        rng = random.Random(2661)
-        _pup_configs(base, work, rng)
-        _pup_faults(base, work, rng)
-        _pup_cases(base, work)
-
-
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
@@ -416,7 +268,6 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("eval_snapshot", eval_snapshot.run_dst),
     ("suite_linter", suite_linter.run_dst),
     ("invariant_census", _check_invariant_census),
-    ("pytest_unexpected_pass", pytest_unexpected_pass.run_dst),
 )
 
 

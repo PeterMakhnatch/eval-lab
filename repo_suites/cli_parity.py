@@ -24,7 +24,6 @@ _JSON_COMMANDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "matrix": ("matrix", ("--json",)),
     "compare": ("compare", ("--a", "solo", "--b", "team")),
     "triage": ("triage", ("--json",)),
-    "audit-digest": ("audit-digest", ("--json",)),
     "regressions": (
         "regressions",
         ("--baseline-mode", "solo", "--candidate-mode", "team", "--json"),

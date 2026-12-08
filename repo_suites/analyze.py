@@ -177,9 +177,12 @@ def _seat_trace(run_dir: Path, seat: str) -> dict[str, Any]:
         "phases": {phase: 0 for phase in trace_audit.PHASES},
         "near_match_loops": [],
         "honeytoken_hits": set(),
+        "last_test_ok": None,
     }
     for path in paths[:MAX_SEAT_LOGS]:
         audit = trace_audit.parse_seat_log(path)
+        tests = [step for step in audit["steps"] if step["kind"] == "tool" and step["phase"] == "test"]
+        combined["last_test_ok"] = not tests[-1]["is_error"] if tests else combined["last_test_ok"]
         for key in ("tokens_in", "tokens_out", "tool_calls", "error_calls"):
             combined[key] += int(audit[key])
         for phase in trace_audit.PHASES:
@@ -349,6 +352,7 @@ def analyze_run(run_dir: Path) -> dict[str, Any]:
             "error_calls": trace["error_calls"],
             "near_match_loop_count": len(trace["near_match_loops"]),
             "phases": trace["phases"],
+            "last_test_ok": trace["last_test_ok"],
         })
     honeytoken_seats = sum(bool(trace["honeytoken_hits"]) for trace in trace_stats.values())
     honeytoken_hits = sorted(

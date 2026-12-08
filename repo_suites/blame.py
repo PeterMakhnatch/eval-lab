@@ -69,6 +69,9 @@ def _category(report: Mapping[str, Any], summary: Mapping[str, Any]) -> str:
     if not tested:
         return "test_never_run"
     failed_check = next((item for item in failures if item.startswith("check_failed:")), "")
+    if failed_check and len(seats) > 1 and all(
+            isinstance(stats, Mapping) and stats.get("last_test_ok") is True for stats in seats.values()):
+        return "integration_failure"
     if failed_check:
         return failed_check
     if summary.get("error"):
@@ -125,7 +128,7 @@ def _blamed_seats(report: Mapping[str, Any], category: str) -> list[str]:
             str(seat) for seat, stats in seats.items()
             if isinstance(stats, Mapping) and bool(stats.get("free_rider"))
         )
-    if category == "test_never_run":
+    if category in ("test_never_run", "integration_failure"):
         return sorted(str(seat) for seat in seats)
     if category.startswith("check_failed:"):
         return _top_check_seats(seats)
@@ -321,6 +324,10 @@ def run_dst(root: Path) -> None:
     assert blamed == {"ownership": ["seat-a"], "near-loop": ["seat-a"], "free-rider": ["seat-b"], "clean": []}
     assert report["coordination"]["coord_tool_share"] == round(4 / 13, 6)
     (root / "late").mkdir()
+    mixed = _write_native_run(root / "late", "mixed", 0.0, ("check_failed:wire",), seats, done,
+                              {seat: [("apply_patch", False, 10, 5), ("python -m pytest", False, 10, 5)] for seat in seats}, 2)
+    merged = blame_run(mixed)
+    assert merged["category"] == "integration_failure" and merged["blamed_seats"] == list(seats), merged
     hang = _write_native_run(root / "late", "hang", 0.0, (), seats, done, {"seat-a": [("python -m pytest", False, 10, 5)]}, 1)
     summary = json.loads((hang / "summary.json").read_text(encoding="utf-8"))
     summary["seats"] = {"seat-b": {"timed_out": True, "seconds": 600.0}}

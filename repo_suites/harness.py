@@ -145,7 +145,7 @@ def oracle_replies(solution: Path) -> list[str]:
     apply = (
         'if [ "${AGENT_ID:-a0}" != a0 ]; then echo "a0 applies the reference solution"; exit 0; fi\n'
         'U=""; [ -z "${UNITS_DIR:-}" ] || U="$UNITS_DIR/../bin/units"\n'
-        'ID=""; [ -z "$U" ] || ID=$("$U" add "apply the reference solution" | awk \'{print $2}\') && "$U" claim "$ID"\n'
+        'ID=""; [ -z "$U" ] || ID=$("$U" add "apply the reference solution" | awk \'NR==1{print $2}\') && "$U" claim "$ID"\n'
         f"tar -C {shlex.quote(str(solution))} -cf - . | ./seat-sh {shlex.quote(unpack)}\n"
         f"{check}"
         '[ -z "$U" ] || "$U" done "$ID" "applied the reference solution"'

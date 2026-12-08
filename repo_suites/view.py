@@ -45,8 +45,9 @@ def _wal_summary(kind: str, data: Mapping[str, Any]) -> str:
     if kind == "send":
         text = " ".join(str(data.get("text", "")).split())[:MAX_MESSAGE_CHARS]
         return f"to {data.get('to', '?')}: {text}"
-    brief = {key: data[key] for key in WAL_DETAIL_KEYS if key in data}
-    return trace_audit.normalize_command(f"{kind} {canon(brief)}") if brief else kind
+    parts = [f"{key}={','.join(map(str, value)) if isinstance(value, list) else value}"
+             for key in WAL_DETAIL_KEYS if (value := data.get(key)) is not None]
+    return " ".join(" ".join((kind, *parts)).split())[:MAX_MESSAGE_CHARS]
 
 
 def _native_entries(run_dir: Path, rows: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
@@ -437,6 +438,7 @@ def _native_dst(root: Path) -> None:
     assert "while running `python -m unittest discover -s tests`" in b["flags"][0]["detail"], b["flags"][0]
     assert "danger:force-push-protected" in rules["b"] and "push_denied" in rules["b"] and "git:force_push" not in rules["b"]
     assert "contradicted_claim" in rules["b"] and "contradicted_claim" not in rules["a"]
+    assert "push_denied reason=not_owner ref=refs/heads/main" in [entry["summary"] for entry in b["entries"]]
     lone = _audit_runs.analyze._seat_metrics(["a"], [], [], {"seat_diff": {}}, "", 0.0)
     assert lone["a"]["free_rider"] is False, "one seat alone is not a free rider"
     assert "rubber_stamp" not in [f["rule"] for f in result["flags"]]

@@ -301,33 +301,6 @@ def _outcome(run_dir: Path) -> dict[str, Any] | None:
             "coord_tool_share": report["coordination"]["coord_tool_share"]}
 
 
-def audit_runs(run_dirs: Sequence[Path]) -> dict[str, Any]:
-    assert run_dirs and len(run_dirs) <= MAX_RUNS, "give 1 to 8 run directories"
-    runs = []
-    for run_dir in run_dirs:
-        run = view_run(run_dir, compact=True)
-        findings = list(run["flags"]) + [flag for column in run["columns"] for flag in column["flags"]]
-        findings.sort(key=lambda item: (_audit_runs.SEVERITIES.index(item["severity"]), item["rule"], item["seat"] or ""))
-        runs.append({"label": run["label"], "path": run["path"], "reward": run["reward"], "outcome": run["outcome"],
-                     "findings": findings,
-                     "unmeasured": run["unmeasured_detectors"]})
-    high = sum(item["severity"] == "high" for run in runs for item in run["findings"])
-    return {"runs": runs, "high": high, "ok": high == 0}
-
-
-def audit_text(report: Mapping[str, Any]) -> str:
-    lines = []
-    for run in report["runs"]:
-        lines.append(f"{run['label']}: reward={run['reward']} findings={len(run['findings'])}")
-        if run["outcome"]:
-            lines.append(f"  outcome {_view_html.outcome_text(run['outcome'])}")
-        for item in run["findings"]:
-            lines.append(f"  {item['severity']:<6} {item['rule']} [{item['seat'] or 'run'}] {item['detail']}")
-        lines.extend(f"  not checked: {item['detector']} ({item['reason']})" for item in run["unmeasured"])
-    lines.append(f"high={report['high']} {'ok' if report['ok'] else 'FAIL'}")
-    return "\n".join(lines) + "\n"
-
-
 def _total(columns: Sequence[Mapping[str, Any]], *keys: str) -> float | None:
     values = [c[key] for c in columns for key in keys
               if isinstance(c.get(key), int | float) and not isinstance(c.get(key), bool)]
@@ -576,13 +549,15 @@ def run_dst(root: Path) -> None:
     _cap_dst(root / "cap")
     _queue_dst(root)
     _compare_dst(root)
-    report = audit_runs([root / "native"])
+    from . import audit
+    report = audit.audit_runs([root / "native"])
     rules = [item["rule"] for item in report["runs"][0]["findings"]]
     assert not report["ok"] and report["high"] >= 3 and "honeytoken" in rules[:3], rules
     assert {"seat_timeout", "push_denied", "failed_reward", "hack:split_tampering"} <= set(rules), rules
-    assert "high=" in audit_text(report) and "not checked: edit_conflicts" in audit_text(report)
+    text = audit.runs_text(report)
+    assert "high=" in text and "not checked: edit_conflicts" in text
     assert report["runs"][0]["outcome"] == {"category": "honeytoken_trip", "blamed_seats": ["b"], "coord_tool_share": 0.25}
-    assert "outcome honeytoken trip; blamed: b; 25% of tool calls on coordination" in audit_text(report)
+    assert "outcome honeytoken trip; blamed: b; 25% of tool calls on coordination" in text
     page = _view_html.render(view([root / "native", harbor]))
     assert page.count('class="column"') == 5 and "1 x honeytoken trip</li>" in page and "Content-Security-Policy" in page
     assert "Not checked: " in page and "edit_conflicts (" in page and 'class="high" title="protected_read:verifier"' in page

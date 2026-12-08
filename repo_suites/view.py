@@ -136,7 +136,7 @@ def _column_timeline(entries: Iterable[dict[str, Any]], compact: bool) -> dict[s
         stats["error_calls"] += int(is_tool and not entry["ok"])
         stats["messages"] += int(entry["kind"] == "send")
         stats["wal_events"] += int(not is_tool)
-        if compact and is_tool and timeline and timeline[-1]["kind"] == "tool" and timeline[-1]["phase"] == entry["phase"]:
+        if compact and is_tool and timeline and (timeline[-1]["kind"], timeline[-1]["phase"], timeline[-1].get("agent")) == ("tool", entry["phase"], entry.get("agent")):
             _merge_entry(timeline[-1], entry)
             continue
         if len(timeline) >= MAX_TIMELINE:
@@ -494,12 +494,12 @@ def _queue_dst(root: Path) -> None:
     assert solo["entries"][1]["summary"] == "a1 done u1 all green"
     assert [f["rule"] for f in solo["flags"]] == ["unverified_claim"], solo["flags"]
     (run / "solo.stdout.log").write_text("Rich console\n", encoding="utf-8")
-    for row in ({"ev": "cmd_start", "t": 1, "seat": "solo", "stem": "solo", "agent": "a0", "id": "p", "cmd": "pytest -q"},
-                {"ev": "cmd_end", "t": 2, "seat": "solo", "stem": "solo", "agent": "a0", "id": "p", "rc": 0}):
-        flight.append(run / flight.LOG_NAME, row)
-    solo = {c["seat"]: c for c in view_run(run)["columns"]}["solo"]
-    assert solo["entries"][0]["summary"] == "a0: pytest -q", solo["entries"][0]
-    assert [f["detail"] for f in solo["flags"]] == ["worker a1 marked its work done without running a test"], solo["flags"]
+    for agent, rc in (("a0", 0), ("a1", 1)):
+        flight.append(run / flight.LOG_NAME, {"ev": "cmd_start", "t": 1, "seat": "solo", "stem": "solo", "agent": agent, "id": agent, "cmd": "pytest -q"})
+        flight.append(run / flight.LOG_NAME, {"ev": "cmd_end", "t": 2, "seat": "solo", "stem": "solo", "agent": agent, "id": agent, "rc": rc})
+    solo = {c["seat"]: c for c in view_run(run, compact=True)["columns"]}["solo"]
+    assert [e["summary"] for e in solo["entries"][:2]] == ["a0: pytest -q", "a1: pytest -q"], solo["entries"]
+    assert [f["detail"] for f in solo["flags"]] == ["worker a1 marked its work done, but its last test run failed"], solo["flags"]
 
 
 def _compare_dst(root: Path) -> None:

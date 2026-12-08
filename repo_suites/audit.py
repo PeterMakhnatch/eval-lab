@@ -15,6 +15,7 @@ from typing import Any
 
 from . import (
     builder,
+    hack_bench,
     harbor_import,
     mutation_probe,
     rt_common,
@@ -323,6 +324,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="run the static task-bundle checks; default: freshly generated built-in suites")
     parser.add_argument("--tasks", action="store_true",
                         help="validate each task: gold passes, seed and single-seat gold fail, file rollbacks are caught, checks pass in either order")
+    parser.add_argument("--hacks", action="store_true",
+                        help="plant each known reward hack and a few clean controls in every task (or --task) and report what verify and audit catch")
     parser.add_argument("--json", action="store_true")
     return parser
 
@@ -347,6 +350,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.runs:
         rrep = view.audit_runs(args.runs)
         return _emit(rrep, args.json, view.audit_text(rrep), rrep["ok"])
+    if args.hacks:
+        krep = hack_bench.build_report((args.task,) if args.task else ())
+        return _emit(krep, args.json, hack_bench.format_text(krep), krep["ok"])
     if args.tasks:
         trep, text = _tasks_report(args.task)
         return _emit(trep, args.json, text, trep["ok"])

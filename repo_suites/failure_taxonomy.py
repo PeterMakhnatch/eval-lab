@@ -173,7 +173,7 @@ def format_taxonomy_md(report: Mapping[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.failure_taxonomy")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify failure-taxonomy")
     parser.add_argument("--db", required=True, type=Path)
     for name in ("task", "mode", "model"):
         parser.add_argument(f"--{name}")

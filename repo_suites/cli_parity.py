@@ -18,15 +18,15 @@ MAX_OUTPUT_CHARS = 4_000_000
 UNKNOWN_COMMAND = "__cli_parity_unknown__"
 _JSON_COMMANDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "store": ("store", ("stats",)),
-    "health": ("health", ()),
-    "economics": ("econ", ()),
+    "health": ("verify", ("health",)),
+    "economics": ("verify", ("econ",)),
     "doctor": ("doctor", ("--json",)),
-    "matrix": ("matrix", ("--json",)),
-    "compare": ("compare", ("--a", "solo", "--b", "team")),
-    "triage": ("triage", ("--json",)),
+    "matrix": ("verify", ("matrix", "--json")),
+    "compare": ("verify", ("compare", "--a", "solo", "--b", "team")),
+    "triage": ("verify", ("triage", "--json")),
     "regressions": (
-        "regressions",
-        ("--baseline-mode", "solo", "--candidate-mode", "team", "--json"),
+        "verify",
+        ("regressions", "--baseline-mode", "solo", "--candidate-mode", "team", "--json"),
     ),
 }
 
@@ -48,14 +48,14 @@ def _decode_canonical(output: str) -> Any:
     return value
 
 
-def _help_row(command: str, module_name: str) -> dict[str, Any]:
-    assert command and module_name
+def _help_row(prefix: tuple[str, ...], module_name: str) -> dict[str, Any]:
+    assert prefix and module_name
     module = importlib.import_module("." + module_name, cli.__package__)
     assert callable(getattr(module, "main", None))
     stdout, stderr = StringIO(), StringIO()
     with redirect_stdout(stdout), redirect_stderr(stderr):
         try:
-            result = cli.main([command, "--help"])
+            result = cli.main([*prefix, "--help"])
         except SystemExit as exc:
             result = exc.code
     assert type(result) is int
@@ -63,7 +63,7 @@ def _help_row(command: str, module_name: str) -> dict[str, Any]:
     assert len(output) <= MAX_OUTPUT_CHARS and len(errors) <= MAX_OUTPUT_CHARS
     clean = result == 0 and bool(output.strip()) and not errors
     return {
-        "command": command,
+        "command": " ".join(prefix),
         "module": module_name,
         "help_exit": result,
         "ok": clean,
@@ -158,12 +158,13 @@ def _json_row(name: str, db: Path) -> dict[str, Any]:
 def verify_cli_parity(root: Path) -> dict[str, Any]:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
-    assert 0 < len(cli.MODULES) <= MAX_MODULES
-    modules = [_help_row(command, cli.MODULES[command]) for command in sorted(cli.MODULES)]
+    points = cli.entry_points()
+    assert 0 < len(points) <= MAX_MODULES
+    modules = [_help_row(prefix, module) for prefix, module in points]
     unknown = _unknown_row()
     db = _seed_db(root)
     json_rows = [_json_row(name, db) for name in sorted(_JSON_COMMANDS)]
-    assert len(modules) == len(cli.MODULES) and len(json_rows) == len(_JSON_COMMANDS)
+    assert len(modules) == len(points) and len(json_rows) == len(_JSON_COMMANDS)
     return {
         "ok": all(row["ok"] for row in modules),
         "root": str(root),
@@ -231,14 +232,14 @@ def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
     report = verify_cli_parity(root / "direct")
-    assert isinstance(report["ok"], bool) and len(report["modules"]) == len(cli.MODULES)
+    assert isinstance(report["ok"], bool) and len(report["modules"]) == len(cli.entry_points())
     assert report["ok"] == all(row["ok"] for row in report["modules"])
     assert [row["name"] for row in report["json"]] == sorted(_JSON_COMMANDS)
     assert all(row["exit_code"] == 0 for row in report["json"])
     assert report["unknown"]["exit_code"] == 2
     expected = 0 if report["ok"] else 1
     rendered = format_cli_parity_md(report)
-    assert rendered.startswith("# CLI parity\n") and "| economics | econ | 0 |" in rendered
+    assert rendered.startswith("# CLI parity\n") and "| economics | verify | 0 |" in rendered
     with redirect_stdout(StringIO()) as output:
         assert main(["--root", str(root / "json"), "--json"]) == expected
     cli_report = _decode_canonical(output.getvalue())

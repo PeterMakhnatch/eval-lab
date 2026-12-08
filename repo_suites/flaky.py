@@ -188,7 +188,7 @@ def format_flaky_md(report: Mapping[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.flaky", description="Rank groups by verdict variability.")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify flaky", description="Rank groups by verdict variability.")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--task")
     parser.add_argument("--mode")

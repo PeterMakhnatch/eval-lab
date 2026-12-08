@@ -197,7 +197,7 @@ def format_triage_md(report: Mapping[str, Any]) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.triage")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify triage")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--runs", type=Path)
     parser.add_argument("--top", type=int, default=10)

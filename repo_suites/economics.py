@@ -179,7 +179,7 @@ def format_economics_md(report: Mapping[str, Any]) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.economics")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify econ")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--kind", choices=KINDS, default="both")
     parser.add_argument("--task")

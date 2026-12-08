@@ -147,7 +147,7 @@ def _format_text(report: Mapping[str, Any]) -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m repo_suites.coverage_matrix",
+        prog="python -m repo_suites verify coverage-matrix",
         description="Count recorded runs per declared task, mode and model. Each distinct run counts once per model, "
                     "regardless of its reward. Unknown models are not runnable. Coverage counts filled run slots.",
     )

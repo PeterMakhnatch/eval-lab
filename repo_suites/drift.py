@@ -144,7 +144,7 @@ def format_drift_md(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.drift")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify drift")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--window", type=int, default=20)
     parser.add_argument("--mode")

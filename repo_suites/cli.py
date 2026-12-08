@@ -18,27 +18,30 @@ MODULES = {
     "run": "runner",
     "monitor": "monitor",
     "store": "store",
-    "compare": "compare",
-    "econ": "economics",
     "view": "view",
-    "health": "health",
-    "matrix": "matrix",
-    "budget": "budget",
     "doctor": "doctor",
-    "drift": "drift",
-    "triage": "triage",
-    "regressions": "regressions",
     "cli-parity": "cli_parity",
-    "outliers": "outliers",
-    "flaky": "flaky",
-    "sla-report": "sla_report",
-    "prompt-budget": "prompt_budget",
+    "verify": "verify_report",
+}
+
+REPORTS = {
+    "budget": "budget",
+    "compare": "compare",
     "cost-forecast": "cost_forecast",
     "coverage-matrix": "coverage_matrix",
-    "failure-taxonomy": "failure_taxonomy",
+    "drift": "drift",
+    "econ": "economics",
     "eval-snapshot": "eval_snapshot",
+    "failure-taxonomy": "failure_taxonomy",
+    "flaky": "flaky",
+    "health": "health",
+    "matrix": "matrix",
+    "outliers": "outliers",
     "probe-calibration": "probe_calibration",
-    "verify": "verify_report",
+    "prompt-budget": "prompt_budget",
+    "regressions": "regressions",
+    "sla-report": "sla_report",
+    "triage": "triage",
 }
 
 
@@ -48,7 +51,12 @@ PRODUCT = (
     ("audit", "check task suites before a run, and finished runs for cheating, hangs and false claims"),
     ("view", "show recorded runs side by side, one column per seat, as an HTML timeline"),
 )
-SUPPORT = ("generate", "sim", "store", "monitor", "doctor", "docker-smoke")
+SUPPORT = ("generate", "sim", "store", "monitor", "doctor", "docker-smoke", "cli-parity")
+
+
+def entry_points() -> list[tuple[tuple[str, ...], str]]:
+    points = [((command,), module) for command, module in sorted(MODULES.items())]
+    return points + [(("verify", report), module) for report, module in sorted(REPORTS.items())]
 
 
 def usage() -> str:
@@ -56,8 +64,7 @@ def usage() -> str:
     lines = ["usage: python -m repo_suites <command> [args]", "", "Commands:"]
     lines.extend(f"  {name.ljust(width)}  {text}" for name, text in PRODUCT)
     lines.extend(("", "Supporting: " + ", ".join(SUPPORT)))
-    rest = sorted(set(MODULES) - {name for name, _ in PRODUCT} - set(SUPPORT))
-    lines.extend(("Being folded into the 4 commands: " + ", ".join(rest), "",
+    lines.extend(("Warehouse reports, as verify <report> --db DB: " + ", ".join(sorted(REPORTS)), "",
                   "Run python -m repo_suites <command> --help for its options."))
     return "\n".join(lines) + "\n"
 
@@ -166,8 +173,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if command == "generate":
             return _generate(rest)
-        if command in MODULES:
-            module = importlib.import_module("." + MODULES[command], __package__)
+        if command == "verify" and rest and rest[0] in REPORTS:
+            command, rest = f"verify {rest[0]}", rest[1:]
+        name = REPORTS.get(command.removeprefix("verify ")) if command.startswith("verify ") else MODULES.get(command)
+        if name is not None:
+            module = importlib.import_module("." + name, __package__)
             result = module.main(rest)
             return int(result or 0)
         raise UsageError(f"unknown command: {command}")

@@ -148,7 +148,7 @@ def format_health_md(report: Mapping[str, Any]) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.health")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify health")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--sat-threshold", type=float, default=0.95)
     parser.add_argument("--min-runs", type=int, default=5)

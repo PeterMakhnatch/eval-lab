@@ -215,7 +215,7 @@ def format_sla_md(report: Mapping[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.sla_report", description="Check run-level SLAs.")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify sla-report", description="Check run-level SLAs.")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--max-wall", type=float, default=DEFAULT_MAX_WALL)
     parser.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)

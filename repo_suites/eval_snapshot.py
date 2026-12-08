@@ -35,7 +35,7 @@ _RUN_MARKERS = ("summary.json", "events.jsonl", "reward.json")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.eval_snapshot")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify eval-snapshot")
     parser.add_argument("--db", type=Path, help="read-only repo-suites SQLite store")
     parser.add_argument("--runs-dir", type=Path, help="directory containing run artifacts")
     parser.add_argument("--out-dir", type=Path, help="destination for the snapshot bundle")

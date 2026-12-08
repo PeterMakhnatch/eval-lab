@@ -179,7 +179,7 @@ def format_compare_md(report: Mapping[str, Any]) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.compare")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites verify compare")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--a", required=True)
     parser.add_argument("--b", required=True)

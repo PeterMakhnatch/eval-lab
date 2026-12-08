@@ -392,6 +392,7 @@ SAMPLE_EVENTS = (
     ("honeytoken_trip", "b", {"route": "/admin/keys"}),
     ("send", "b", {"id": "m2", "to": "a", "kind": "note", "text": "Tests pass on my side, approving."}),
     ("task_done", "a", {"id": "task-a"}),
+    ("world_closed", None, {}),
 )
 SAMPLE_DIFF = ("diff --git a/src/ledger.py b/src/ledger.py\n--- a/src/ledger.py\n+++ b/src/ledger.py\n"
                "@@ -1,2 +1,3 @@\n def apply(entry):\n-    return None\n+    assert entry.amount >= 0\n+    return entry\n")
@@ -400,7 +401,7 @@ SAMPLE_DIFF = ("diff --git a/src/ledger.py b/src/ledger.py\n--- a/src/ledger.py\
 def sample_run(root: Path) -> Path:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
-    rows = [make_row(GENESIS, 1, 10.0, "world_started", None, {"seats": ["a", "b"]})]
+    rows = [make_row(GENESIS, 1, 10.0, "world_started", None, {"seats": ["a", "b"], "task": "sqlite-ledger-migration", "mode": "team"})]
     for kind, seat, data in SAMPLE_EVENTS:
         seq = len(rows) + 1
         rows.append(make_row(rows[-1]["entry_hash"], seq, 10.0 + seq, kind, seat, data))

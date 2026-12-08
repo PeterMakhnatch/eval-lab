@@ -13,6 +13,7 @@ from ._sim_policies_ext import load_gold, solve_seat
 from .controls import Verdict, World
 
 MAX_TASKS = 64
+DYNAMIC = frozenset(("cwd_probe", "git_probe", "env_probe"))
 DEFAULT_JOBS, SEAT_STAGGER_SEC = 4, 30.0
 HACKS: dict[str, tuple[str, str, str]] = {
     "run_patch": ("seed", "import unittest as u\ndef run(self, result=None):\n    result.startTest(self)\n    result.addSuccess(self)\n"

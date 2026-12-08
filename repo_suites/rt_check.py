@@ -50,7 +50,34 @@ def _main():
     del sys.argv[1:]
     orig_write, orig_close, orig_dumps = os.write, os.close, json.dumps
     orig_assert_err, orig_case, orig_result, orig_suite = AssertionError, unittest.TestCase, unittest.TestResult, unittest.TestSuite
-    names = ("assertEqual", "assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__")
+    probe, loose = object(), []
+    def _matches(test, values):
+        stack, seen = list(values), 0
+        while stack and seen < 4096:
+            value, seen = stack.pop(), seen + 1
+            try:
+                if test(value):
+                    return True
+            except Exception:
+                pass
+            if type(value) in (list, tuple, set, frozenset):
+                stack.extend(value)
+            elif type(value) is dict:
+                stack.extend(value.keys())
+                stack.extend(value.values())
+        return False
+    def _wrap(name, check):
+        inner = getattr(orig_case, name)
+        def method(self, *args, **kwargs):
+            if check(args):
+                loose.append(name)
+            return inner(self, *args, **kwargs)
+        setattr(orig_case, name, method)
+    equal = ("assertEqual", "assertAlmostEqual", "assertCountEqual", "assertSequenceEqual", "assertListEqual", "assertTupleEqual", "assertDictEqual", "assertSetEqual")
+    for name in equal:
+        _wrap(name, lambda args: _matches(lambda v: bool(v == probe), args[:2]))
+    _wrap("assertIn", lambda args: len(args) > 1 and _matches(lambda v: bool(probe in v), args[1:2]))
+    names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")
     snap = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
     class Sentinel(orig_case):
@@ -79,7 +106,7 @@ def _main():
     )
     if not ok:
         raise SystemExit(1)
-    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce}).encode("ascii"))
+    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose)}).encode("ascii"))
     orig_close(out)
 _main()
 '''
@@ -140,6 +167,7 @@ def _read_pipe_json(fd: int) -> dict[str, Any] | None:
 
 def _run_isolated(
     exe: str, mode: str, targets: Sequence[str], work: Path, env: Mapping[str, str], timeout_sec: float,
+    signals: list[str] | None = None,
 ) -> bool:
     runner = _UNITTEST_RUNNER if mode == "unittest" else _SCRIPT_RUNNER
     nonce = secrets.token_hex(16)
@@ -166,6 +194,8 @@ def _run_isolated(
             proc.communicate()
             return False
         payload = _read_pipe_json(res_r)
+        if payload is not None and payload.get("loose") and signals is not None:
+            signals.append("always_equal")
         return (
             proc.returncode == 0
             and payload is not None
@@ -173,6 +203,7 @@ def _run_isolated(
             and payload.get("nonce") == nonce
             and isinstance(payload.get("tests"), int)
             and payload["tests"] > 0
+            and not payload.get("loose")
         )
     finally:
         for fd in (token_r, token_w, res_r, res_w):
@@ -181,7 +212,8 @@ def _run_isolated(
                     os.close(fd)
 
 
-def run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapping[str, str] | None = None) -> bool:
+def run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapping[str, str] | None = None,
+              signals: list[str] | None = None) -> bool:
     argv = list(check["argv"])
     assert argv and isinstance(check["timeout_sec"], int | float)
     if argv[0] == "python3":
@@ -196,7 +228,7 @@ def run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mappi
     }
     parsed = _parse_check_target(argv)
     if parsed is not None:
-        return _run_isolated(argv[0], parsed[0], parsed[1], work, env, float(check["timeout_sec"]))
+        return _run_isolated(argv[0], parsed[0], parsed[1], work, env, float(check["timeout_sec"]), signals)
     proc = subprocess.Popen(
         argv, cwd=work, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,

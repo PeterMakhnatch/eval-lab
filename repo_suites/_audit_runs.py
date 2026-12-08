@@ -24,8 +24,8 @@ from . import (
     spec,
     stall_watch,
 )
-from .rt_check import run_check
 from .rt_common import GENESIS, canon, make_row, read_chain, seed_commit
+from .rt_verify import contained_check
 
 SEVERITIES = ("high", "medium", "low")
 MAX_FINDINGS = 256
@@ -236,7 +236,7 @@ def merge_check(run_dir: Path) -> Findings:
                 trial, home = root / f"{seat}-{label}", root / f"{seat}-{label}-home"
                 _seat_slice(final, trial, content, others, table)
                 home.mkdir()
-                if all(run_check(check, trial, home) for check in checks):
+                if all(contained_check(check, trial, home) for check in checks):
                     partners[seat].append(label)
     names = ", ".join(failed)
     if all(partners.values()):

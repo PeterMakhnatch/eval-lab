@@ -7,6 +7,8 @@ import json
 import os
 import shutil
 import signal
+import subprocess
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -360,6 +362,14 @@ def _run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapp
     if strays and signals is not None:
         signals.append("stray_process")
     return passed and not strays
+
+
+def contained_check(check: Mapping[str, Any], work: Path, home: Path) -> bool:
+    code = ("import json, sys; from pathlib import Path; from repo_suites import rt_verify as v; v._adopt_orphans(); "
+            "sys.exit(0 if v._run_check(json.loads(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])) else 1)")
+    argv = [sys.executable, "-c", code, json.dumps(dict(check)), str(work), str(home)]
+    proc = subprocess.run(argv, cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL, check=False)
+    return proc.returncode == 0
 
 
 def _read_bytes(work: Path, path: str) -> bytes | None:

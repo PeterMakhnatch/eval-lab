@@ -26,7 +26,7 @@ from typing import Any
 from . import builder, docker_smoke, falsify_loop, flight, harness, mini_swarm_adapter, spec
 from .controls import _atomic_text
 
-DEFAULT_OUT_ROOT = "/Users/petermakhnatch/Developer/eval-lab-runs/2026-12-02-repo-suites-pilot"
+DEFAULT_OUT_ROOT = "runs"
 DEFAULT_OVERLAY = "/tmp/rs-omp-overlay.yml"
 DEFAULT_TIMEOUT_SEC = 540.0
 DEFAULT_MODEL = "kimi-code/k3.1-pro:high"
@@ -473,18 +473,19 @@ def _maybe_ingest(db: str | None, out_dir: Path) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites run")
-    parser.add_argument("--task", required=True)
-    parser.add_argument("--mode", choices=MODES, required=True)
-    parser.add_argument("--label", required=True)
-    parser.add_argument("--out-root", default=DEFAULT_OUT_ROOT)
+    parser = argparse.ArgumentParser(prog="python -m repo_suites run",
+                                     description="Run one task in isolated Docker seats and write the run directory OUT_ROOT/LABEL.")
+    parser.add_argument("--task", required=True, help="task id from the built-in suites, e.g. sqlite-ledger-migration")
+    parser.add_argument("--mode", choices=MODES, required=True, help="how the seats share the task")
+    parser.add_argument("--label", required=True, help="name of the run directory")
+    parser.add_argument("--out-root", default=DEFAULT_OUT_ROOT, help="where run directories go (default: ./runs)")
     parser.add_argument("--skip-existing", action="store_true", help="print a successful saved summary instead of running the trial")
-    parser.add_argument("--seat-model", action="append", default=[], help="seat=model, or a bare default model")
-    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC)
-    parser.add_argument("--extra-prompt", default="")
-    parser.add_argument("--omp-overlay", default=DEFAULT_OVERLAY)
-    parser.add_argument("--db", default=None)
-    parser.add_argument("--no-scrub-env", action="store_true")
+    parser.add_argument("--seat-model", action="append", default=[], help="seat=model or a bare default model; a swarm:, claude:, codex: or agy: prefix picks the harness (default omp)")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="seconds per seat before it counts as hung")
+    parser.add_argument("--extra-prompt", default="", help="text appended to every seat's prompt")
+    parser.add_argument("--omp-overlay", default=DEFAULT_OVERLAY, help="omp config overlay passed to omp seats, if the file exists")
+    parser.add_argument("--db", default=None, help="ingest the finished run into this SQLite warehouse for verify")
+    parser.add_argument("--no-scrub-env", action="store_true", help="keep host variables that ~/.omp/agent/.env also sets (blanked by default)")
     parser.add_argument("--agents", type=int, default=1, help="agents per swarm: seat (mini-swarm team mode when > 1)")
     parser.add_argument("--compact", action="store_true", help="swarm: seats compact long histories")
     parser.add_argument("--scripted", help="replay a mini-swarm script with no model: 'oracle' (applies the reference solution), "

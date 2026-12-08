@@ -78,7 +78,7 @@ Run subcommands as `uv run python -m repo_suites <subcommand>`.
 | `compare` | `compare` | Compare evaluation results |
 | `blame` | `blame` | Attribute failures with blame analysis |
 | `econ` | `economics` | Report evaluation economics |
-| `replay` | `replay` | Replay recorded runs |
+| `view` | `view` | Show recorded runs side by side, one column per seat (commands, messages, diffs, tokens, red flags), as JSON or a self-contained HTML page (`--html`, `--demo DIR` for a scripted sample) |
 | `health` | `health` | Report health checks |
 | `search` | `search` | Search indexed runs and traces |
 | `harbor-export` | `harbor_export` | Export Harbor data |

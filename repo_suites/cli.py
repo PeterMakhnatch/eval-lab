@@ -23,7 +23,7 @@ MODULES = {
     "compare": "compare",
     "blame": "blame",
     "econ": "economics",
-    "replay": "replay",
+    "view": "view",
     "health": "health",
     "search": "search",
     "harbor-export": "harbor_export",

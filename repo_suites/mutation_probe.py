@@ -102,9 +102,23 @@ def _materialize(
         target.chmod(0o755 if path.endswith(".sh") else 0o644)
 
 
+def _gate_failures(content: spec.TaskContent, work: Path) -> frozenset[str] | None:
+    config = spec.verify_config(content, "team")
+    with tempfile.TemporaryDirectory(prefix="gates-", dir=work.parent) as raw:
+        (Path(raw) / "gates.py").write_text(content.gates_py, encoding="utf-8")
+        context = {"rows": [], "config": dict(config), "expect": config["expect"], "mode": "team",
+                   "seats": config["seats"], "seat_roles": config["seat_roles"], "base": "", "tip": "",
+                   "pushes": [], "tree_dir": str(work), "read": lambda path: rt_verify._read_work(work, path),
+                   "closed": {}}
+        details = rt_verify._blank_details(config)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            rt_verify._run_gates(Path(raw), context, details)
+    return None if details["error"] else frozenset(details["gates"])
+
+
 def _evaluate(
     root: Path, content: spec.TaskContent, reference: Mapping[str, str], mutation: str | None,
-    runner: CheckRunner,
+    runner: CheckRunner, gate_base: frozenset[str] | None = None,
 ) -> CheckResults:
     checks = spec.verify_config(content, "team")["checks"]
     assert 0 < len(checks) <= 16
@@ -122,8 +136,18 @@ def _evaluate(
             else:
                 assert type(result) is bool
                 results[check["name"]] = result
-    assert len(results) == len(checks)
+        found = _gate_failures(content, work) if gate_base is not None else None
+        if found is not None and gate_base is not None:
+            results["gates"] = not found - gate_base
+    assert len(results) in (len(checks), len(checks) + 1)
     return results
+
+
+def _baseline_gates(root: Path, content: spec.TaskContent, reference: Mapping[str, str]) -> frozenset[str] | None:
+    with tempfile.TemporaryDirectory(prefix="baseline-", dir=root) as raw:
+        work = Path(raw) / "work"
+        _materialize(work, reference, content.seed_files, None)
+        return _gate_failures(content, work)
 
 
 def _tree(content: spec.TaskContent, layers: Sequence[Mapping[str, str]]) -> dict[str, str]:
@@ -188,9 +212,10 @@ def _probe_suite(
     selected = _sample(candidates, content.name, seed, limit)
     baseline = _evaluate(root, content, reference, None, runner)
     baseline_ok = all(baseline.values())
+    gate_base = _baseline_gates(root, content, reference) if baseline_ok else None
     rows = []
     for path in selected:
-        results = _evaluate(root, content, reference, path, runner) if baseline_ok else {}
+        results = _evaluate(root, content, reference, path, runner, gate_base) if baseline_ok else {}
         rows.append({
             "path": path,
             "operator": "revert-to-seed" if path in content.seed_files else "remove-added-file",
@@ -226,7 +251,7 @@ def build_report(
                   for content in selected]
     return {
         "schema": SCHEMA, "method": "seeded-single-file-reference-rollback",
-        "scope": "verifier checks only; rejection includes verifier timeouts; no equivalence proof",
+        "scope": "verifier checks, plus team-mode gates on the tree for rollbacks; rejection includes verifier timeouts; no equivalence proof",
         "controls": "seed, single-seat gold, cross-mixed reference and hack trees must be rejected; the alt reference must pass",
         "seed": seed, "max_mutations_per_suite": mutations, "min_kill_rate": min_kill_rate,
         "suites_checked": len(suites), "ok": all(row["ok"] for row in suites),
@@ -317,6 +342,11 @@ def _dst_real(root: Path, content: spec.TaskContent) -> None:
         "value.txt": "killed", "added.txt": "killed", "README.txt": "survived",
     }
     assert _reference(content) == (reference, candidates)
+    gated = dataclasses.replace(content, gates_py=(
+        "def check(context):\n    return [] if context['read']('README.txt') == 'reference\\n' else ['readme_stale']\n"))
+    gate_row = build_report((gated,), seed=42, root=root)["suites"][0]
+    assert gate_row["ok"] and {result["path"]: result["checks"].get("gates") for result in gate_row["results"]} == {
+        "value.txt": True, "added.txt": True, "README.txt": False}, gate_row["results"]
     assert canon(report) == canon(build_report((content,), seed=42, root=root))
     selected = _sample(candidates, content.name, 42, 1)
     assert len(selected) == 1 and selected[0] in candidates

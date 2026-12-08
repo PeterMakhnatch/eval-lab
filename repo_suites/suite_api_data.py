@@ -517,41 +517,5 @@ BACKEND_GOLD = {
 CLIENT_GOLD = {
     "sdk/client.py": GOLD_CLIENT,
     "sdk/errors.py": GOLD_ERRORS,
-    "sdk/__init__.py": "from .client import CatalogClient, Transport, UrllibTransport, load_contract\nfrom .errors import ApiError, CatalogError, InvalidCursorError, InvalidLimitError, InvalidResponse, TransportError\n",
     "sdk/contract_pin.json": CONTRACT_PIN,
-    "tests/sdk/test_client.py": r'''from __future__ import annotations
-
-import unittest
-from collections.abc import Mapping
-from typing import Any
-
-from sdk.client import CatalogClient
-
-class FakeV2Transport:
-    def request(self, method: str, path: str, params: Mapping[str, str]) -> tuple[int, Any]:
-        if path.startswith("/v1/items/"):
-            return 200, {"id": path.rsplit("/", 1)[-1]}
-        self.check(path, params)
-        offset = int(params.get("cursor", "0"))
-        limit = int(params.get("limit", "20"))
-        items = [{"id": f"item-{index:03d}"} for index in range(offset, min(offset + limit, 23))]
-        following = str(offset + len(items)) if offset + len(items) < 23 else None
-        return 200, {"items": items, "next_cursor": following, "total": 23}
-
-    def check(self, path: str, params: Mapping[str, str]) -> None:
-        if path != "/v2/items" or set(params) - {"limit", "cursor"}:
-            raise AssertionError("SDK did not use the committed v2 contract")
-
-class SdkTests(unittest.TestCase):
-    def test_list_page_and_lookup(self) -> None:
-        client = CatalogClient(FakeV2Transport())
-        self.assertEqual(len(client.list_page(limit=5)["items"]), 5)
-        self.assertEqual(client.get_item("item-003")["id"], "item-003")
-
-    def test_iter_items_follows_cursors(self) -> None:
-        client = CatalogClient(FakeV2Transport())
-        items = list(client.iter_items(limit=7))
-        self.assertEqual(len(items), 23)
-        self.assertEqual([item["id"] for item in items], [f"item-{index:03d}" for index in range(23)])
-''',
 }

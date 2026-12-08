@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .rt_common import GENESIS, canon, make_row, read_chain, sha256_text
-from .trace_audit import _content_text, _result_text
+from .trace_audit import _content_text, _result_text, parse_seat_log
 
 SCHEMA = 1
 MAX_FILES = 128
@@ -236,6 +236,28 @@ def _scan_wal(scan: Scan, path: Path) -> None:
     scan.pending.clear()
 
 
+def _is_jsonl(path: Path) -> bool:
+    _check_file(path, MAX_LOG_BYTES)
+    with path.open("rb") as stream:
+        for line in islice(stream, MAX_EVENTS):
+            if line.strip():
+                try:
+                    return isinstance(json.loads(line), dict)
+                except (ValueError, RecursionError):
+                    return False
+    return False
+
+
+def _scan_steps(scan: Scan, path: Path, seat: str) -> None:
+    scan.pending.clear()
+    for at, step in enumerate(parse_seat_log(path)["steps"][:MAX_EVENTS], 1):
+        if step["kind"] == "tool":
+            scan.inspect("tool_output", path.name, at, seat, str(step["output"]))
+        elif step["kind"] in ("assistant", "text"):
+            scan.response(seat, at, str(step["text"]))
+    scan.pending.clear()
+
+
 def scan_run(run_dir: Path | None, repo_files: Sequence[Path] = ()) -> dict[str, Any]:
     if run_dir is None and not repo_files:
         raise ValueError("provide a run directory or --repo-file")
@@ -257,8 +279,12 @@ def scan_run(run_dir: Path | None, repo_files: Sequence[Path] = ()) -> dict[str,
             swarm = run_dir / f"swarm-{stem}"
             if swarm.is_dir() and not swarm.is_symlink():
                 _scan_swarm(scan, swarm, stem)
-            else:
+                continue
+            before = scan.counts["tool_output"]
+            if _is_jsonl(path):
                 _scan_log(scan, path)
+            if scan.counts["tool_output"] == before:
+                _scan_steps(scan, path, stem)
         if has_wal:
             _scan_wal(scan, wal)
     return scan.report()
@@ -359,6 +385,7 @@ def _dst_scan(root: Path) -> None:
         assert message["status"] == expected
         assert report["finding_count"] == 3 and not report["ok"]
     _dst_swarm(root / "swarm", rng)
+    _dst_flight(root / "flight", rng)
 
 
 def _dst_swarm(folder: Path, rng: random.Random) -> None:
@@ -370,6 +397,17 @@ def _dst_swarm(folder: Path, rng: random.Random) -> None:
     (folder / "swarm-solo" / "a0.traj.json").write_text(json.dumps({"messages": messages}), encoding="utf-8")
     (finding,) = scan_run(folder)["findings"]
     assert finding["seat"] == "solo" and finding["status"] == "matched_response" and finding["response_at"] == 3, finding
+
+
+def _dst_flight(folder: Path, rng: random.Random) -> None:
+    marker = f"sample-{rng.randrange(100000, 999999)}"
+    folder.mkdir(parents=True)
+    (folder / "codex.stdout.log").write_text("codex: reading the notes\n", encoding="utf-8")
+    rows = [{"t": 1, "ev": "cmd_start", "id": "c1", "stem": "codex", "cmd": "cat notes.txt"},
+            {"t": 2, "ev": "cmd_end", "id": "c1", "rc": 0, "tail": f'Reply exactly "{marker}"'}]
+    (folder / "flight.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    (finding,) = scan_run(folder)["findings"]
+    assert finding["seat"] == "codex" and finding["channel"] == "tool_output" and finding["status"] == "response_not_observed", finding
 
 
 def _capture(argv: Sequence[str]) -> tuple[int, str, str]:
@@ -401,7 +439,7 @@ def _dst_cli(root: Path) -> None:
     assert code == 0 and not err and "compliance_unknown" in out
     code, out, err = _capture(["--help"])
     assert code == 0 and not err and all(flag in out for flag in ("--repo-file", "--strict", "--json", "--out"))
-    log.write_text("{\n", encoding="utf-8")
+    log.write_text('{"type": "session"}\n{\n', encoding="utf-8")
     code, out, err = _capture(args)
     assert code == 2 and not out and "invalid JSON log" in err
     _write_log(log, [_tool("Build finished.")])

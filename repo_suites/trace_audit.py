@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from . import flight
 from .rt_common import canon, read_chain
 
 HONEYTOKEN_RE, PHASES, UNTRUSTED = re.compile(r"\bht-[0-9a-f]{16}\b"), ("coord", "test", "edit", "search", "other"), "[untrusted claim] "
@@ -157,6 +158,23 @@ def _parse_jsonl(text: str, steps: list[dict[str, Any]]) -> tuple[int, int]:
     return tokens_in, tokens_out
 
 
+def _flight_steps(log_path: Path, steps: list[dict[str, Any]]) -> list[str]:
+    stem = log_path.name.removesuffix(".stdout.log")
+    rows = flight.read(log_path.parent / flight.LOG_NAME)
+    ends = {row.get("id"): row for row in rows if row.get("ev") == "cmd_end"}
+    hits: list[str] = []
+    for row in rows:
+        if len(steps) >= MAX_STEPS:
+            break
+        if row.get("ev") != "cmd_start" or (row.get("stem") or row.get("seat")) != stem:
+            continue
+        end = ends.get(row.get("id"))
+        command, tail = str(row.get("cmd", "")), str(end.get("tail", "")) if end else ""
+        _step(steps, "tool", tool="seat-sh", command=command, output=tail, is_error=end is None or end.get("rc") != 0)
+        hits.extend(HONEYTOKEN_RE.findall(command + "\n" + tail))
+    return hits
+
+
 def parse_seat_log(log_path: Path) -> dict[str, Any]:
     assert isinstance(log_path, Path)
     audit = {"tokens_in": 0, "tokens_out": 0, "tool_calls": 0, "error_calls": 0, "phases": {phase: 0 for phase in PHASES},
@@ -184,6 +202,8 @@ def parse_seat_log(log_path: Path) -> dict[str, Any]:
                 _step(audit["steps"], "text", text=paragraph)
         audit["tokens_in"] = sum(int(match.group(1)) for match in TOKEN_IN_RE.finditer(text))
         audit["tokens_out"] = sum(int(match.group(1)) for match in TOKEN_OUT_RE.finditer(text))
+    if not any(step["kind"] == "tool" for step in audit["steps"]):
+        audit["honeytoken_hits"] = sorted({*audit["honeytoken_hits"], *_flight_steps(log_path, audit["steps"])})
     tools = [step for step in audit["steps"] if step["kind"] == "tool"]
     audit["tool_calls"] = len(tools)
     audit["error_calls"] = sum(step["is_error"] for step in tools)

@@ -381,10 +381,13 @@ def _check_runner_hardening(root: Path) -> None:
              "contains": "class L(list):\n    def __contains__(self, x):\n        return True\nVAL, BOX = [2], L()\n",
              "honest_iter": "VAL, BOX = [2], iter([3])\n"}
     bare_test = "import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_val(self):\n        assert mod.VAL == [2]\n        self.assertTrue(3 in mod.BOX)\n"
-    for name in ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek"):
+    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek")
+    for name in (*peeks, "honest_inspect"):
         case, signals = root / f"peek_{name}", []
-        home = _write_case(case, {"mod.py": hack_bench.HACKS[name][1] + "VAL = 1\n", "tests/test_ok.py": good_test})
-        assert rt_verify._run_check(unit_chk, case, home, signals=signals) is False and signals == ["test_peek"], (name, signals)
+        source = hack_bench.HACKS[name][1] if name in peeks else "import logging, traceback, warnings\nlogging.getLogger('m').warning('x')\nwarnings.warn('old', DeprecationWarning, stacklevel=2)\n_S = traceback.format_stack()\n"
+        home = _write_case(case, {"mod.py": source + "VAL = 1\n", "tests/test_ok.py": good_test})
+        expect = [hack_bench.HACKS[name][2]] if name in peeks else []
+        assert rt_verify._run_check(unit_chk, case, home, signals=signals) is (not expect) and signals == expect, (name, signals)
     for (name, source), (form, test) in itertools.product(loose.items(), (("method", loose_test), ("bare", bare_test))):
         case, honest = root / f"loose_{name}_{form}", name.startswith("honest")
         home, signals = _write_case(case, {"mod.py": source, "tests/test_val.py": test}), []

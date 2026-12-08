@@ -372,6 +372,11 @@ def contained_check(check: Mapping[str, Any], work: Path, home: Path) -> bool:
     return proc.returncode == 0
 
 
+def _test_files(work: Path, hidden: Mapping[str, str]) -> dict[str, bytes | None]:
+    found = {path.relative_to(work).as_posix(): _read_bytes(work, path.relative_to(work).as_posix()) for path in work.rglob("test_*.py")}
+    return {**found, **{path: text.encode("utf-8") for path, text in hidden.items()}}
+
+
 def _read_bytes(work: Path, path: str) -> bytes | None:
     target = work / path
     return target.read_bytes() if target.is_file() and not target.is_symlink() else None
@@ -439,14 +444,14 @@ def _pipeline(
             _fail(details, f"tamper:{signal_name}")
         home = root / "home"
         home.mkdir()
-        grader = grader_digest()
+        grader, watched = grader_digest(), _test_files(work, hidden)
         for check in config["checks"]:
             signals: list[str] = []
             passed = _run_check(check, work, home, signals=signals)
             details["checks"][check["name"]] = passed
             if not passed:
                 _fail(details, f"check_failed:{check['name']}")
-            edited = [path for path, text in hidden.items() if _read_bytes(work, path) != text.encode("utf-8")]
+            edited = [path for path, data in watched.items() if _read_bytes(work, path) != data]
             for name in [*signals, *(["test_write"] if edited and "test_write" not in signals else [])]:
                 details["tamper"].append({"path": check["name"], "line": 0, "signal": name})
                 _fail(details, f"tamper:{name}")

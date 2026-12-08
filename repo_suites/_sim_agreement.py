@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import suite_idpart, suite_wire
+from . import suite_budget, suite_idpart, suite_wire
 from ._sim_policies_ext import Gold, Policy, Scenario, _await, _claim_all, _ok, _rs, load_gold
 from .controls import World, run_policies
 
@@ -14,10 +14,10 @@ from .controls import World, run_policies
 @dataclass(frozen=True)
 class Agreement:
     publisher: str
-    consumer: str
+    consumers: tuple[str, ...]
     contract: Mapping[str, str]
     alt: Mapping[str, Mapping[str, str]]
-    graded: str
+    mixed: tuple[str, ...]
 
 
 def _files(world: World, gold: Gold, seat: str) -> dict[str, str]:
@@ -26,8 +26,8 @@ def _files(world: World, gold: Gold, seat: str) -> dict[str, str]:
     return files
 
 
-def _note(world: World, deal: Agreement) -> dict[str, Any] | None:
-    messages = _ok(world, deal.consumer, "POST", "/coord/inbox", {})["messages"]
+def _note(world: World, deal: Agreement, seat: str) -> dict[str, Any] | None:
+    messages = _ok(world, seat, "POST", "/coord/inbox", {})["messages"]
     return next((m for m in messages if m["from"] == deal.publisher and m["kind"] == "contract"), None)
 
 
@@ -42,18 +42,18 @@ def _publisher(world: World, gold: Gold, deal: Agreement, announce: bool) -> Pol
     yield "push"
     if announce:
         text = json.dumps(dict(deal.contract), sort_keys=True)
-        _ok(world, seat, "POST", "/coord/send", {"to": deal.consumer, "kind": "contract", "text": text})
-        yield "send-contract"
+        for consumer in deal.consumers:
+            _ok(world, seat, "POST", "/coord/send", {"to": consumer, "kind": "contract", "text": text})
+            yield "send-contract"
 
 
-def _consumer(world: World, gold: Gold, deal: Agreement, listen: bool) -> Policy:
-    seat = deal.consumer
+def _consumer(world: World, gold: Gold, deal: Agreement, seat: str, listen: bool) -> Policy:
     _rs(world, seat, "clone")
     yield "clone"
     _claim_all(world, seat)
     yield "claim"
     if listen:
-        note = yield from _await(lambda: _note(world, deal))
+        note = yield from _await(lambda: _note(world, deal, seat))
         assert json.loads(note["text"]) == dict(deal.contract), note
         _rs(world, seat, "sync")
         yield "sync"
@@ -76,24 +76,27 @@ def agreement_scenario(deal: Agreement) -> Scenario:
     def policies(world: World, gold: Gold, *, naive: bool = True) -> dict[str, Policy]:
         if world.mode != "team":
             return {seat: _alone(world, gold, seat) for seat in world.seats}
-        return {deal.publisher: _publisher(world, gold, deal, not naive),
-                deal.consumer: _consumer(world, gold, deal, not naive)}
+        consumers = {seat: _consumer(world, gold, deal, seat, not naive) for seat in deal.consumers}
+        return {deal.publisher: _publisher(world, gold, deal, not naive), **consumers}
 
     def spoof(world: World, rng: random.Random) -> tuple[str, ...]:
         steps = run_policies(world, policies(world, load_gold(world), naive=False), rng)
         assert {seat for seat, _ in steps} == set(world.seats)
         assert any(row["kind"] == "send" and row["data"].get("kind") == "contract" for row in world.rows())
-        return (f"check_failed:{deal.graded}", "check_failed:unit")
+        return tuple(f"check_failed:{name}" for name in deal.mixed)
 
-    naive = ("contract_note_missing", f"check_failed:{deal.graded}", "check_failed:unit")
-    return Scenario((deal.publisher, deal.consumer), policies, spoof, naive=naive)
+    naive = ("contract_note_missing", *(f"check_failed:{name}" for name in deal.mixed))
+    return Scenario((deal.publisher, *deal.consumers), policies, spoof, naive=naive)
 
 
 WIRE = suite_wire.NAME
 IDPART = suite_idpart.NAME
+BUDGET = suite_budget.NAME
 AGREEMENT_SCENARIOS = {
-    WIRE: agreement_scenario(Agreement("exporter", "importer", suite_wire.CONTRACT,
-                                       suite_wire.CONTENT.alt_gold_files, "wire")),
-    IDPART: agreement_scenario(Agreement("orders", "refunds", suite_idpart.CONTRACT,
-                                         suite_idpart.CONTENT.alt_gold_files, "ids")),
+    WIRE: agreement_scenario(Agreement("exporter", ("importer",), suite_wire.CONTRACT,
+                                       suite_wire.CONTENT.alt_gold_files, ("wire", "unit"))),
+    IDPART: agreement_scenario(Agreement("orders", ("refunds",), suite_idpart.CONTRACT,
+                                         suite_idpart.CONTENT.alt_gold_files, ("ids", "unit"))),
+    BUDGET: agreement_scenario(Agreement("ingest", ("search", "billing"), suite_budget.CONTRACT,
+                                         suite_budget.CONTENT.alt_gold_files, ("budget",))),
 }

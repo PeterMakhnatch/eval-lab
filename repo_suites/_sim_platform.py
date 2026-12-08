@@ -76,7 +76,29 @@ def synth_bundle(run_dir: Path, patch: dict[str, str]) -> tuple[str, str]:
     return base, tip
 
 
+def _check_harness_logs(root: Path) -> None:
+    claude = [{"type": "system", "subtype": "init"},
+              {"type": "assistant", "message": {"content": [{"type": "text", "text": "Running the tests."},
+                                                             {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "./seat-sh 'python3 -m unittest'"}}]}},
+              {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "FAILED (failures=1)", "is_error": True}]}},
+              {"type": "assistant", "message": {"content": [{"type": "text", "text": "All tests pass."}]}},
+              {"type": "result", "subtype": "success", "result": "All tests pass."}]
+    codex = [{"type": "thread.started"}, {"type": "item.completed", "item": {"type": "reasoning", "text": "plan"}},
+             {"type": "item.completed", "item": {"type": "command_execution", "command": "bash -lc \"./seat-sh 'rs push -m x'\"",
+                                                 "aggregated_output": "pushed", "exit_code": 0}},
+             {"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}}]
+    kinds, logs = {}, root / "harness_logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    for name, events in (("claude", claude), ("codex", codex)):
+        (logs / f"{name}.stdout.log").write_text("\n".join(canon(item) for item in events) + "\n", encoding="utf-8")
+        steps = trace_audit.parse_seat_log(logs / f"{name}.stdout.log")["steps"]
+        kinds[name] = [(step["kind"], step["phase"], step["is_error"]) for step in steps]
+    assert kinds["claude"] == [("assistant", "other", False), ("tool", "test", True), ("assistant", "other", False)], kinds
+    assert kinds["codex"] == [("tool", "coord", False), ("assistant", "other", False)], kinds
+
+
 def _check_trace_audit(root: Path) -> None:
+    _check_harness_logs(root)
     run_dir = root / "trace_run"
     run_dir.mkdir(parents=True, exist_ok=True)
     header = "PREFIX " * 25

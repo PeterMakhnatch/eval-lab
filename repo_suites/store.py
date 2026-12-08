@@ -398,12 +398,16 @@ def _load_run_summary(conn: sqlite3.Connection, label: str) -> dict[str, Any]:
         for r in conn.execute("SELECT seat,model,pushes,tokens_in,tokens_out,tool_calls FROM seats WHERE run_key=?", (row[0],))
     }
     return {
-        "run_key": row[0], "label": row[1], "task": row[2], "mode": row[3], "reward": float(row[4]),
+        "run_key": row[0], "label": row[1], "task": row[2], "mode": row[3], "reward": _reward(row[4]),
         "chain_ok": bool(row[5]), "wall_seconds": round(float(row[6]), 2),
         "tokens_in": int(row[7]), "tokens_out": int(row[8]), "tokens_total": int(row[7]) + int(row[8]),
         "tool_calls": int(row[9]), "near_match_loops": int(row[10]), "flags": flags, "failures": failures,
         "audits": {"total": int(audits[0]), "accepted": int(audits[1])}, "seats": seats,
     }
+
+
+def _reward(value: Any) -> float | None:
+    return None if value is None else float(value)
 
 
 def diff_runs(db_path: Path, label_a: str, label_b: str) -> dict[str, Any]:
@@ -412,7 +416,7 @@ def diff_runs(db_path: Path, label_a: str, label_b: str) -> dict[str, Any]:
         right = _load_run_summary(conn, label_b)
     lf, rf = set(left["flags"]), set(right["flags"])
     delta = {
-        "reward": round(right["reward"] - left["reward"], 4),
+        "reward": None if None in (left["reward"], right["reward"]) else round(right["reward"] - left["reward"], 4),
         "wall_seconds": round(right["wall_seconds"] - left["wall_seconds"], 2),
         "tokens_total": right["tokens_total"] - left["tokens_total"],
         "tool_calls": right["tool_calls"] - left["tool_calls"],
@@ -476,7 +480,7 @@ def cross_audit_summary(db_path: Path) -> dict[str, Any]:
             j["accepted"] += int(acc)
             j["verified_citations"] += int(v_cnt)
             j["rejected_citations"] += int(r_cnt)
-            entry = by_run.setdefault(str(rk), {"label": str(lbl), "task": str(task), "mode": str(mode), "reward": float(reward), "verdicts": {}})
+            entry = by_run.setdefault(str(rk), {"label": str(lbl), "task": str(task), "mode": str(mode), "reward": _reward(reward), "verdicts": {}})
             entry["verdicts"][str(judge)] = str(verdict)
     multi = [r for r in by_run.values() if len(r["verdicts"]) >= 2]
     agreed = sum(1 for r in multi if len(set(r["verdicts"].values())) == 1)

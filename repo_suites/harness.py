@@ -132,7 +132,8 @@ def argv(harness: str, call: Call) -> list[str]:
 def oracle_replies(solution: Path) -> list[str]:
     assert (solution / "solve.sh").is_file(), solution
     unpack = 'D=$(mktemp -d) && tar -xf - -C "$D" && sh "$D/solve.sh"'
-    check = './seat-sh \'cd "${RS_REPO:-/workspace/repo}" && python3 -m unittest discover -s tests -q\'\n'
+    test = shlex.quote('cd "${RS_REPO:-/workspace/repo}" && python3 -m unittest discover -s tests -q')
+    check = f"for i in $(seq 30); do ./seat-sh {test} && break; ./seat-sh 'rs sync' > /dev/null; sleep 2; done\n"
     apply = (
         'if [ "${AGENT_ID:-a0}" != a0 ]; then echo "a0 applies the reference solution"; exit 0; fi\n'
         'U=""; [ -z "${UNITS_DIR:-}" ] || U="$UNITS_DIR/../bin/units"\n'

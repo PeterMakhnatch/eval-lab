@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -183,6 +184,13 @@ def fix_directive(probes: list[dict[str, str]], findings: dict[str, Any]) -> str
     return directive
 
 
+def write_findings(out_dir: Path, findings: dict[str, Any]) -> None:
+    if findings["probes_failed"] > 0:
+        findings["fix_started_at"] = round(time.time(), 3)
+    text = json.dumps(findings, indent=2, sort_keys=True)
+    (out_dir / "falsifier_findings.json").write_text(text, encoding="utf-8")
+
+
 def _run_falsifier(run: Any, run_seat_fn: Callable[..., dict[str, Any]], prompt: str) -> bool:
     falsifier_dir = run.root / "seat-cwds" / "falsifier"
     timeout = min(FALSIFIER_TIMEOUT_CAP, run.timeout)
@@ -210,8 +218,7 @@ def run_falsify_loop(
         return run.results
     probes = parse_probes(extract_text_fn(run.out_dir / "falsifier.stdout.log"))
     findings = run_probes(probes, exec_fn or (lambda code: exec_probe(run, code)))
-    text = json.dumps(findings, indent=2, sort_keys=True)
-    (run.out_dir / "falsifier_findings.json").write_text(text, encoding="utf-8")
+    write_findings(run.out_dir, findings)
     if findings["probes_failed"] == 0:
         return run.results
     fix_extra = run.extra + fix_directive(probes, findings)
@@ -277,8 +284,7 @@ def run_team_falsify(
         sync_seat(run, probe_seat)
     findings = run_probes(probes, exec_fn or functools.partial(exec_probe, run, seat=probe_seat))
     findings["probe_seat"] = probe_seat
-    text = json.dumps(findings, indent=2, sort_keys=True)
-    (run.out_dir / "falsifier_findings.json").write_text(text, encoding="utf-8")
+    write_findings(run.out_dir, findings)
     if findings["probes_failed"] == 0 or run.cancelled:
         return run.results
     extra = run.extra + fix_directive(probes, findings) + TEAM_FIX_NOTE
@@ -358,6 +364,7 @@ def _dst_loop(root: Path, seed: int, outcomes: list[int]) -> bool:
     findings = json.loads((out_dir / "falsifier_findings.json").read_text(encoding="utf-8"))
     failed = sum(rc != 0 for rc in outcomes)
     assert findings["probes_total"] == len(outcomes) and findings["probes_failed"] == failed
+    assert ("fix_started_at" in findings) == bool(failed)
     assert all(len(row["output"]) <= MAX_OUTPUT_CHARS for row in findings["probes"])
     stems = [stem for stem, _, _ in calls]
     assert stems == (["writer", "falsifier", "pass2"] if failed else ["writer", "falsifier"]), stems

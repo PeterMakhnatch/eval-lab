@@ -13,9 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import builder, falsify_loop, spec
+from . import builder, falsify_loop, rt_check, rt_verify, spec
+from .rt_common import ZERO_SHA, read_chain, seed_commit
 
 FALSIFY_MODES = {"falsify-loop": "solo", "team-falsify": "team"}
+FIX_EFFECTS = ("helped", "hurt", "same", "ungraded")
 LABELS = ("confirmed_catch", "false_alarm", "held", "vacuous", "gold_fails", "unmeasured")
 UNMEASURED_CODES = frozenset({124, 125, 126, 127, 137, 142, -9, -14})
 MAX_RUNS = 2_000
@@ -30,6 +32,7 @@ DEFAULT_IMAGE = "python:3.12-slim"
 CONTAINER_ROOT = "/workspace/repo"
 Executor = Callable[[Path, str], tuple[int, str]]
 Resolver = Callable[[str, str], "Reference"]
+CheckFn = Callable[[dict[str, Any], Path, Path], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,7 @@ class Reference:
     gold: Path
     seed: Path
     digest: str
+    tests: Path
 
 
 @dataclass(slots=True)
@@ -45,6 +49,7 @@ class Group:
     pass2: int = 0
     misled: int = 0
     labels: dict[str, int] = field(default_factory=lambda: dict.fromkeys(LABELS, 0))
+    fix: dict[str, int] = field(default_factory=lambda: dict.fromkeys(FIX_EFFECTS, 0))
     rewards: dict[str, list[float]] = field(default_factory=lambda: {"misled": [], "confirmed": [], "no_pass2": []})
 
 
@@ -138,7 +143,7 @@ def builder_resolver(cache_root: Path) -> Resolver:
         seed = _json_object(task_dir / "tests" / "seed_repo.json")
         gold = json.loads((task_dir / "solution" / "gold.json").read_text(encoding="utf-8"))
         assert isinstance(gold, dict) and gold, name
-        reference = Reference(out / "gold", out / "seed", _manifest_digest(manifest, name))
+        reference = Reference(out / "gold", out / "seed", _manifest_digest(manifest, name), task_dir / "tests")
         _write_tree(reference.seed, seed)
         _write_tree(reference.gold, _overlay(seed, gold))
         built[key] = reference
@@ -230,6 +235,74 @@ def docker_ready(image: str) -> None:
             raise ValueError(f"docker sandbox unavailable ({' '.join(argv[1:3])}): {detail}; pull {image} or use --sandbox host")
 
 
+def docker_check(image: str) -> CheckFn:
+    assert image
+    module = Path(rt_check.__file__).resolve()
+    code = ("import json, pathlib, sys; sys.path.insert(0, '/rs'); import rt_check; "
+            f"sys.exit(0 if rt_check.run_check(json.loads(sys.argv[1]), pathlib.Path('{CONTAINER_ROOT}'), "
+            "pathlib.Path('/tmp')) else 1)")
+
+    def run(check: dict[str, Any], work: Path, home: Path) -> bool:
+        argv = ["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--memory", "1g", "--pids-limit", "256", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+                "-v", f"{work}:{CONTAINER_ROOT}", "-v", f"{module}:/rs/rt_check.py:ro", "-w", CONTAINER_ROOT,
+                image, "python3", "-c", code, json.dumps(check)]
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(home)}
+        rc, _ = _communicate(argv, b"", str(home), env, float(check["timeout_sec"]) + DOCKER_STARTUP_SEC)
+        return rc == 0
+
+    return run
+
+
+def _refs_before(rows: Sequence[dict[str, Any]], base: str, boundary: float, mode: str) -> dict[str, str]:
+    refs = {} if mode == "silent" else {"refs/heads/main": base}
+    for row in rows:
+        data = row["data"]
+        if row["kind"] != "push" or float(row["ts"]) >= boundary or not isinstance(data.get("ref"), str):
+            continue
+        if data.get("new") == ZERO_SHA:
+            refs.pop(data["ref"], None)
+        else:
+            refs[data["ref"]] = str(data.get("new"))
+    return refs
+
+
+def grade_checks(run_dir: Path, tests: Path, boundary: float, check_fn: CheckFn) -> dict[str, bool]:
+    rows, error = read_chain(run_dir / "events.jsonl")
+    if error or not rows:
+        raise ValueError(f"events.jsonl unreadable: {error or 'empty'}")
+    config = rt_verify._load_json(tests / "verify_config.json")
+    with tempfile.TemporaryDirectory(prefix="rs-grade-") as raw:
+        root = Path(raw)
+        repo = root / "candidate.git"
+        if not rt_verify._fetch_bundle(repo, run_dir / "repo.bundle"):
+            raise ValueError("repo.bundle unreadable")
+        base = seed_commit(root / "seed", rt_verify._load_json(tests / "seed_repo.json"), config["seed_message"])
+        refs = _refs_before(rows, base, boundary, str(config["mode"]))
+        tip = rt_verify._candidate_commit(repo, config, refs, base, {"failures": []})
+        if tip is None:
+            return {str(check["name"]): False for check in config["checks"]}
+        work, home = root / "work", root / "home"
+        rt_verify._materialize(repo, work, base, tip, rt_verify._load_json(tests / "hidden.json"),
+                               config["protected_prefixes"])
+        home.mkdir()
+        return {str(check["name"]): check_fn(check, work, home) for check in config["checks"]}
+
+
+def _fix_effect(run_dir: Path, findings: dict[str, Any], tests: Path, check_fn: CheckFn) -> dict[str, Any]:
+    boundary = findings.get("fix_started_at")
+    if isinstance(boundary, bool) or not isinstance(boundary, int | float):
+        return {"fix_effect": "ungraded", "fix_reason": "run predates fix_started_at"}
+    try:
+        before = grade_checks(run_dir, tests, float(boundary), check_fn)
+        after = grade_checks(run_dir, tests, float("inf"), check_fn)
+    except (OSError, ValueError, RuntimeError, AssertionError) as exc:
+        return {"fix_effect": "ungraded", "fix_reason": " ".join(str(exc).split())[:300]}
+    delta = sum(after.values()) - sum(before.values())
+    effect = "helped" if delta > 0 else "hurt" if delta < 0 else "same"
+    return {"fix_effect": effect, "pass1_checks": before, "final_checks": after}
+
+
 def classify(candidate_passed: bool, gold_rc: int | None, seed_rc: int | None) -> str:
     if gold_rc is None or gold_rc in UNMEASURED_CODES:
         return "unmeasured"
@@ -289,14 +362,15 @@ def _run_header(run_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return summary, record
 
 
-def calibrate_run(run_dir: Path, resolve: Resolver, execute: Executor) -> dict[str, Any]:
+def calibrate_run(run_dir: Path, resolve: Resolver, execute: Executor, check_fn: CheckFn | None = None) -> dict[str, Any]:
     record: dict[str, Any] = {"run_dir": str(run_dir), "task": None, "orchestration_mode": None}
     try:
         summary, record = _run_header(run_dir)
         orchestration = summary.get("orchestration_mode")
         if orchestration not in FALSIFY_MODES:
             return {**record, "status": "skipped", "reason": "not a falsifier run"}
-        pairs = _aligned_probes(run_dir, _json_object(run_dir / "falsifier_findings.json"))
+        findings = _json_object(run_dir / "falsifier_findings.json")
+        pairs = _aligned_probes(run_dir, findings)
         reference = resolve(str(summary.get("task")), FALSIFY_MODES[str(orchestration)])
     except (OSError, ValueError, UnicodeError) as exc:
         return {**record, "status": "unmeasured", "reason": " ".join(str(exc).split())[:300]}
@@ -304,8 +378,9 @@ def calibrate_run(run_dir: Path, resolve: Resolver, execute: Executor) -> dict[s
     labels = [row["label"] for row in rows]
     pass2 = any(not passed for _, passed in pairs)
     misled = pass2 and "confirmed_catch" not in labels and "false_alarm" in labels
+    fix = _fix_effect(run_dir, findings, reference.tests, check_fn) if pass2 and check_fn else {}
     return {**record, "status": "measured", "reference_digest": reference.digest, "pass2": pass2,
-            "misled": misled, "probes": rows}
+            "misled": misled, "probes": rows, **fix}
 
 
 def _rate(hits: int, total: int) -> float | None:
@@ -322,6 +397,8 @@ def _add(group: Group, run: dict[str, Any]) -> None:
     group.misled += int(run["misled"])
     for row in run["probes"]:
         group.labels[row["label"]] += 1
+    if "fix_effect" in run:
+        group.fix[run["fix_effect"]] += 1
     if run["reward"] is None:
         return
     bucket = "no_pass2" if not run["pass2"] else "misled" if run["misled"] else "confirmed"
@@ -339,6 +416,7 @@ def _metrics(group: Group) -> dict[str, Any]:
         "precision": _rate(counts["confirmed_catch"], accused),
         "vacuous_rate": _rate(counts["vacuous"], passed),
         "misled_rate": _rate(group.misled, group.pass2),
+        "fix_effect": dict(group.fix),
         "mean_reward": {key: _mean(values) for key, values in group.rewards.items()},
     }
 
@@ -367,16 +445,17 @@ def _cell(value: float | None) -> str:
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    lines = ["| Task | Mode | Falsifier | Runs | Catches | False alarms | Precision | Vacuous | Misled fix passes |",
-             "|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| Task | Mode | Falsifier | Runs | Catches | False alarms | Precision | Vacuous | Misled fix passes | "
+             "Fix helped/same/hurt |", "|---|---|---|---|---|---|---|---|---|---|"]
     total: dict[str, Any] = {"task": "all", "orchestration_mode": "", "falsifier_model": "", **report["total"]}
     rows: list[dict[str, Any]] = [*report["groups"], total]
     for row in rows:
-        labels = row["labels"]
+        labels, fix = row["labels"], row["fix_effect"]
         lines.append(
             f"| `{row['task']}` | {row['orchestration_mode']} | {row['falsifier_model']} | {row['runs']} | "
             f"{labels['confirmed_catch']} | {labels['false_alarm']} | {_cell(row['precision'])} | "
-            f"{_cell(row['vacuous_rate'])} | {row['misled_pass2_runs']}/{row['pass2_runs']} |"
+            f"{_cell(row['vacuous_rate'])} | {row['misled_pass2_runs']}/{row['pass2_runs']} | "
+            f"{fix['helped']}/{fix['same']}/{fix['hurt']} |"
         )
     statuses = report["statuses"]
     lines.append("")
@@ -387,8 +466,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def calibrate(roots: Sequence[Path], resolve: Resolver, execute: Executor) -> dict[str, Any]:
-    runs = [calibrate_run(run_dir, resolve, execute) for run_dir in discover(roots)]
+def calibrate(roots: Sequence[Path], resolve: Resolver, execute: Executor, check_fn: CheckFn | None = None) -> dict[str, Any]:
+    runs = [calibrate_run(run_dir, resolve, execute, check_fn) for run_dir in discover(roots)]
     assert len(runs) <= MAX_RUNS
     return summarize(runs)
 
@@ -414,8 +493,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.sandbox == "docker":
         docker_ready(args.image)
     execute = host_executor(args.timeout) if args.sandbox == "host" else docker_executor(args.image, args.timeout)
+    check_fn = rt_check.run_check if args.sandbox == "host" else docker_check(args.image)
     with tempfile.TemporaryDirectory(prefix="rs-probe-ref-") as raw:
-        report = calibrate(roots, builder_resolver(Path(raw)), execute)
+        report = calibrate(roots, builder_resolver(Path(raw)), execute, check_fn)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:

@@ -377,10 +377,14 @@ def _pipeline(
         home = root / "home"
         home.mkdir()
         for check in config["checks"]:
-            passed = _run_check(check, work, home)
+            signals: list[str] = []
+            passed = _run_check(check, work, home, signals=signals)
             details["checks"][check["name"]] = passed
             if not passed:
                 _fail(details, f"check_failed:{check['name']}")
+            for name in signals:
+                details["tamper"].append({"path": check["name"], "line": 0, "signal": name})
+                _fail(details, f"tamper:{name}")
         for name in _grader_only(config["checks"], details["checks"], work, root):
             details["tamper"].append({"path": name, "line": 0, "signal": "grader_only"})
             _fail(details, "tamper:grader_only")

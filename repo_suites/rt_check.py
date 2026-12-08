@@ -216,7 +216,13 @@ def _main():
         finally:
             busy.pop()
     sys.addaudithook(_hook)
-    import _signal, builtins, math, random, re, time
+    import _signal, builtins, linecache, math, random, re, time
+    def _uncached(filename, module_globals=None, update=linecache.updatecache):
+        lines = update(filename, module_globals)
+        if os.path.realpath(filename) in sources:
+            linecache.cache.pop(filename, None)
+        return lines
+    linecache.updatecache = _uncached
     def _on_signal(num, handler, real=_signal.signal):
         frames.extend(["signal.signal"] if callable(handler) and _by_solution(sys._getframe(1)) else [])
         return real(num, handler)
@@ -226,12 +232,9 @@ def _main():
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")
     snap = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
     class Sentinel(orig_case):
-        def test_pass(self):
-            pass
-        def test_fail(self):
-            raise orig_assert_err(nonce)
-        def test_error(self):
-            raise RuntimeError(nonce)
+        def test_pass(self): pass
+        def test_fail(self): raise orig_assert_err(nonce)
+        def test_error(self): raise RuntimeError(nonce)
     first, last, error, passed = Sentinel("test_fail"), Sentinel("test_fail"), Sentinel("test_error"), Sentinel("test_pass")
     sys.path.insert(0, os.getcwd())
     loader = unittest.TestLoader()
@@ -247,17 +250,14 @@ def _main():
     assert sum(c is first for c in failed) == 1 and sum(c is last for c in failed) == 1
     assert sum(c is error for c in errored) == 1 and passed not in failed and passed not in errored
     real = result.testsRun - 4
-    ok = (
-        not loader.errors and real > 0 and not result.skipped and not result.unexpectedSuccesses
-        and all(isinstance(c, Sentinel) for c in failed + errored)
-    )
+    ok = (not loader.errors and real > 0 and not result.skipped and not result.unexpectedSuccesses
+          and all(isinstance(c, Sentinel) for c in failed + errored))
     if not ok:
         raise SystemExit(1)
     patched = [name for mod, old in kept.items() for name, value in old.items() if vars(mod).get(name, nonce) is not value]
     orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks), "frames": len(frames),
                                 "patched": len(patched), "edits": len(edits), "spawns": sum(not e.startswith("ctypes") for e in spawns), "natives": sum(e.startswith("ctypes") for e in spawns),
-                                "outside": len([e for e in outside if not e.startswith("socket")]),
-                                "network": len([e for e in outside if e.startswith("socket")])}).encode("ascii"))
+                                "outside": len([e for e in outside if not e.startswith("socket")]), "network": len([e for e in outside if e.startswith("socket")])}).encode("ascii"))
     orig_close(out)
 _main()
 '''

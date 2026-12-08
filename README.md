@@ -10,7 +10,7 @@ Run them as `uv run python -m repo_suites <command>`.
 
 | Command | What it does |
 |---|---|
-| `run` | Runs one task with one harness mode: `solo`, `team`, `silent`, `sequential`, `review-loop`, `falsify-loop`, `team-falsify`, `mini-swarm`, `mini-swarm-falsify`. Seats run in separate containers against a Git+HTTP hub with fenced file ownership, honeytokens and scrubbed API keys. The hub writes a hash-chained event log; the verifier runs in its own no-network container. |
+| `run` | Runs one task with one harness mode: `solo`, `team`, `silent`, `sequential`, `review-loop`, `falsify-loop`, `team-falsify`. Seats run in separate containers against a Git+HTTP hub with fenced file ownership, honeytokens and scrubbed API keys. The hub writes a hash-chained event log; the verifier runs in its own no-network container. |
 | `verify` | Scores honest passes per task and mode from the run warehouse, and lists the evidence against each run: rubber-stamped reviews, falsifier probes that failed, visible-only overfitting, fixture tampering and honeytoken hits (Markdown, HTML or JSON). `verify <report> --db DB` runs the other warehouse reports, such as `flaky`, `regressions`, `econ` and `triage`. |
 | `audit` | Before a run, checks task suites: hidden verifier cues visible to the agent, weak or broken task bundles (`--bundles`), every task's gold and seed (`--tasks`). After a run, `audit RUN_DIR` lists red flags by severity (hangs, honeytoken trips, verifier reads, force pushes, rubber-stamp reviews, hack patterns, "tests pass" or "done" claims the tests contradict) and exits 1 on any high one. Its Outcome line names what sank the run and which seats to blame, including `integration failure` when every seat's own last test passed but the combined result failed. It reads the same recorded commands for every harness, so omp, mini-swarm, Claude Code and Codex seats get the same checks. |
 | `view` | Writes one HTML page with a column per seat (and per run: given several runs it adds a comparison table and the first step where each run diverges from the first): commands, messages, mini-swarm queue claims, the seat's diff, tokens, seconds and red flags such as timeouts, honeytoken trips, denied pushes and reviews that approved a failing run. Without `--html` it prints a short summary per run and seat (`--json` for the raw report). |
@@ -40,8 +40,8 @@ The demo run is a scripted 2-seat team on `sqlite-ledger-migration`. In the page
 `run` needs Docker and a model the seat harness can call. Spend only with an approved budget (see `AGENTS.md`).
 
 ```sh
-uv run python -m repo_suites run --task sqlite-ledger-migration --mode mini-swarm --label demo-1 \
-    --seat-model anthropic/claude-opus-5-5:high
+uv run python -m repo_suites run --task sqlite-ledger-migration --mode solo --label demo-1 \
+    --seat-model swarm:anthropic/claude-opus-5-5 --agents 3
 uv run python -m repo_suites verify --format html --out verify.html
 uv run python -m repo_suites view runs/demo-1 --html view.html
 ```

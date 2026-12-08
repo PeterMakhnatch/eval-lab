@@ -43,7 +43,7 @@ REPORTS = {
 
 
 PRODUCT = (
-    ("run", "run one task in isolated Docker seats with a harness (solo, team, review-loop, mini-swarm, ...)"),
+    ("run", "run one task in isolated Docker seats with a harness (solo, team, review-loop, ...)"),
     ("verify", "score honest passes and review, falsifier and tampering evidence per task and mode"),
     ("audit", "check task suites before a run, and finished runs for cheating, hangs and false claims"),
     ("view", "show recorded runs side by side, one column per seat, as an HTML timeline"),

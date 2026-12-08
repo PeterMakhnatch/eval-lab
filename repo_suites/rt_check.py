@@ -197,8 +197,8 @@ def _main():
         mode, flags = args[1], args[2] if isinstance(args[2], int) else 0
         return bool(set(mode or "") & set("wax+")) or bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND | os.O_CREAT))
     def _hook(event, args):
-        event = "multiprocessing.spawn" if event == "import" and args[0] in ("multiprocessing.popen_spawn_posix", "multiprocessing.popen_forkserver") else "frame_attr" if event == "object.__getattr__" and args[1] in ("tb_frame", "gi_frame", "cr_frame", "ag_frame") else event
-        if busy or event not in ("open", "os.listdir", "os.scandir", *frame_events, *edit_events, *spawn_events):
+        event = "multiprocessing.spawn" if event == "import" and args[0] in ("multiprocessing.popen_spawn_posix", "multiprocessing.popen_forkserver") else "frame_attr" if event == "object.__getattr__" and args[1] in ("tb_frame", "gi_frame", "cr_frame", "ag_frame") else "code_attr" if event == "object.__getattr__" and args[1] == "__code__" else event
+        if busy or event not in ("open", "os.listdir", "os.scandir", "code_attr", *frame_events, *edit_events, *spawn_events):
             return
         busy.append(event)
         try:
@@ -210,7 +210,7 @@ def _main():
                 if _by_solution(sys._getframe(1)):
                     spawns.append(event)
                 return
-            paths = [os.path.realpath(os.fsdecode(a) or ".") for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
+            paths = [os.path.realpath(args[0].__code__.co_filename)] if event == "code_attr" else [os.path.realpath(os.fsdecode(a) or ".") for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
             if any(p in sources for p in paths) and _by_solution(sys._getframe(1)):
                 (edits if _writes(event, args) else peeks).append(event)
         finally:

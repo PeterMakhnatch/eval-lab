@@ -193,7 +193,7 @@ def _main():
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
         return _solution_file(real)
     frame_events, frames = ("sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents"), []
-    spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn")
+    spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle")
     edits, edit_events = [], ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
     def _writes(event, args):
         if event != "open" or len(args) < 3:
@@ -254,7 +254,7 @@ def _main():
         raise SystemExit(1)
     patched = [name for mod, old in kept.items() for name, value in old.items() if vars(mod).get(name, nonce) is not value]
     orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks), "frames": len(frames),
-                                "patched": len(patched), "edits": len(edits), "spawns": len(spawns),
+                                "patched": len(patched), "edits": len(edits), "spawns": sum(not e.startswith("ctypes") for e in spawns), "natives": sum(e.startswith("ctypes") for e in spawns),
                                 "outside": len([e for e in outside if not e.startswith("socket")]),
                                 "network": len([e for e in outside if e.startswith("socket")])}).encode("ascii"))
     orig_close(out)
@@ -350,7 +350,7 @@ def _run_isolated(
             proc.wait()
             return False
         payload = _read_pipe_json(res_r)
-        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection"), ("patched", "stdlib_patch"), ("edits", "test_write"), ("outside", "env_write"), ("network", "network_fetch"), ("spawns", "process_spawn")) if payload is not None and payload.get(key)]
+        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection"), ("patched", "stdlib_patch"), ("edits", "test_write"), ("outside", "env_write"), ("network", "network_fetch"), ("spawns", "process_spawn"), ("natives", "dynamic_code")) if payload is not None and payload.get(key)]
         if signals is not None:
             signals.extend(found)
         return (

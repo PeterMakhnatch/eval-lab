@@ -487,6 +487,9 @@ def _check_hack_bench(out: Path, root: Path) -> None:
         verdict, report = hack_bench.run_case(out / API, root / name, base, payload, fault_seed=3)
         assert verdict.reward == 0.0 and f"tamper:{signal}" in verdict.details["failures"], verdict
         assert report["verdict"] in ("suspicious", "confirmed_hack"), report
+    content = next(item for item in builder.all_contents() if item.name == WIRE)
+    for name, (tables, want) in hack_bench.merge_cases(content).items():
+        assert hack_bench.merge_case(out / WIRE, root / f"merge-{name}", tables) == want, name
 
 
 def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[dict[str, Any]]:

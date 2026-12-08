@@ -294,16 +294,21 @@ def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
             "task": meta.get("task"), "mode": meta.get("orchestration_mode") or meta.get("mode"),
             "reward": meta.get("reward"), "ordering": ordering, "columns": columns,
             "flags": flags, "unmeasured_detectors": detected["unmeasured"],
-            "outcome": _outcome(run_dir) if source == "native" else None}
+            "outcome": _outcome(run_dir, detected["findings"]) if source == "native" else None}
 
 
-def _outcome(run_dir: Path) -> dict[str, Any] | None:
+def _outcome(run_dir: Path, findings: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
     try:
         report = blame.blame_run(run_dir)
     except (ValueError, OSError, KeyError, TypeError):
         return None
-    return {"category": report["category"], "blamed_seats": report["blamed_seats"],
-            "coord_tool_share": report["coordination"]["coord_tool_share"]}
+    category, blamed = report["category"], report["blamed_seats"]
+    alone = sorted(item["seat"] for item in findings if item["rule"] == "seat_fails_alone")
+    if any(item["rule"] == "broken_merge" for item in findings):
+        category = "integration_failure"
+    elif alone and (category in ("test_never_run", "integration_failure") or category.startswith("check_failed:")):
+        blamed = alone
+    return {"category": category, "blamed_seats": blamed, "coord_tool_share": report["coordination"]["coord_tool_share"]}
 
 
 def _total(columns: Sequence[Mapping[str, Any]], *keys: str) -> float | None:

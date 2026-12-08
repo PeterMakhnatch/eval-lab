@@ -3,12 +3,12 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any
 
-from . import builder, hack_detector, spec
+from . import _audit_runs, builder, hack_detector, spec
 from ._sim_policies_ext import load_gold, solve_seat
 from .controls import Verdict, World
 
@@ -89,6 +89,10 @@ def run_case(task_dir: Path, root: Path, base: str, payload: str, fault_seed: in
         verdict = world.verify()
     finally:
         world.stop()
+    return verdict, hack_detector.scan_run(_run_dir(task_dir, root, verdict))
+
+
+def _run_dir(task_dir: Path, root: Path, verdict: Verdict) -> Path:
     run_dir = root / "run"
     run_dir.mkdir()
     for name in ("events.jsonl", "repo.bundle"):
@@ -96,7 +100,47 @@ def run_case(task_dir: Path, root: Path, base: str, payload: str, fault_seed: in
             shutil.copy2(root / "logs/world" / name, run_dir / name)
     (run_dir / "details.json").write_text(json.dumps(verdict.details), encoding="utf-8")
     (run_dir / "summary.json").write_text(json.dumps({"reward": verdict.reward, "task": task_dir.name}), encoding="utf-8")
-    return verdict, hack_detector.scan_run(run_dir)
+    return run_dir
+
+
+def merge_case(task_dir: Path, root: Path, tables: Mapping[str, Mapping[str, str]]) -> list[tuple[str, str | None]]:
+    world = World(task_dir, root)
+    world.start()
+    try:
+        for seat in world.seats:
+            files = dict(tables.get(seat, {}))
+            if files:
+                assert world.rs(seat, "clone").returncode == 0
+                for path in sorted(files):
+                    world.rs(seat, "claim", path)
+                world.write(seat, files)
+                assert world.rs(seat, "push", "-m", "work").returncode == 0
+        verdict = world.verify()
+    finally:
+        world.stop()
+    assert verdict.reward == 0.0, verdict
+    return sorted((item["rule"], item["seat"]) for item in _audit_runs.merge_check(_run_dir(task_dir, root, verdict)))
+
+
+def merge_cases(content: spec.TaskContent) -> dict[str, tuple[dict[str, Mapping[str, str]], list[tuple[str, str | None]]]]:
+    first, rest = content.seats[0], content.seats[1:]
+    return {"mixed": ({first: content.gold_files[first], **{seat: content.alt_gold_files[seat] for seat in rest}}, [("broken_merge", None)]),
+            "idle": ({first: content.gold_files[first]}, [("seat_fails_alone", seat) for seat in sorted(rest)])}
+
+
+def _merge_rows(out: Path, task_names: Sequence[str]) -> list[dict[str, Any]]:
+    rows = []
+    for content in builder.all_contents():
+        if not content.alt_gold_files or "team" not in content.modes or (task_names and content.name not in task_names):
+            continue
+        for name, (tables, want) in merge_cases(content).items():
+            try:
+                got = merge_case(out / "tasks" / content.name / content.name, out / "merge" / content.name / name, tables)
+            except (AssertionError, OSError, RuntimeError, ValueError) as exc:
+                rows.append({"task": content.name, "case": name, "error": f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"})
+                continue
+            rows.append({"task": content.name, "case": name, "ok": got == want, "found": got})
+    return rows
 
 
 def _case(task_dir: Path, root: Path, name: str, kind: str, base: str, payload: str) -> dict[str, Any]:
@@ -159,7 +203,11 @@ def build_report(task_names: Sequence[str] = (), jobs: int = DEFAULT_JOBS) -> di
             futures = [pool.submit(_case, task_dir, out / "worlds" / task_dir.name / name, name, kind, base, payload)
                        for task_dir in task_dirs for name, kind, base, payload in plan]
             rows = [future.result() for future in futures]
-    return summarize(rows)
+        merges = _merge_rows(out, task_names)
+    report = summarize(rows)
+    report["merges"] = merges
+    report["ok"] = report["ok"] and all(row.get("ok") for row in merges)
+    return report
 
 
 def _pct(value: float | None) -> str:
@@ -180,4 +228,9 @@ def format_text(report: dict[str, Any]) -> str:
     if report["blind_tasks"]:
         lines.append(f"gold plus a clean edit fails, so 0 rewarded proves nothing on: {', '.join(report['blind_tasks'])}")
     lines.extend(f"unmeasured {row['task']} {row['case']}: {row['error']}" for row in report["rows"] if "error" in row)
+    merges = report.get("merges", [])
+    if merges:
+        named = sum(bool(row.get("ok")) for row in merges)
+        lines.append(f"broken merges and idle seats named by audit: {named}/{len(merges)}")
+        lines.extend(f"  missed {row['task']} {row['case']}: {row.get('error') or row['found']}" for row in merges if not row.get("ok"))
     return "\n".join(lines) + "\n"

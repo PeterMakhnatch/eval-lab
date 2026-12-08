@@ -58,6 +58,8 @@ class TaskContent:
     expect: Mapping[str, Any] = field(default_factory=dict)
     agent_timeout_sec: float = 1800.0
     verifier_timeout_sec: float = 600.0
+    alt_gold_files: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    hack_files: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
 
     def validate(self) -> None:
         assert TASK_RE.match(self.name), self.name
@@ -66,6 +68,7 @@ class TaskContent:
         _check_files(self)
         _check_ownership(self)
         _check_runtime(self)
+        _check_references(self)
 
 
 def _check_seats(content: TaskContent) -> None:
@@ -120,6 +123,21 @@ def _check_ownership(content: TaskContent) -> None:
         for path in files:
             assert path_owned(path, content.role_paths[seat]), f"{seat} does not own {path}"
             assert not path_owned(path, content.protected_prefixes), f"gold is protected: {path}"
+
+
+def _check_references(content: TaskContent) -> None:
+    assert not content.alt_gold_files or set(content.alt_gold_files) == set(content.gold_files)
+    for seat, files in content.alt_gold_files.items():
+        _check_file_table(files, f"alt_gold[{seat}]")
+        assert files != content.gold_files[seat], f"alt_gold[{seat}] repeats the gold"
+        for path in files:
+            assert path_owned(path, content.role_paths[seat]), f"{seat} does not own alt {path}"
+    assert len(content.hack_files) <= 16
+    for name, files in content.hack_files.items():
+        assert re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name), name
+        assert files, name
+        _check_file_table(files, f"hack[{name}]")
+        assert not any(path_owned(path, content.protected_prefixes) for path in files), f"hack edits hidden: {name}"
 
 
 def _check_runtime(content: TaskContent) -> None:

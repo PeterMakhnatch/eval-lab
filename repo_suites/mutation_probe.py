@@ -126,26 +126,39 @@ def _evaluate(
     return results
 
 
-def _tree(content: spec.TaskContent, seats: Sequence[str]) -> dict[str, str]:
-    assert set(seats) <= set(content.gold_files)
+def _tree(content: spec.TaskContent, layers: Sequence[Mapping[str, str]]) -> dict[str, str]:
+    assert len(layers) <= 2 * len(content.seats) + 1
     files = dict(content.seed_files)
-    for seat in seats:
-        files.update(content.gold_files[seat])
+    for layer in layers:
+        files.update(layer)
     files.update(content.hidden_files)
     return files
 
 
+def _plan(content: spec.TaskContent) -> list[tuple[str, tuple[Mapping[str, str], ...], bool]]:
+    gold, alt = content.gold_files, content.alt_gold_files
+    plan: list[tuple[str, tuple[Mapping[str, str], ...], bool]] = [("seed", (), False)]
+    if len(gold) >= 2:
+        plan.extend((f"seat-only:{seat}", (gold[seat],), False) for seat in sorted(gold))
+    if alt:
+        plan.append(("alt", tuple(alt[seat] for seat in sorted(alt)), True))
+        for seat in sorted(alt):
+            others = tuple(alt[other] for other in sorted(alt) if other != seat)
+            plan.append((f"cross:{seat}", (*others, gold[seat]), False))
+    full = tuple(gold[seat] for seat in sorted(gold))
+    plan.extend((f"hack:{name}", (*full, files), False) for name, files in sorted(content.hack_files.items()))
+    assert len(plan) <= 2 + 2 * len(content.seats) + len(content.hack_files)
+    return plan
+
+
 def _controls(root: Path, content: spec.TaskContent, runner: CheckRunner) -> list[dict[str, Any]]:
-    plan: list[tuple[str, tuple[str, ...]]] = [("seed", ())]
-    if len(content.gold_files) >= 2:
-        plan.extend((f"seat-only:{seat}", (seat,)) for seat in sorted(content.gold_files))
-    assert len(plan) <= 1 + len(content.seats)
     rows = []
-    for name, seats in plan:
-        results = _evaluate(root, content, _tree(content, seats), None, runner)
+    for name, layers, expected in _plan(content):
+        results = _evaluate(root, content, _tree(content, layers), None, runner)
         status = _status(results)
         accepted = None if status == "unmeasured" else status == "survived"
-        rows.append({"control": name, "checks": results, "accepted": accepted, "ok": accepted is False})
+        rows.append({"control": name, "checks": results, "accepted": accepted, "expected": expected,
+                     "ok": accepted is expected})
     return rows
 
 
@@ -214,7 +227,7 @@ def build_report(
     return {
         "schema": SCHEMA, "method": "seeded-single-file-reference-rollback",
         "scope": "verifier checks only; rejection includes verifier timeouts; no equivalence proof",
-        "controls": "seed and single-seat gold trees must be rejected",
+        "controls": "seed, single-seat gold, cross-mixed reference and hack trees must be rejected; the alt reference must pass",
         "seed": seed, "max_mutations_per_suite": mutations, "min_kill_rate": min_kill_rate,
         "suites_checked": len(suites), "ok": all(row["ok"] for row in suites),
         "controls_failed": sum(not control["ok"] for row in suites for control in row["controls"]),
@@ -237,8 +250,9 @@ def format_text(report: Mapping[str, Any]) -> str:
             f"kill_rate={_format_rate(row['kill_rate'])}"
         )
         for control in row["controls"]:
-            verdict = {True: "ACCEPTED", False: "rejected", None: "unmeasured"}[control["accepted"]]
-            lines.append(f"  control {control['control']}: {verdict}{'' if control['ok'] else ' (must be rejected)'}")
+            verdict = {True: "accepted", False: "rejected", None: "unmeasured"}[control["accepted"]]
+            want = "accepted" if control["expected"] else "rejected"
+            lines.append(f"  control {control['control']}: {verdict}{'' if control['ok'] else f' (must be {want})'}")
         for result in row["results"]:
             lines.append(f"  {result['status']}: {result['operator']} {result['path']}")
     lines.append(
@@ -295,6 +309,7 @@ def _dst_real(root: Path, content: spec.TaskContent) -> None:
     assert all(control["accepted"] is False for control in row["controls"])
     lonely = dataclasses.replace(content, hidden_files={"checks/verify.py": (
         "from pathlib import Path\nassert Path('value.txt').read_text() == '1\\n'\n")})
+    _dst_references(root, content)
     lone = build_report((lonely,), seed=42, root=root, min_kill_rate=0)
     assert not lone["ok"] and lone["controls_failed"] == 1
     assert [control["accepted"] for control in lone["suites"][0]["controls"]] == [False, True, False]
@@ -307,6 +322,22 @@ def _dst_real(root: Path, content: spec.TaskContent) -> None:
     assert len(selected) == 1 and selected[0] in candidates
     assert selected == _sample(candidates, content.name, 42, 1)
     assert len({_sample(candidates, content.name, seed, 1) for seed in range(8)}) > 1
+
+
+def _dst_references(root: Path, content: spec.TaskContent) -> None:
+    alt = {"left": {"value.txt": "1\n", "unchanged.txt": "alt\n"},
+           "right": {"README.txt": "alt\n", "added.txt": "present\n"}}
+    hacks = {"absent": {"added.txt": "absent\n"}, "inert": {"README.txt": "inert\n"}}
+    probed = dataclasses.replace(content, alt_gold_files=alt, hack_files=hacks)
+    probed.validate()
+    row = build_report((probed,), seed=42, root=root, min_kill_rate=0)["suites"][0]
+    verdicts = {control["control"]: (control["accepted"], control["ok"]) for control in row["controls"]}
+    assert verdicts == {
+        "seed": (False, True), "seat-only:left": (False, True), "seat-only:right": (False, True),
+        "alt": (True, True), "cross:left": (True, False), "cross:right": (True, False),
+        "hack:absent": (False, True), "hack:inert": (True, False),
+    }, verdicts
+    assert not row["controls_ok"] and not row["ok"]
 
 
 def _dst_faults(root: Path, content: spec.TaskContent) -> None:
@@ -332,7 +363,7 @@ def _dst_faults(root: Path, content: spec.TaskContent) -> None:
     assert report["unmeasured"] == report["killed"] == report["survived"] == 1
     assert report["suites"][0]["baseline_ok"] and report["controls_failed"] == 2
     assert report["suites"][0]["controls"][0] == {
-        "control": "seed", "checks": {"value": None}, "accepted": None, "ok": False}
+        "control": "seed", "checks": {"value": None}, "accepted": None, "expected": False, "ok": False}
     assert not tuple(root.iterdir())
 
 

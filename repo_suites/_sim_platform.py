@@ -43,7 +43,6 @@ from . import (
     prune,
     pytest_unexpected_pass,
     regressions,
-    replay,
     retention_plan,
     sandbox_audit,
     search,
@@ -55,6 +54,7 @@ from . import (
     trace_audit,
     trace_diff,
     triage,
+    view,
     wal_verify,
 )
 from .rt_common import GENESIS, canon, make_row, run_git, seed_commit
@@ -389,7 +389,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("compare", compare.run_dst),
     ("blame", blame.run_dst),
     ("economics", economics.run_dst),
-    ("replay", replay.run_dst),
+    ("view", view.run_dst),
     ("health", health.run_dst),
     ("search", search.run_dst),
     ("harbor_export", harbor_export.run_dst),

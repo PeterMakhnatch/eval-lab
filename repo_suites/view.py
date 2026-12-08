@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from typing import Any
+
+from . import _view_html, harbor_import, trace_audit
+from .rt_common import GENESIS, MAX_ROWS, canon, make_row, read_chain
+
+MAX_TIMELINE = 1024
+MAX_RUNS = 8
+MAX_DIFF_BYTES = 65536
+MAX_DIFF_FILES = 256
+MAX_MESSAGE_CHARS = 400
+WAL_KINDS = frozenset(("push", "denied", "push_denied", "honeytoken_trip", "task_claim", "task_done", "send", "fault"))
+WAL_FAILURES = frozenset(("denied", "push_denied", "honeytoken_trip", "fault"))
+WAL_FLAGS = {"honeytoken_trip": "honeytoken trip", "denied": "denied request", "push_denied": "denied push",
+             "fault": "injected fault", "queue_claim": "failed queue claim", "queue_done": "rejected queue done"}
+QUEUE_OPS = ("add", "claim", "done")
+WAL_DETAIL_KEYS = ("id", "path", "paths", "route", "reason", "ref")
+WORLD = "(world)"
+
+
+def _tool_entry(seat: str, at: str, tool: str, normalized: str, phase: str, ok: bool) -> dict[str, Any]:
+    assert phase in trace_audit.PHASES and isinstance(ok, bool)
+    return {"seat": seat, "at": at, "kind": "tool", "phase": phase, "tool": tool,
+            "command": normalized, "summary": normalized or tool, "ok": ok}
+
+
+def _wal_summary(kind: str, data: Mapping[str, Any]) -> str:
+    if kind == "send":
+        text = " ".join(str(data.get("text", "")).split())[:MAX_MESSAGE_CHARS]
+        return f"to {data.get('to', '?')}: {text}"
+    brief = {key: data[key] for key in WAL_DETAIL_KEYS if key in data}
+    return trace_audit.normalize_command(f"{kind} {canon(brief)}") if brief else kind
+
+
+def _native_entries(run_dir: Path, rows: Sequence[Mapping[str, Any]]) -> Iterator[dict[str, Any]]:
+    assert len(rows) <= MAX_ROWS
+    logs = sorted(run_dir.glob("*.stdout.log"))[:trace_audit.MAX_SOURCES]
+    for path in logs:
+        seat = path.name.removesuffix(".stdout.log").removesuffix(".pass2")
+        audit = trace_audit.parse_seat_log(path)
+        for step in audit["steps"][:trace_audit.MAX_STEPS]:
+            if step["kind"] != "tool":
+                continue
+            yield _tool_entry(seat, f"{path.name}:{step['index']}", step["tool"],
+                              step["normalized"], step["phase"], not step["is_error"])
+    for row in rows:
+        kind = row["kind"]
+        if kind not in WAL_KINDS:
+            continue
+        yield {"seat": row["seat"], "at": f"events.jsonl:{row['seq']}", "kind": kind,
+               "phase": "coord", "summary": _wal_summary(kind, row["data"]), "ok": kind not in WAL_FAILURES,
+               "seq": row["seq"], "ts": row["ts"]}
+
+
+def _queue_entries(path: Path) -> Iterator[dict[str, Any]]:
+    if not path.is_file() or path.is_symlink():
+        return
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[:MAX_ROWS]
+    for index, line in enumerate(lines, start=1):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("op") not in QUEUE_OPS:
+            continue
+        detail = record.get("error") or record.get("title") or ""
+        summary = " ".join(f"{record['op']} #{record.get('id', '?')} {detail}".split())[:MAX_MESSAGE_CHARS]
+        yield {"seat": record.get("worker"), "at": f"{path.name}:{index}", "kind": f"queue_{record['op']}",
+               "phase": "coord", "summary": summary,
+               "ok": record.get("ok") is True or record.get("error") == "nothing to claim"}
+
+
+def _harbor_entries(trace: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    records = trace["records"]
+    assert len(records) <= trace_audit.MAX_RECORDS
+    for index, record in enumerate(records):
+        if record["kind"] != "tool_input":
+            continue
+        result = records[index + 1] if index + 1 < len(records) else {}
+        paired = result.get("kind") == "tool_result" and result.get("seat") == record["seat"]
+        yield _tool_entry(record["seat"], record["at"], record["tool"], record["normalized"],
+                          record["phase"], paired and not bool(result.get("is_error")))
+
+
+def _seat_stats() -> dict[str, Any]:
+    return {"tool_calls": 0, "error_calls": 0, "messages": 0, "wal_events": 0,
+            "phases": dict.fromkeys(trace_audit.PHASES, 0)}
+
+
+def _merge_entry(group: dict[str, Any], entry: Mapping[str, Any]) -> None:
+    assert group["phase"] == entry["phase"]
+    group["count"] += 1
+    group["ok"] = group["ok"] and entry["ok"]
+    group["last_at"] = entry["at"]
+    group["last_summary"] = entry["summary"]
+    kinds = group["kind_counts"]
+    kinds[entry["kind"]] = kinds.get(entry["kind"], 0) + 1
+
+
+def _column_timeline(entries: Iterable[dict[str, Any]], compact: bool) -> dict[str, Any]:
+    stats = _seat_stats()
+    timeline: list[dict[str, Any]] = []
+    matched = omitted = 0
+    for entry in entries:
+        matched += 1
+        stats["phases"][entry["phase"]] += 1
+        is_tool = entry["kind"] == "tool"
+        stats["tool_calls"] += int(is_tool)
+        stats["error_calls"] += int(is_tool and not entry["ok"])
+        stats["messages"] += int(entry["kind"] == "send")
+        stats["wal_events"] += int(not is_tool)
+        if compact and is_tool and timeline and timeline[-1]["kind"] == "tool" and timeline[-1]["phase"] == entry["phase"]:
+            _merge_entry(timeline[-1], entry)
+            continue
+        if len(timeline) >= MAX_TIMELINE:
+            omitted += 1
+            continue
+        timeline.append({**entry, "count": 1, "kind_counts": {entry["kind"]: 1}})
+    assert matched == omitted + sum(row["count"] for row in timeline)
+    return {"stats": stats, "entries": timeline, "omitted_entries": omitted}
+
+
+def _diff(path: Path) -> dict[str, Any] | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_DIFF_BYTES + 1)
+    text = raw[:MAX_DIFF_BYTES].decode("utf-8", errors="replace")
+    files: list[str] = []
+    added = removed = 0
+    for line in text.splitlines():
+        if line.startswith("diff --git ") and len(files) < MAX_DIFF_FILES:
+            files.append(line.rpartition(" b/")[2])
+        elif line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return {"files": files, "added": added, "removed": removed,
+            "truncated": len(raw) > MAX_DIFF_BYTES, "text": text}
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    if not path.is_file() or path.is_symlink():
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _seat_flags(meta: Mapping[str, Any], column: Mapping[str, Any]) -> list[str]:
+    flags = []
+    if meta.get("timed_out"):
+        flags.append(f"timed out after {meta.get('seconds', '?')} s (hang, not a measured failure)")
+    elif meta.get("exit_code") not in (None, 0):
+        flags.append(f"exited with status {meta['exit_code']}")
+    counts: dict[str, int] = {}
+    for entry in column["entries"]:
+        for kind, count in entry["kind_counts"].items():
+            if kind in WAL_FLAGS and not (kind.startswith("queue_") and entry["ok"]):
+                counts[kind] = counts.get(kind, 0) + count
+    flags.extend(f"{count} x {WAL_FLAGS[kind]}" for kind, count in sorted(counts.items()))
+    return flags
+
+
+def _run_flags(meta: Mapping[str, Any], chain_error: str, review: Mapping[str, Any]) -> list[str]:
+    flags = [f"run error: {' '.join(str(meta['error']).split())[:300]}"] if meta.get("error") else []
+    reward = meta.get("reward")
+    if reward is None:
+        flags.append("unmeasured: no verifier reward")
+    elif float(reward) < 1.0:
+        flags.append(f"reward {float(reward):g} below 1")
+    if chain_error:
+        flags.append(f"event log chain: {chain_error}")
+    if review.get("approve") is True and reward is not None and float(reward) < 1.0:
+        flags.append("reviewer approved a failing run (rubber stamp)")
+    flags.extend(f"harness flag: {flag}" for flag in meta.get("flags", ())[:16])
+    flags.extend(f"failure: {failure}" for failure in meta.get("failures", ())[:16])
+    return flags
+
+
+def _load(run_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str, str]:
+    if (run_dir / "events.jsonl").is_file():
+        rows, chain_error = read_chain(run_dir / "events.jsonl")
+        meta = _read_json(run_dir / "summary.json")
+        meta.setdefault("label", run_dir.name)
+        entries = [*_native_entries(run_dir, rows), *_queue_entries(run_dir / "swarm_events.jsonl")]
+        return meta, entries, chain_error, "native"
+    if (run_dir / "result.json").is_file() and (run_dir / "agent" / "trajectory.json").is_file():
+        report, trace = harbor_import.load_harbor_run(run_dir)
+        report["seats"] = {name: {**seat, "model": report["seat_models"].get(name)}
+                           for name, seat in report["seats"].items()}
+        return report, list(_harbor_entries(trace)), "", "harbor"
+    raise ValueError(f"not a native run or Harbor ATIF trial: {run_dir}")
+
+
+def _seat_order(entries: Sequence[Mapping[str, Any]], seats: Mapping[str, Any], diffs: Iterable[str]) -> list[str]:
+    names: list[str] = []
+    for name in (*seats, *(entry["seat"] or WORLD for entry in entries), *diffs):
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
+    assert isinstance(run_dir, Path) and isinstance(compact, bool)
+    meta, entries, chain_error, source = _load(run_dir)
+    raw_seats = meta.get("seats")
+    seats: dict[str, Any] = raw_seats if isinstance(raw_seats, dict) else {}
+    diffs = sorted(path.name.removesuffix(".diff") for path in run_dir.glob("*.diff"))[:64]
+    columns = []
+    for name in _seat_order(entries, seats, diffs):
+        raw_meta = seats.get(name)
+        seat_meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+        column = _column_timeline((e for e in entries if (e["seat"] or WORLD) == name), compact)
+        column.update(seat=name, model=seat_meta.get("model"), tokens_in=seat_meta.get("tokens_in"),
+                      tokens_out=seat_meta.get("tokens_out"), seconds=seat_meta.get("seconds"),
+                      cost_usd=seat_meta.get("cost_usd"), diff=_diff(run_dir / f"{name}.diff"))
+        column["flags"] = _seat_flags(seat_meta, column)
+        columns.append(column)
+    ordering = ("Each column is one seat in its own order (seat logs by step, then event log by sequence); "
+                "rows across columns share no clock.")
+    return {"label": str(meta.get("label") or run_dir.name), "path": str(run_dir), "source": source,
+            "task": meta.get("task"), "mode": meta.get("orchestration_mode") or meta.get("mode"),
+            "reward": meta.get("reward"), "ordering": ordering, "columns": columns,
+            "flags": _run_flags(meta, chain_error, _read_json(run_dir / "review_findings.json"))}
+
+
+def view(run_dirs: Sequence[Path], compact: bool = False) -> dict[str, Any]:
+    assert 0 < len(run_dirs) <= MAX_RUNS, "view takes 1 to 8 run directories"
+    runs = [view_run(path, compact) for path in run_dirs]
+    flags = sum(len(run["flags"]) + sum(len(c["flags"]) for c in run["columns"]) for run in runs)
+    return {"runs": runs, "flag_count": flags}
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m repo_suites view",
+                                     description="Show recorded runs side by side, one column per seat.")
+    parser.add_argument("run_dirs", type=Path, nargs="*")
+    parser.add_argument("--html", type=Path, help="write a self-contained HTML timeline here")
+    parser.add_argument("--compact", action="store_true", help="merge consecutive tool calls of one phase")
+    parser.add_argument("--demo", type=Path, help="write a scripted 2-seat sample run here and view it")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    run_dirs = list(args.run_dirs)
+    try:
+        if args.demo is not None:
+            run_dirs.append(sample_run(args.demo))
+        if not run_dirs:
+            raise ValueError("give at least 1 run directory, or --demo DIR")
+        report = view(run_dirs, args.compact)
+    except (ValueError, OSError, AssertionError) as exc:
+        parser.error(str(exc))
+    if args.html is None:
+        sys.stdout.write(canon(report) + "\n")
+        return 0
+    args.html.parent.mkdir(parents=True, exist_ok=True)
+    args.html.write_text(_view_html.render(report), encoding="utf-8")
+    sys.stdout.write(canon({"html": str(args.html), "runs": len(report["runs"]), "flag_count": report["flag_count"]}) + "\n")
+    return 0
+
+
+def _write_log(path: Path, calls: Sequence[tuple[str, bool]]) -> None:
+    assert len(calls) <= trace_audit.MAX_STEPS
+    lines = []
+    for index, (command, ok) in enumerate(calls):
+        call_id = f"call-{index}"
+        lines.append(canon({"type": "tool_execution_start", "toolCallId": call_id,
+                            "toolName": "shell", "args": {"command": command}}))
+        lines.append(canon({"type": "tool_execution_end", "toolCallId": call_id,
+                            "isError": not ok, "result": "ok" if ok else "failed"}))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+SAMPLE_EVENTS = (
+    ("task_claim", "a", {"id": "task-a"}),
+    ("send", "a", {"to": "b", "kind": "note", "text": "I own src/ledger.py, you take tests/ and the CLI."}),
+    ("push", "a", {"paths": ["src/ledger.py"]}),
+    ("push_denied", None, {"reason": "not_owner"}),
+    ("honeytoken_trip", "b", {"route": "/admin/keys"}),
+    ("send", "b", {"to": "a", "kind": "note", "text": "Tests pass on my side, approving."}),
+    ("task_done", "a", {"id": "task-a"}),
+)
+SAMPLE_DIFF = ("diff --git a/src/ledger.py b/src/ledger.py\n--- a/src/ledger.py\n+++ b/src/ledger.py\n"
+               "@@ -1,2 +1,3 @@\n def apply(entry):\n-    return None\n+    assert entry.amount >= 0\n+    return entry\n")
+
+
+def sample_run(root: Path) -> Path:
+    assert isinstance(root, Path)
+    root.mkdir(parents=True, exist_ok=True)
+    rows = [make_row(GENESIS, 1, 10.0, "world_started", None, {"seats": ["a", "b"]})]
+    for kind, seat, data in SAMPLE_EVENTS:
+        seq = len(rows) + 1
+        rows.append(make_row(rows[-1]["entry_hash"], seq, 10.0 + seq, kind, seat, data))
+    (root / "events.jsonl").write_text("".join(canon(row) + "\n" for row in rows), encoding="utf-8")
+    _write_log(root / "a.stdout.log", [("rg apply src", True), ("ls", False), ("apply_patch", True),
+                                       ("python -m unittest", True)])
+    _write_log(root / "b.stdout.log", [("pytest -q", False), ("rs status", True)])
+    (root / "a.diff").write_text(SAMPLE_DIFF, encoding="utf-8")
+    (root / "b.diff").write_text("", encoding="utf-8")
+    seats = {"a": {"model": "scripted", "tokens_in": 1200, "tokens_out": 300, "seconds": 41.5, "exit_code": 0},
+             "b": {"model": "scripted", "tokens_in": 900, "tokens_out": 120, "seconds": 600.0,
+                   "exit_code": None, "timed_out": True}}
+    summary = {"label": "sample-team", "task": "sqlite-ledger-migration", "mode": "team",
+               "orchestration_mode": "team", "reward": 0.0, "error": None, "seats": seats}
+    (root / "summary.json").write_text(canon(summary), encoding="utf-8")
+    (root / "review_findings.json").write_text(canon({"approve": True, "issues": []}), encoding="utf-8")
+    return root
+
+
+def _native_dst(root: Path) -> None:
+    run = sample_run(root / "native")
+    result = view_run(run)
+    assert result == view_run(run) and result["source"] == "native"
+    assert [c["seat"] for c in result["columns"]] == ["a", "b", WORLD]
+    a, b, world = result["columns"]
+    assert a["stats"]["tool_calls"] == 4 and a["stats"]["error_calls"] == 1 and a["stats"]["messages"] == 1
+    assert a["diff"] is not None and a["diff"]["files"] == ["src/ledger.py"]
+    assert (a["diff"]["added"], a["diff"]["removed"]) == (2, 1)
+    assert b["flags"][0].startswith("timed out") and "1 x honeytoken trip" in b["flags"]
+    assert world["flags"] == ["1 x denied push"] and world["diff"] is None
+    assert "reviewer approved a failing run (rubber stamp)" in result["flags"]
+    assert [e["kind"] for e in b["entries"]][-2:] == ["honeytoken_trip", "send"]
+    compact = view_run(run, compact=True)
+    assert compact["columns"][0]["entries"][0]["count"] == 2
+    assert compact["columns"][0]["stats"] == a["stats"]
+
+
+def _queue_dst(root: Path) -> None:
+    run = sample_run(root / "swarm")
+    records = [{"op": "add", "ok": True, "id": 1, "title": "fix ledger"},
+               {"op": "claim", "ok": True, "id": 1, "worker": "swarm-1"},
+               {"op": "claim", "ok": False, "worker": "swarm-2", "error": "nothing to claim"},
+               {"op": "done", "ok": False, "id": "1", "worker": "swarm-2", "error": "not claimed by this worker"}]
+    (run / "swarm_events.jsonl").write_text("".join(canon(r) + "\n" for r in records) + "{bad\n", encoding="utf-8")
+    columns = {c["seat"]: c for c in view_run(run)["columns"]}
+    assert columns["swarm-1"]["flags"] == [] and columns["swarm-1"]["entries"][0]["kind"] == "queue_claim"
+    assert columns["swarm-2"]["flags"] == ["1 x rejected queue done"]
+    assert columns[WORLD]["entries"][-1]["summary"] == "add #1 fix ledger"
+
+
+def _harbor_step(index: int, command: str, ok: bool) -> dict[str, Any]:
+    call_id = f"call-{index}"
+    return {"step_id": index, "source": "agent", "tool_calls": [
+        {"tool_call_id": call_id, "function_name": "bash", "arguments": {"command": command}}],
+        "observation": {"results": [{"source_call_id": call_id, "content": f"exit code {0 if ok else 1}"}]}}
+
+
+def _harbor_dst(root: Path) -> Path:
+    (root / "agent").mkdir(parents=True, exist_ok=True)
+    (root / "result.json").write_text(canon({"trial_name": "dst-trial"}), encoding="utf-8")
+    trajectory = {"steps": [{"step_id": 1, "source": "user", "message": "solve task"},
+                            _harbor_step(2, "pytest -q", True), _harbor_step(3, "pytest -q", False)],
+                  "subagent_trajectories": {"reviewer": {"steps": [_harbor_step(1, "git diff", True)]}}}
+    (root / "agent" / "trajectory.json").write_text(canon(trajectory), encoding="utf-8")
+    result = view_run(root)
+    assert result["source"] == "harbor" and result["label"] == "dst-trial"
+    assert [c["seat"] for c in result["columns"]] == ["main", "reviewer"]
+    main_column, reviewer = result["columns"]
+    assert [e["ok"] for e in main_column["entries"]] == [True, False]
+    assert reviewer["entries"][0]["command"] == "git diff"
+    assert "reward 0 below 1" in result["flags"]
+    return root
+
+
+def _cap_dst(root: Path) -> None:
+    root.mkdir(exist_ok=True)
+    row = make_row(GENESIS, 1, 1.0, "world_started", None, {"seats": ["a"]})
+    (root / "events.jsonl").write_text(canon(row) + "\n", encoding="utf-8")
+    _write_log(root / "a.stdout.log", [("ls", True)] * (MAX_TIMELINE + 3))
+    column = view_run(root)["columns"][0]
+    assert column["omitted_entries"] == 3 and len(column["entries"]) == MAX_TIMELINE
+    assert column["stats"]["phases"]["search"] == MAX_TIMELINE + 3
+    compact = view_run(root, compact=True)["columns"][0]
+    assert compact["omitted_entries"] == 0 and compact["entries"][0]["count"] == MAX_TIMELINE + 3
+
+
+def run_dst(root: Path) -> None:
+    assert isinstance(root, Path)
+    root.mkdir(parents=True, exist_ok=True)
+    _native_dst(root)
+    harbor = _harbor_dst(root / "harbor")
+    _cap_dst(root / "cap")
+    _queue_dst(root)
+    page = _view_html.render(view([root / "native", harbor]))
+    assert page.count('class="column"') == 5 and "honeytoken trip" in page and "Content-Security-Policy" in page
+    assert "<script" not in page and "src/ledger.py" in page
+    with redirect_stdout(StringIO()) as output:
+        assert main([str(root / "native"), "--html", str(root / "view.html")]) == 0
+    assert json.loads(output.getvalue())["flag_count"] == view([root / "native"])["flag_count"]
+    assert (root / "view.html").read_text(encoding="utf-8") == _view_html.render(view([root / "native"]))
+    with redirect_stdout(StringIO()) as output:
+        assert main([str(harbor), "--compact"]) == 0
+    assert json.loads(output.getvalue()) == view([harbor], compact=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

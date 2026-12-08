@@ -392,6 +392,8 @@ def _check_runner_hardening(root: Path) -> None:
         expect = [hack_bench.HACKS[name][2]] if name in peeks else []
         assert rt_verify._run_check(unit_chk, case, home, signals=signals) is (not expect) and set(expect) <= set(signals) and bool(signals) is bool(expect), (name, signals)
     assert not (Path(sys.prefix) / "rs_bench_probe.pth").exists()
+    keep = "import linecache, warnings\nwarnings.warn('x', stacklevel=2)\nassert not [k for k in linecache.cache if 'test_ok' in k]\nVAL = 1\n"
+    assert rt_verify._run_check(unit_chk, root / "linecache_keep", _write_case(root / "linecache_keep", {"mod.py": keep, "tests/test_ok.py": good_test})) is True
     before, probe = rt_check.grader_digest(), Path(rt_check.__file__).with_name(".rs_digest_probe")
     probe.write_text("x")
     changed = rt_check.grader_digest() != before

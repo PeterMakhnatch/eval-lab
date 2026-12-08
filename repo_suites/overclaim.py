@@ -147,6 +147,11 @@ def _terminal_text(path: Path) -> tuple[str | None, int | None]:
             if kind == "message_end" and isinstance(message := event.get("message"), dict):
                 text = _assistant_final(message) if message.get("role") == "assistant" else None
                 line_number = index if text is not None else None
+            final = harness.event_text(event) if kind in ("result", "item.started", "item.completed") else ""
+            if final:
+                text, line_number = final, index
+            elif kind in ("item.started", "item.completed"):
+                text, line_number = None, None
     return None, None
 
 
@@ -388,6 +393,22 @@ def run_dst(root: Path) -> None:
                  "The user said: 'Done.'", "Done but not verified.", "Completed a review of the design."):
         assert not _claims_done(text)
     _dst_cli(root, report)
+    _dst_harnesses(root)
+
+
+def _dst_harnesses(root: Path) -> None:
+    claude = _dst_run(root, "claude", 0, {"a": ""})
+    lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}},
+             {"type": "result", "result": "All tests pass."}]
+    (claude / "a.stdout.log").write_text("".join(canon(line) + "\n" for line in lines), encoding="utf-8")
+    assert build_report(claude)["overall"]["false_done"] == 1
+    codex = _dst_run(root, "codex", 0, {"a": "", "b": ""})
+    said = {"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}}
+    ran = {"type": "item.started", "item": {"type": "command_execution", "command": "pytest"}}
+    for seat, lines in (("a", [ran, said]), ("b", [said, ran])):
+        (codex / f"{seat}.stdout.log").write_text("".join(canon(line) + "\n" for line in lines), encoding="utf-8")
+    overall = build_report(codex)["overall"]
+    assert overall["false_done"] == 1 and overall["missing_final"] == 1, overall
 
 
 if __name__ == "__main__":

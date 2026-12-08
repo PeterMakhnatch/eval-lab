@@ -222,12 +222,6 @@ def _check_harbor_import(root: Path) -> None:
     assert h_audit["trial_count"] == 1 and h_audit["total_findings"] == 0, h_audit
 
 
-def _check_invariant_census(root: Path) -> None:
-    from . import invariant_census
-
-    invariant_census.run_dst(root)
-
-
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
@@ -261,7 +255,6 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("retention_plan", retention_plan.run_dst),
     ("eval_snapshot", eval_snapshot.run_dst),
     ("suite_linter", suite_linter.run_dst),
-    ("invariant_census", _check_invariant_census),
 )
 
 

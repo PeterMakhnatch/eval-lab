@@ -155,7 +155,40 @@ def _parse_jsonl(text: str, steps: list[dict[str, Any]]) -> tuple[int, int]:
             if item is not None:
                 item["output"] = _result_text(event.get("result"))
                 item["is_error"] = bool(event.get("isError", False))
+        elif event_type in ("assistant", "user"):
+            _claude_event(event, line_number, steps, pending)
+        elif event_type == "item.completed":
+            _codex_item(event.get("item"), steps)
     return tokens_in, tokens_out
+
+
+def _claude_event(event: Mapping[str, Any], line_number: int, steps: list[dict[str, Any]], pending: dict[str, dict[str, Any]]) -> None:
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    for part in content[:MAX_RESULT_NODES] if isinstance(content, list) else ():
+        if not isinstance(part, dict) or len(steps) >= MAX_STEPS:
+            continue
+        kind = part.get("type")
+        if kind == "text" and event.get("type") == "assistant" and isinstance(part.get("text"), str) and part["text"].strip():
+            _step(steps, "assistant", text=part["text"])
+        elif kind == "tool_use":
+            args = part.get("input") if isinstance(part.get("input"), dict) else {}
+            command = args.get("command") if isinstance(args.get("command"), str) else canon(args)
+            pending[str(part.get("id", f"line:{line_number}"))] = _step(steps, "tool", tool=str(part.get("name", "")), command=command)
+        elif kind == "tool_result" and (item := pending.get(str(part.get("tool_use_id", "")))) is not None:
+            item["output"] = _content_text(part.get("content"))
+            item["is_error"] = bool(part.get("is_error", False))
+
+
+def _codex_item(item: Any, steps: list[dict[str, Any]]) -> None:
+    if not isinstance(item, dict):
+        return
+    if item.get("type") == "agent_message" and isinstance(item.get("text"), str) and item["text"].strip():
+        _step(steps, "assistant", text=item["text"])
+    elif item.get("type") == "command_execution" and isinstance(item.get("command"), str):
+        output = item.get("aggregated_output")
+        _step(steps, "tool", tool="shell", command=item["command"], output=output if isinstance(output, str) else "",
+              is_error=item.get("exit_code") != 0)
 
 
 def _flight_steps(log_path: Path, steps: list[dict[str, Any]]) -> list[str]:

@@ -329,7 +329,9 @@ def analyze_run(run_dir: Path) -> dict[str, Any]:
     task = str(details.get("task") or summary.get("task") or started.get("task") or "")
     base_mode = str(details.get("mode") or summary.get("mode") or started.get("mode") or "")
     orchestration = str(summary.get("orchestration_mode") or "")
-    mode = orchestration if base_mode == "solo" and orchestration in ("sequential", "review-loop") else base_mode
+    solo_modes = ("sequential", "review-loop", "falsify-loop", "mini-swarm", "mini-swarm-falsify")
+    promoted = (base_mode == "solo" and orchestration in solo_modes) or (base_mode == "team" and orchestration == "team-falsify")
+    mode = orchestration if promoted else base_mode
     base = str(started.get("base") or "")
     seats = list(started.get("seats") or list(summary.get("seat_models", {}).keys()))
     if not seats:

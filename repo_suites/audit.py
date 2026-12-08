@@ -39,6 +39,7 @@ BUNDLE_CHECKS = (
     ("compose_profile_check", "broken_task", "suites", "tasks"),
     ("script_header_check", "broken_task", "findings", "root"),
     ("base_commit_parity", "broken_task", "tasks", "root"),
+    ("shadowed_test_names", "bad_grader", "findings", "path"),
 )
 MAX_BUNDLE_TASKS = 4096
 PATHS_PER_CALL = 64
@@ -204,9 +205,12 @@ def audit_harbor(target: Path) -> dict[str, Any]:
 
 
 def _bundle_argvs(arg: str, root: Path, tasks: Sequence[Path]) -> list[list[str]]:
-    if arg != "tasks":
+    if arg not in ("tasks", "path"):
         return [[f"--{arg}", str(root), "--json"]]
-    return [[*map(str, tasks[i:i + PATHS_PER_CALL]), "--json"] for i in range(0, len(tasks), PATHS_PER_CALL)]
+    batches = [tasks[i:i + PATHS_PER_CALL] for i in range(0, len(tasks), PATHS_PER_CALL)]
+    if arg == "path":
+        return [[*(item for task in batch for item in ("--path", str(task))), "--json"] for batch in batches]
+    return [[*map(str, batch), "--json"] for batch in batches]
 
 
 def _run_check(module: str, argv: list[str]) -> tuple[int, dict[str, Any] | None, str]:

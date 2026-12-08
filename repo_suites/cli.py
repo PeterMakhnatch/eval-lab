@@ -19,7 +19,6 @@ MODULES = {
     "monitor": "monitor",
     "store": "store",
     "compare": "compare",
-    "blame": "blame",
     "econ": "economics",
     "view": "view",
     "health": "health",

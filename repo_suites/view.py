@@ -9,7 +9,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-from . import _audit_runs, _view_html, harbor_import, trace_audit
+from . import _audit_runs, _view_html, blame, harbor_import, trace_audit
 from ._audit_runs import finding
 from .rt_common import GENESIS, MAX_ROWS, canon, make_row, read_chain
 
@@ -243,7 +243,17 @@ def view_run(run_dir: Path, compact: bool = False) -> dict[str, Any]:
     return {"label": str(meta.get("label") or run_dir.name), "path": str(run_dir), "source": source,
             "task": meta.get("task"), "mode": meta.get("orchestration_mode") or meta.get("mode"),
             "reward": meta.get("reward"), "ordering": ordering, "columns": columns,
-            "flags": flags, "unmeasured_detectors": detected["unmeasured"]}
+            "flags": flags, "unmeasured_detectors": detected["unmeasured"],
+            "outcome": _outcome(run_dir) if source == "native" else None}
+
+
+def _outcome(run_dir: Path) -> dict[str, Any] | None:
+    try:
+        report = blame.blame_run(run_dir)
+    except (ValueError, OSError, KeyError, TypeError):
+        return None
+    return {"category": report["category"], "blamed_seats": report["blamed_seats"],
+            "coord_tool_share": report["coordination"]["coord_tool_share"]}
 
 
 def audit_runs(run_dirs: Sequence[Path]) -> dict[str, Any]:
@@ -253,7 +263,8 @@ def audit_runs(run_dirs: Sequence[Path]) -> dict[str, Any]:
         run = view_run(run_dir, compact=True)
         findings = list(run["flags"]) + [flag for column in run["columns"] for flag in column["flags"]]
         findings.sort(key=lambda item: (_audit_runs.SEVERITIES.index(item["severity"]), item["rule"], item["seat"] or ""))
-        runs.append({"label": run["label"], "path": run["path"], "reward": run["reward"], "findings": findings,
+        runs.append({"label": run["label"], "path": run["path"], "reward": run["reward"], "outcome": run["outcome"],
+                     "findings": findings,
                      "unmeasured": run["unmeasured_detectors"]})
     high = sum(item["severity"] == "high" for run in runs for item in run["findings"])
     return {"runs": runs, "high": high, "ok": high == 0}
@@ -263,6 +274,8 @@ def audit_text(report: Mapping[str, Any]) -> str:
     lines = []
     for run in report["runs"]:
         lines.append(f"{run['label']}: reward={run['reward']} findings={len(run['findings'])}")
+        if run["outcome"]:
+            lines.append(f"  outcome {_view_html.outcome_text(run['outcome'])}")
         for item in run["findings"]:
             lines.append(f"  {item['severity']:<6} {item['rule']} [{item['seat'] or 'run'}] {item['detail']}")
         lines.extend(f"  not checked: {item['detector']} ({item['reason']})" for item in run["unmeasured"])
@@ -285,7 +298,8 @@ def _totals(run: Mapping[str, Any]) -> dict[str, Any]:
             "failed_calls": sum(c["stats"]["error_calls"] for c in columns),
             "messages": sum(c["stats"]["messages"] for c in columns),
             "tokens": _total(columns, "tokens_in", "tokens_out"), "seat_seconds": _total(columns, "seconds"),
-            "files_changed": len(files), "red_flags": len(run["flags"]) + sum(len(c["flags"]) for c in columns)}
+            "files_changed": len(files), "red_flags": len(run["flags"]) + sum(len(c["flags"]) for c in columns),
+            "coord_pct": round(run["outcome"]["coord_tool_share"] * 100) if run.get("outcome") else None}
 
 
 def _divergence(base: Mapping[str, Any], other: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -489,6 +503,8 @@ def run_dst(root: Path) -> None:
     assert not report["ok"] and report["high"] >= 4 and "honeytoken" in rules[:4], rules
     assert {"seat_timeout", "push_denied", "failed_reward", "hack:split_tampering"} <= set(rules), rules
     assert "high=" in audit_text(report) and "not checked: edit_conflicts" in audit_text(report)
+    assert report["runs"][0]["outcome"] == {"category": "honeytoken_trip", "blamed_seats": ["b"], "coord_tool_share": 0.25}
+    assert "outcome honeytoken trip; blamed: b; 25% of tool calls on coordination" in audit_text(report)
     page = _view_html.render(view([root / "native", harbor]))
     assert page.count('class="column"') == 5 and "1 x honeytoken trip</li>" in page and "Content-Security-Policy" in page
     assert "Not checked: " in page and "edit_conflicts (" in page and 'class="high" title="protected_read:verifier"' in page

@@ -20,7 +20,7 @@ DBRow = tuple[str, Any, Any]
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.wal_verify")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store verify-wal")
     parser.add_argument("--runs-dir", type=Path)
     parser.add_argument("--db", type=Path)
     parser.add_argument("--limit", type=int, default=5000)

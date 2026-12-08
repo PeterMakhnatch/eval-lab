@@ -186,7 +186,7 @@ def format_prune_md(report: Mapping[str, Any]) -> str:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.prune")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store prune")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--keep-latest", type=int)
     parser.add_argument("--dedup-labels", action="store_true")

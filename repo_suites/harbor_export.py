@@ -291,7 +291,7 @@ def format_export_md(summary: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.harbor_export")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store harbor-export")
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=200)

@@ -195,7 +195,7 @@ def format_export_data_md(report: Mapping[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.export_data")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store export")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--format", choices=("csv", "jsonl"), default="csv")

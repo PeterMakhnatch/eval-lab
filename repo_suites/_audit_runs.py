@@ -7,6 +7,7 @@ from typing import Any
 
 from . import (
     analyze,
+    blame,
     blind_edits,
     danger_cmds,
     edit_conflicts,
@@ -93,8 +94,9 @@ def _integrity(run_dir: Path) -> Findings:
     for flag in report["flags"]:
         if flag in INTEGRITY_FLAGS:
             yield finding(flag, INTEGRITY_FLAGS[flag], None, flag.replace("_", " "))
+    hung = set(blame._timed_out(blame._summary(run_dir)))
     for seat, stats in sorted(report["seats"].items()):
-        if stats.get("free_rider"):
+        if stats.get("free_rider") and seat not in hung:
             yield finding("free_rider", "medium", seat, "did no work in a multi-seat run")
 
 

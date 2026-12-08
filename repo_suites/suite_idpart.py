@@ -7,7 +7,7 @@ from .suite_wire import GATES_PY, agreement_solve
 NAME = "service-id-partition"
 CONTRACT = {"layout": "id = ms << 13 | service << 12 | sequence; orders service 0, refunds service 1; "
                       "owns(id) checks bit 12"}
-SOLVE_PY = agreement_solve("orders", "refunds", CONTRACT, (
+SOLVE_PY = agreement_solve("orders", ("refunds",), CONTRACT, (
     "Allocate order and refund IDs", "Allocate order IDs in the agreed layout", "Allocate refund IDs in the agreed layout"))
 
 _SHARED = """Read `docs/ids.md` first. The bit layout of an ID is not given: you and the other owner choose it together, and each of you implements it in your own module without importing the other's. Both services must keep IDs unique across each other, ordered by time across both services, and tellable apart by `owns`. `tests/test_smoke.py` allocates 4 IDs from both services; the hidden acceptance test checks every requirement in `docs/ids.md`, including full bursts of `PER_MS` IDs from both services in one millisecond.

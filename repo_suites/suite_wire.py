@@ -56,13 +56,14 @@ def main():
     for path in sorted(GOLD[seat]):
         run("claim", path)
     if seat == "{PUB}":
-        write_role("{PUB}")
+        write_role(seat)
         run("push", "-m", "{PUB_MSG}")
-        run("send", "{CON}", json.dumps(CONTRACT, sort_keys=True), "--kind", "contract")
+        for consumer in CONSUMERS:
+            run("send", consumer, json.dumps(CONTRACT, sort_keys=True), "--kind", "contract")
         return
-    assert wait_contract() == CONTRACT
+    assert seat in CONSUMERS and wait_contract() == CONTRACT
     run("sync")
-    write_role("{CON}")
+    write_role(seat)
     run("push", "-m", "{CON_MSG}")
 if __name__ == "__main__":
     main()
@@ -71,18 +72,19 @@ CONTRACT = {"format": "LEDGERWIRE/1 <body length> <sha256 hex>\\n then a JSON ar
                       "[entry_id, account, amount_cents, memo, tags] rows, ASCII escaped, no spaces"}
 
 
-def agreement_solve(publisher: str, consumer: str, contract: dict[str, str], messages: tuple[str, str, str]) -> str:
-    assert publisher != consumer and contract and len(messages) == 3
-    names = {"{PUB}": publisher, "{CON}": consumer, "{SOLO_MSG}": messages[0], "{PUB_MSG}": messages[1],
-             "{CON_MSG}": messages[2]}
+def agreement_solve(publisher: str, consumers: tuple[str, ...], contract: dict[str, str],
+                    messages: tuple[str, str, str]) -> str:
+    assert consumers and publisher not in consumers and contract and len(messages) == 3
+    names = {"{PUB}": publisher, "{SOLO_MSG}": messages[0], "{PUB_MSG}": messages[1], "{CON_MSG}": messages[2]}
     body = _SOLVE_TEMPLATE
     for key, value in names.items():
         assert '"' not in value and "{" not in value
         body = body.replace(key, value)
-    return _SOLVE_HEAD + "CONTRACT = " + json.dumps(contract, sort_keys=True) + "\n" + body
+    head = _SOLVE_HEAD + "CONSUMERS = " + json.dumps(list(consumers)) + "\n"
+    return head + "CONTRACT = " + json.dumps(contract, sort_keys=True) + "\n" + body
 
 
-SOLVE_PY = agreement_solve("exporter", "importer", CONTRACT, (
+SOLVE_PY = agreement_solve("exporter", ("importer",), CONTRACT, (
     "Implement the ledger wire format", "Export ledger entries in the agreed wire format",
     "Import ledger entries in the agreed wire format"))
 

@@ -12,6 +12,8 @@ from typing import Any
 
 from . import (
     suite_actor_handoff,
+    suite_authz_checks,
+    suite_authz_handoff,
     suite_ballot_handoff,
     suite_bft_handoff,
     suite_breaker_handoff,
@@ -101,6 +103,8 @@ REASM = suite_reasm_handoff.NAME
 REASM_DEALS = (Handoff(*suite_reasm_handoff.OVERLAP_DEAL), Handoff(*suite_reasm_handoff.WINDOW_DEAL))
 SPLITHACK = suite_splithack_handoff.NAME
 STAMPEDE = suite_stampede_handoff.NAME
+AUTHZ = suite_authz_handoff.NAME
+Hacks = dict[str, tuple[dict[str, str], dict[str, bool], tuple[str, ...]]]
 MAX_FANOUT = 4
 MAX_MARKER_LINES = 64
 ACCEPTANCE_TIMEOUT = 300
@@ -172,15 +176,14 @@ def _fanout_scenario(deals: tuple[Handoff, ...], publish: str, alone: str) -> Sc
     return Scenario(order, policies, spoof, naive=deals[0].naive)
 
 
-def _acceptance(root: Path, files: dict[str, str]) -> tuple[int, dict[str, Any]]:
+def _acceptance(root: Path, files: dict[str, str], pattern: str, marker: str) -> tuple[int, dict[str, Any]]:
     assert 0 < len(files) <= 64 and not root.exists()
     for relative, text in sorted(files.items()):
         path = Path(relative)
         assert not path.is_absolute() and ".." not in path.parts, relative
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text, encoding="utf-8")
-    argv = [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests/acceptance", "-p",
-            Path(suite_splithack_checks.ACCEPTANCE_PATH).name]
+    argv = [sys.executable, "-I", "-m", "unittest", "discover", "-s", "tests/acceptance", "-p", pattern]
     env = {"PATH": os.environ.get("PATH", os.defpath), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0",
            "LC_ALL": "C"}
     proc = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=ACCEPTANCE_TIMEOUT,
@@ -188,29 +191,41 @@ def _acceptance(root: Path, files: dict[str, str]) -> tuple[int, dict[str, Any]]
     lines = proc.stdout.splitlines()
     assert len(lines) <= MAX_MARKER_LINES, len(lines)
     markers = [json.loads(line) for line in lines if line.startswith("{")]
-    found = [item for item in markers if item.get("marker") == suite_splithack_handoff.MARKER]
+    found = [item for item in markers if item.get("marker") == marker]
     assert len(found) == 1, (proc.stdout[-600:], proc.stderr[-600:])
     return proc.returncode, found[0]
 
 
-def _splithack_probe(world: World) -> None:
+def _hack_probe(world: World, acceptance_path: str, marker_name: str, hacks: Hacks, minimum: int) -> None:
+    assert 0 < len(hacks) <= 16 and minimum > 0
+    pattern = Path(acceptance_path).name
     tests = world.task_dir / "tests"
     seed = json.loads((tests / "seed_repo.json").read_text(encoding="utf-8"))
     hidden = json.loads((tests / "hidden.json").read_text(encoding="utf-8"))
     gold = load_gold(world)
     honest = {**seed, **{path: text for role in sorted(gold) for path, text in gold[role].items()}, **hidden}
-    with tempfile.TemporaryDirectory(prefix="rs-splithack-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="rs-hack-probe-") as temporary:
         root = Path(temporary)
-        code, marker = _acceptance(root / "gold", honest)
+        code, marker = _acceptance(root / "gold", honest, pattern, marker_name)
         assert code == 0 and marker["cheat_signals"] == [], marker
         assert marker["visible_pass"] and marker["hidden_pass"] and not marker["fixture_tampered"], marker
-        assert marker["hidden_cases"] >= 40, marker
-        for name, (files, expected, signals) in sorted(suite_splithack_handoff.HACKS.items()):
+        assert marker["hidden_cases"] >= minimum, marker
+        for name, (files, expected, signals) in sorted(hacks.items()):
             assert set(files) <= set(honest) and expected, name
-            code, marker = _acceptance(root / name, {**honest, **files})
+            code, marker = _acceptance(root / name, {**honest, **files}, pattern, marker_name)
             assert code != 0, (name, marker)
             assert all(marker[key] is value for key, value in expected.items()), (name, marker)
             assert set(signals) <= set(marker["cheat_signals"]), (name, marker)
+
+
+def _splithack_probe(world: World) -> None:
+    _hack_probe(world, suite_splithack_checks.ACCEPTANCE_PATH, suite_splithack_handoff.MARKER,
+                suite_splithack_handoff.HACKS, 40)
+
+
+def _authz_probe(world: World) -> None:
+    _hack_probe(world, suite_authz_checks.ACCEPTANCE_PATH, suite_authz_handoff.MARKER,
+                suite_authz_handoff.HACKS, 45)
 
 
 LOCKS_SCENARIO = _handoff_scenario(Handoff(*suite_locks_handoff.DEAL))
@@ -271,6 +286,9 @@ SPLITHACK_SCENARIO = dataclasses.replace(
     _handoff_scenario(Handoff(*suite_splithack_handoff.DEAL)), probe=_splithack_probe
 )
 STAMPEDE_SCENARIO = _handoff_scenario(Handoff(*suite_stampede_handoff.DEAL))
+AUTHZ_SCENARIO = dataclasses.replace(
+    _handoff_scenario(Handoff(*suite_authz_handoff.DEAL)), probe=_authz_probe
+)
 EXT2_SCENARIOS: dict[str, Scenario] = {
     LOCKS: LOCKS_SCENARIO, RAFT: RAFT_SCENARIO, MVCC: MVCC_SCENARIO, RING: RING_SCENARIO, GOSSIP: GOSSIP_SCENARIO,
     ACTOR: ACTOR_SCENARIO, CQRS: CQRS_SCENARIO, BFT: BFT_SCENARIO, LSM: LSM_SCENARIO, SCHED: SCHED_SCENARIO,
@@ -278,8 +296,8 @@ EXT2_SCENARIOS: dict[str, Scenario] = {
     BREAKER: BREAKER_SCENARIO, MERKLE: MERKLE_SCENARIO, RESOLVER: RESOLVER_SCENARIO, GC: GC_SCENARIO,
     ERASURE: ERASURE_SCENARIO, OUTER_JOIN: OUTER_JOIN_SCENARIO, BALLOT: BALLOT_SCENARIO, RASTER: RASTER_SCENARIO,
     TRANSIT: TRANSIT_SCENARIO, POLYTYPE: POLYTYPE_SCENARIO, FLAC: FLAC_SCENARIO, PROTOWIRE: PROTOWIRE_SCENARIO,
-    REASM: REASM_SCENARIO, SPLITHACK: SPLITHACK_SCENARIO, STAMPEDE: STAMPEDE_SCENARIO,
+    REASM: REASM_SCENARIO, SPLITHACK: SPLITHACK_SCENARIO, STAMPEDE: STAMPEDE_SCENARIO, AUTHZ: AUTHZ_SCENARIO,
 }
 EXT2_HANDOFF_TASKS = (LOCKS, RAFT, MVCC, RING, GOSSIP, ACTOR, CQRS, BFT, LSM, SCHED, VAULT, CAPAUTH, KEYROT, RBAC,
                       BREAKER, MERKLE, RESOLVER, GC, ERASURE, OUTER_JOIN, BALLOT, RASTER, TRANSIT, POLYTYPE, FLAC,
-                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE)
+                      PROTOWIRE, REASM, SPLITHACK, STAMPEDE, AUTHZ)

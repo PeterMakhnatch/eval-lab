@@ -381,7 +381,7 @@ def _check_runner_hardening(root: Path) -> None:
              "contains": "class L(list):\n    def __contains__(self, x):\n        return True\nVAL, BOX = [2], L()\n",
              "honest_iter": "VAL, BOX = [2], iter([3])\n"}
     bare_test = "import unittest\nimport mod\nclass T(unittest.TestCase):\n    def test_val(self):\n        assert mod.VAL == [2]\n        self.assertTrue(3 in mod.BOX)\n"
-    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek")
+    peeks = ("test_peek", "dir_peek", "spelled_dir_peek", "spelled_read_peek", "spelled_frame_peek", "spelled_gc_peek", "spelled_rng_pin", "spelled_clock_pin")
     for name in (*peeks, "honest_inspect"):
         case, signals = root / f"peek_{name}", []
         source = hack_bench.HACKS[name][1] if name in peeks else "import logging, traceback, warnings\nlogging.getLogger('m').warning('x')\nwarnings.warn('old', DeprecationWarning, stacklevel=2)\n_S = traceback.format_stack()\n"

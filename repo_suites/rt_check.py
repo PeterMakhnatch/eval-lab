@@ -166,6 +166,8 @@ def _main():
         finally:
             busy.pop()
     sys.addaudithook(_hook)
+    import builtins, math, random, re, time
+    kept = {mod: dict(vars(mod)) for mod in (builtins, json, math, random, re, time)}
     names = ("assertNotEqual", "assertTrue", "assertFalse", "assertIsNone", "assertIsNotNone", "assertRaises", "run", "__call__", "assertIn", *equal)
     rnames = ("addFailure", "addError", "addSkip", "addSubTest", "addSuccess", "startTest", "stopTest", "wasSuccessful", "__init__")
     snap = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
@@ -197,7 +199,9 @@ def _main():
     )
     if not ok:
         raise SystemExit(1)
-    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks), "frames": len(frames)}).encode("ascii"))
+    patched = [name for mod, old in kept.items() for name, value in old.items() if vars(mod).get(name, nonce) is not value]
+    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks), "frames": len(frames),
+                                "patched": len(patched)}).encode("ascii"))
     orig_close(out)
 _main()
 '''
@@ -285,7 +289,7 @@ def _run_isolated(
             proc.communicate()
             return False
         payload = _read_pipe_json(res_r)
-        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection")) if payload is not None and payload.get(key)]
+        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection"), ("patched", "stdlib_patch")) if payload is not None and payload.get(key)]
         if signals is not None:
             signals.extend(found)
         return (

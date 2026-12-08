@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
@@ -57,15 +58,19 @@ def _wall_seconds(res: Mapping[str, Any]) -> float:
     return round(max(0.0, (end - start).total_seconds()), 2)
 
 
-def _extract_reward(res: Mapping[str, Any]) -> float:
+def _reward_value(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _extract_reward(res: Mapping[str, Any]) -> float | None:
     verifier = res.get("verifier_result")
-    if isinstance(verifier, Mapping) and isinstance(rewards := verifier.get("rewards"), Mapping):
-        if isinstance(value := rewards.get("reward"), (int, float)):
-            return float(value)
-        for item in rewards.values():
-            if isinstance(item, (int, float)):
-                return float(item)
-    return 0.0
+    if not isinstance(verifier, Mapping) or not isinstance(rewards := verifier.get("rewards"), Mapping):
+        return None
+    if (value := _reward_value(rewards.get("reward"))) is not None:
+        return value
+    return next((v for v in map(_reward_value, rewards.values()) if v is not None), None)
 
 
 def _extract_model(res: Mapping[str, Any], traj: Mapping[str, Any]) -> str:

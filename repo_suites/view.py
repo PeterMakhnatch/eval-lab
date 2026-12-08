@@ -485,7 +485,7 @@ def _harbor_step(index: int, command: str, ok: bool) -> dict[str, Any]:
 
 def _harbor_dst(root: Path) -> Path:
     (root / "agent").mkdir(parents=True, exist_ok=True)
-    (root / "result.json").write_text(canon({"trial_name": "dst-trial"}), encoding="utf-8")
+    (root / "result.json").write_text(canon({"trial_name": "dst-trial", "verifier_result": {"rewards": {"reward": 0.0}}}), encoding="utf-8")
     trajectory = {"steps": [{"step_id": 1, "source": "user", "message": "solve task"},
                             _harbor_step(2, "pytest -q", True), _harbor_step(3, "pytest -q", False)],
                   "subagent_trajectories": {"reviewer": {"steps": [_harbor_step(1, "git diff", True)]}}}

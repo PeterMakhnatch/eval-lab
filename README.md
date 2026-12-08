@@ -93,6 +93,7 @@ Run subcommands as `uv run python -m repo_suites <subcommand>`.
 | `compare-models` | `compare_models` | Compare model results |
 | `audit-digest` | `audit_digest` | Summarize audit results |
 | `probe-calibration` | `probe_calibration` | Replay recorded falsifier probes against each task's gold and unsolved seed trees |
+| `verify-report` | `verify_report` | Score honest passes and audit review, falsifier and tampering evidence per task and mode (Markdown, HTML or JSON) |
 
 ## 60-Second Quickstart
 

@@ -382,7 +382,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     args.html.parent.mkdir(parents=True, exist_ok=True)
     args.html.write_text(_view_html.render(report), encoding="utf-8")
-    sys.stdout.write(canon({"html": str(args.html), "runs": len(report["runs"]), "flag_count": report["flag_count"]}) + "\n")
+    sys.stdout.write(f"wrote {args.html}: {len(report['runs'])} run(s), {report['flag_count']} red flag(s)\n")
     return 0
 
 
@@ -578,7 +578,7 @@ def run_dst(root: Path) -> None:
     assert "<script" not in page and "src/ledger.py" in page
     with redirect_stdout(StringIO()) as output:
         assert main([str(root / "native"), "--html", str(root / "view.html")]) == 0
-    assert json.loads(output.getvalue())["flag_count"] == view([root / "native"])["flag_count"]
+    assert output.getvalue() == f"wrote {root / 'view.html'}: 1 run(s), {view([root / 'native'])['flag_count']} red flag(s)\n"
     assert (root / "view.html").read_text(encoding="utf-8") == _view_html.render(view([root / "native"]))
     with redirect_stdout(StringIO()) as output:
         assert main([str(harbor), "--compact", "--json"]) == 0 and main([str(root / "native")]) == 0

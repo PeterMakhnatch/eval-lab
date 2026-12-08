@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import builder, harbor_import, mutation_probe, rt_common, spec, templates
+from . import builder, harbor_import, mutation_probe, rt_common, spec, templates, view
 
 SCHEMA = 1
 MAX_AST_NODES = 500_000
@@ -287,6 +287,8 @@ def _text_report(report: dict[str, Any]) -> str:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m repo_suites audit")
+    parser.add_argument("runs", nargs="*", type=Path, metavar="RUN_DIR",
+                        help="audit finished runs: hangs, honeytokens, protected reads, rubber stamps, hack patterns")
     parser.add_argument("--task")
     parser.add_argument("--harbor", type=Path)
     parser.add_argument("--bundles", nargs="?", const="", metavar="SUITE_DIR",
@@ -304,6 +306,9 @@ def _emit(report: dict[str, Any], as_json: bool, text: str, ok: bool) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(list(argv) if argv is not None else None)
+    if args.runs:
+        rrep = view.audit_runs(args.runs)
+        return _emit(rrep, args.json, view.audit_text(rrep), rrep["ok"])
     if args.tasks:
         trep = mutation_probe.build_report(builder.all_contents(), task=args.task)
         return _emit(trep, args.json, mutation_probe.format_text(trep) + "\n", trep["ok"])

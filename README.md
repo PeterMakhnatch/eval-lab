@@ -41,7 +41,7 @@ The demo run is a scripted 2-seat team on `sqlite-ledger-migration`. In the page
 
 ```sh
 uv run python -m repo_suites run --task sqlite-ledger-migration --mode mini-swarm --label demo-1 \
-    --out-root runs --db runs/repo_suites.db --seat-model anthropic/claude-opus-5-5:high
+    --db runs/repo_suites.db --seat-model anthropic/claude-opus-5-5:high
 uv run python -m repo_suites verify --db runs/repo_suites.db --runs-root runs --format html --out verify.html
 uv run python -m repo_suites view runs/demo-1 --html view.html
 ```
@@ -52,9 +52,8 @@ To try a real Docker run with no model and no key, replay the task's reference s
 
 ```sh
 uv run python -m repo_suites run --task lease-fencing-coordination --mode solo --scripted oracle --agents 2 \
-    --out-root runs --label oracle-1
-uv run python -m repo_suites run --task lease-fencing-coordination --mode solo --scripted tamper \
-    --out-root runs --label tamper-1
+    --label oracle-1
+uv run python -m repo_suites run --task lease-fencing-coordination --mode solo --scripted tamper --label tamper-1
 uv run python -m repo_suites audit runs/oracle-1 runs/tamper-1
 ```
 

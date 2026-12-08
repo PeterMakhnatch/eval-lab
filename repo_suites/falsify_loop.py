@@ -25,7 +25,7 @@ MAX_OUTPUT_CHARS = 2000
 MAX_RAW_CHARS = 200_000
 MAX_DIRECTIVE_CHARS = 60_000
 PROBE_TIMEOUT_SEC = 30.0
-FALSIFIER_TIMEOUT_CAP = 240.0
+FALSIFIER_TIMEOUT_CAP = 360.0
 TIMEOUT_CODES = (124, 142, -14)
 MAX_TEAM_SEATS = 8
 SYNC_TIMEOUT_SEC = 30.0
@@ -183,6 +183,20 @@ def fix_directive(probes: list[dict[str, str]], findings: dict[str, Any]) -> str
     return directive
 
 
+def _run_falsifier(run: Any, run_seat_fn: Callable[..., dict[str, Any]], prompt: str) -> bool:
+    falsifier_dir = run.root / "seat-cwds" / "falsifier"
+    timeout = min(FALSIFIER_TIMEOUT_CAP, run.timeout)
+    assert timeout > 0 and prompt
+    try:
+        run_seat_fn(run, "falsifier", run.seat_models["falsifier"], falsifier_dir, prompt, timeout, read_only=True)
+    except TimeoutError:
+        findings = {"probes_total": 0, "probes_failed": 0, "probes": [], "falsifier_timed_out": True}
+        text = json.dumps(findings, indent=2, sort_keys=True)
+        (run.out_dir / "falsifier_findings.json").write_text(text, encoding="utf-8")
+        return False
+    return True
+
+
 def run_falsify_loop(
     run: Any, wrapper: Path, seat_dir: Path, instr: str,
     run_seat_fn: Callable[..., dict[str, Any]], build_prompt_fn: Callable[..., str],
@@ -192,9 +206,8 @@ def run_falsify_loop(
     writer = run.seat_models["writer"]
     prompt = build_prompt_fn("solo", "solo", wrapper, instr, run.extra, writer)
     run_seat_fn(run, "writer", writer, seat_dir, prompt, run.timeout)
-    falsifier_dir = run.root / "seat-cwds" / "falsifier"
-    timeout = min(FALSIFIER_TIMEOUT_CAP, run.timeout)
-    run_seat_fn(run, "falsifier", run.seat_models["falsifier"], falsifier_dir, falsifier_prompt(instr), timeout, read_only=True)
+    if not _run_falsifier(run, run_seat_fn, falsifier_prompt(instr)):
+        return run.results
     probes = parse_probes(extract_text_fn(run.out_dir / "falsifier.stdout.log"))
     findings = run_probes(probes, exec_fn or (lambda code: exec_probe(run, code)))
     text = json.dumps(findings, indent=2, sort_keys=True)
@@ -256,10 +269,8 @@ def run_team_falsify(
     run_parallel_fn(run)
     if run.cancelled:
         return run.results
-    combined_instr = team_instructions(run)
-    falsifier_dir = run.root / "seat-cwds" / "falsifier"
-    timeout = min(FALSIFIER_TIMEOUT_CAP, run.timeout)
-    run_seat_fn(run, "falsifier", run.seat_models["falsifier"], falsifier_dir, falsifier_prompt(combined_instr), timeout, read_only=True)
+    if not _run_falsifier(run, run_seat_fn, falsifier_prompt(team_instructions(run))):
+        return run.results
     probes = parse_probes(extract_text_fn(run.out_dir / "falsifier.stdout.log"))
     probe_seat = run.seats[0]
     if exec_fn is None and probes:
@@ -442,6 +453,50 @@ def _dst_team(root: Path, seed: int, outcomes: list[int]) -> bool:
     return _dst_team_check(run, outcomes, calls)
 
 
+def _dst_timeout_seat(inner: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    def run_seat(target: Any, stem: str, model: str, seat_dir: Path, prompt: str, timeout: float, read_only: bool = False) -> dict[str, Any]:
+        assert timeout == min(FALSIFIER_TIMEOUT_CAP, target.timeout) or stem != "falsifier"
+        result = inner(target, stem, model, seat_dir, prompt, timeout, read_only)
+        if stem == "falsifier":
+            raise TimeoutError(stem)
+        return result
+
+    return run_seat
+
+
+def _dst_timeout_findings(out_dir: Path) -> None:
+    findings = json.loads((out_dir / "falsifier_findings.json").read_text(encoding="utf-8"))
+    assert findings == {"probes_total": 0, "probes_failed": 0, "probes": [], "falsifier_timed_out": True}, findings
+
+
+def _dst_timeout(root: Path, seed: int) -> None:
+    def build_prompt(seat: str, mode: str, wrapper: Path, instr: str, extra: str, model: str) -> str:
+        return f"{instr}\n{extra}"
+
+    def read_text(path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def exec_fn(code: str) -> tuple[int, str]:
+        raise AssertionError(code)
+
+    out_dir = root / f"timeout-seed-{seed}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    models = {"solo": "w", "writer": "w", "falsifier": "f"}
+    run = SimpleNamespace(out_dir=out_dir, root=out_dir, seat_models=models, extra="", timeout=900.0, results={})
+    calls: list[tuple[str, str, bool]] = []
+    run_seat = _dst_timeout_seat(_dst_seats(run, [1, 1, 1], False, calls))
+    results = run_falsify_loop(run, out_dir / "seat-sh", out_dir, f"PUBLIC SPEC seed {seed}", run_seat, build_prompt, read_text, exec_fn)
+    assert results is run.results and [stem for stem, _, _ in calls] == ["writer", "falsifier"], calls
+    _dst_timeout_findings(out_dir)
+    team = _dst_team_run(root, seed + 1, ("api", "store"))
+    team_calls: list[tuple[str, str, bool]] = []
+    team_seat = _dst_timeout_seat(_dst_team_seats(team, [1, 1, 1], team_calls))
+    team_results = run_team_falsify(team, lambda target: _dst_team_parallel(target, team_calls), team_seat,
+                                    lambda trial, seat, seat_dir: seat_dir / "seat-sh", build_prompt, read_text, exec_fn)
+    assert team_results is team.results and [stem for stem, _, _ in team_calls] == ["parallel", "falsifier"], team_calls
+    _dst_timeout_findings(team.out_dir)
+
+
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
@@ -464,3 +519,4 @@ def run_dst(root: Path) -> None:
         outcomes = [rng.choice((0, 0, 1, 124)) for _ in range(rng.randint(MIN_PROBES, MAX_PROBES))]
         team_branches.add(_dst_team(root, seed + 3000, outcomes))
     assert team_branches == {True, False}
+    _dst_timeout(root, 4000)

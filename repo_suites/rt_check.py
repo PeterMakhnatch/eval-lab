@@ -172,12 +172,15 @@ def _main():
         while names and os.path.realpath(folder) + os.sep != here and os.path.realpath(folder).startswith(here):
             sources.add(os.path.realpath(folder))
             folder = os.path.dirname(os.path.realpath(folder))
+    tests_root = "test" in os.path.relpath(root, here).lower()
+    def _solution_file(real):
+        return real.startswith(here) and real not in sources and not (tests_root and real.startswith(root))
     def _by_solution(frame):
         while frame is not None:
             name = frame.f_code.co_filename
             real = os.path.realpath(name) if name.endswith(".py") else ""
             if real.startswith(here):
-                return not real.startswith(root)
+                return _solution_file(real)
             if os.path.splitext(os.path.basename(name))[0] in ("linecache", "traceback", "warnings"):
                 return False
             frame = frame.f_back
@@ -188,7 +191,7 @@ def _main():
                 return False
             frame = frame.f_back
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
-        return real.startswith(here) and not real.startswith(root)
+        return _solution_file(real)
     frame_events, frames = ("sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents"), []
     edits, edit_events = [], ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
     def _writes(event, args):

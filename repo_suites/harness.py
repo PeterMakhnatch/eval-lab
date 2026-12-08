@@ -8,7 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -63,10 +63,15 @@ def split_spec(spec: str) -> tuple[str, str]:
     return "omp", spec
 
 
-def missing_executables(specs: Iterable[str]) -> list[str]:
-    names = sorted({split_spec(spec)[0] for spec in specs})
-    return [f"{name} seats need `{EXECUTABLES[name][0]}` on PATH" + (f" ({INSTALL[name]})" if name in INSTALL else "")
-            for name in names if shutil.which(EXECUTABLES[name][0]) is None]
+def seat_problems(seat_models: Mapping[str, str]) -> list[str]:
+    names = sorted({split_spec(spec)[0] for spec in seat_models.values()})
+    problems = [f"{name} seats need `{EXECUTABLES[name][0]}` on PATH" + (f" ({INSTALL[name]})" if name in INSTALL else "")
+                for name in names if shutil.which(EXECUTABLES[name][0]) is None]
+    writers = {split_spec(spec)[0] for stem, spec in seat_models.items() if stem not in ("reviewer", "falsifier")}
+    if "claude" in writers and os.geteuid() == 0:
+        problems.append("claude writer seats cannot run as root, because Claude Code refuses --dangerously-skip-permissions there; "
+                        "run eval-lab as a normal user")
+    return problems
 
 
 def stdout_log(call: Call) -> Path:

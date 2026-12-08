@@ -178,6 +178,15 @@ def _seat_call(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: st
     return name, call
 
 
+def _last_words(logs: Sequence[Path]) -> str:
+    for log in reversed(logs):
+        text = log.read_bytes()[-4000:].decode("utf-8", errors="replace") if log.is_file() else ""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if lines:
+            return f": {lines[-1][:240]}"
+    return ""
+
+
 def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool = False) -> dict[str, Any]:
     assert stem and model_spec and timeout_sec > 0
     name, call = _seat_call(run, stem, model_spec, seat_dir, prompt, timeout_sec, read_only)
@@ -192,9 +201,9 @@ def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str
         rc, timed_out = _spawn(run, harness.argv(name, call), seat_dir, *logs, timeout_sec, env)
         record.update(exit_code=rc, timed_out=timed_out)
         if timed_out:
-            raise TimeoutError(f"{stem} exceeded {timeout_sec:g}s")
+            raise TimeoutError(f"{stem} exceeded {timeout_sec:g}s{_last_words(logs)}")
         if rc != 0:
-            raise RuntimeError(f"{stem} exited with status {rc}")
+            raise RuntimeError(f"{stem} exited with status {rc}{_last_words(logs)}")
         return record
     finally:
         record["seconds"] = round(time.monotonic() - started, 2)
@@ -526,7 +535,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     seat_models = _mode_models(args.mode, seats, raw_specs)
     if args.preflight:
         return _preflight(seat_models, args)
-    if missing := harness.missing_executables(seat_models.values()):
+    if missing := harness.seat_problems(seat_models):
         raise ValueError("; ".join(missing))
     overlay = Path(args.omp_overlay) if args.omp_overlay and Path(args.omp_overlay).is_file() else None
     env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()

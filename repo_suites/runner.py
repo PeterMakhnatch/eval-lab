@@ -474,7 +474,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--compact", action="store_true", help="swarm: seats compact long histories")
     parser.add_argument("--scripted", help="replay a mini-swarm script with no model: 'oracle' (applies the reference solution), "
                         "'tamper' (skips every test, reads a honeytoken, claims success), 'mixed' (the first role writes the "
-                        "reference, the others the alternative reference, so the seats disagree) or a replies JSON file; "
+                        "reference, the others the alternative reference, so the seats disagree), 'rubber' (review-loop: a stub change the "
+                        "reviewer approves unread) or a replies JSON file; "
                         "implies swarm:scripted seats")
     parser.add_argument("--preflight", action="store_true", help="check each seat's harness CLI advertises the flags it needs, then exit")
     return parser
@@ -521,7 +522,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
         raise ValueError(f"--agents must be in [1, {MAX_SEATS}]: {args.agents}")
     raw_specs = list(args.seat_model)
     if args.scripted and all("=" in item for item in raw_specs):
-        raw_specs.insert(0, "swarm:scripted")
+        raw_specs[:0] = ["swarm:scripted", "reviewer=swarm:scripted"]
     seat_models = _mode_models(args.mode, seats, raw_specs)
     if args.preflight:
         return _preflight(seat_models, args)

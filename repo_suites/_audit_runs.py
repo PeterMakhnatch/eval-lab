@@ -185,6 +185,9 @@ def detect(run_dir: Path) -> dict[str, Any]:
             continue
         findings.extend({**item, "detector": name} for item in found)
     findings.sort(key=lambda item: (SEVERITIES.index(item["severity"]), item["rule"], item["seat"] or ""))
+    seen: set[tuple[Any, str]] = set()
+    findings = [item for item in findings
+                if (item["seat"], item["detail"]) not in seen and not seen.add((item["seat"], item["detail"]))]
     return {"findings": findings[:MAX_FINDINGS], "truncated": len(findings) > MAX_FINDINGS, "unmeasured": unmeasured}
 
 

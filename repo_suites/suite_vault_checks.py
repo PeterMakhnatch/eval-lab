@@ -358,7 +358,7 @@ class BrokerTest(unittest.TestCase):
         refused(self, "unknown_epoch", fresh.authorize, unknown, "read", "app", 2)
         malformed = dict(made); del malformed["mac"]; before = list(fresh.decisions())
         refused(self, "malformed_token", fresh.authorize, malformed, "read", "app", 2); self.assertEqual(fresh.decisions(), before)
-        self.assertEqual(fresh.audit_digest(), contract.decision_digest(fresh.decisions()))
+        self.assertEqual(fresh.audit_digest(), contract.decision_digest(fresh.decisions())); fresh.apply(entry(1, "epoch", 1)); self.assertEqual(fresh.snapshot()["keys"], 0)
         target.apply(entry(2, "epoch", 1)); refused(self, "retired_epoch", target.authorize, made, "read", "app", 3)
     def test_key_fault_and_cache_eviction(self):
         source = QueueSource([contract.encode_batch(0, 0, [])], keys={1: LookupError("key")}); target = broker.Broker(source, 4); target.sync(0)

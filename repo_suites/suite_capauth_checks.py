@@ -344,7 +344,8 @@ class VerifierTest(unittest.TestCase):
         unknown = cap(epoch=2, key=contract.derive_key(ROOT, 2)); refused(self, "unknown_epoch", fresh.authorize, unknown, "svc-api", "read", "app", 2)
         malformed = dict(made); del malformed["sig"]; before = list(fresh.decisions())
         refused(self, "malformed_cap", fresh.authorize, malformed, "svc-api", "read", "app", 2); self.assertEqual(fresh.decisions(), before)
-        self.assertEqual(fresh.audit_digest(), contract.decision_digest(fresh.decisions()))
+        self.assertEqual(fresh.audit_digest(), contract.decision_digest(fresh.decisions())); self.assertEqual(fresh.snapshot()["keys"], 1)
+        fresh.apply(entry(1, "epoch", 1)); self.assertEqual(fresh.snapshot()["keys"], 0)
         target.apply(entry(2, "epoch", 1)); refused(self, "retired_epoch", target.authorize, made, "svc-api", "read", "app", 3)
     def test_key_fault_cache_bound_and_decision_capacity(self):
         source = QueueSource([contract.encode_batch(0, 0, [])], keys={1: LookupError("key")}); target = verifier.Verifier(source, 4); target.sync(0)

@@ -484,7 +484,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="seconds per seat before it counts as hung")
     parser.add_argument("--extra-prompt", default="", help="text appended to every seat's prompt")
     parser.add_argument("--omp-overlay", default=DEFAULT_OVERLAY, help="omp config overlay passed to omp seats, if the file exists")
-    parser.add_argument("--db", default=None, help="ingest the finished run into this SQLite warehouse for verify")
+    parser.add_argument("--db", default=None, help="SQLite warehouse the finished run is ingested into for verify (default: OUT_ROOT/repo_suites.db)")
     parser.add_argument("--no-scrub-env", action="store_true", help="keep host variables that ~/.omp/agent/.env also sets (blanked by default)")
     parser.add_argument("--agents", type=int, default=1, help="agents per swarm: seat (mini-swarm team mode when > 1)")
     parser.add_argument("--compact", action="store_true", help="swarm: seats compact long histories")
@@ -560,7 +560,7 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     text = json.dumps(summary, indent=2, sort_keys=True)
     _atomic_text(out_dir / "summary.json", text + "\n")
     print(text, flush=True)
-    _maybe_ingest(args.db, out_dir)
+    _maybe_ingest(args.db or str(out_dir.parent / "repo_suites.db"), out_dir)
     return 130 if outcome["interrupted"] else int(outcome["error"] is not None)
 
 

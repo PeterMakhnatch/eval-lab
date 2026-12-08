@@ -500,6 +500,7 @@ def _compare_dst(root: Path) -> None:
     assert same is None and "comparison" not in view([other])
     page = _view_html.render(report)
     assert "Compared runs" in page and "at step 2: <code>ls</code> vs <code>pytest -q</code>" in page
+    assert "in seat a at step 2: ls vs pytest -q\n" in _view_html.render_text(report)
 
 
 def _harbor_step(index: int, command: str, ok: bool) -> dict[str, Any]:

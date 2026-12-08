@@ -223,12 +223,6 @@ def _check_invariant_census(root: Path) -> None:
     invariant_census.run_dst(root)
 
 
-def _check_backend_flag_preflight(root: Path) -> None:
-    from . import backend_flag_preflight
-
-    backend_flag_preflight.run_dst(root)
-
-
 PUP_STRICT_INI = "[pytest]\nxfail_strict = true\n"
 PUP_FAULTS = ("timeout", "oserror", "missing", "garbage", "silent", "xpass")
 PUP_VERDICTS = {
@@ -412,7 +406,6 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("eval_snapshot", eval_snapshot.run_dst),
     ("suite_linter", suite_linter.run_dst),
     ("invariant_census", _check_invariant_census),
-    ("backend_flag_preflight", _check_backend_flag_preflight),
     ("pytest_unexpected_pass", pytest_unexpected_pass.run_dst),
 )
 

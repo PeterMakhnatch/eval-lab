@@ -65,7 +65,7 @@ def _json_object(path: Path) -> dict[str, Any]:
 
 
 def _falsifier_text(path: Path) -> str:
-    from .runner import _message_text
+    from .harness import event_text as _message_text
 
     raw = _read_limited(path, MAX_LOG_BYTES).decode("utf-8", errors="replace")
     last = ""

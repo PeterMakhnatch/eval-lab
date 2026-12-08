@@ -127,10 +127,17 @@ def _column(run_label: str, column: Mapping[str, Any]) -> str:
             f'<ol class="timeline">{entries or "<li class=muted>No recorded actions.</li>"}</ol>{more}</article>')
 
 
+def outcome_text(outcome: Mapping[str, Any]) -> str:
+    blamed = ", ".join(outcome["blamed_seats"]) or "no single seat"
+    return (f"{outcome['category'].replace('_', ' ')}; blamed: {blamed}; "
+            f"{outcome['coord_tool_share']:.0%} of tool calls on coordination")
+
+
 def _run(run: Mapping[str, Any]) -> str:
     reward = "unmeasured" if run["reward"] is None else run["reward"]
+    outcome = outcome_text(run["outcome"]) if run.get("outcome") else "—"
     meta = _meta((("Task", run["task"] or "—"), ("Mode", run["mode"] or "—"), ("Reward", reward),
-                  ("Source", run["source"]), ("Path", run["path"])))
+                  ("Outcome", outcome), ("Source", run["source"]), ("Path", run["path"])))
     columns = "".join(_column(run["label"], column) for column in run["columns"])
     return (f'<section class="run"><h2>{_e(run["label"])}</h2>{meta}{_flags(run["flags"])}'
             f'{_unmeasured(run.get("unmeasured_detectors", ()))}'
@@ -140,7 +147,7 @@ def _run(run: Mapping[str, Any]) -> str:
 COMPARE_COLUMNS = (("Run", "label"), ("Mode", "mode"), ("Reward", "reward"), ("Seats", "seats"),
                    ("Tool calls", "tool_calls"), ("Failed calls", "failed_calls"), ("Messages", "messages"),
                    ("Tokens", "tokens"), ("Seat seconds", "seat_seconds"), ("Files changed", "files_changed"),
-                   ("Red flags", "red_flags"))
+                   ("Coordination %", "coord_pct"), ("Red flags", "red_flags"))
 
 
 def _divergence(base: str, item: Mapping[str, Any] | None) -> str:

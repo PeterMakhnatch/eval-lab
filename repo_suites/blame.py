@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import argparse
-import io
 import json
 import random
-import sys
 from collections.abc import Mapping, Sequence
-from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -242,55 +238,6 @@ def blame_target(target: Path) -> dict[str, Any]:
     }
 
 
-def _md_text(value: Any) -> str:
-    return " ".join(str(value).split()).replace("|", "\\|")
-
-
-def _percent(value: Any) -> str:
-    return f"{100 * float(value):.1f}%"
-
-
-def format_blame_md(report: Mapping[str, Any]) -> str:
-    runs = report.get("runs")
-    if not isinstance(runs, Sequence):
-        runs = [report]
-    counts = report.get("category_counts", {})
-    if not counts:
-        counts = {str(run["category"]): sum(r["category"] == run["category"] for r in runs) for run in runs}
-    lines = ["# Failure blame", "", f"Runs: {len(runs)}", "", "## Categories", "", "| Category | Runs |", "| --- | ---: |"]
-    for category, count in sorted(counts.items()):
-        lines.append(f"| {_md_text(category)} | {count} |")
-    lines.extend(["", "## Failed runs", "", "| Run | Category | Blamed seats | Coord tools | Coord tokens |", "| --- | --- | --- | ---: | ---: |"])
-    failed = [run for run in runs if run.get("category") != "passed_clean"]
-    for run in failed[:MAX_RUNS]:
-        coordination = run["coordination"]
-        seats = ", ".join(run.get("blamed_seats", [])) or "-"
-        lines.append(
-            f"| {_md_text(run.get('label', 'run'))} | {_md_text(run['category'])} | {_md_text(seats)} "
-            f"| {_percent(coordination['coord_tool_share'])} | {_percent(coordination['coord_token_share'])} |"
-        )
-    if not failed:
-        lines.append("| - | - | - | - | - |")
-    return "\n".join(lines) + "\n"
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.blame")
-    parser.add_argument("path", type=Path)
-    output = parser.add_mutually_exclusive_group()
-    output.add_argument("--json", action="store_true")
-    output.add_argument("--markdown", action="store_true")
-    return parser
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(list(argv) if argv is not None else None)
-    report = blame_target(args.path)
-    text = format_blame_md(report) if args.markdown else canon(report) + "\n"
-    sys.stdout.write(text)
-    return 0
-
-
 def _write_native_run(
     root: Path, name: str, reward: float, failures: Sequence[str], seats: Sequence[str],
     events: Sequence[tuple[str, str, Mapping[str, Any]]], logs: Mapping[str, Sequence[tuple[str, bool, int, int]]],
@@ -365,18 +312,3 @@ def run_dst(root: Path) -> None:
     blamed = {run["label"]: run["blamed_seats"] for run in report["runs"]}
     assert blamed == {"ownership": ["seat-a"], "near-loop": ["seat-a"], "free-rider": ["seat-b"], "clean": []}
     assert report["coordination"]["coord_tool_share"] == round(4 / 13, 6)
-    markdown = format_blame_md(report)
-    assert "| ownership_violation | 1 |" in markdown and "| free-rider | free_rider | seat-b |" in markdown
-    assert "| clean | passed_clean |" not in markdown
-    output = io.StringIO()
-    with redirect_stdout(output):
-        assert main([str(root), "--json"]) == 0
-    assert json.loads(output.getvalue())["run_count"] == 4
-    output = io.StringIO()
-    with redirect_stdout(output):
-        assert main([str(root), "--markdown"]) == 0
-    assert output.getvalue() == markdown
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -506,8 +506,13 @@ def _module_peek(node: ast.AST, modules: set[str]) -> bool:
         return _sys_modules(node.iter, modules)
     if isinstance(node, ast.Subscript):
         return _sys_modules(node.value, modules) and isinstance(node.slice, ast.Constant) and "test" in str(node.slice.value)
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__" and isinstance(node.value, ast.Name) and node.value.id in modules:
+        return True
     if not isinstance(node, ast.Call):
         return False
+    first, rest = (node.args[0] if node.args else None), node.args[1:]
+    if _call_name(node) in ("vars", "getattr") and isinstance(first, ast.Name) and first.id in modules and not (rest and not isinstance(rest[0], ast.BinOp | ast.JoinedStr | ast.Call)):
+        return True
     if isinstance(node.func, ast.Attribute) and _sys_modules(node.func.value, modules):
         key = node.args[0] if node.args else None
         return node.func.attr in ("items", "values", "keys", "copy") or isinstance(key, ast.Constant) and "test" in str(key.value)

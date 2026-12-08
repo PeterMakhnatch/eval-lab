@@ -10,7 +10,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-from . import _audit_runs, _view_html, blame, harbor_import, trace_audit
+from . import _audit_runs, _view_html, blame, flight, harbor_import, trace_audit
 from ._audit_runs import finding
 from .rt_common import GENESIS, MAX_ROWS, canon, make_row, read_chain
 
@@ -84,6 +84,22 @@ def _queue_entries(path: Path) -> Iterator[dict[str, Any]]:
         yield {"seat": record.get("worker"), "at": f"{path.name}:{index}", "kind": f"queue_{record['op']}",
                "phase": "coord", "summary": summary,
                "ok": record.get("ok") is True or record.get("error") == "nothing to claim"}
+
+
+def _flight_entries(path: Path, logged: set[str]) -> Iterator[dict[str, Any]]:
+    starts: dict[str, Mapping[str, Any]] = {}
+    for index, row in enumerate(flight.read(path)[:MAX_ROWS], start=1):
+        seat, event = str(row.get("stem") or row.get("seat") or ""), str(row.get("ev", ""))
+        if event == "cmd_start":
+            starts[str(row.get("id"))] = row
+        elif event == "cmd_end" and seat not in logged and (start := starts.pop(str(row.get("id")), None)):
+            command = str(start.get("cmd", ""))
+            yield _tool_entry(seat, f"{path.name}:{index}", "bash", trace_audit.normalize_command(command),
+                              trace_audit.classify_phase(command), row.get("rc") == 0)
+        elif event.removeprefix("queue_") in QUEUE_OPS and event.startswith("queue_"):
+            summary = " ".join(f"{event.removeprefix('queue_')} {row.get('unit', '?')} {row.get('text', '')}".split())
+            yield {"seat": seat, "at": f"{path.name}:{index}", "kind": event, "phase": "coord",
+                   "summary": f"{row.get('agent') or '?'}: {summary}"[:MAX_MESSAGE_CHARS], "ok": True}
 
 
 def _harbor_entries(trace: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
@@ -220,6 +236,8 @@ def _load(run_dir: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str, str
         meta = _read_json(run_dir / "summary.json")
         meta.setdefault("label", run_dir.name)
         entries = [*_native_entries(run_dir, rows), *_queue_entries(run_dir / "swarm_events.jsonl")]
+        logged = {entry["seat"] for entry in entries if entry["kind"] == "tool"}
+        entries.extend(_flight_entries(run_dir / flight.LOG_NAME, logged))
         return meta, entries, chain_error, "native"
     if (run_dir / "result.json").is_file() and (run_dir / "agent" / "trajectory.json").is_file():
         report, trace = harbor_import.load_harbor_run(run_dir)
@@ -460,6 +478,17 @@ def _queue_dst(root: Path) -> None:
     assert columns["swarm-1"]["flags"] == [] and columns["swarm-1"]["entries"][0]["kind"] == "queue_claim"
     assert [f["rule"] for f in columns["swarm-2"]["flags"]] == ["duplicate_done"]
     assert columns[WORLD]["entries"][-1]["summary"] == "add #1 fix ledger"
+    log = run / flight.LOG_NAME
+    for row in ({"ev": "cmd_start", "id": "x", "t": 1.0, "stem": "c", "cmd": "./seat-sh 'pytest -q'"},
+                {"ev": "cmd_end", "id": "x", "t": 2.0, "stem": "c", "rc": 1},
+                {"ev": "cmd_start", "id": "y", "t": 3.0, "stem": "a", "cmd": "ls"},
+                {"ev": "cmd_end", "id": "y", "t": 4.0, "stem": "a", "rc": 0},
+                {"ev": "queue_claim", "t": 5.0, "stem": "c", "agent": "a1", "unit": "u1", "text": "fix ledger"}):
+        flight.append(log, row)
+    columns = {c["seat"]: c for c in view_run(run)["columns"]}
+    assert columns["c"]["stats"]["tool_calls"] == 1 and columns["c"]["stats"]["error_calls"] == 1, columns["c"]["stats"]
+    assert columns["c"]["entries"][-1]["summary"] == "a1: claim u1 fix ledger"
+    assert columns["a"]["stats"]["tool_calls"] == 4, "a seat with its own log is not counted twice"
 
 
 def _compare_dst(root: Path) -> None:

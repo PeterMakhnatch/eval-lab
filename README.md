@@ -44,6 +44,15 @@ uv run python -m repo_suites verify --db runs/repo_suites.db --runs-root runs --
 uv run python -m repo_suites view runs/demo-1 --html view.html
 ```
 
+Each seat picks its harness by a model prefix, so one run can put two harnesses side by side: `omp` (default), `agy:`, `swarm:` ([mini-swarm](https://pypi.org/project/mini-swarm/); `--agents N` runs a team on one queue), `claude:` (Claude Code) and `codex:` (Codex CLI). `run --preflight` checks that each seat's CLI still accepts the flags the runner passes. Every command a seat sends into its container goes through a recorder outside the harness, so `flight.jsonl` in the run directory lists each command with its exit code, output tail and seconds, plus the swarm's agent starts and queue claims, whatever the harness reports about itself.
+
+To try a real Docker run with no model and no key, replay the task's reference solution through mini-swarm (`pip install mini-swarm` puts `swarm` on PATH):
+
+```sh
+uv run python -m repo_suites run --task lease-fencing-coordination --mode solo --scripted oracle --agents 2 \
+    --out-root runs --label oracle-1
+```
+
 `view` also reads Harbor ATIF trial folders (`result.json` plus `agent/trajectory.json`), so runs from other harnesses can be shown next to native ones.
 
 So far: 117 real-Docker runs across 9 suites, 88 passed (75.2%, 95% Wilson CI 66.7% to 82.2%), 0 USD external spend.

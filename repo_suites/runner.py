@@ -13,6 +13,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -22,7 +23,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from . import builder, docker_smoke, falsify_loop, mini_swarm_adapter, spec, trace_audit
+from . import builder, docker_smoke, falsify_loop, flight, harness, mini_swarm_adapter, spec
 from .controls import _atomic_text
 
 DEFAULT_OUT_ROOT = "/Users/petermakhnatch/Developer/eval-lab-runs/2026-12-02-repo-suites-pilot"
@@ -82,7 +83,11 @@ class _Run:
     timeout: float
     env: dict[str, str]
     overlay: Path | None
+    agents: int = 1
+    compact: bool = False
+    scripted: Path | None = None
     results: dict[str, dict[str, Any]] = field(default_factory=dict)
+    stem_seats: dict[str, str] = field(default_factory=dict)
     cancelled: bool = False
 
 
@@ -100,12 +105,12 @@ def _scrubbed_env() -> dict[str, str]:
 def _write_seat_wrapper(trial: docker_smoke.Trial, seat: str, seat_dir: Path) -> Path:
     seat_dir.mkdir(parents=True, exist_ok=True)
     wrapper = seat_dir / "seat-sh"
-    argv = docker_smoke._compose_argv(trial, "exec", "-T", seat, "sh")
-    cmd = " ".join(shlex.quote(arg) for arg in argv)
+    base = docker_smoke._compose_argv(trial, "exec", "-T", seat, "sh")
+    recorder = [sys.executable, "-I", str(Path(flight.__file__).resolve()), str(trial.host / flight.LOG_NAME), seat, str(len(base))]
+    cmd = " ".join(shlex.quote(arg) for arg in (*recorder, *base))
     exports = " ".join(f"{shlex.quote(k)}={shlex.quote(v)}" for k, v in trial.env.items() if k == "CONTEXT_DIR")
     prefix = f"export {exports}\n" if exports else ""
-    body = f'if [ "$#" -gt 0 ]; then\n  exec {cmd} -c "$*"\nelse\n  exec {cmd} -s\nfi\n'
-    wrapper.write_text("#!/bin/sh\nset -eu\n" + prefix + body, encoding="utf-8")
+    wrapper.write_text("#!/bin/sh\nset -eu\n" + prefix + f'exec {cmd} "$@"\n', encoding="utf-8")
     wrapper.chmod(0o755)
     return wrapper
 
@@ -136,31 +141,11 @@ def _build_prompt(
     return f"{preface}\n=== SEAT INSTRUCTION ({seat}) ===\n{instruction}"
 
 
-def _agy_argv(model: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool) -> list[str]:
-    assert model, "agy model must be non-empty"
-    access = [] if read_only else ["--dangerously-skip-permissions"]
-    dirs = [] if read_only else ["--add-dir", str(seat_dir)]
-    timeout = f"{int(timeout_sec)}s"
-    return ["agy", "--model", model, "--effort", "low", *access, "--disable-slash-commands", *dirs, "--print-timeout", timeout, f"-p={prompt}"]
-
-
-def _omp_argv(run: _Run, model: str, seat_dir: Path, stem: str, prompt: str, read_only: bool) -> list[str]:
-    session = run.out_dir / f"omp-session-{stem}"
-    session.mkdir(parents=True, exist_ok=True)
-    tools = ["--no-tools"] if read_only else ["--no-tools", "--tools=bash"]
-    config = [] if run.overlay is None else [f"--config={run.overlay}"]
-    system = falsify_loop.FALSIFIER_SYSTEM if stem == "falsifier" else REVIEWER_SYSTEM if read_only else WRITER_SYSTEM
-    return [
-        "omp", "-p", f"--model={model}", "--no-skills", *tools, "--no-pty", "--offline", "--mode=json",
-        *config, f"--session-dir={session}", f"--system-prompt={system}", f"--cwd={seat_dir}", prompt,
-    ]
-
-
-def _spawn(run: _Run, argv: list[str], cwd: Path, out_log: Path, err_log: Path, timeout_sec: float) -> tuple[int, bool]:
+def _spawn(run: _Run, argv: list[str], cwd: Path, out_log: Path, err_log: Path, timeout_sec: float, env: dict[str, str] | None = None) -> tuple[int, bool]:
     with out_log.open("w", encoding="utf-8") as fout, err_log.open("w", encoding="utf-8") as ferr:
         if run.cancelled:
             raise InterruptedError("seat cancelled before launch")
-        proc = subprocess.Popen(argv, cwd=cwd, env=run.env, stdin=subprocess.DEVNULL, stdout=fout, stderr=ferr, start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=cwd, env=run.env if env is None else env, stdin=subprocess.DEVNULL, stdout=fout, stderr=ferr, start_new_session=True)
         try:
             deadline = time.monotonic() + timeout_sec
             for _ in range(int(timeout_sec * 10) + 2):
@@ -179,53 +164,29 @@ def _spawn(run: _Run, argv: list[str], cwd: Path, out_log: Path, err_log: Path, 
             raise
 
 
-def _seat_usage(path: Path, plain: bool) -> tuple[int | None, int | None]:
-    tokens_in = tokens_out = 0
-    reported = False
-    if path.is_file():
-        with path.open("rb") as stream:
-            remaining = os.fstat(stream.fileno()).st_size
-            while remaining > 0:
-                raw = stream.readline(remaining)
-                if not raw:
-                    break
-                remaining -= len(raw)
-                line = raw.decode("utf-8", errors="replace")
-                if plain:
-                    inputs = trace_audit.TOKEN_IN_RE.findall(line)
-                    outputs = trace_audit.TOKEN_OUT_RE.findall(line)
-                    reported |= bool(inputs or outputs)
-                    tokens_in += sum(map(int, inputs))
-                    tokens_out += sum(map(int, outputs))
-                elif '"message_end"' in line:
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(event, dict) or event.get("type") != "message_end":
-                        continue
-                    msg = event.get("message")
-                    if isinstance(msg, dict) and msg.get("role") == "assistant":
-                        counts = trace_audit._usage(event, msg)
-                        reported |= bool(msg.get("usage") or any(counts))
-                        tokens_in += counts[0]
-                        tokens_out += counts[1]
-    return (tokens_in, tokens_out) if reported else (None, None)
+def _seat_call(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool) -> tuple[str, harness.Call]:
+    name, model = harness.split_spec(model_spec)
+    scripted = run.scripted if name == "swarm" and model == "scripted" else None
+    if name == "swarm" and model == "scripted" and scripted is None:
+        raise ValueError("swarm:scripted needs --scripted oracle|FILE")
+    system = falsify_loop.FALSIFIER_SYSTEM if stem == "falsifier" else REVIEWER_SYSTEM if read_only else WRITER_SYSTEM
+    call = harness.Call(stem, model, seat_dir, run.out_dir, prompt, system, timeout_sec, read_only, run.overlay,
+                        run.agents, run.compact, scripted)
+    return name, call
 
 
 def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool = False) -> dict[str, Any]:
     assert stem and model_spec and timeout_sec > 0
-    record: dict[str, Any] = {"seat": stem, "model": model_spec, "exit_code": None, "timed_out": False, "seconds": 0.0, "tokens_in": 0, "tokens_out": 0}
-    run.results[stem] = record
+    name, call = _seat_call(run, stem, model_spec, seat_dir, prompt, timeout_sec, read_only)
+    record: dict[str, Any] = {"seat": stem, "model": model_spec, "harness": name, "exit_code": None, "timed_out": False,
+                              "seconds": 0.0, "tokens_in": 0, "tokens_out": 0, "cost_usd": None}
+    run.results[stem], run.stem_seats[stem] = record, seat_dir.name
     started = time.monotonic()
-    logs = (run.out_dir / f"{stem}.stdout.log", run.out_dir / f"{stem}.stderr.log")
+    logs = (harness.stdout_log(call), run.out_dir / f"{stem}.stderr.log")
     try:
         seat_dir.mkdir(parents=True, exist_ok=True)
-        if model_spec.startswith("agy:"):
-            argv = _agy_argv(model_spec.split(":", 1)[1], seat_dir, prompt, timeout_sec, read_only)
-        else:
-            argv = _omp_argv(run, model_spec, seat_dir, stem, prompt, read_only)
-        rc, timed_out = _spawn(run, argv, seat_dir, *logs, timeout_sec)
+        env = {**run.env, "RS_HARNESS": name, "RS_STEM": stem}
+        rc, timed_out = _spawn(run, harness.argv(name, call), seat_dir, *logs, timeout_sec, env)
         record.update(exit_code=rc, timed_out=timed_out)
         if timed_out:
             raise TimeoutError(f"{stem} exceeded {timeout_sec:g}s")
@@ -234,39 +195,11 @@ def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str
         return record
     finally:
         record["seconds"] = round(time.monotonic() - started, 2)
-        record["tokens_in"], record["tokens_out"] = _seat_usage(logs[0], model_spec.startswith("agy:"))
-
-
-def _message_text(event: Any) -> str:
-    if not isinstance(event, dict) or event.get("type") != "message_end":
-        return ""
-    message = event.get("message")
-    if not isinstance(message, dict) or message.get("role") != "assistant":
-        return ""
-    content = message.get("content")
-    if isinstance(content, str):
-        return content if content.strip() else ""
-    if not isinstance(content, list):
-        return ""
-    text = "\n".join(part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str))
-    return text if text.strip() else ""
+        record["tokens_in"], record["tokens_out"], record["cost_usd"] = harness.usage(name, call)
 
 
 def _extract_assistant_text(log_path: Path) -> str:
-    if not log_path.is_file():
-        return ""
-    raw = log_path.read_text(encoding="utf-8", errors="replace")
-    last = ""
-    for line in raw.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("{"):
-            continue
-        try:
-            event = json.loads(stripped)
-        except ValueError:
-            continue
-        last = _message_text(event) or last
-    return last or raw
+    return harness.final_text(log_path)
 
 
 def _parse_review_json(text: str) -> dict[str, Any]:
@@ -416,6 +349,7 @@ def _copy_outputs(trial: docker_smoke.Trial, out_dir: Path, errors: list[str]) -
     pairs = [(trial.host / "verifier" / name, out_dir / name) for name in ("reward.json", "details.json", "test-stdout.txt")]
     pairs.append((trial.host / "artifacts" / docker_smoke.EVENTS, out_dir / "events.jsonl"))
     pairs.append((trial.host / "artifacts/logs/world/repo.bundle", out_dir / "repo.bundle"))
+    pairs.append((trial.host / flight.LOG_NAME, out_dir / flight.LOG_NAME))
     for source, target in pairs:
         with _attempt(errors, target.name):
             if source.is_file():
@@ -460,6 +394,8 @@ def _execute(run: _Run) -> dict[str, Any]:
         try:
             try:
                 _copy_outputs(run.trial, run.out_dir, errors)
+                with _attempt(errors, "flight"):
+                    flight.import_harness_events(run.out_dir, {stem: run.stem_seats.get(stem, stem) for stem in run.results})
             finally:
                 with _attempt(errors, "teardown"):
                     outcome["teardown_errors"] = docker_smoke._teardown(run.trial)
@@ -494,6 +430,7 @@ def _summary(args: argparse.Namespace, run: _Run, outcome: dict[str, Any], secon
         "orchestration_mode": run.orch_mode, "seat_models": run.seat_models, "total_seconds": seconds,
         **{key: outcome[key] for key in keys},
         **{key: details.get(key) for key in ("failures", "checks", "chain_ok", "gates")},
+        "flight": flight.summarize(run.out_dir / flight.LOG_NAME),
     }
 
 
@@ -517,7 +454,37 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--omp-overlay", default=DEFAULT_OVERLAY)
     parser.add_argument("--db", default=None)
     parser.add_argument("--no-scrub-env", action="store_true")
+    parser.add_argument("--agents", type=int, default=1, help="agents per swarm: seat (mini-swarm team mode when > 1)")
+    parser.add_argument("--compact", action="store_true", help="swarm: seats compact long histories")
+    parser.add_argument("--scripted", help="replay a mini-swarm script with no model: 'oracle' or a replies JSON file; "
+                        "implies swarm:scripted seats")
+    parser.add_argument("--preflight", action="store_true", help="check each seat's harness CLI advertises the flags it needs, then exit")
     return parser
+
+
+def _preflight(seat_models: dict[str, str], args: argparse.Namespace) -> int:
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="rs-preflight-") as raw:
+        root = Path(raw)
+        for seat, spec_text in sorted(seat_models.items()):
+            name, model = harness.split_spec(spec_text)
+            call = harness.Call(seat, model, root, root, "preflight", "preflight", args.timeout, False, None, args.agents,
+                                args.compact, root / "replies.json" if model == "scripted" else None)
+            rows.append({"seat": seat, **harness.check(name, call)})
+    print(json.dumps(rows, indent=2, sort_keys=True), flush=True)
+    return int(any(row["status"] != "ok" for row in rows))
+
+
+def _scripted_path(raw: str | None, root: Path, trial: docker_smoke.Trial) -> Path | None:
+    if not raw:
+        return None
+    if raw != "oracle":
+        path = Path(raw).resolve()
+        assert path.is_file(), f"--scripted file not found: {path}"
+        return path
+    path = root / "oracle.replies.json"
+    path.write_text(json.dumps(harness.oracle_replies(trial.task_dir / "solution")), encoding="utf-8")
+    return path
 
 
 def _print_existing(out_dir: Path) -> bool:
@@ -544,7 +511,14 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     content = contents[args.task]
     base_mode = "team" if args.mode == "team-falsify" else ("solo" if args.mode in ORCHESTRATED else args.mode)
     seats = tuple(spec.seats_for(content, base_mode))
-    seat_models = _mode_models(args.mode, seats, args.seat_model)
+    if not 1 <= args.agents <= MAX_SEATS:
+        raise ValueError(f"--agents must be in [1, {MAX_SEATS}]: {args.agents}")
+    raw_specs = list(args.seat_model)
+    if args.scripted and all("=" in item for item in raw_specs):
+        raw_specs.insert(0, "swarm:scripted")
+    seat_models = _mode_models(args.mode, seats, raw_specs)
+    if args.preflight:
+        return _preflight(seat_models, args)
     overlay = Path(args.omp_overlay) if args.omp_overlay and Path(args.omp_overlay).is_file() else None
     env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()
     if out_dir.exists():
@@ -555,7 +529,9 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     with tempfile.TemporaryDirectory(prefix="rs-pilot-", ignore_cleanup_errors=True) as raw:
         root = Path(raw).resolve()
         trial = _make_trial(root, content, base_mode, run_id)
-        run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, env, overlay)
+        scripted = _scripted_path(args.scripted, root, trial)
+        run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, env, overlay,
+                   args.agents, args.compact, scripted)
         outcome = _execute(run)
     summary = _summary(args, run, outcome, round(time.monotonic() - started, 2))
     text = json.dumps(summary, indent=2, sort_keys=True)

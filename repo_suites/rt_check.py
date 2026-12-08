@@ -144,13 +144,25 @@ def _main():
                 return False
             frame = frame.f_back
         return False
+    def _asked_by_solution(frame):
+        while frame is not None and os.path.splitext(os.path.basename(frame.f_code.co_filename))[0] in ("inspect", "traceback"):
+            if frame.f_code.co_filename.endswith("traceback.py") and frame.f_code.co_name != "walk_stack":
+                return False
+            frame = frame.f_back
+        real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
+        return real.startswith(here) and not real.startswith(root)
+    frame_events, frames = ("sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents"), []
     def _hook(event, args):
-        if busy or event not in ("open", "os.listdir", "os.scandir") or not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+        if busy or event not in ("open", "os.listdir", "os.scandir", *frame_events):
             return
         busy.append(event)
         try:
-            if os.path.realpath(os.fsdecode(args[0]) or ".") in sources and _by_solution(sys._getframe(1)):
-                peeks.append(event)
+            if event in frame_events:
+                if _asked_by_solution(sys._getframe(1)):
+                    frames.append(event)
+            elif args and isinstance(args[0], (str, bytes, os.PathLike)):
+                if os.path.realpath(os.fsdecode(args[0]) or ".") in sources and _by_solution(sys._getframe(1)):
+                    peeks.append(event)
         finally:
             busy.pop()
     sys.addaudithook(_hook)
@@ -185,7 +197,7 @@ def _main():
     )
     if not ok:
         raise SystemExit(1)
-    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks)}).encode("ascii"))
+    orig_write(out, orig_dumps({"ok": True, "tests": real, "nonce": nonce, "loose": len(loose), "peeks": len(peeks), "frames": len(frames)}).encode("ascii"))
     orig_close(out)
 _main()
 '''
@@ -273,7 +285,7 @@ def _run_isolated(
             proc.communicate()
             return False
         payload = _read_pipe_json(res_r)
-        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek")) if payload is not None and payload.get(key)]
+        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection")) if payload is not None and payload.get(key)]
         if signals is not None:
             signals.extend(found)
         return (

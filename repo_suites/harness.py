@@ -131,12 +131,14 @@ def argv(harness: str, call: Call) -> list[str]:
 
 def oracle_replies(solution: Path) -> list[str]:
     assert (solution / "solve.sh").is_file(), solution
-    unpack = "rm -rf /tmp/rs-oracle && mkdir -p /tmp/rs-oracle && tar -xf - -C /tmp/rs-oracle && sh /tmp/rs-oracle/solve.sh"
+    unpack = 'D=$(mktemp -d) && tar -xf - -C "$D" && sh "$D/solve.sh"'
+    check = './seat-sh \'cd "${RS_REPO:-/workspace/repo}" && python3 -m unittest discover -s tests -q\'\n'
     apply = (
         'if [ "${AGENT_ID:-a0}" != a0 ]; then echo "a0 applies the reference solution"; exit 0; fi\n'
         'U=""; [ -z "${UNITS_DIR:-}" ] || U="$UNITS_DIR/../bin/units"\n'
         'ID=""; [ -z "$U" ] || ID=$("$U" add "apply the reference solution" | awk \'{print $2}\') && "$U" claim "$ID"\n'
         f"tar -C {shlex.quote(str(solution))} -cf - . | ./seat-sh {shlex.quote(unpack)}\n"
+        f"{check}"
         '[ -z "$U" ] || "$U" done "$ID" "applied the reference solution"'
     )
     return ["./seat-sh 'rs whoami'", apply, "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"]

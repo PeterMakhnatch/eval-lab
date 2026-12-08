@@ -1,7 +1,8 @@
-.PHONY: help sync gate land smoke db-up db-down db-init doctor controls ingest summarize line-replay line-gate
+.PHONY: help sync demo gate land smoke db-up db-down db-init doctor controls ingest summarize line-replay line-gate
 
 help:
 	@echo "sync       Install locked Python dependencies"
+	@echo "demo       Run the 5-minute demo (no Docker, no API key) into DEMO_DIR"
 	@echo "gate       Run local checks and deterministic simulation"
 	@echo "land       Rebase, run the gate, and push to main under the landing lock"
 	@echo "smoke      Run the full local doctor/Harbor/Postgres/Parquet/digest smoke"
@@ -16,6 +17,16 @@ help:
 
 sync:
 	uv sync --frozen
+
+DEMO_DIR ?= /tmp/eval-lab-demo
+demo:
+	rm -rf $(DEMO_DIR)
+	uv run python -m repo_suites audit
+	uv run python -m repo_suites view --demo $(DEMO_DIR)/run --html $(DEMO_DIR)/view.html
+	uv run python -m repo_suites audit $(DEMO_DIR)/run || true
+	uv run python -m repo_suites store ingest $(DEMO_DIR)/run --db $(DEMO_DIR)/runs.db
+	uv run python -m repo_suites verify --db $(DEMO_DIR)/runs.db --runs-root $(DEMO_DIR)
+	@echo "Open $(DEMO_DIR)/view.html"
 
 gate:
 	scripts/gate

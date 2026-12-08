@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import math
 import re
@@ -17,6 +18,9 @@ from ._store_fmt import format_leaderboard_md as format_leaderboard_md
 from ._store_fmt import format_models_md as format_models_md
 from ._store_fmt import format_reliability_md as format_reliability_md
 from .rt_common import canon
+
+MAINTENANCE = {"prune": "prune", "export": "export_data", "harbor-export": "harbor_export",
+               "verify-index": "index_verify", "verify-wal": "wal_verify", "retention-plan": "retention_plan"}
 
 SCHEMA_VERSION = 1
 _SCHEMA = """
@@ -505,7 +509,11 @@ def model_reliability(db_path: Path) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.store")
+    given = list(argv) if argv is not None else None
+    if given and given[0] in MAINTENANCE:
+        return importlib.import_module(f".{MAINTENANCE[given[0]]}", __package__).main(given[1:])
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store",
+                                     epilog="maintenance: " + ", ".join(sorted(MAINTENANCE)))
     sub = parser.add_subparsers(dest="command", required=True)
     ingest = sub.add_parser("ingest")
     ingest.add_argument("path", type=Path)

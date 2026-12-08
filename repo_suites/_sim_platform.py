@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import errno
+import io
 import json
 import math
 import random
@@ -15,7 +17,6 @@ from . import (
     audit,
     blame,
     budget,
-    bundle_stats,
     cli_parity,
     compare,
     cost_forecast,
@@ -27,11 +28,9 @@ from . import (
     export_data,
     failure_taxonomy,
     flaky,
-    gate_timing,
     harbor_export,
     health,
     index_verify,
-    manifest_diff,
     matrix,
     monitor,
     outliers,
@@ -178,6 +177,9 @@ def _check_store_and_runner(root: Path) -> None:
         except ValueError:
             continue
         raise AssertionError(bad_sql)
+    with contextlib.redirect_stdout(io.StringIO()) as pruned:
+        assert store.main(["prune", "--db", str(db), "--keep-latest", "1", "--json"]) == 0
+    assert json.loads(pruned.getvalue())["mode"] == "dry-run"
     from . import runner
 
     parsed = runner._parse_review_json("```json\n{\"approve\": false, \"issues\": [{\"file\": \"a.py\"}]}\n```")
@@ -385,7 +387,6 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("triage", triage.run_dst),
     ("prune", prune.run_dst),
     ("regressions", regressions.run_dst),
-    ("bundle_stats", bundle_stats.run_dst),
     ("cli_parity", cli_parity.run_dst),
     ("outliers", outliers.run_dst),
     ("flaky", flaky.run_dst),
@@ -394,9 +395,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("prompt_budget", prompt_budget.run_dst),
     ("cost_forecast", cost_forecast.run_dst),
     ("seed_audit", seed_audit.run_dst),
-    ("gate_timing", gate_timing.run_dst),
     ("coverage_matrix", coverage_matrix.run_dst),
-    ("manifest_diff", manifest_diff.run_dst),
     ("index_verify", index_verify.run_dst),
     ("sandbox_audit", sandbox_audit.run_dst),
     ("failure_taxonomy", failure_taxonomy.run_dst),

@@ -281,7 +281,7 @@ def format_retention_md(report: Mapping[str, Any]) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.retention_plan")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store retention-plan")
     parser.add_argument("--runs-dir", required=True, type=Path)
     parser.add_argument("--db", type=Path)
     parser.add_argument("--keep-per-cell", type=int, default=2)

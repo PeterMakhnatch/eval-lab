@@ -22,7 +22,7 @@ _FINDING_NAMES = ("unindexed_on_disk", "missing_on_disk", "reward_mismatch", "la
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites.index_verify")
+    parser = argparse.ArgumentParser(prog="python -m repo_suites store verify-index")
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--runs-dir", required=True, type=Path)
     parser.add_argument("--limit", type=int, default=5000, help="maximum DB rows or discovered runs; fail if exceeded")

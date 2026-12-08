@@ -301,7 +301,8 @@ def _harbor_text_report(report: dict[str, Any]) -> str:
 
 def _text_report(report: dict[str, Any]) -> str:
     lines: list[str] = []
-    for task in report["tasks"]:
+    tasks = report["tasks"]
+    for task in (task for task in tasks if task["findings"] or len(tasks) == 1):
         status = "FAIL" if task["findings"] else "ok"
         lines.append(f"{status} {task['task']} findings={len(task['findings'])} "
                      f"hidden_keys_checked={task['hidden_keys_checked']} "
@@ -311,6 +312,8 @@ def _text_report(report: dict[str, Any]) -> str:
             lines.append(f"  {finding['check']} {detail}")
     lines.extend(f"FAIL lint {row['task']} {row['code']} {row['location']}" for row in report["lint_findings"])
     lines.extend(f"FAIL seed {issue}" for issue in report["seed_findings"])
+    clean = sum(not task["findings"] for task in tasks)
+    lines.append(f"{clean}/{len(tasks)} tasks clean, {sum(task['hidden_keys_checked'] for task in tasks)} hidden keys checked")
     lines.append(f"lint_findings={len(report['lint_findings'])} seed_findings={len(report['seed_findings'])}")
     lines.append(f"total_findings={report['total_findings']}")
     return "\n".join(lines) + "\n"

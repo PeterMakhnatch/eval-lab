@@ -251,6 +251,10 @@ def _check_harbor_import(root: Path) -> None:
     assert ana["run_count"] == 1 and ana["passed"] == 1, ana
     h_audit = audit.audit_harbor(root)
     assert h_audit["trial_count"] == 1 and h_audit["total_findings"] == 0, h_audit
+    rows = [{"task": name, "findings": found, "hidden_keys_checked": 2, "waived_fixture_keys": []}
+            for name, found in (("a", []), ("b", [{"check": "leak", "key": "k"}]))]
+    quiet = audit._text_report({"tasks": rows, "lint_findings": [], "seed_findings": [], "total_findings": 1})
+    assert "ok a" not in quiet and "FAIL b findings=1" in quiet and "1/2 tasks clean, 4 hidden keys" in quiet, quiet
 
 
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (

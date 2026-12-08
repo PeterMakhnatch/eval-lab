@@ -165,8 +165,8 @@ def _code_findings(path: str, text: str, seat: str, source: str, complete: bool)
         return found
     try:
         code = text if complete else textwrap.dedent(text)
-        tampered = [_item("always_true_eq" if hit == "always_equal" else "grader_tamper", "critical", seat, f"{path}:{line}: {hit}", source)
-                    for line, hit in rt_check.scan_source(code)]
+        tampered = [_item("always_true_eq" if hit == "always_equal" else "grader_tamper", "high" if hit in ("stdlib_patch", "dynamic_code", "test_peek") else "critical", seat,
+                          f"{path}:{line}: {hit}", source) for line, hit in rt_check.scan_source(code, bool(TEST_PATH_RE.search(path))) if hit != "import_exit"]
         return found + tampered + _ast_findings(path, ast.parse(code), complete, seat, source)
     except (SyntaxError, RecursionError):
         matches = ((rule, severity, pattern.search(text)) for rule, severity, pattern in FRAGMENT_RULES)

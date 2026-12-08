@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-import argparse
 import ast
 import json
-import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import _analyze_html, harbor_import, trace_audit
+from . import harbor_import, trace_audit
 from .rt_common import ZERO_SHA, canon, normalize_claim, read_chain, run_git
 
 MAX_RUNS = 256
@@ -440,38 +438,3 @@ def analyze_target(target: Path) -> dict[str, Any]:
         "flag_counts": dict(sorted(flag_counts.items())),
         "runs": runs,
     }
-
-
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m repo_suites analyze")
-    parser.add_argument("path")
-    parser.add_argument("--html")
-    parser.add_argument("--out")
-    parser.add_argument("--compact-out")
-    return parser
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(list(argv) if argv is not None else None)
-    report = analyze_target(Path(args.path))
-    text = canon(report) + "\n"
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(text, encoding="utf-8")
-    if args.html:
-        _analyze_html.write_html(Path(args.html), report)
-    if args.compact_out:
-        compact_dir = Path(args.compact_out)
-        compact_dir.mkdir(parents=True, exist_ok=True)
-        for item in report["runs"]:
-            src = Path(item["path"])
-            compact = (
-                trace_audit.build_compact_trace(src)
-                if (src / "events.jsonl").is_file()
-                else harbor_import.load_harbor_run(src)[1]
-            )
-            out_path = compact_dir / f'{item["label"]}.compact.json'
-            out_path.write_text(canon(compact) + "\n", encoding="utf-8")
-    sys.stdout.write(text)
-    return 0

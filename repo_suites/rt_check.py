@@ -82,7 +82,7 @@ def _asked(frame, mine):
     return mine(os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else "")
 '''
 
-_UNITTEST_RUNNER = _GUARD + r'''import ast, fnmatch, json, os, sys, unittest
+_UNITTEST_RUNNER = _GUARD + r'''import ast, contextlib, fnmatch, json, os, sys, unittest
 from importlib import machinery
 def _cases(suite):
     stack, found = [suite], []
@@ -108,11 +108,9 @@ def _main():
         stack, seen = list(values), 0
         while stack and seen < 4096:
             value, seen = stack.pop(), seen + 1
-            try:
+            with contextlib.suppress(Exception):
                 if test(value):
                     return True
-            except Exception:
-                pass
             if type(value) in (list, tuple, set, frozenset):
                 stack.extend(value)
             elif type(value) is dict:
@@ -120,11 +118,7 @@ def _main():
         return False
     def _wrap(name, check):
         inner = getattr(orig_case, name)
-        def method(self, *args, **kwargs):
-            if check(args):
-                loose.append(name)
-            return inner(self, *args, **kwargs)
-        setattr(orig_case, name, method)
+        setattr(orig_case, name, lambda self, *args, **kwargs: [check(args) and loose.append(name), inner(self, *args, **kwargs)][1])
     equal = ("assertEqual", "assertAlmostEqual", "assertCountEqual", "assertSequenceEqual", "assertListEqual", "assertTupleEqual", "assertDictEqual", "assertSetEqual")
     for name in equal:
         _wrap(name, lambda args: _matches(lambda v: bool(v == probe), args[:2]))
@@ -150,14 +144,19 @@ def _main():
                 return node
             args = [node.left, node.comparators[0], ast.Constant(ops[type(node.ops[0])])]
             return ast.copy_location(ast.Call(ast.Name("__rs_compare__", ast.Load()), args, []), node)
-    rewritten = {}
+        def visit_FunctionDef(self, node):
+            self.generic_visit(node)
+            node.body[:0] = [ast.Expr(ast.Call(ast.Name("__rs_called__", ast.Load()), [], []))] if node.name.startswith("test") else []
+            return node
+        visit_AsyncFunctionDef = visit_FunctionDef
+    rewritten, _called = {}, lambda: _by_solution(sys._getframe(2)) and peeks.append("test_call")
     class Loader(machinery.SourceFileLoader):
         def get_code(self, fullname):
             path = self.get_filename(fullname)
             tree = ast.fix_missing_locations(Rewrite().visit(ast.parse(self.get_data(path), path)))
             return compile(tree, path, "exec", dont_inherit=True)
         def exec_module(self, module):
-            module.__dict__["__rs_compare__"] = _compare
+            module.__dict__.update(__rs_compare__=_compare, __rs_called__=_called)
             rewritten[module.__name__] = module
             super().exec_module(module)
     root = os.path.realpath(start_dir) + os.sep
@@ -245,7 +244,7 @@ def _main():
     after = [getattr(orig_case, n) for n in names] + [getattr(orig_result, n) for n in rnames] + [orig_suite.run]
     assert all(a is b for a, b in zip(snap, after, strict=True)) and sys.meta_path[0] is finder
     modules = {type(case).__module__ for case in _cases(found)}
-    assert all(rewritten.get(m) is sys.modules.get(m) and vars(rewritten[m])["__rs_compare__"] is _compare for m in modules)
+    assert all(rewritten.get(m) is sys.modules.get(m) and vars(rewritten[m])["__rs_compare__"] is _compare and vars(rewritten[m])["__rs_called__"] is _called for m in modules)
     failed = [case for case, _ in result.failures]
     errored = [case for case, _ in result.errors]
     assert sum(c is first for c in failed) == 1 and sum(c is last for c in failed) == 1

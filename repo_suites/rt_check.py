@@ -43,7 +43,7 @@ FS_CALLS = frozenset(("listdir", "scandir", "walk", "glob", "iglob", "rglob", "i
 TEST_PEEK_RE = re.compile(r"test_?\*|\*_test\.py|tests/acceptance|hidden\.json|seed_repo\.json")
 
 _GUARD = r'''import os, sys, tempfile
-sys.dont_write_bytecode = True
+sys.dont_write_bytecode, sys.executable = True, os.environ.pop("RS_CHILD_PYTHON", sys.executable)
 def _guard():
     here, outside = os.path.realpath(os.getcwd()), []
     inside = tuple(os.path.realpath(p) + os.sep for p in (here, tempfile.gettempdir(), os.environ.get("HOME") or here, "/dev"))

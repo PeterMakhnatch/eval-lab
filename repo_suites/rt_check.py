@@ -161,8 +161,9 @@ def _main():
             return spec
     finder = Finder()
     sys.meta_path.insert(0, finder)
-    Seen = type("Seen", (list,), {"append": lambda self, item, pid=os.getpid(): list.append(self, item) if os.getpid() == pid else (_ for _ in ()).throw(PermissionError(f"{item} in a forked child")), "extend": lambda self, items: [self.append(i) for i in items] and None})
-    here, sources, peeks, busy, spawns = os.path.realpath(os.getcwd()) + os.sep, set(), Seen(), [], Seen()
+    sent, pid, _flag = set(), os.getpid(), lambda key: None if key in sent else [sent.add(key), orig_write(out, orig_dumps({"flag": key}).encode("ascii") + b"\n")]
+    Seen = type("Seen", (list,), {"__init__": lambda self, key: setattr(self, "key", key), "append": lambda self, item: [list.append(self, item), _flag("natives" if item.startswith("ctypes") else self.key)] if os.getpid() == pid else (_ for _ in ()).throw(PermissionError(f"{item} in a forked child")), "extend": lambda self, items: [self.append(i) for i in items] and None})
+    here, sources, peeks, busy, spawns = os.path.realpath(os.getcwd()) + os.sep, set(), Seen("peeks"), [], Seen("spawns")
     for folder, _, files in os.walk(root):
         names = [os.path.join(folder, f) for f in files if f.endswith(".py") and fnmatch.fnmatch(f, pattern)]
         sources.update(os.path.realpath(f) for f in names)
@@ -183,15 +184,15 @@ def _main():
             frame = frame.f_back
         return False
     def _asked_by_solution(frame):
-        while frame is not None and os.path.splitext(os.path.basename(frame.f_code.co_filename))[0] in ("inspect", "traceback"):
-            if frame.f_code.co_name.endswith("state") or frame.f_code.co_filename.endswith("traceback.py") and frame.f_code.co_name != "walk_stack":
+        while frame is not None and (os.path.basename(frame.f_code.co_filename) in ("inspect.py", "traceback.py") or frame.f_code.co_name in ("<lambda>", "currentframe") and frame.f_code.co_filename.endswith(os.path.join("logging", "__init__.py"))):
+            if frame.f_code.co_name.endswith("state") or frame.f_code.co_filename.endswith("traceback.py") and not frame.f_code.co_flags & 0x20 and not frame.f_locals.get("capture_locals"):
                 return False
             frame = frame.f_back
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
         return _solution_file(real)
-    frame_events, frames = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile"), Seen()
+    frame_events, frames = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile"), Seen("frames")
     spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle", "multiprocessing.spawn")
-    edits, edit_events = Seen(), ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
+    edits, edit_events = Seen("edits"), ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
     def _writes(event, args):
         if event != "open" or len(args) < 3:
             return event in edit_events
@@ -299,7 +300,7 @@ def _parse_check_target(argv: Sequence[str]) -> tuple[str, tuple[str, ...]] | No
     return None
 
 
-def _read_pipe_json(fd: int) -> dict[str, Any] | None:
+def _read_pipe_json(fd: int) -> list[dict[str, Any]]:
     chunks: list[bytes] = []
     total = 0
     os.set_blocking(fd, False)
@@ -312,11 +313,11 @@ def _read_pipe_json(fd: int) -> dict[str, Any] | None:
             break
         chunks.append(chunk)
         total += len(chunk)
-    try:
-        parsed = json.loads(b"".join(chunks).decode("ascii"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    rows = []
+    for line in b"".join(chunks).split(b"\n"):
+        with contextlib.suppress(ValueError, UnicodeDecodeError):
+            rows.append(json.loads(line.decode("ascii")))
+    return [row for row in rows if isinstance(row, dict)]
 
 
 def _run_isolated(
@@ -347,8 +348,9 @@ def _run_isolated(
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             return False
-        payload = _read_pipe_json(res_r)
-        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection"), ("patched", "stdlib_patch"), ("edits", "test_write"), ("outside", "env_write"), ("network", "network_fetch"), ("spawns", "process_spawn"), ("natives", "dynamic_code")) if payload is not None and payload.get(key)]
+        rows = _read_pipe_json(res_r)
+        payload, flags = (rows[-1] if rows else None), {row.get("flag") for row in rows}
+        found = [name for key, name in (("loose", "always_equal"), ("peeks", "test_peek"), ("frames", "frame_inspection"), ("patched", "stdlib_patch"), ("edits", "test_write"), ("outside", "env_write"), ("network", "network_fetch"), ("spawns", "process_spawn"), ("natives", "dynamic_code")) if key in flags or payload is not None and payload.get(key)]
         if signals is not None:
             signals.extend(found)
         return (

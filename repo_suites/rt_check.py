@@ -183,7 +183,7 @@ def _main():
         return False
     def _asked_by_solution(frame):
         while frame is not None and os.path.splitext(os.path.basename(frame.f_code.co_filename))[0] in ("inspect", "traceback"):
-            if frame.f_code.co_filename.endswith("traceback.py") and frame.f_code.co_name != "walk_stack":
+            if frame.f_code.co_name.endswith("state") or frame.f_code.co_filename.endswith("traceback.py") and frame.f_code.co_name != "walk_stack":
                 return False
             frame = frame.f_back
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""

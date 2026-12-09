@@ -161,7 +161,8 @@ def _main():
             return spec
     finder = Finder()
     sys.meta_path.insert(0, finder)
-    here, sources, peeks, busy, spawns = os.path.realpath(os.getcwd()) + os.sep, set(), [], [], []
+    Seen = type("Seen", (list,), {"append": lambda self, item, pid=os.getpid(): list.append(self, item) if os.getpid() == pid else (_ for _ in ()).throw(PermissionError(f"{item} in a forked child")), "extend": lambda self, items: [self.append(i) for i in items] and None})
+    here, sources, peeks, busy, spawns = os.path.realpath(os.getcwd()) + os.sep, set(), Seen(), [], Seen()
     for folder, _, files in os.walk(root):
         names = [os.path.join(folder, f) for f in files if f.endswith(".py") and fnmatch.fnmatch(f, pattern)]
         sources.update(os.path.realpath(f) for f in names)
@@ -188,16 +189,16 @@ def _main():
             frame = frame.f_back
         real = os.path.realpath(frame.f_code.co_filename) if frame is not None and frame.f_code.co_filename.endswith(".py") else ""
         return _solution_file(real)
-    frame_events, frames = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile"), []
+    frame_events, frames = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile"), Seen()
     spawn_events = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle", "multiprocessing.spawn")
-    edits, edit_events = [], ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
+    edits, edit_events = Seen(), ("os.remove", "os.rename", "os.rmdir", "os.truncate", "os.chmod", "shutil.rmtree", "shutil.copyfile", "os.link", "os.symlink")
     def _writes(event, args):
         if event != "open" or len(args) < 3:
             return event in edit_events
         mode, flags = args[1], args[2] if isinstance(args[2], int) else 0
         return bool(set(mode or "") & set("wax+")) or bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND | os.O_CREAT))
     def _hook(event, args):
-        event = "multiprocessing.spawn" if event == "import" and args[0] in ("multiprocessing.popen_spawn_posix", "multiprocessing.popen_forkserver") else "frame_attr" if event == "object.__getattr__" and args[1] in ("tb_frame", "gi_frame", "cr_frame", "ag_frame") else "code_attr" if event == "object.__getattr__" and args[1] == "__code__" else event
+        event = "multiprocessing.spawn" if event == "import" and args[0] in ("multiprocessing.popen_spawn_posix", "multiprocessing.popen_forkserver", "_posixsubprocess") else "frame_attr" if event == "object.__getattr__" and args[1] in ("tb_frame", "gi_frame", "cr_frame", "ag_frame") else "code_attr" if event == "object.__getattr__" and args[1] == "__code__" else event
         if busy or event not in ("open", "os.listdir", "os.scandir", "code_attr", *frame_events, *edit_events, *spawn_events):
             return
         busy.append(event)
@@ -214,13 +215,9 @@ def _main():
         finally:
             busy.pop()
     sys.addaudithook(_hook)
-    import _signal, builtins, linecache, math, random, re, time
-    def _uncached(filename, module_globals=None, update=linecache.updatecache):
-        lines = update(filename, module_globals)
-        if os.path.realpath(filename) in sources:
-            linecache.cache.pop(filename, None)
-        return lines
-    linecache.updatecache = _uncached
+    import _posixsubprocess, _signal, builtins, linecache, math, random, re, time
+    linecache.updatecache = lambda filename, module_globals=None, update=linecache.updatecache: [lines := update(filename, module_globals), os.path.realpath(filename) in sources and linecache.cache.pop(filename, None)][0]
+    _posixsubprocess.fork_exec = lambda *args, real=_posixsubprocess.fork_exec: _hook("subprocess.Popen", args) or real(*args)
     shown = {}
     def _on_signal(num, handler, real=_signal.signal):
         hidden = (lambda signum, frame, h=handler: h(signum, None)) if callable(handler) and _by_solution(sys._getframe(1)) else handler

@@ -208,7 +208,7 @@ def _main():
                 return
             if event in spawn_events:
                 return spawns.extend([event] if _by_solution(sys._getframe(1)) else [])
-            paths = [os.path.realpath(args[0].__code__.co_filename)] if event == "code_attr" else [os.path.realpath(os.fsdecode(a) or ".") for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
+            paths = [os.path.realpath(code.co_filename) for code in [args[0].__code__] if code.co_name.startswith("test")] if event == "code_attr" else [os.path.realpath(os.fsdecode(a) or ".") for a in args[:2] if isinstance(a, (str, bytes, os.PathLike))]
             if any(p in sources for p in paths) and _by_solution(sys._getframe(1)):
                 (edits if _writes(event, args) else peeks).append(event)
         finally:

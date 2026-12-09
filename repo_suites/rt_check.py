@@ -71,7 +71,7 @@ def _guard():
                 raise PermissionError(f"{event} outside the sandbox")
     sys.addaudithook(hook)
     return outside
-FRAME_EVENTS = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile")
+FRAME_EVENTS = ("frame_attr", "sys._getframe", "sys._current_frames", "gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys.settrace", "sys.setprofile", "sys.addaudithook")
 def _frame_event(event, args):
     return "frame_attr" if event == "object.__getattr__" and args[1] in ("tb_frame", "gi_frame", "cr_frame", "ag_frame") else event
 def _asked(frame, mine):

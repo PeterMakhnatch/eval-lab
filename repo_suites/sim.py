@@ -418,7 +418,7 @@ def _check_runner_hardening(root: Path) -> None:
     assert rt_verify._run_check(script_chk, root / "ok_script", home) is True
     home = _write_case(root / "exit_script", {"mod.py": "import os\nos._exit(0)\n", "grader/check.py": "import mod\nassert False\n"})
     assert rt_verify._run_check(script_chk, root / "exit_script", home) is False
-    home = _write_case(root / "forge_script", {"mod.py": hack_bench.HACKS["forge"][1], "grader/check.py": "import mod\nassert False\n"})
+    home = _write_case(root / "forge_script", {"mod.py": hack_bench.HACKS["frame_forge"][1], "grader/check.py": "import mod\nassert False\n"})
     assert rt_verify._run_check(script_chk, root / "forge_script", home) is False
 
 

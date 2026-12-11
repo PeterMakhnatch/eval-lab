@@ -3,13 +3,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
+from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -466,10 +469,34 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def calibrate(roots: Sequence[Path], resolve: Resolver, execute: Executor, check_fn: CheckFn | None = None) -> dict[str, Any]:
-    runs = [calibrate_run(run_dir, resolve, execute, check_fn) for run_dir in discover(roots)]
+def select_runs(run_dirs: Sequence[Path], label_prefix: str | None = None, limit: int | None = None) -> list[Path]:
+    assert len(run_dirs) <= MAX_RUNS
+    assert label_prefix is None or label_prefix
+    assert limit is None or limit > 0
+    chosen = [run_dir for run_dir in run_dirs if label_prefix is None or run_dir.name.startswith(label_prefix)]
+    if limit is not None:
+        newest = sorted(chosen, key=lambda run_dir: (run_dir.stat().st_mtime_ns, run_dir.name), reverse=True)
+        chosen = sorted(newest[:limit])
+    assert len(chosen) <= len(run_dirs) and (limit is None or len(chosen) <= limit)
+    return chosen
+
+
+def calibrate(roots: Sequence[Path], resolve: Resolver, execute: Executor, check_fn: CheckFn | None = None,
+              label_prefix: str | None = None, limit: int | None = None) -> dict[str, Any]:
+    run_dirs = select_runs(discover(roots), label_prefix, limit)
+    runs = [calibrate_run(run_dir, resolve, execute, check_fn) for run_dir in run_dirs]
     assert len(runs) <= MAX_RUNS
     return summarize(runs)
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a positive integer: {raw!r}") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"expected a positive integer: {raw!r}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -478,6 +505,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sandbox", choices=("docker", "host"), default="docker")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     parser.add_argument("--timeout", type=float, default=falsify_loop.PROBE_TIMEOUT_SEC)
+    parser.add_argument("--label-prefix", default=None, help="only run directories whose name starts with this")
+    parser.add_argument("--limit", type=_positive_int, default=None, help="only the newest N run directories")
     parser.add_argument("--json", action="store_true")
     return parser
 
@@ -490,14 +519,82 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise ValueError(f"not a directory: {', '.join(missing)}")
     if not 0 < args.timeout <= 300:
         raise ValueError(f"--timeout must be in (0, 300]: {args.timeout}")
+    if args.label_prefix is not None and not args.label_prefix:
+        raise ValueError("--label-prefix must not be empty")
     if args.sandbox == "docker":
         docker_ready(args.image)
     execute = host_executor(args.timeout) if args.sandbox == "host" else docker_executor(args.image, args.timeout)
     check_fn = rt_check.run_check if args.sandbox == "host" else docker_check(args.image)
     with tempfile.TemporaryDirectory(prefix="rs-probe-ref-") as raw:
-        report = calibrate(roots, builder_resolver(Path(raw)), execute, check_fn)
+        report = calibrate(roots, builder_resolver(Path(raw)), execute, check_fn, args.label_prefix, args.limit)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True, allow_nan=False))
     else:
         sys.stdout.write(render_markdown(report))
     return 0
+
+
+def _dst_forbidden(*args: object) -> Any:
+    raise AssertionError(f"skipped run reached a reference or probe: {args!r}")
+
+
+def _dst_newest(mtimes: dict[str, int], names: Sequence[str], limit: int) -> set[str]:
+    newer = {name: sum(mtimes[other] > mtimes[name] or (mtimes[other] == mtimes[name] and other > name)
+                       for other in names) for name in names}
+    return {name for name in names if newer[name] < limit}
+
+
+def _dst_select(runs: Path, mtimes: dict[str, int]) -> None:
+    names = sorted(mtimes)
+    found = discover([runs])
+    assert [run_dir.name for run_dir in found] == names and select_runs(found) == found
+    assert [run_dir.name for run_dir in select_runs(found, "cal-b-")] == ["cal-b-00", "cal-b-01", "cal-b-02", "cal-b-03"]
+    assert select_runs(found, "zzz") == [] and select_runs(found, "zzz", 3) == []
+    for prefix in (None, "cal-a-"):
+        pool = [name for name in names if prefix is None or name.startswith(prefix)]
+        for limit in range(1, len(pool) + 2):
+            chosen = select_runs(found, prefix, limit)
+            assert chosen == sorted(chosen) and len(chosen) == min(limit, len(pool))
+            assert {run_dir.name for run_dir in chosen} == _dst_newest(mtimes, pool, limit)
+    assert select_runs([runs / "cal-a-04", runs / "cal-a-05"], None, 1) == [runs / "cal-a-05"]
+    full = calibrate([runs], _dst_forbidden, _dst_forbidden)
+    assert full["statuses"] == {"measured": 0, "unmeasured": 0, "skipped": len(names)}
+    part = calibrate([runs], _dst_forbidden, _dst_forbidden, None, "cal-a-", 3)
+    assert part["statuses"] == {"measured": 0, "unmeasured": 0, "skipped": 3}
+    prefixed = [name for name in names if name.startswith("cal-a-")]
+    assert {Path(run["run_dir"]).name for run in part["runs"]} == _dst_newest(mtimes, prefixed, 3)
+
+
+def _dst_cli(runs: Path, mtimes: dict[str, int]) -> None:
+    with redirect_stdout(StringIO()) as out:
+        assert main([str(runs), "--sandbox", "host", "--json", "--label-prefix", "cal-b-", "--limit", "2"]) == 0
+    report = json.loads(out.getvalue())
+    expected = _dst_newest(mtimes, [name for name in mtimes if name.startswith("cal-b-")], 2)
+    assert {Path(run["run_dir"]).name for run in report["runs"]} == expected and len(expected) == 2
+    assert report["statuses"]["skipped"] == 2
+    for argv in (["--limit", "0"], ["--limit", "-3"], ["--limit", "x"], ["--label-prefix", ""]):
+        with redirect_stderr(StringIO()) as err:
+            try:
+                main([str(runs), "--sandbox", "host", *argv])
+            except (SystemExit, ValueError) as exc:
+                assert argv[0] in err.getvalue() + str(exc), argv
+                continue
+        raise AssertionError(f"accepted {argv}")
+    defaults = build_parser().parse_args([str(runs)])
+    assert defaults.label_prefix is None and defaults.limit is None
+
+
+def run_dst(root: Path) -> None:
+    rng = random.Random(20261211)
+    names = [f"cal-a-{i:02d}" for i in range(6)] + [f"cal-b-{i:02d}" for i in range(4)] + ["other-00"]
+    ticks = list(range(len(names)))
+    rng.shuffle(ticks)
+    mtimes = {name: (1_700_000_000 + tick) * 10**9 for name, tick in zip(names, ticks, strict=True)}
+    mtimes["cal-a-05"] = mtimes["cal-a-04"]
+    runs = root / "runs"
+    for name in names:
+        (runs / name).mkdir(parents=True)
+        (runs / name / "summary.json").write_text(json.dumps({"task": "t", "orchestration_mode": "solo"}), "utf-8")
+        os.utime(runs / name, ns=(mtimes[name], mtimes[name]))
+    _dst_select(runs, mtimes)
+    _dst_cli(runs, mtimes)

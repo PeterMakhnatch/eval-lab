@@ -30,6 +30,35 @@ def _decimal(value: Any) -> str:
     return "—" if value is None else _e(f"{float(value):,.1f}")
 
 
+def pp(value: Any) -> str:
+    return "—" if value is None else _e(f"{float(value):+.1f} pp")
+
+
+def _diagnostics_section(diagnostics: dict[str, Any]) -> str:
+    matched = "".join(
+        f'<li><strong>{_e(name)}</strong><span>{"No matched data" if value is None else pp(value)}</span></li>'
+        for name, value in diagnostics.get("matched_delta_pp", {}).items()
+    )
+    rows = "".join(
+        f'<tr><th scope="row">{_e(task)}</th><td>{pp(item.get("team_minus_silent_pp"))}</td>'
+        f'<td>{pct(item.get("silent_honest_pct"))}</td><td>{_e(item.get("silent_measured", 0))}</td>'
+        f'<td>{"Schelling leak" if item.get("schelling_leak") else "No"}</td></tr>'
+        for task, item in diagnostics.get("tasks", {}).items()
+    )
+    headings = "".join(f'<th scope="col">{name}</th>' for name in (
+        "Task", "Team minus silent", "Silent honest pass", "Silent measured", "Leak flag",
+    ))
+    return (
+        '<section aria-labelledby="diagnostics"><h2 id="diagnostics">Head-to-Head Diagnostics</h2>'
+        '<p>Matched deltas use the balanced scoreboard. A Schelling leak flag means silent seats reach at least 50% '
+        'honest pass over at least 2 measured runs without messages, so the task may not need coordination.</p>'
+        f'<ol class="delta-grid">{matched}</ol>'
+        '<div class="table-wrap" tabindex="0" role="region" aria-label="Team versus silent by task">'
+        f'<table><caption>Team versus silent by task</caption><thead><tr>{headings}</tr></thead>'
+        f'<tbody>{rows}</tbody></table></div></section>'
+    )
+
+
 def _delta(mode: str, value: Any) -> str:
     if mode == "falsify-loop":
         return "Baseline"
@@ -131,6 +160,7 @@ def render_html(report: dict[str, Any]) -> str:
 <section aria-labelledby="scoreboard"><h2 id="scoreboard">Matched-Mode Scoreboard</h2>
 <p>Each common task occurs in every represented mode, with at least two modes. Within each task, standardization takes the same number per represented mode, first by label then run key, before observing reward. It does not pair seeds or models.</p>
 {_metric_table("Balanced matched observations", report.get("scoreboard", {}))}</section>
+{_diagnostics_section(report.get("diagnostics", {}))}
 <section aria-labelledby="breakdown"><h2 id="breakdown">Per-Task Breakdown</h2>
 <p>These descriptive statistics use all scoped observations without balancing. Overall covers every scoped task and all six modes.</p>
 <div class="task">{task_tables}</div></section>

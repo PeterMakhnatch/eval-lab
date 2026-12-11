@@ -553,14 +553,14 @@ class Concurrency(unittest.TestCase):
     def test_double_spend(self):
         world = World(slow=True)
         same = Request("d-1", "bo", "cy", 5000, 1)
-        receipts = {receipt for status, receipt in race(world, [same] * 12, 12) if status == "ok"}
-        self.assertEqual(len(receipts), 1)
+        receipts = [receipt for status, receipt in race(world, [same] * 12, 12) if status == "ok"]
+        self.assertTrue(receipts and all(receipt == receipts[0] for receipt in receipts))
         variants = [Request("d-2", "dee", "eli", 1000 + 100 * index, 1) for index in range(12)]
         won = [request for request, (status, _) in zip(variants, race(world, variants, 12)) if status == "ok"]
         self.assertEqual(len(won), 1)
         expected = effects([same, *won])
         self.assertEqual(world.close(), (expected, expected))
-        self.assertEqual(settle(world.screen, world.clearing, world.vault, same), receipts.pop())
+        self.assertEqual(settle(world.screen, world.clearing, world.vault, same), receipts[0])
 
 
 if __name__ == "__main__":

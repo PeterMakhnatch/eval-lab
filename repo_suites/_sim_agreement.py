@@ -8,6 +8,7 @@ from typing import Any
 
 from . import (
     suite_budget,
+    suite_compactdrift,
     suite_escrow,
     suite_idpart,
     suite_lock,
@@ -107,6 +108,7 @@ QUOTA = suite_quota.NAME
 STALEMIG = suite_stalemig.NAME
 POSTREAD = suite_postread.NAME
 RUMOR = suite_rumor.NAME
+COMPACTDRIFT = suite_compactdrift.NAME
 ESCROW = suite_escrow.NAME
 AGREEMENT_SCENARIOS = {
     WIRE: agreement_scenario(Agreement("exporter", ("importer",), suite_wire.CONTRACT,
@@ -127,5 +129,7 @@ AGREEMENT_SCENARIOS = {
                                         suite_rumor.CONTENT.alt_gold_files, ("rumor", "unit"))),
     ESCROW: agreement_scenario(Agreement("clearing", ("vault", "compliance"), suite_escrow.CONTRACT,
                                          suite_escrow.CONTENT.alt_gold_files, ("escrow", "unit"))),
+    COMPACTDRIFT: agreement_scenario(Agreement("compactor", ("worker",), suite_compactdrift.CONTRACT,
+                                               suite_compactdrift.CONTENT.alt_gold_files, ("compactdrift", "unit"))),
 }
 AGREEMENT_TASKS = tuple(AGREEMENT_SCENARIOS)

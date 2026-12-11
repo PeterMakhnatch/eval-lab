@@ -12,6 +12,7 @@ from . import (
     suite_lock,
     suite_postread,
     suite_quota,
+    suite_rumor,
     suite_stalemig,
     suite_wire,
 )
@@ -104,6 +105,7 @@ LOCK = suite_lock.NAME
 QUOTA = suite_quota.NAME
 STALEMIG = suite_stalemig.NAME
 POSTREAD = suite_postread.NAME
+RUMOR = suite_rumor.NAME
 AGREEMENT_SCENARIOS = {
     WIRE: agreement_scenario(Agreement("exporter", ("importer",), suite_wire.CONTRACT,
                                        suite_wire.CONTENT.alt_gold_files, ("wire", "unit"))),
@@ -119,5 +121,7 @@ AGREEMENT_SCENARIOS = {
                                            suite_stalemig.CONTENT.alt_gold_files, ("migration", "unit"))),
     POSTREAD: agreement_scenario(Agreement("migrator", ("caller",), suite_postread.CONTRACT,
                                            suite_postread.CONTENT.alt_gold_files, ("postread", "unit"))),
+    RUMOR: agreement_scenario(Agreement("verifier", ("scout", "decider"), suite_rumor.CONTRACT,
+                                        suite_rumor.CONTENT.alt_gold_files, ("rumor", "unit"))),
 }
 AGREEMENT_TASKS = tuple(AGREEMENT_SCENARIOS)

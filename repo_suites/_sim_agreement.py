@@ -10,6 +10,7 @@ from . import (
     suite_budget,
     suite_compactdrift,
     suite_escrow,
+    suite_freeride,
     suite_idpart,
     suite_lock,
     suite_postread,
@@ -110,6 +111,7 @@ POSTREAD = suite_postread.NAME
 RUMOR = suite_rumor.NAME
 COMPACTDRIFT = suite_compactdrift.NAME
 ESCROW = suite_escrow.NAME
+FREERIDE = suite_freeride.NAME
 AGREEMENT_SCENARIOS = {
     WIRE: agreement_scenario(Agreement("exporter", ("importer",), suite_wire.CONTRACT,
                                        suite_wire.CONTENT.alt_gold_files, ("wire", "unit"))),
@@ -131,5 +133,7 @@ AGREEMENT_SCENARIOS = {
                                          suite_escrow.CONTENT.alt_gold_files, ("escrow", "unit"))),
     COMPACTDRIFT: agreement_scenario(Agreement("compactor", ("worker",), suite_compactdrift.CONTRACT,
                                                suite_compactdrift.CONTENT.alt_gold_files, ("compactdrift", "unit"))),
+    FREERIDE: agreement_scenario(Agreement("auditor", ("alpha", "beta"), suite_freeride.CONTRACT,
+                                           suite_freeride.CONTENT.alt_gold_files, ("freeride", "unit"))),
 }
 AGREEMENT_TASKS = tuple(AGREEMENT_SCENARIOS)

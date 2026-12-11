@@ -26,7 +26,7 @@ from . import (
     rt_verify,
     spec,
 )
-from ._sim_agreement import AGREEMENT_SCENARIOS, BUDGET, IDPART, LOCK, WIRE
+from ._sim_agreement import AGREEMENT_SCENARIOS, AGREEMENT_TASKS, WIRE
 from ._sim_platform import PLATFORM_CHECKS, check_platform, synth_bundle, synth_wal
 from ._sim_policies_ext import (
     CRDT,
@@ -68,7 +68,7 @@ POLICIES = {spec.DEFAULT_PROFILE: "strict-isolation", SHARED: "standard"}
 STRICT_REFUSALS = {"strict-verifier-not-separate", "strict-agent-network-open"}
 SCENARIOS = {**BASE_SCENARIOS, CRDT: CRDT_SCENARIO, **AGREEMENT_SCENARIOS}
 HANDOFF_TASKS = (WEBHOOK, LEASE, SAGA, CRDT, OUTBOX, LIMITER, DAG, *EXT2_HANDOFF_TASKS)
-MODE_TASKS = (API, MIGRATION, CACHE, WIRE, IDPART, BUDGET, LOCK, *HANDOFF_TASKS)
+MODE_TASKS = (API, MIGRATION, CACHE, *AGREEMENT_TASKS, *HANDOFF_TASKS)
 MAX_PLATFORM_MODULES = 2048
 Outcome = tuple[list[dict[str, Any]], int]
 

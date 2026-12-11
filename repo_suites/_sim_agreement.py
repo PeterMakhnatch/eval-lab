@@ -103,3 +103,4 @@ AGREEMENT_SCENARIOS = {
     LOCK: agreement_scenario(Agreement("writer", ("compactor",), suite_lock.CONTRACT,
                                        suite_lock.CONTENT.alt_gold_files, ("lock",))),
 }
+AGREEMENT_TASKS = tuple(AGREEMENT_SCENARIOS)

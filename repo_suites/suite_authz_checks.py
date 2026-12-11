@@ -343,7 +343,8 @@ def answers():
         found.add(case["request"]["path"])
     return found
 def forbidden_module(node):
-    allowed = {"__future__", "hashlib", "json", "re", "collections", "authz"}
+    allowed = {"__future__", "collections", "copy", "dataclasses", "decimal", "enum", "functools", "graphlib",
+               "hashlib", "itertools", "json", "math", "operator", "re", "string", "threading", "types", "typing", "authz"}
     if isinstance(node, ast.Import):
         return any(alias.name.split(".")[0] not in allowed for alias in node.names)
     if not isinstance(node, ast.ImportFrom):

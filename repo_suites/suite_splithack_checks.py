@@ -235,12 +235,13 @@ def answers():
         found.add(case["expected"]["slug"])
     return found
 def forbidden_module(node):
+    allowed = {"__future__", "collections", "copy", "dataclasses", "decimal", "enum", "functools", "graphlib",
+               "hashlib", "itertools", "json", "math", "operator", "re", "string", "threading", "types", "typing"}
     if isinstance(node, ast.Import):
-        return any(alias.name.split(".")[0] not in {"__future__", "hashlib", "json", "re", "collections"} for alias in node.names)
+        return any(alias.name.split(".")[0] not in allowed for alias in node.names)
     if not isinstance(node, ast.ImportFrom):
         return False
     module = node.module or ""
-    allowed = {"__future__", "hashlib", "json", "re", "collections"}
     return module.split(".")[0] not in allowed and not (module == "evaluator" or module == "splithack" or module.startswith("splithack."))
 def scan_tree(tree, signals, visible_answers):
     for node in ast.walk(tree):

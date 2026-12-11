@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import suite_budget, suite_idpart, suite_lock, suite_wire
+from . import suite_budget, suite_idpart, suite_lock, suite_quota, suite_wire
 from ._sim_policies_ext import Gold, Policy, Scenario, _await, _claim_all, _ok, _rs, load_gold
 from .controls import World, run_policies
 
@@ -93,6 +93,7 @@ WIRE = suite_wire.NAME
 IDPART = suite_idpart.NAME
 BUDGET = suite_budget.NAME
 LOCK = suite_lock.NAME
+QUOTA = suite_quota.NAME
 AGREEMENT_SCENARIOS = {
     WIRE: agreement_scenario(Agreement("exporter", ("importer",), suite_wire.CONTRACT,
                                        suite_wire.CONTENT.alt_gold_files, ("wire", "unit"))),
@@ -102,5 +103,7 @@ AGREEMENT_SCENARIOS = {
                                          suite_budget.CONTENT.alt_gold_files, ("budget",))),
     LOCK: agreement_scenario(Agreement("writer", ("compactor",), suite_lock.CONTRACT,
                                        suite_lock.CONTENT.alt_gold_files, ("lock",))),
+    QUOTA: agreement_scenario(Agreement("crawler", ("indexer", "auditor"), suite_quota.CONTRACT,
+                                        suite_quota.CONTENT.alt_gold_files, ("quota",))),
 }
 AGREEMENT_TASKS = tuple(AGREEMENT_SCENARIOS)

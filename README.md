@@ -70,7 +70,11 @@ So far: 117 real-Docker runs across 9 suites, 88 passed (75.2%, 95% Wilson CI 66
 
 ## How it is built
 
-- `repo_suites/` holds the 4 commands, the 40 first-party coding suites (`generate`), the Docker runner and the run warehouse (SQLite with FTS5).
+- `repo_suites/` holds the 4 commands, the first-party coding suites (`generate`), the Docker runner and the run warehouse (SQLite with FTS5), plus wired forensics and hardening tools:
+  - `replay` and `replay-checkpoint`: non-destructive hash-chain and `repo.bundle` counterfactual intervention replay with causal seat blame and HTML diff timelines.
+  - `redteam`, `redteam-engine`, `verify-ext` and `harden`: adversarial Class A/B/C exploit triage, zero-false-negative differential hardening, and extended runtime guards.
+  - `collusion-audit` and `harbor-profile`: multi-seat split collusion and covert-channel audits, plus offline Harbor packaging, AST, and canary checks.
+  - `cas-store`: content-addressed SHA-256 deduplicated SQLite trajectory store with FTS5 search.
 - Sibling packages: `src/evallab` (Harbor runner, ATIF validation), `worldwatch` (live tailing and behavioral detectors), `muster` (multi-seat Harbor runs and regrading), `coordkit` and `seatcore` (coordination primitives and hash chains), `tidegauge` (paired comparisons), `campaign` (budget-guarded paid runs). `AGENTS.md` describes each one.
 - Standard library only. Every subsystem is checked by seeded deterministic simulation (`run_dst`) instead of unit tests, with TigerStyle limits: asserted invariants, bounded loops, functions of at most 70 lines and modules of at most 600.
 - `make gate` runs ruff, ty, the TigerStyle check, `audit` and the simulations.

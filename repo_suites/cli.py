@@ -20,6 +20,14 @@ MODULES = {
     "store": "store",
     "view": "view",
     "verify": "verify_report",
+    "cas-store": "cas_store",
+    "collusion-audit": "collusion_audit",
+    "harbor-profile": "harbor_profile",
+    "redteam": "redteam",
+    "redteam-engine": "redteam_engine",
+    "replay": "replay",
+    "replay-checkpoint": "replay_checkpoint",
+    "verify-ext": "rt_verify_ext",
 }
 
 REPORTS = {
@@ -48,7 +56,21 @@ PRODUCT = (
     ("audit", "check task suites before a run, and finished runs for cheating, hangs and false claims"),
     ("view", "show recorded runs side by side, one column per seat, as an HTML timeline"),
 )
-SUPPORT = ("generate", "sim", "store", "monitor", "docker-smoke")
+SUPPORT = (
+    "generate",
+    "sim",
+    "store",
+    "monitor",
+    "docker-smoke",
+    "cas-store",
+    "collusion-audit",
+    "harbor-profile",
+    "redteam",
+    "redteam-engine",
+    "replay",
+    "replay-checkpoint",
+    "verify-ext",
+)
 
 
 def entry_points() -> list[tuple[tuple[str, ...], str]]:

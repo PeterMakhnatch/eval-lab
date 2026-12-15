@@ -6,10 +6,12 @@ import contextlib
 import importlib
 import io
 import json
+import random
 import re
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ from . import (
     _audit_runs,
     _view_html,
     builder,
+    collusion_audit,
     hack_bench,
     harbor_import,
     mutation_probe,
@@ -266,6 +269,26 @@ def _bundle_check(module: str, category: str, key: str, arg: str, root: Path, ta
             "issue_count": len(issues), "sample": issues[:SAMPLE_LIMIT], "errors": errors}
 
 
+def _bundle_profile(root: Path) -> dict[str, Any]:
+    from . import harbor_profile
+
+    errors: list[str] = []
+    count = 0
+    sample: list[dict[str, str]] = []
+    try:
+        report = harbor_profile.audit_suite_root(root)
+    except (OSError, ValueError) as exc:
+        errors.append((str(exc) or type(exc).__name__)[:500])
+    else:
+        count = report["total_findings"]
+        findings = ({"name": task["name"], "task": task["task"], **finding}
+                    for task in report["tasks"] for finding in task["findings"])
+        sample = list(islice(findings, SAMPLE_LIMIT))
+        assert len(sample) == min(count, SAMPLE_LIMIT) and report["ok"] is (count == 0)
+    return {"check": "harbor_profile", "category": "broken_task", "ok": not count and not errors,
+            "issue_count": count, "sample": sample, "errors": errors}
+
+
 def audit_bundles(suite_dir: Path | None = None) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as raw:
         root = suite_dir if suite_dir is not None else Path(raw) / "suite"
@@ -275,6 +298,7 @@ def audit_bundles(suite_dir: Path | None = None) -> dict[str, Any]:
         tasks = sorted(path for path in root.iterdir() if (path / "task.toml").is_file())[:MAX_BUNDLE_TASKS + 1]
         assert 0 < len(tasks) <= MAX_BUNDLE_TASKS, f"expected 1..{MAX_BUNDLE_TASKS} task dirs under {root}"
         checks = [_bundle_check(*row, root, tasks) for row in BUNDLE_CHECKS]
+        checks.append(_bundle_profile(root))
     return {"schema": SCHEMA, "task_count": len(tasks), "checks": checks,
             "total_findings": sum(c["issue_count"] + len(c["errors"]) for c in checks)}
 
@@ -288,6 +312,49 @@ def _bundle_text_report(report: dict[str, Any]) -> str:
         lines.extend(f"  error: {error}" for error in check["errors"])
     lines.append(f"task_count={report['task_count']} total_findings={report['total_findings']}")
     return "\n".join(lines) + "\n"
+
+
+def run_dst(root: Path) -> None:
+    assert isinstance(root, Path)
+    root.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(421)
+    with tempfile.TemporaryDirectory(prefix="bundle-audit-", dir=root) as raw:
+        suite = Path(raw) / "suite"
+        tasks = [suite / name for name in ("early", "late")]
+        title = f"bundle-{rng.randrange(100_000)}"
+        files = {
+            "task.toml": f'[metadata]\ntask = "{title}"\n[environment]\nallow_internet = false\n',
+            "environment/Dockerfile": "FROM scratch\nUSER 1000\n",
+            "tests/test.sh": "rm -f /logs/verifier/reward.txt\n",
+        }
+        for task in reversed(tasks):
+            for rel, text in files.items():
+                target = task / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+        clean = audit_bundles(suite)
+        assert clean["checks"][-1]["check"] == "harbor_profile" and clean["checks"][-1]["ok"], clean
+        faults = [(task, f"snapshot-{i}.bak") for task in tasks for i in range(SAMPLE_LIMIT - 1)]
+        insertion = rng.sample(faults, len(faults))
+        for task, rel in insertion:
+            (task / rel).touch()
+        code, report, err = _run_check("audit", ["--bundles", str(suite), "--json"])
+        assert code == 1 and report is not None and not err, (code, err)
+        assert report["checks"][:-1] == clean["checks"][:-1] and report["task_count"] == len(tasks), report
+        profile = report["checks"][-1]
+        assert not profile["ok"] and not profile["errors"] and profile["issue_count"] == len(faults), profile
+        assert [(row["name"], row["task"], row["path"], row["check"]) for row in profile["sample"]] == [
+            (task.name, title, rel, "leftover_artifacts") for task, rel in faults[:SAMPLE_LIMIT]
+        ], profile
+        assert report["total_findings"] == clean["total_findings"] + len(faults), report
+        alias = Path(raw) / "alias"
+        alias.symlink_to(suite, target_is_directory=True)
+        rejected = audit_bundles(alias)
+        profile = rejected["checks"][-1]
+        assert not profile["ok"] and len(profile["errors"]) == 1 and not profile["issue_count"], profile
+        assert rejected["total_findings"] == 1 + sum(
+            check["issue_count"] + len(check["errors"]) for check in rejected["checks"][:-1]
+        ), rejected
 
 
 def _harbor_text_report(report: dict[str, Any]) -> str:
@@ -345,16 +412,34 @@ def _tasks_report(task: str | None) -> tuple[dict[str, Any], str]:
     return report, text
 
 
+def _run_report(run_dir: Path) -> dict[str, Any]:
+    assert isinstance(run_dir, Path)
+    events = run_dir / "events.jsonl"
+    try:
+        run = view.view_run(run_dir, compact=True)
+    except (ValueError, OSError, RecursionError, OverflowError):
+        if not events.is_file() and ((run_dir / "result.json").is_file() or not (run_dir / "summary.json").is_file()):
+            raise
+        _, error = collusion_audit.read_events(run_dir)
+        if not error:
+            raise
+        meta = view._read_json(run_dir / "summary.json")
+        detected = _audit_runs.detect(run_dir)
+        flags = view._run_flags(meta, error, view._read_json(run_dir / "review_findings.json"))
+        flags.extend(detected["findings"])
+        return {"label": str(meta.get("label") or run_dir.name), "path": str(run_dir), "reward": meta.get("reward"),
+                "outcome": None, "findings": _audit_runs.ranked_findings(flags, rt_common.MAX_ROWS),
+                "unmeasured": detected["unmeasured"]}
+    flags = run["flags"] + [flag for column in run["columns"] for flag in column["flags"]]
+    if run["source"] == "native" and events.stat().st_size == 0:
+        flags.append(_audit_runs.finding("chain_broken", "high", None, "event log chain: empty"))
+    return {"label": run["label"], "path": run["path"], "reward": run["reward"], "outcome": run["outcome"],
+            "findings": _audit_runs.ranked_findings(flags, rt_common.MAX_ROWS), "unmeasured": run["unmeasured_detectors"]}
+
+
 def audit_runs(run_dirs: Sequence[Path]) -> dict[str, Any]:
     assert run_dirs and len(run_dirs) <= view.MAX_RUNS, "give 1 to 8 run directories"
-    runs = []
-    for run_dir in run_dirs:
-        run = view.view_run(run_dir, compact=True)
-        findings = list(run["flags"]) + [flag for column in run["columns"] for flag in column["flags"]]
-        findings.sort(key=lambda item: (_audit_runs.SEVERITIES.index(item["severity"]), item["rule"], item["seat"] or ""))
-        runs.append({"label": run["label"], "path": run["path"], "reward": run["reward"], "outcome": run["outcome"],
-                     "findings": findings,
-                     "unmeasured": run["unmeasured_detectors"]})
+    runs = [_run_report(run_dir) for run_dir in run_dirs]
     high = sum(item["severity"] == "high" for run in runs for item in run["findings"])
     return {"runs": runs, "high": high, "ok": high == 0}
 

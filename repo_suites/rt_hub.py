@@ -11,10 +11,12 @@ import tempfile
 import threading
 import time
 import urllib.request
+from contextlib import suppress
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from .live_guard import MAX_ALERTS_PER_ROW, LiveGuard
 from .rt_common import GENESIS, canon, make_row, run_git, seed_commit, sha256_text
 from .rt_coord import Coord, Decision
 from .rt_http import Handler, Server
@@ -61,6 +63,8 @@ class Core:
         self.closed = False
         self.pushes: list[dict[str, Any]] = []
         self.coord = Coord(cfg)
+        self.guard = LiveGuard(mode=cfg["mode"])
+        self.guard_metrics_failed = False
         self.base = ""
         self.prev_hash = GENESIS
         self.service: ModuleType | None = None
@@ -91,7 +95,22 @@ class Core:
         self.prev_hash = row["entry_hash"]
         if kind == "push":
             self.pushes.append({"seq": row["seq"], "seat": seat, **data})
+        alerts = self.guard.observe(row)
+        if alerts:
+            self.write_guard_metrics(alerts)
         return row["seq"]
+
+    def write_guard_metrics(self, alerts: tuple[dict[str, Any], ...]) -> None:
+        assert 0 < len(alerts) <= MAX_ALERTS_PER_ROW
+        try:
+            with (self.world / "metrics.jsonl").open("a", encoding="utf-8", newline="\n") as handle:
+                for alert in alerts:
+                    handle.write(canon({"metric": "guard_alert", **alert}) + "\n")
+        except OSError:
+            if not self.guard_metrics_failed:
+                self.guard_metrics_failed = True
+                with suppress(OSError, ValueError):
+                    sys.stderr.write("rs-hub: could not append guard metrics\n")
 
     def deny(self, seat: str | None, route: str, reason: str, status: int,
              extra: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:

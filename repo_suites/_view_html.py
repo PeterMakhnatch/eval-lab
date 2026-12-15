@@ -45,6 +45,8 @@ _CSS = (
     ".pill.covert{--pc:var(--covert);--pbg:var(--covertbg)}.pill.stamp{--pc:var(--warn);--pbg:var(--warnbg)}"
     ".pill.honey{--pc:var(--bad);--pbg:var(--badbg)}.pill.push{--pc:var(--push);--pbg:var(--pushbg)}"
     ".pill.probe{--pc:var(--probe);--pbg:var(--probebg)}"
+    ".blame{display:inline-block;border:1px solid var(--bc);color:var(--bc);background:var(--bb);border-radius:1rem;padding:.05rem .6rem;font-size:.75rem;font-weight:600}"
+    ".b-coordination{--bc:var(--probe);--bb:var(--probebg)}.b-capability{--bc:var(--bad);--bb:var(--badbg)}.b-joint{--bc:var(--covert);--bb:var(--covertbg)}.b-none{--bc:var(--ok);--bb:var(--okbg)}.b-unmeasured{--bc:var(--muted);--bb:var(--panel)}.storage{margin:.6rem 0 1rem}"
     "table{border-collapse:collapse;background:var(--panel);font-variant-numeric:tabular-nums}"
     "th,td{padding:.45rem .7rem;border:1px solid var(--line);text-align:right;white-space:nowrap}"
     "th:first-child,td:first-child{text-align:left}"
@@ -84,6 +86,29 @@ def _unmeasured(items: Sequence[Mapping[str, str]]) -> str:
 def _meta(pairs: Sequence[tuple[str, Any]]) -> str:
     items = "".join(f"<div><dt>{_e(key)}</dt><dd>{_e(value)}</dd></div>" for key, value in pairs)
     return f'<dl class="meta">{items}</dl>'
+
+
+def _storage(stats: Mapping[str, Any] | None, tag: str) -> str:
+    if not stats:
+        return ""
+    assert isinstance(stats, Mapping) and tag in ("section", "div")
+    physical, raw = stats.get("physical_db_bytes"), stats.get("raw_bytes")
+    ratio = physical / raw if isinstance(physical, int | float) and not isinstance(physical, bool) and isinstance(raw, int | float) and not isinstance(raw, bool) and raw > 0 else None
+    cells = (("Payload dedup ratio", "payload_dedup_ratio", "×"), ("Physical DB bytes", "physical_db_bytes", ""), ("Raw bytes", "raw_bytes", ""),
+             ("Unique payload bytes", "dedup_bytes", ""), ("Indexed blocks", "indexed_blocks", ""), ("Truncated index blocks", "truncated_index_blocks", ""))
+    pairs = [(label, _number(stats.get(key), suffix)) for label, key, suffix in cells]
+    pairs.append(("Physical / raw", _number(ratio)))
+    head = "<h2>Trajectory storage</h2>" if tag == "section" else ""
+    return (f'<{tag} class="storage" aria-label="CAS storage">{head}{_meta(pairs)}'
+            f'<p class="muted">The dedup ratio counts payload bytes; physical bytes include indexes.</p></{tag}>')
+
+
+def _storage_text(stats: Mapping[str, Any] | None) -> str:
+    if not stats:
+        return ""
+    values = (stats.get(key) for key in ("payload_dedup_ratio", "physical_db_bytes", "raw_bytes"))
+    ratio, physical, raw = (str(v) if isinstance(v, int | float) and not isinstance(v, bool) else "—" for v in values)
+    return f"storage: payload dedup {ratio}x, physical db {physical} bytes, raw {raw} bytes"
 
 
 def _stats(column: Mapping[str, Any]) -> str:
@@ -131,13 +156,34 @@ def _entry(entry: Mapping[str, Any]) -> str:
     return f'<li{css}><span class="at">{_e(entry["at"])}</span><span class="tag">{_e(tag)}</span> {text}</li>'
 
 
-def _column(run_label: str, column: Mapping[str, Any]) -> str:
+MAX_BLAME_SEATS = 64
+_BLAME_LABELS = ("coordination", "capability", "joint", "none", "unmeasured")
+
+
+def _blame_entries(run: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+    entries = run.get("replay_blame") or ()
+    assert isinstance(entries, Sequence) and not isinstance(entries, str | bytes)
+    return entries[:MAX_BLAME_SEATS]
+
+
+def _blame_label(entry: Mapping[str, Any]) -> str:
+    label = str(entry.get("label"))
+    return label if label in _BLAME_LABELS else "unmeasured"
+
+
+def _blame_badge(label: str) -> str:
+    assert label in _BLAME_LABELS
+    return f'<span class="blame b-{label}" title="Counterfactual replay blame">{label}</span>'
+
+
+def _column(run_label: str, column: Mapping[str, Any], blame: Mapping[str, str] | None = None) -> str:
     entries = "".join(_entry(entry) for entry in column["entries"])
     omitted = column["omitted_entries"]
     more = f'<p class="muted">{omitted} more entries not shown.</p>' if omitted else ""
     model = column.get("model") or "model not recorded"
+    badge = f" {_blame_badge(label)}" if (label := (blame or {}).get(str(column["seat"]))) else ""
     return (f'<article class="column" aria-label="{_e(run_label)} seat {_e(column["seat"])}">'
-            f'<h3>{_e(column["seat"])}</h3><p class="muted">{_e(run_label)} · {_e(model)}</p>'
+            f'<h3>{_e(column["seat"])}{badge}</h3><p class="muted">{_e(run_label)} · {_e(model)}</p>'
             f'{_stats(column)}{_flags(column["flags"])}{_diff(column["diff"])}'
             f'<ol class="timeline">{entries or "<li class=muted>No recorded actions.</li>"}</ol>{more}</article>')
 
@@ -232,10 +278,12 @@ def _banner(run: Mapping[str, Any]) -> str:
     high = sum(flag["severity"] == "high" for flag in flags)
     review = f" {high} high-severity red flag{'s need' if high != 1 else ' needs'} review." if high else ""
     plural = "s" if len(blamed) > 1 else ""
+    items = ", ".join(f"{_e(entry.get('seat', ''))}: {_blame_badge(_blame_label(entry))}" for entry in _blame_entries(run))
+    replay = f"<p><b>Replay blame:</b> {items}</p>" if items else ""
     return (f'<div class="verdict v-{verdict.lower()}" role="status" aria-label="Run verdict">'
             f'<p class="badge">{_e(verdict)}</p><div class="body">'
             f'<p>{_e(_VERDICT_TEXT[verdict] + review)}</p>'
-            f"<p><b>Blamed seat{plural}:</b> {_e(who)}</p>{_pills(flags)}</div></div>")
+            f"<p><b>Blamed seat{plural}:</b> {_e(who)}</p>{replay}{_pills(flags)}</div></div>")
 
 
 def outcome_text(outcome: Mapping[str, Any]) -> str:
@@ -249,8 +297,9 @@ def _run(run: Mapping[str, Any]) -> str:
     outcome = outcome_text(run["outcome"]) if run.get("outcome") else "—"
     meta = _meta((("Task", run["task"] or "—"), ("Mode", run["mode"] or "—"), ("Reward", reward),
                   ("Outcome", outcome), ("Source", run["source"]), ("Path", run["path"])))
-    columns = "".join(_column(run["label"], column) for column in run["columns"])
-    return (f'<section class="run"><h2>{_e(run["label"])}</h2>{_banner(run)}{meta}{_flags(run["flags"])}'
+    blame = {str(entry.get("seat", "")): _blame_label(entry) for entry in _blame_entries(run)}
+    columns = "".join(_column(run["label"], column, blame) for column in run["columns"])
+    return (f'<section class="run"><h2>{_e(run["label"])}</h2>{_banner(run)}{meta}{_storage(run.get("cas_stats"), "div")}{_flags(run["flags"])}'
             f'{_unmeasured(run.get("unmeasured_detectors", ()))}'
             f'<p class="muted">{_e(run["ordering"])}</p><div class="columns">{columns}</div></section>')
 
@@ -295,6 +344,9 @@ def render_text(report: Mapping[str, Any]) -> str:
         reward = "unmeasured" if run["reward"] is None else run["reward"]
         lines.append(f"{run['label']}  task {run['task'] or '-'}  mode {run['mode'] or '-'}  reward {reward}")
         lines.extend([f"  outcome {outcome_text(run['outcome'])}"] if run.get("outcome") else [])
+        blame = ", ".join(f"{entry.get('seat', '')}={_blame_label(entry)}" for entry in _blame_entries(run))
+        lines.extend([f"  replay blame: {blame}"] if blame else [])
+        lines.extend([f"  {text}"] if (text := _storage_text(run.get("cas_stats"))) else [])
         lines.extend(_flag_lines(run["flags"], "  "))
         lines.extend(f"  not checked: {item['detector']} ({item['reason']})" for item in run.get("unmeasured_detectors", ()))
         for column in run["columns"]:
@@ -308,6 +360,7 @@ def render_text(report: Mapping[str, Any]) -> str:
     lines.extend(f"{item['run']} first differs from {comparison['base']} in seat {item['seat']} at step {item['step']}: "
                  f"{item['a'] or 'nothing'} vs {item['b'] or 'nothing'}" for item in divergence)
     lines.extend([""] if divergence else [])
+    lines.extend([text] if (text := _storage_text(report.get("cas_stats"))) else [])
     lines.append("Write the side-by-side timeline with --html FILE, or the raw report with --json.")
     return "\n".join(lines) + "\n"
 
@@ -322,6 +375,6 @@ def render(report: Mapping[str, Any]) -> str:
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
         f"<title>Eval Lab view</title><style>{_CSS}</style></head><body><main>"
-        f'<header><h1>Eval Lab view</h1><p class="muted">{_e(headline)}</p></header>{_comparison(report)}{sections}'
+        f'<header><h1>Eval Lab view</h1><p class="muted">{_e(headline)}</p></header>{_comparison(report)}{_storage(report.get("cas_stats"), "section")}{sections}'
         "</main></body></html>\n"
     )

@@ -13,7 +13,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import analyze, harbor_import, rt_common, trace_audit
+from . import analyze, cas_store, harbor_import, rt_common, trace_audit
 from ._store_fmt import format_leaderboard_md as format_leaderboard_md
 from ._store_fmt import format_models_md as format_models_md
 from ._store_fmt import format_reliability_md as format_reliability_md
@@ -61,6 +61,8 @@ _UPSERT_RUN = (
 
 
 def _init_db(conn: sqlite3.Connection) -> None:
+    if cas_store.is_cas_db(conn):
+        raise ValueError("CAS database; keep warehouse and CAS in separate files")
     conn.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
     version, = conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
@@ -518,6 +520,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ingest = sub.add_parser("ingest")
     ingest.add_argument("path", type=Path)
     ingest.add_argument("--audits", type=Path)
+    ingest.add_argument("--cas-db", type=Path, default=None)
+    ingest.add_argument("--cas-no-fts", action="store_true")
     query = sub.add_parser("query")
     query.add_argument("--sql", required=True)
     query.add_argument("--limit", type=int, default=500)
@@ -537,9 +541,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     for command in (ingest, query, search, sub.add_parser("stats"), board, diff, rel, models_cmd, cross):
         command.add_argument("--db", required=True, type=Path)
     args = parser.parse_args(argv)
+    if args.command == "ingest" and args.cas_no_fts and args.cas_db is None:
+        parser.error("--cas-no-fts requires --cas-db")
     try:
         if args.command == "ingest":
             result = ingest_path(args.db, args.path, args.audits)
+            if args.cas_db is not None:
+                result["cas"] = cas_store.ingest_warehouse(args.cas_db, args.db, args.path, index_fts=not args.cas_no_fts)
         elif args.command == "query":
             result = query_sql(args.db, args.sql, args.limit)
         elif args.command == "search":

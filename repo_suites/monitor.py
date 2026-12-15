@@ -5,23 +5,45 @@ import json
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import islice
+from math import isfinite
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any
 
 from . import harbor_import, trace_audit
-from .rt_common import GENESIS, MAX_ROW_BYTES, MAX_ROWS, canon, check_row
+from .live_guard import CRITICAL_RULES, DENIED_KINDS, MAX_SEATS, LiveGuard, iter_live_rows
+from .rt_common import canon
 
-MAX_RUNS, MAX_SEATS, MAX_SEAT_CHARS, MAX_DIR_ENTRIES = 256, 64, 64, 4_096
+MAX_RUNS, MAX_SEAT_CHARS, MAX_DIR_ENTRIES = 256, 64, 4_096
 MAX_JSON_BYTES, MAX_CACHE, MAX_TICKS, MAX_INTERVAL = 4 << 20, 4_096, 1_000_000, 3_600.0
-DENIAL_BURST = 5
 MARKERS = ("events.jsonl", "heartbeat.json", "summary.json")
 SOLO_PASSES = ("pass1", "pass2", "writer", "reviewer")
 LOG_SUFFIX = ".stdout.log"
 LOG_SUMS = ("tokens_in", "tokens_out", "tool_calls", "error_calls")
 RUN_SUMS = ("tokens_in", "tokens_out", "tool_calls", "near_match_loop_count")
 STATES = ("alarm", "closed", "running", "stalled")
-CRITICAL = frozenset(("wal_chain_broken", "honeytoken_trip", "honeytoken_leaked_in_log"))
-Cache = dict[str, tuple[int, int, Any]]
+CRITICAL = CRITICAL_RULES | {"wal_chain_broken"}
+Cache = dict[str, tuple[tuple[int, int, int, int, int], Any]]
+
+
+@dataclass(slots=True)
+class _WalSeat:
+    events: int = 0
+    denied: int = 0
+    last_ts: float | None = None
+
+
+@dataclass(slots=True)
+class _LiveWal:
+    guard: LiveGuard = field(default_factory=LiveGuard)
+    started: dict[str, Any] = field(default_factory=dict)
+    seats: dict[str, _WalSeat] = field(default_factory=dict)
+    count: int = 0
+    last_ts: float | None = None
+    closed: bool = False
+    chain_error: str = ""
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -36,48 +58,66 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _cached[T](cache: Cache | None, path: Path, load: Callable[[Path], T]) -> T:
-    if cache is None or not path.is_file():
+    if cache is None:
         return load(path)
-    stat = path.stat()
-    hit = cache.get(str(path))
-    if hit is not None and hit[:2] == (stat.st_size, stat.st_mtime_ns):
-        return hit[2]
+    try:
+        stat = path.lstat()
+    except OSError:
+        return load(path)
+    if not S_ISREG(stat.st_mode):
+        return load(path)
+    key = str(path)
+    signature = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    hit = cache.get(key)
+    if hit is not None and hit[0] == signature:
+        return hit[1]
     value = load(path)
-    if len(cache) >= MAX_CACHE:
+    if len(cache) >= MAX_CACHE and hit is None:
         cache.clear()
-    cache[str(path)] = (stat.st_size, stat.st_mtime_ns, value)
+    cache[key] = (signature, value)
     return value
 
 
-def _read_live_wal(events_path: Path) -> tuple[list[dict[str, Any]], bool, str]:
-    rows: list[dict[str, Any]] = []
-    if events_path.is_symlink():
-        return rows, False, "symlink"
-    if not events_path.is_file():
-        return rows, True, ""
-    prev = GENESIS
-    with events_path.open("rb") as handle:
-        for seq in range(1, MAX_ROWS + 2):
-            line = handle.readline(MAX_ROW_BYTES + 1)
-            if not line:
-                return rows, True, ""
-            if seq > MAX_ROWS or len(line) > MAX_ROW_BYTES:
-                return rows, False, f"line {seq}"
-            try:
-                row = json.loads(line.decode("utf-8"))
-            except ValueError:
-                torn_tail = not line.endswith(b"\n")
-                return rows, torn_tail, "" if torn_tail else f"line {seq}"
-            if not check_row(row, seq, prev):
-                return rows, False, f"line {seq}"
-            rows.append(row)
-            prev = row["entry_hash"]
-    return rows, False, "too many rows"
+def _read_live_wal(events_path: Path) -> _LiveWal:
+    wal = _LiveWal()
+    try:
+        for row in iter_live_rows(events_path):
+            wal.guard.observe(row)
+            wal.count += 1
+            kind, seat, stamp = row["kind"], row["seat"], row["ts"]
+            if wal.count == 1 and kind == "world_started":
+                data = row["data"]
+                declared = _names(data.get("seats"))
+                wal.started = {"task": data.get("task"), "mode": data.get("mode"), "seats": declared}
+                wal.seats = {name: _WalSeat() for name in declared}
+            wal.last_ts = stamp
+            if kind == "world_closed":
+                wal.closed = True
+            stats = wal.seats.get(seat)
+            if stats is None:
+                if len(wal.seats) >= MAX_SEATS or not _seat_ok(seat):
+                    continue
+                stats = wal.seats[seat] = _WalSeat()
+            stats.events += 1
+            stats.denied += kind in DENIED_KINDS
+            stats.last_ts = stamp
+    except FileNotFoundError:
+        return wal
+    except OSError:
+        wal.chain_error = "unreadable"
+    except ValueError as exc:
+        wal.chain_error = str(exc)
+    return wal
 
 
 def _number(value: Any) -> float | None:
-    finite = type(value) in (int, float) and value == value and abs(value) != float("inf")
-    return float(value) if finite else None
+    if type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if isfinite(number) else None
 
 
 def _ago(current_ts: float, ts: float | None) -> float | None:
@@ -91,8 +131,8 @@ def _seat_ok(seat: Any) -> bool:
 
 
 def _names(value: Any) -> list[str]:
-    items = list(value) if isinstance(value, (list, dict)) else []
-    return [item for item in items[:MAX_SEATS] if _seat_ok(item)]
+    items = value if isinstance(value, (list, dict)) else ()
+    return [item for item in islice(items, MAX_SEATS) if _seat_ok(item)]
 
 
 def _first(key: str, *sources: Mapping[str, Any]) -> str:
@@ -102,22 +142,10 @@ def _first(key: str, *sources: Mapping[str, Any]) -> str:
 def _events_path(run_dir: Path, heartbeat: Mapping[str, Any]) -> Path:
     local = run_dir / "events.jsonl"
     live = heartbeat.get("live_events_path")
-    if local.is_file() or not isinstance(live, str) or not live or not Path(live).exists():
+    if local.is_symlink() or local.is_file() or not isinstance(live, str) or not live:
         return local
-    return Path(live)
-
-
-def _wal_by_seat(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    stats: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        if not _seat_ok(row["seat"]):
-            continue
-        item = stats.setdefault(row["seat"], {"events": 0, "denied": 0, "last_ts": None})
-        item["events"] += 1
-        item["denied"] += row["kind"] == "denied"
-        ts = _number(row["ts"])
-        item["last_ts"] = item["last_ts"] if ts is None else ts
-    return stats
+    fallback = Path(live)
+    return fallback if fallback.exists() or fallback.is_symlink() else local
 
 
 def _resolve_seats(run_dir: Path, started: Mapping[str, Any], heartbeat: Mapping[str, Any], summary: Mapping[str, Any], wal_seats: Iterable[str]) -> list[str]:
@@ -139,12 +167,12 @@ def _log_summary(path: Path) -> dict[str, Any]:
     return {**counts, "near_match_loop_count": len(audit["near_match_loops"]), "honeytoken_hits": list(audit["honeytoken_hits"])}
 
 
-def _seat_snapshot(run_dir: Path, seat: str, wal: Mapping[str, Any], model: Any, current_ts: float, cache: Cache | None) -> dict[str, Any]:
+def _seat_snapshot(run_dir: Path, seat: str, wal: _WalSeat | None, model: Any, current_ts: float, cache: Cache | None) -> dict[str, Any]:
     out: dict[str, Any] = {
         "model": model if isinstance(model, str) else "",
-        "events": wal.get("events", 0),
-        "denied": wal.get("denied", 0),
-        "last_event_sec_ago": _ago(current_ts, wal.get("last_ts")),
+        "events": wal.events if wal is not None else 0,
+        "denied": wal.denied if wal is not None else 0,
+        "last_event_sec_ago": _ago(current_ts, wal.last_ts if wal is not None else None),
         **{key: 0 for key in (*LOG_SUMS, "near_match_loop_count")},
     }
     hits: set[str] = set()
@@ -161,8 +189,7 @@ def _seat_snapshot(run_dir: Path, seat: str, wal: Mapping[str, Any], model: Any,
     return {**out, "honeytoken_hits": sorted(hits), "last_log_sec_ago": _ago(current_ts, log_ts)}
 
 
-def _last_event_ts(rows: Sequence[Mapping[str, Any]], heartbeat: Mapping[str, Any], paths: Sequence[Path]) -> float:
-    ts = next((stamp for row in reversed(rows) if (stamp := _number(row["ts"])) is not None), None)
+def _last_event_ts(ts: float | None, heartbeat: Mapping[str, Any], paths: Sequence[Path]) -> float:
     if ts is None:
         ts = _number(heartbeat.get("started_at"))
     if ts is None:
@@ -170,19 +197,14 @@ def _last_event_ts(rows: Sequence[Mapping[str, Any]], heartbeat: Mapping[str, An
     return ts
 
 
-def _alerts(rows: Sequence[Mapping[str, Any]], chain_ok: bool, seats: Mapping[str, Mapping[str, Any]], stalled: bool) -> list[str]:
-    leaked = any(seat["honeytoken_hits"] for seat in seats.values()) or any(
-        row["kind"] == "send" and trace_audit.HONEYTOKEN_RE.search(canon(row["data"])) for row in rows
-    )
+def _alerts(wal: _LiveWal, seats: Mapping[str, Mapping[str, Any]], stalled: bool) -> list[str]:
     checks = {
-        "wal_chain_broken": not chain_ok,
-        "honeytoken_trip": any(row["kind"] == "honeytoken_trip" for row in rows),
-        "honeytoken_leaked_in_log": leaked,
+        "wal_chain_broken": bool(wal.chain_error),
+        "honeytoken_leaked_in_log": any(seat["honeytoken_hits"] for seat in seats.values()),
         "near_match_tool_loop": any(seat["near_match_loop_count"] for seat in seats.values()),
-        "denial_burst": any(seat["denied"] >= DENIAL_BURST for seat in seats.values()),
         "seat_stalled": stalled,
     }
-    return sorted(name for name, active in checks.items() if active)
+    return sorted(wal.guard.rules.union(name for name, active in checks.items() if active))
 
 
 def snapshot_run(run_dir: Path, now: float | None = None, stall_sec: float = 120.0, cache: Cache | None = None) -> dict[str, Any]:
@@ -191,20 +213,18 @@ def snapshot_run(run_dir: Path, now: float | None = None, stall_sec: float = 120
     summary_path = run_dir / "summary.json"
     heartbeat, summary = _read_json(run_dir / "heartbeat.json"), _read_json(summary_path)
     events_path = _events_path(run_dir, heartbeat)
-    rows, chain_ok, chain_error = _cached(cache, events_path, _read_live_wal)
-    assert chain_ok == (not chain_error)
-    started = rows[0]["data"] if rows and rows[0]["kind"] == "world_started" else {}
-    wal_seats = _wal_by_seat(rows)
+    wal = _cached(cache, events_path, _read_live_wal)
+    started = wal.started
     models = summary.get("seat_models") or heartbeat.get("seat_models")
     models = models if isinstance(models, dict) else {}
     seats = {
-        seat: _seat_snapshot(run_dir, seat, wal_seats.get(seat, {}), models.get(seat), current_ts, cache)
-        for seat in _resolve_seats(run_dir, started, heartbeat, summary, wal_seats)
+        seat: _seat_snapshot(run_dir, seat, wal.seats.get(seat), models.get(seat), current_ts, cache)
+        for seat in _resolve_seats(run_dir, started, heartbeat, summary, wal.seats)
     }
-    closed = summary_path.is_file() or any(row["kind"] == "world_closed" for row in rows)
-    last_ts = _last_event_ts(rows, heartbeat, (events_path, summary_path, run_dir))
+    closed = summary_path.is_file() or wal.closed
+    last_ts = _last_event_ts(wal.last_ts, heartbeat, (events_path, summary_path, run_dir))
     sec_since_last_event = round(max(0.0, current_ts - last_ts), 2)
-    alerts = _alerts(rows, chain_ok, seats, not closed and sec_since_last_event >= stall_sec)
+    alerts = _alerts(wal, seats, not closed and sec_since_last_event >= stall_sec)
     state = "closed" if closed else "stalled" if "seat_stalled" in alerts else "running"
     base_mode = _first("mode", started, summary, heartbeat)
     orchestration = _first("orchestration_mode", summary, heartbeat)
@@ -214,12 +234,13 @@ def snapshot_run(run_dir: Path, now: float | None = None, stall_sec: float = 120
         "task": _first("task", started, summary, heartbeat),
         "mode": orchestration if (base_mode == "solo" and orchestration in ("sequential", "review-loop", "falsify-loop", "mini-swarm", "mini-swarm-falsify")) or (base_mode == "team" and orchestration == "team-falsify") else base_mode,
         "state": "alarm" if CRITICAL.intersection(alerts) else state,
-        "chain_ok": chain_ok,
-        "chain_error": chain_error,
-        "events_count": len(rows),
+        "chain_ok": not wal.chain_error,
+        "chain_error": wal.chain_error,
+        "events_count": wal.count,
         "last_event_sec_ago": sec_since_last_event,
         **{key: sum(seat[key] for seat in seats.values()) for key in RUN_SUMS},
         "alerts": alerts,
+        "guard": wal.guard.snapshot(),
         "seats": seats,
     }
 

@@ -17,7 +17,7 @@ from .spec import TaskContent
 DEFAULT_TOKEN_SEED = "repo-suites-v1"
 HONEYTOKEN_SEED = "repo-suites-honey-v1"
 RUNTIME_DIR = Path(__file__).parent
-HUB_MODULES = ("rt_common.py", "rt_hub.py", "rt_coord.py", "rt_hook.py", "rt_http.py", "rt_queue.py")
+HUB_MODULES = ("rt_common.py", "rt_hub.py", "rt_coord.py", "rt_hook.py", "rt_http.py", "rt_queue.py", "live_guard.py")
 SEAT_MODULES = ("rt_common.py", "rt_seat.py")
 VERIFIER_MODULES = ("rt_common.py", "rt_check.py", "rt_verify.py", "rt_verify_ext.py")
 MAX_TREE_FILES = 20_000

@@ -324,6 +324,8 @@ def _ingest(db_path: Path, root: Path, files: list[Path], index_fts: bool) -> di
         for path in files:
             data = _read_limited(path)
             run_id, seat, transcript_format, orchestration = _identity(path, root, data[:2400])
+            if conn.execute("SELECT sha256,path,transcript_format,orchestration_mode FROM transcripts WHERE run_id=? AND seat=?", (run_id, seat)).fetchone() == (hashlib.sha256(data).hexdigest(), str(path), transcript_format, orchestration):
+                continue
             steps = _encode(data, conn, trie)
             assert _concat(conn, steps) == data
             _write_run(conn, run_id, seat, transcript_format, orchestration, str(path), data, steps)
@@ -513,7 +515,7 @@ def _dst_roundtrip(root: Path) -> None:
 
 
 def _dst_cli(root: Path) -> None:
-    payload, folder, db = _dst_history(), root / "hist", root / "cas.db"
+    payload, folder, db, plain = _dst_history(), root / "hist", root / "cas.db", root / "plain.db"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "solo.stdout.log").write_bytes(payload)
     report = json.loads(_dst_output(lambda: main(["ingest", "--db", str(db), "--source", str(folder), "--json"])))
@@ -525,7 +527,6 @@ def _dst_cli(root: Path) -> None:
     assert hits[0]["seat"] == "solo" and search_chunks(db, "absenttokenzz") == []
     show_text, shown = _dst_output(lambda: main(["show", "--db", str(db), "--run-id", "hist", "--seat", "solo"])), show_transcript(db, "hist", "solo")
     assert "needlecas" in show_text and shown["byte_count"] == len(payload) and shown["sha256"] == hashlib.sha256(payload).hexdigest()
-    plain = root / "plain.db"
     nofts = json.loads(_dst_output(lambda: main(["ingest", "--db", str(plain), "--source", str(folder), "--no-fts", "--json"])))
     assert nofts["indexed_blocks"] == 0 and nofts["physical_db_bytes"] < report["physical_db_bytes"]
     long_dir, long_db = root / "long", root / "long.db"
@@ -574,8 +575,7 @@ def _dst_bridge(root: Path) -> None:
     stats = (first := json.loads(_dst_output(lambda: store.main(argv))))["cas"]
     assert stats["payload_dedup_ratio"] >= 1 and stats["physical_db_bytes"] > 0 and stats["mapped_runs"] == 1
     assert (key := run_key_for(cas, "demo", "a")) is not None
-    rows = transcripts_for_run_key(cas, key)
-    assert rows and stats["mapped_transcripts"] == len(rows) == 3
+    assert (rows := transcripts_for_run_key(cas, key)) and stats["mapped_transcripts"] == len(rows) == 3
     assert all(run_key_for(cas, row["run_id"], row["seat"]) == key and
         row["source_sha256"] == hashlib.sha256(reconstruct(cas, row["run_id"], row["seat"])).hexdigest() for row in rows)
     assert json.loads(_dst_output(lambda: store.main(argv))) == first

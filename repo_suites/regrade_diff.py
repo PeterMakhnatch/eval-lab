@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import replay, spec
+from . import _regrade_html, replay, spec
 from .rt_common import canon, sha256_text
 
 MAX_ROWS, MAX_LINE, MAX_BYTES = 10_000, 64 << 10, 32 << 20
@@ -169,7 +169,7 @@ class Counts:
         }
 
 
-def compare(before: Path, after: Path) -> Row:
+def compare(before: Path, after: Path, *, cases: list[Row] | None = None) -> Row:
     total, groups = Counts(), defaultdict(Counts)
     index: dict[Key, dict[str, list[Row]]] = defaultdict(lambda: {s: [] for s in SIDES})
 
@@ -179,7 +179,8 @@ def compare(before: Path, after: Path) -> Row:
         groups[_group(row)].excluded[side][why] += 1
 
     for side, path in zip(SIDES, (before, after), strict=True):
-        for row in _read(path):
+        for line, row in enumerate(_read(path), 1):
+            row["_line"] = line
             key = _key(row)
             if key is not None:
                 index[key][side].append(row)
@@ -217,6 +218,8 @@ def compare(before: Path, after: Path) -> Row:
         assert cell in CELLS
         total.transitions[cell] += 1
         groups[_group(a)].transitions[cell] += 1
+        if cases is not None:
+            cases.append(_regrade_html.case(a, b, cell))
     results = [{"task": task, "mode": mode, **groups[task, mode].report()} for task, mode in sorted(groups)]
     counts = total.report()
     assert all(sum(row[k] for row in results) == counts[k] for k in (*SIDES, "paired"))
@@ -251,8 +254,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("before", type=Path, metavar="BEFORE.jsonl", help="receipts from the earlier verifier")
     parser.add_argument("after", type=Path, metavar="AFTER.jsonl", help="receipts from the later verifier")
     parser.add_argument("--json", action="store_true", help="print totals, task and mode counts, and exclusions as JSON")
+    parser.add_argument("--html", type=Path, metavar="NEW.html",
+                        help="also save an offline case browser with check names, row numbers and hashes (new path, 32 MiB max)")
     args = parser.parse_args(argv)
-    report = compare(args.before, args.after)
+    cases: list[Row] = []
+    report = compare(args.before, args.after, cases=cases if args.html else None)
+    if args.html:
+        _regrade_html.write(args.html, report, cases)
     print(canon(report) if args.json else _text(report))
     return 0 if report["total"]["paired"] else 2
 
@@ -374,11 +382,54 @@ def _simulate_builds(root: Path, seed: int) -> None:
         assert result["paired"] == 5 and result["excluded"]["after"] == {why: 1}, (seed, change, result)
 
 
+def _simulate_html(root: Path, seed: int) -> None:
+    rng = random.Random(seed)
+    work = root / f"browser-{seed}"
+    work.mkdir()
+    a, b = work / "before", work / "after"
+    secret = "omit-this-trial-name"
+    check = "</script><img src=x>"
+    before = [{**_receipt(i, i // 2, "old"), "trial": secret} for i in range(4)]
+    after = [_receipt(i, i % 2, "new") for i in range(4)]
+    before[2]["checks"] = {check: True}
+    after[3]["reason"] = "verifier_error"
+    for path, entries in ((a, before), (b, after)):
+        rng.shuffle(entries)
+        path.write_text("".join(canon(v) + "\n" for v in entries), encoding="utf-8")
+    cases: list[Row] = []
+    result = compare(a, b, cases=cases)
+    assert result == compare(a, b) and result["total"]["paired"] == len(cases) == 3
+    assert {item["transition"] for item in cases} == {"00", "01", "10"}
+    assert result["total"]["excluded"]["after"] == {"inconsistent_reason": 1}
+    for item in cases:
+        for side, rows in (("before", before), ("after", after)):
+            source = rows[item[side]["line"] - 1]
+            assert source["files_sha256"]["repo.bundle"] == item["bundle"]
+            assert source["checks"] == item[side]["checks"]
+    dest = work / "view.html"
+    _regrade_html.write(dest, result, cases)
+    content = dest.read_text(encoding="utf-8")
+    assert secret not in content and check not in content and content.count("</script>") == 2
+    assert "sha256-" in content and "unsafe-inline" not in content
+    saved = content.split('id="receipts">', 1)[1].split("</script>", 1)[0]
+    assert json.loads(saved) == {"cases": cases, "total": result["total"]}
+    for path in (a, b, dest):
+        original = path.read_bytes()
+        try:
+            _regrade_html.write(path, result, cases)
+        except FileExistsError:
+            assert path.read_bytes() == original
+            continue
+        raise AssertionError("overwrote existing report or evidence")
+    assert len(list(work.iterdir())) == 3
+
+
 def run_dst(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     for seed in (251217, 251218, 251219):
         _simulate(root, seed)
         _simulate_builds(root, seed)
+        _simulate_html(root, seed)
     invalid = root / "invalid.jsonl"
     for line in (b'{"a":1,"a":2}', b'[]', b'{' * (MAX_LINE + 1), b'\xff'):
         invalid.write_bytes(line)

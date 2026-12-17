@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import secrets
 import stat
 import subprocess
 import sys
@@ -11,9 +13,9 @@ from itertools import islice
 from pathlib import Path
 
 from . import regrade, regrade_diff, replay_prepare
-from .rt_common import canon
+from .rt_common import canon, sha256_text
 
-MAX_RUNS = min(2048, regrade_diff.MAX_ROWS)
+MAX_RUNS = regrade_diff.MAX_BATCH_RUNS
 MAX_ENTRIES = 8192
 MARKERS = {
     **replay_prepare.LIMITS, "details.json": replay_prepare.LIMITS["summary.json"],
@@ -76,12 +78,14 @@ def batch(root: Path, out: Path, image: str, max_runs: int, timeout: int) -> int
         pinned = regrade._image(image)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise ValueError("local image unavailable or unsupported") from exc
+    batch_id = secrets.token_hex(32)
     counts: Counter[str] = Counter()
     print(f"Regrading {len(trials)} trials with {pinned}", file=sys.stderr, flush=True)
     with open(_path(out), "xb", opener=_private) as output:
         for index, trial in enumerate(trials, 1):
             row = regrade.regrade(trial, pinned, timeout)
-            line = (canon(row) + "\n").encode("utf-8")
+            declaration = {"id": batch_id, "size": len(trials), "index": index}
+            line = (canon({**row, "batch": declaration}) + "\n").encode("utf-8")
             if len(line) > regrade_diff.MAX_LINE or output.tell() + len(line) > regrade_diff.MAX_BYTES:
                 raise ValueError("regrade-diff size limit reached. Earlier rows retained. Use smaller batches.")
             output.write(line)
@@ -102,7 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
                "Any summary, events, bundle, reward, details, heartbeat, flight log or task file qualifies. "
                "Incomplete trials get unmeasured receipts. Unsafe paths, symlinks and oversized inputs stop the batch. "
                "Exit 0 if all match, 1 for mismatches, 2 for unmeasured results or errors. "
-               "On interruption, completed rows remain. Use a new output for a new run. No resume or overwrite.",
+               "Each receipt includes a batch ID, total size and position. Interrupted batches retain completed "
+               "rows but cannot be compared. Start again with a new output. No resume or overwrite.",
     )
     parser.add_argument("runs", type=Path, metavar="RUNS", help="directory containing original trial directories")
     parser.add_argument("--out", required=True, type=Path, metavar="NEW.jsonl", help="new file outside RUNS")
@@ -149,10 +154,11 @@ def _dst_receipts(root: Path, seed: int) -> None:
     (nested / "summary.json").write_text("{}", encoding="utf-8")
     (runs / "index.txt").touch()
     digest = "sha256:" + rng.randbytes(32).hex()
-    ordered = rng.sample(("match", "mismatch", "partial", "interrupt"), 4)
+    ordered = rng.sample(("match", "mismatch", "partial", "interrupt", "empty"), 5)
     for scenario in ordered:
         _dst_scenario(runs, root / f"{scenario}.jsonl", scenario, digest, names)
     _dst_output_limits(runs, digest)
+    _dst_coverage(root, seed)
 
 
 def _dst_scenario(runs: Path, out: Path, scenario: str, digest: str, names: list[str]) -> None:
@@ -164,24 +170,33 @@ def _dst_scenario(runs: Path, out: Path, scenario: str, digest: str, names: list
         assert (image, timeout) == (digest, 13)
         assert len(list(regrade_diff._read(out))) == len(calls)
         calls.append(trial.name)
-        if scenario == "interrupt" and len(calls) == 3:
+        if scenario == "empty" or (scenario == "interrupt" and len(calls) == 3):
             raise KeyboardInterrupt
         if scenario == "partial" and len(calls) >= 3:
             return {"trial": trial.name, "status": "unmeasured", "reason": "invalid_record"}
         score = int(scenario != "mismatch" or len(calls) != 2)
         return {**regrade_diff._receipt(len(calls), score, "fixture"), "trial": trial.name}
 
-    with patch.object(regrade, "_image", return_value=digest) as inspect, patch.object(regrade, "regrade", fake):
+    identifier = sha256_text(digest + scenario)
+    with (
+        patch.object(secrets, "token_hex", return_value=identifier),
+        patch.object(regrade, "_image", return_value=digest) as inspect,
+        patch.object(regrade, "regrade", fake),
+    ):
         code, progress = _dst_command(runs, out)
         inspect.assert_called_once_with("fixture:latest")
-        assert code == {"match": 0, "mismatch": 1, "partial": 2, "interrupt": 130}[scenario]
-        done = 2 if scenario == "interrupt" else 4
-        assert calls == names[:3 if scenario == "interrupt" else 4], scenario
-        assert [r["trial"] for r in regrade_diff._read(out)] == names[:done]
-        assert out.stat().st_mode & 0o077 == 0
-        assert ("Interrupted" if done == 2 else "4/4") in progress
-        counts = regrade_diff.compare(out, out)["total"]
-        assert counts["paired"] == done - (2 if scenario == "partial" else 0)
+        done = {"interrupt": 2, "empty": 0}.get(scenario, 4)
+        assert code == {"match": 0, "mismatch": 1, "partial": 2}.get(scenario, 130)
+        assert calls == names[:min(done + 1, 4)] and out.stat().st_mode & 0o077 == 0
+        rows = list(regrade_diff._read(out))
+        assert [r["trial"] for r in rows] == names[:done]
+        for i, row in enumerate(rows, 1):
+            assert row["batch"] == {"id": identifier, "size": 4, "index": i}
+        assert ("Interrupted" if done < 4 else "4/4") in progress
+        if done == 4:
+            report = regrade_diff.compare(out, out)
+            assert report["total"]["paired"] == (2 if scenario == "partial" else 4)
+            assert report["coverage"]["before"] == {"status": "complete", "received": 4, "expected": 4}
         saved = out.read_bytes()
         assert _dst_command(runs, out)[0] == 2 and out.read_bytes() == saved
         inspect.assert_called_once()
@@ -191,18 +206,68 @@ def _dst_output_limits(runs: Path, digest: str) -> None:
     from unittest.mock import patch
 
     first = regrade_diff._receipt(0, 0, "fixture")
-    size = len(canon(first).encode("utf-8")) + 1
+    saved = {**first, "batch": {"id": digest[7:], "size": 4, "index": 1}}
+    size = len(canon(saved).encode("utf-8")) + 1
     second = {**first, "trial": "extra-" * 20}
     for bound in ("MAX_BYTES", "MAX_LINE"):
         out = runs.parent / f"{bound}.jsonl"
         with (
             patch.object(regrade_diff, bound, size),
+            patch.object(secrets, "token_hex", return_value=digest[7:]),
             patch.object(regrade, "_image", return_value=digest),
             patch.object(regrade, "regrade", side_effect=[first, second]) as grade,
         ):
             code, message = _dst_command(runs, out)
             assert code == 2 and "size limit reached" in message
-            assert grade.call_count == 2 and list(regrade_diff._read(out)) == [first]
+            assert grade.call_count == 2 and list(regrade_diff._read(out)) == [saved]
+
+
+def _dst_diff(left: Path, right: Path, target: Path, code: int, reason: str) -> dict:
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+
+    from . import cli
+
+    with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors:
+        result = cli.main(["regrade-diff", str(left), str(right), "--json", "--html", str(target)])
+    assert result == code and reason in errors.getvalue(), (code, result, errors.getvalue())
+    assert target.exists() == (code == 0)
+    return json.loads(output.getvalue()) if output.getvalue() else {}
+
+
+def _dst_coverage(root: Path, seed: int) -> None:
+    import random
+
+    rng, left = random.Random(seed), root / "match.jsonl"
+    target, other = root / "rejected.html", root / "other.jsonl"
+    for path in ("interrupt.jsonl", "MAX_BYTES.jsonl", "MAX_LINE.jsonl"):
+        partial = root / path
+        assert not _dst_diff(partial, partial, target, 2, "incomplete before batch")
+        assert not _dst_diff(left, partial, target, 2, "incomplete after batch")
+    empty = _dst_diff(root / "empty.jsonl", left, target, 2, "empty input")
+    assert empty["total"]["paired"] == 0 and empty["coverage"]["before"]["status"] == "empty"
+    assert "empty (coverage unknown)" in regrade_diff._text(empty)
+
+    rows = list(regrade_diff._read(root / "mismatch.jsonl"))
+    item, rest = rows[0], rows[1:]
+    plain = [{key: value for key, value in row.items() if key != "batch"} for row in rows]
+    invalid = (None, {}, {"id": "bad"}, {"size": True}, {"size": MAX_RUNS + 1}, {"index": 0},
+               {"index": True}, {"index": 1.0}, {"index": 5}, {"extra": 1})
+    faults = [({**item, "batch": {**item["batch"], **edit} if edit else edit}, "invalid") for edit in invalid]
+    faults.extend([(plain[0], "mixes batch"), ({**item, "batch": rest[0]["batch"]}, "duplicate"),
+                   ({**item, "batch": {**item["batch"], "id": sha256_text("other")}}, "mixed"),
+                   ({**item, "batch": {**item["batch"], "size": 6}}, "mixed")])
+    for bad, why in rng.sample(faults, len(faults)):
+        other.write_text("".join(canon(row) + "\n" for row in [bad, *rest]), encoding="utf-8")
+        assert not _dst_diff(left, other, target, 2, why)
+
+    for label, group in (("unknown", plain), ("complete", rows)):
+        other.write_text("".join(canon(row) + "\n" for row in rng.sample(group, 4)), encoding="utf-8")
+        page = root / f"{label}.html"
+        report = _dst_diff(left, other, page, 0, "")
+        assert report["total"]["paired"] == 4 and report["total"]["transitions"]["10"] == 1
+        assert report["coverage"]["after"]["status"] == label
+        assert f"After {label}" in regrade_diff._text(report) and f"After {label}" in page.read_text(encoding="utf-8")
 
 
 def _dst_rejections(root: Path) -> None:

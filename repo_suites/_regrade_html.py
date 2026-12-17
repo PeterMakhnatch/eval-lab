@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+from html import escape
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -32,17 +33,30 @@ def _hash(source: str) -> str:
     return base64.b64encode(hashlib.sha256(source.encode()).digest()).decode()
 
 
+def coverage_text(report: Row) -> str:
+    def label(info: Row) -> str:
+        if info["status"] == "complete":
+            return f"complete ({info['received']}/{info['expected']})"
+        if info["status"] == "empty":
+            return "empty (coverage unknown)"
+        return f"unknown ({info['received']} received)"
+
+    data = report["coverage"]
+    return f"Batch coverage · Before {label(data['before'])} · After {label(data['after'])}"
+
+
 def render(report: Row, cases: list[Row]) -> str:
     assert len(cases) == report["total"]["paired"] <= 10_000
     data = json.dumps({"total": report["total"], "cases": cases}, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
     policy = f"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-{_hash(CSS)}'; script-src 'sha256-{_hash(JS)}'"
+    body = BODY.format(coverage=escape(coverage_text(report)))
     html = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Verifier comparison · Eval Lab</title>'
-        f'<style>{CSS}</style></head><body>{BODY}'
+        f'<style>{CSS}</style></head><body>{body}'
         f'<script type="application/json" id="receipts">{data}</script><script>{JS}</script></body></html>'
     )
     if len(html.encode()) > MAX_BYTES:
@@ -62,6 +76,7 @@ BODY = """
 <header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Recorded trials</div>
 <h1>Verifier comparison</h1>
 <p>Two graders score the same saved work. A change in score alone cannot tell you which grader is right.</p>
+<p id="coverage">{coverage}</p>
 <div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect this local report.</noscript>
 <details id="omissions"><summary id="excluded"></summary><div id="reasons"></div></details>
@@ -76,7 +91,8 @@ BODY = """
 <div class="controls pages"><button id="previous">Previous</button><span id="page"></span><button id="next">Next</button></div>
 </section>
 <footer>Only pairs with matching evidence and runtime appear here. Lines start at 1 in each input file.
-Unknown means at least one receipt lacks an orchestration label. Check values come from the grader receipts. A missing check has no result. This offline file omits prompts, trial names and logs.</footer>
+Coverage counts receipts, including unmeasured trials. Coverage is unknown for receipts without batch metadata.
+Unknown orchestration means at least one receipt lacks a label. Check values come from the grader receipts. A missing check has no result. This offline file omits prompts, trial names and logs.</footer>
 </main>
 """
 

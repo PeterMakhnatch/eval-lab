@@ -4,6 +4,7 @@ import argparse
 import json
 import random
 import re
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from . import _regrade_html, replay, replay_prepare, spec
 from .rt_common import canon, sha256_text
 
 MAX_ROWS, MAX_LINE, MAX_BYTES = 10_000, 64 << 10, 32 << 20
+MAX_BATCH_RUNS = min(2048, MAX_ROWS)
 SIDES = ("before", "after")
 CELLS = ("00", "01", "10", "11")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -56,6 +58,33 @@ def _orchestration(row: Row) -> str | None:
 
 def _digest(value: Any) -> bool:
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
+
+
+def _coverage(rows: list[Row], side: str) -> Row:
+    assert side in SIDES and len(rows) <= MAX_ROWS
+    declarations = [row["batch"] for row in rows if "batch" in row]
+    if not declarations:
+        return {"status": "unknown" if rows else "empty", "received": len(rows), "expected": None}
+    if len(declarations) != len(rows):
+        raise ValueError(f"{side} mixes batch and standalone receipts")
+    positions: set[int] = set()
+    batch_id, expected = None, 0
+    for item in declarations:
+        if not isinstance(item, dict) or item.keys() != {"id", "size", "index"}:
+            raise ValueError(f"invalid {side} batch declaration")
+        key, size, index = item["id"], item["size"], item["index"]
+        if (not _digest(key) or type(size) is not int or not 1 <= size <= MAX_BATCH_RUNS
+                or type(index) is not int or not 1 <= index <= size):
+            raise ValueError(f"invalid {side} batch ID, size or position")
+        if batch_id is not None and (key, size) != (batch_id, expected):
+            raise ValueError(f"mixed {side} batch IDs or sizes")
+        if index in positions:
+            raise ValueError(f"duplicate {side} batch position {index}")
+        batch_id, expected = key, size
+        positions.add(index)
+    if len(positions) != expected:
+        raise ValueError(f"incomplete {side} batch, received {len(positions)} of {expected} receipts")
+    return {"status": "complete", "received": len(rows), "expected": expected}
 
 
 def _key(row: Row) -> Key | None:
@@ -182,8 +211,11 @@ def compare(before: Path, after: Path, *, cases: list[Row] | None = None) -> Row
         groups[_group(row)].excluded[side][why] += 1
         labels[*_group(row), _orchestration(row) or ""].excluded[side][why] += 1
 
+    coverage = {}
     for side, path in zip(SIDES, (before, after), strict=True):
-        for line, row in enumerate(_read(path), 1):
+        entries = list(_read(path))
+        coverage[side] = _coverage(entries, side)
+        for line, row in enumerate(entries, 1):
             row["_line"] = line
             key = _key(row)
             if key is not None:
@@ -232,11 +264,12 @@ def compare(before: Path, after: Path, *, cases: list[Row] | None = None) -> Row
     counts = total.report()
     for rows in (results, breakdown):
         assert all(sum(row[k] for row in rows) == counts[k] for k in (*SIDES, "paired"))
-    return {"schema": 1, "total": counts, "by_task_mode": results, "by_task_orchestration": breakdown}
+    return {"schema": 1, "total": counts, "coverage": coverage,
+            "by_task_mode": results, "by_task_orchestration": breakdown}
 
 
 def _text(report: Row) -> str:
-    lines = ["Scores read before then after. 01 means a change from 0 to 1.",
+    lines = [_regrade_html.coverage_text(report), "Scores read before then after. 01 means a change from 0 to 1.",
              "before after paired    00    01    10    11  task / base mode / orchestration"]
     for row in [report["total"], *report["by_task_orchestration"]]:
         label = f"{row['task']} / {row['mode']} / {row['orchestration_mode'] or 'unknown'}" if "task" in row else "total"
@@ -253,7 +286,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m repo_suites regrade-diff",
         description="Compare replayed scores from two JSONL files, one regrade --json receipt per line.",
-        epilog="Pairs require the same event file, bundle, task, mode, recorded evidence and runtime. "
+        epilog="Each input must contain one complete batch or standalone receipts with unknown coverage. "
+               "Empty inputs return 2 without writing HTML. Batch positions are never pairing keys. "
+               "Pairs require the same event file, bundle, task, mode, recorded evidence and runtime. "
                "Orchestration comes from the run summary. Conflicts are excluded. A missing label on either side stays unknown. "
                "Each side must use one verifier, task definition and source build per task and base mode. "
                "These may change between sides. Historical verifier hashes must agree, including unknown values. "
@@ -271,7 +306,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     cases: list[Row] = []
     report = compare(args.before, args.after, cases=cases if args.html else None)
     if args.html:
-        _regrade_html.write(args.html, report, cases)
+        if any(info["status"] == "empty" for info in report["coverage"].values()):
+            print("No HTML written. An empty input may indicate interruption before the first receipt.", file=sys.stderr)
+        else:
+            _regrade_html.write(args.html, report, cases)
     print(canon(report) if args.json else _text(report))
     return 0 if report["total"]["paired"] else 2
 

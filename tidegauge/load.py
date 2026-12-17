@@ -212,15 +212,21 @@ def _seat_run(path: Path, record: Mapping[str, Any], config: Mapping[str, Any], 
     if not SEAT_NAME.fullmatch(name) or name in (".", ".."):
         return seat
     seat_dir = path / "seats" / name
+    if not _has_dir(path / "seats") or not _has_dir(seat_dir):
+        return seat
     seat = replace(seat, exit_code=_exit_code(seat_dir))
-    if seat.exception != "AgentTimeoutError" and not (model and calls is None):
+    if seat.exception != "AgentTimeoutError" and not (model and calls in (None, 0)):
+        return seat
+    if _rfile(seat_dir, "agent", "trajectory.json") is None:
         return seat
     trajectory = read_trajectory(seat_dir)
     if trajectory is None or trajectory.problem:
         return seat
+    if model and calls == 0 and trajectory.calls:
+        calls = len(trajectory.calls)
     return replace(
         seat,
-        calls=seat.calls if seat.calls is not None else trajectory.agent_steps,
+        calls=calls if calls is not None else trajectory.agent_steps,
         agent_steps=trajectory.agent_steps,
         last_step_at=trajectory.last_agent_at or trajectory.last_step_at,
     )
@@ -280,8 +286,8 @@ def _conditions(config: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _not_started(result: Mapping[str, Any]) -> str | None:
-    if _time(_get(result, "agent_execution.started_at")) is not None:
+def _not_started(result: Mapping[str, Any], seats: Sequence[Seat]) -> str | None:
+    if _time(_get(result, "agent_execution.started_at")) is not None or any(s.started_at is not None for s in seats):
         return None
     kind = _get(result, "exception_info.exception_type")
     if not kind:
@@ -455,7 +461,7 @@ def parse_trial(
         phase_seconds=phases, harbor_version=harbor_version, conditions=_conditions(config),
         agent_started_at=_time(_get(result, "agent_execution.started_at")),
         agent_finished_at=_time(_get(result, "agent_execution.finished_at")),
-        not_started=_not_started(result), **fields,
+        not_started=_not_started(result, fields.get("seat_runs", ())), **fields,
     )
 
 

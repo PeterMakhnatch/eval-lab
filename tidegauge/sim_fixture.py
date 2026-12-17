@@ -233,6 +233,7 @@ def health_plan(rng: Random, stall: int) -> list[HealthTrial]:
     assert stall in STALL_CHOICES
     kinds = [*HEALTH_KINDS, *(rng.choice(HEALTH_KINDS) for _ in range(rng.randint(0, 4)))]
     rng.shuffle(kinds)
+    kinds.extend(("seat-start-only", "missing-timings", "empty-timings", "requests-only"))
     plan = []
     for index, kind in enumerate(kinds):
         names = [f"p{i}" for i in range(1, rng.randint(2, 5) + 1)]
@@ -271,7 +272,12 @@ def _health_seat(path: Path, spec: HealthTrial, index: int, name: str, t0: datet
     last = end - timedelta(seconds=spec.silent if exception else 1)
     agent = path / "seats" / name / "agent"
     agent.mkdir(parents=True)
-    write_json(agent / "trajectory.json", {"schema_version": "ATIF-v1.6", "steps": _steps(t0, last, calls)})
+    steps = _steps(t0, last, calls)
+    if fault and spec.kind == "zero-calls":
+        steps.append({"step_id": 2, "source": "agent", "is_copied_context": True, "metrics": {"prompt_tokens": 100}})
+        steps.append({"step_id": 3, "source": "agent", "llm_call_count": 0})
+    if not (fault and spec.kind == "requests-only"):
+        write_json(agent / "trajectory.json", {"schema_version": "ATIF-v1.6", "steps": steps})
     if fault and spec.kind == "lost":
         (agent / "exit-code.txt").write_text("1\n", encoding="utf-8")
     elif index == 0:
@@ -280,6 +286,12 @@ def _health_seat(path: Path, spec: HealthTrial, index: int, name: str, t0: datet
     if not (fault and spec.kind == "zero-calls" and spec.zero_form == "tokens"):
         turns = calls + 1 if exception else calls
         usage["metadata"] = {"n_episodes": turns, "api_request_times_msec": [900.0] * calls}
+    if fault and spec.kind in ("missing-timings", "empty-timings", "requests-only"):
+        usage.update(n_input_tokens=0, n_output_tokens=0)
+        if spec.kind == "missing-timings":
+            usage.pop("metadata")
+        elif spec.kind == "empty-timings":
+            usage["metadata"] = {"api_request_times_msec": []}
     return {
         "seat": name,
         "under_test": True,
@@ -313,10 +325,15 @@ def write_health_trial(path: Path, spec: HealthTrial) -> None:
         result["environment_setup"] = {"started_at": stamp(start), "finished_at": stamp(t0)}
         write_json(path / "result.json", result)
         return
-    result["seat_results"] = [_health_seat(path, spec, i, name, t0) for i, name in enumerate(names)]
-    result["agent_execution"] = {"started_at": stamp(t0), "finished_at": stamp(end)}
+    records = [_health_seat(path, spec, i, name, t0) for i, name in enumerate(names)]
+    result["seat_results"] = records
+    if spec.kind == "seat-start-only":
+        for record in records[:-1]:
+            record["agent_execution"]["started_at"] = "invalid"
+    else:
+        result["agent_execution"] = {"started_at": stamp(t0), "finished_at": stamp(end)}
     result["verifier_result"] = {"rewards": {"reward": 0.5}}
-    if spec.kind in ("stalled", "near-stall"):
+    if spec.kind in ("stalled", "near-stall", "seat-start-only"):
         result["exception_info"] = {"exception_type": "AgentTimeoutError", "exception_message": "timed out",
                                     "policy": {"should_grade": True, "has_valid_reward": True}}
     write_json(path / "result.json", result)

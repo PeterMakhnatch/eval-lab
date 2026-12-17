@@ -28,5 +28,29 @@
     "step": "adversarial/seat-evidence",
     "invariant": "detect-logs-outside-roster",
     "known": false
+  },
+  {
+    "seed": 2026121702,
+    "step": "health/seat-start-only",
+    "invariant": "clean-trial-never-flagged",
+    "known": false
+  },
+  {
+    "seed": 2026121702,
+    "step": "health/missing-timings",
+    "invariant": "clean-trial-never-flagged",
+    "known": false
+  },
+  {
+    "seed": 2026121702,
+    "step": "health/empty-timings",
+    "invariant": "clean-trial-never-flagged",
+    "known": false
+  },
+  {
+    "seed": 2026121702,
+    "step": "health/audit",
+    "invariant": "unmeasured-count-equals-injected-faults",
+    "known": false
   }
 ]

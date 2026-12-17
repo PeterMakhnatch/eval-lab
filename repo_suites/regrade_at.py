@@ -11,11 +11,14 @@ from . import replay_checkpoint as checkpoint
 from .rt_common import ZERO_SHA, canon, make_row, run_git, sha256_text
 
 
-def _prefix_refs(rows: list[replay.Row], seq: int, repo: Path) -> tuple[dict[str, str], list[str]]:
+def _prefix_refs(
+    rows: list[replay.Row], seq: int, repo: Path,
+) -> tuple[dict[str, str], list[str], replay.Row | None]:
     start = rows[0]["data"]
     base, seats = start["base"], start["seats"]
     refs = {checkpoint.MAIN: base}
     selected: dict[str, str] = {}
+    last_push = None
     missing = set(seats)
     for row in rows:
         if row["kind"] != "push":
@@ -30,16 +33,17 @@ def _prefix_refs(rows: list[replay.Row], seq: int, repo: Path) -> tuple[dict[str
         refs[ref] = new
         if row["seq"] <= seq:
             missing.discard(seat)
+            last_push = row
             selected = refs.copy()
     if refs != rows[-1]["data"]["refs"]:
         raise ValueError("recorded pushes disagree with final refs")
-    return selected, sorted(missing)
+    return selected, sorted(missing), last_push
 
 
 def _select(seq: int, report: replay.Row, trial: Path) -> bool:
     rows = replay._rows(trial)
-    if type(seq) is not int or not 1 < seq < len(rows) or rows[seq - 1]["kind"] != "push":
-        report["reason"] = "event_must_be_push"
+    if type(seq) is not int or not 1 <= seq < len(rows):
+        report["reason"] = "invalid_event_boundary"
         return False
     if sum(row["kind"] == "push" for row in rows) > replay.MAX_POINTS:
         report["reason"] = "push_limit_exceeded"
@@ -55,10 +59,14 @@ def _select(seq: int, report: replay.Row, trial: Path) -> bool:
     report["reason"] = "invalid_push_history"
     bundle = trial / "repo.bundle"
     repo = checkpoint._import_bundle(bundle, trial.parent / "history.git", bare=True)
-    refs, missing = _prefix_refs(rows, seq, repo)
+    refs, missing, last_push = _prefix_refs(rows, seq, repo)
+    report["reason"] = "invalid_coordination_history"
+    checkpoint.replay_state(rows, report["base"], rows[0]["data"]["seats"])
     selected = rows[seq - 1]
-    report.update(selected_event_hash=selected["entry_hash"], selected_commit=selected["data"]["new"],
-                  selected_ref=selected["data"]["ref"])
+    report.update(selected_event_hash=selected["entry_hash"], selected_event_kind=selected["kind"])
+    if last_push is not None:
+        report.update(last_push_event=last_push["seq"], last_push_hash=last_push["entry_hash"],
+                      selected_commit=last_push["data"]["new"], selected_ref=last_push["data"]["ref"])
     if missing:
         report.update(reason="missing_seat_push", missing_seats=missing)
         return False
@@ -98,10 +106,11 @@ def regrade_at(run: Path, through_event: int, image: str, timeout: int = 90) -> 
 def build_parser() -> argparse.ArgumentParser:
     parser = regrade.build_parser()
     parser.prog = "python -m repo_suites regrade-at"
-    parser.description = "Grade a counterfactual close immediately after one recorded push, using the current verifier offline."
+    parser.description = "Grade a counterfactual close after a recorded event, using the current verifier offline."
     parser.epilog = (f"Requires a push from every seat, at most {replay.MAX_POINTS} pushes and no external service state. "
                      "Exit 0 graded, 2 unmeasured. This cannot show how agents would have responded.")
-    parser.add_argument("--through-event", required=True, type=int, metavar="SEQ", help="inclusive push event sequence number")
+    parser.add_argument("--through-event", required=True, type=int, metavar="SEQ",
+                        help="include all events through SEQ before world_closed, using the last push at or before SEQ")
     return parser
 
 
@@ -112,6 +121,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--timeout must be in 1..300 seconds")
     report = regrade_at(args.run, args.through_event, args.image, args.timeout)
     text = (f"counterfactual {report['status']} ({report['reason']}) trial={report['trial']} through_event={args.through_event} "
+            f"kind={report.get('selected_event_kind')} last_push={report.get('last_push_event')} "
             f"commit={report.get('selected_commit')} verifier={report.get('current_verifier_sha256')} grade={report['grade']}")
     print(canon(report) if args.json else text)
     return 0 if report["status"] == "graded" else 2
@@ -155,6 +165,56 @@ def _dst_history(root: Path, seed: int, mode: str) -> tuple[Path, list[replay.Ro
     return source, rows, selected
 
 
+def _dst_grade(work: Path, done: bool) -> replay.Row:
+    return {"reason": "graded", "runtime": ["python", "git"], "stored_reward": 0, "replayed_reward": int(done),
+            "checks": {"contract": True}, "failures": [] if done else ["handoff_missing"],
+            "source_sha256": regrade.guest.source_digest(work / "repo_suites"),
+            "files_sha256": {f: checkpoint.file_sha256(work / "trial" / f) for f in regrade.guest.FILES}}
+
+
+def _dst_handoff(root: Path, seed: int) -> None:
+    from unittest.mock import patch
+
+    source, original, refs = _dst_history(root, seed, "team")
+    push = original[2]
+    seat, tip = push["seat"], push["data"]["new"]
+    entries: list[checkpoint.Entry] = [(None, r["ts"], r["kind"], r["seat"], r["data"]) for r in original]
+    entries[2:3] = [
+        (None, 107.0, "task_add", seat, {"id": "deliver", "needs": [], "owner": seat}),
+        (None, 108.0, "task_claim", seat, {"id": "deliver"}),
+        entries[2],
+        (None, 109.501, "task_done", seat, {"id": "deliver", "from": tip, "result": {}}),
+    ]
+    rows = checkpoint.chain_rows(entries)
+    path = source / "events.jsonl"
+    checkpoint.write_rows(path, rows)
+    image = "sha256:" + "a" * 64
+
+    def grade(work: Path, digest: str, timeout: int) -> replay.Row:
+        prefix = replay._rows(work / "trial")
+        seq = len(prefix) - 1
+        assert digest == image and timeout == 90 and seq in (5, 6)
+        assert prefix[:-1] == rows[:seq] and prefix[-1]["ts"] == rows[seq - 1]["ts"]
+        assert prefix[-1]["data"]["refs"] == refs
+        return _dst_grade(work, prefix[-2]["kind"] == "task_done")
+
+    with patch.object(regrade, "_image", return_value=image), patch.object(regrade, "_run", side_effect=grade) as run:
+        before, after = (regrade_at(source, seq, image) for seq in (5, 6))
+        assert (before["grade"], after["grade"]) == (0, 1), (seed, before["reason"], after["reason"])
+        assert before["checks"] == after["checks"] and before["prefix_refs"] == after["prefix_refs"] == refs
+        assert before["prefix_files_sha256"]["repo.bundle"] == after["prefix_files_sha256"]["repo.bundle"]
+        for seq, receipt in ((5, before), (6, after)):
+            assert receipt["selected_event_hash"] == rows[seq - 1]["entry_hash"]
+            assert receipt["selected_event_kind"] == rows[seq - 1]["kind"] and receipt["closed_at"] == rows[seq - 1]["ts"]
+            assert receipt["last_push_event"] == 5 and receipt["last_push_hash"] == rows[4]["entry_hash"]
+            assert receipt["selected_commit"] == tip and receipt["selected_ref"] == checkpoint.MAIN
+        assert replay._rows(source) == rows
+        assert regrade_at(source, 4, image)["reason"] == "missing_seat_push"
+        entries[5][4]["id"] = "unknown"
+        checkpoint.write_rows(path, checkpoint.chain_rows(entries))
+        assert regrade_at(source, 5, image)["reason"] == "invalid_coordination_history" and run.call_count == 2
+
+
 def _dst_case(root: Path, seed: int, mode: str) -> None:
     from contextlib import redirect_stdout
     from io import StringIO
@@ -173,9 +233,7 @@ def _dst_case(root: Path, seed: int, mode: str) -> None:
         assert current[-1] == make_row(rows[2]["entry_hash"], 4, rows[2]["ts"], "world_closed", None,
                                        {"refs": refs, "service": {}})
         assert replay._heads(trial / "repo.bundle") == {**refs, "HEAD": refs[checkpoint.MAIN]}
-        return {"reason": "graded", "runtime": ["python", "git"], "stored_reward": 0, "replayed_reward": 1,
-                "checks": {"contract": True}, "failures": [], "source_sha256": regrade.guest.source_digest(work / "repo_suites"),
-                "files_sha256": {f: checkpoint.file_sha256(trial / f) for f in regrade.guest.FILES}}
+        return _dst_grade(work, True)
 
     with patch.object(regrade, "_image", return_value=image), patch.object(regrade, "_run", side_effect=grade) as run:
         output = StringIO()
@@ -192,7 +250,8 @@ def _dst_case(root: Path, seed: int, mode: str) -> None:
         assert result["original_files_sha256"] == original and len(result["grader_source_sha256"]) == 64
         for name in ("repo.bundle", "events.jsonl"):
             assert result["original_files_sha256"][name] == original[name] != result["prefix_files_sha256"][name]
-        for seq, why in ((2, "missing_seat_push"), (5, "event_must_be_push"), (99, "event_must_be_push")):
+        for seq, why in ((1, "missing_seat_push"), (2, "missing_seat_push"), (0, "invalid_event_boundary"),
+                         (5, "invalid_event_boundary"), (99, "invalid_event_boundary")):
             failed = regrade_at(source, seq, image)
             assert failed["status"] == "unmeasured" and failed["reason"] == why and failed["grade"] is None
         assert run.call_count == 1 and original == {p.name: checkpoint.file_sha256(p) for p in source.iterdir()}
@@ -213,5 +272,6 @@ def _dst_case(root: Path, seed: int, mode: str) -> None:
 
 
 def run_dst(root: Path) -> None:
+    _dst_handoff(root / "120733", 120733)
     for seed, mode in ((120731, "team"), (120732, "silent")):
         _dst_case(root / str(seed), seed, mode)

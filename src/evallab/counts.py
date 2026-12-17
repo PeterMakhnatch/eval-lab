@@ -116,7 +116,7 @@ def classify_counts(
         )
     if not scored or reward is None:
         reasons.append("infra")
-        evidence.append(_infra_evidence(exception))
+        evidence.append(_infra_evidence(exception, invalid_reward="reward_excluded_invalid" in flags))
 
     display_flags: list[dict[str, Any]] = [
         {
@@ -523,7 +523,9 @@ def _taint_evidence(fetches: list[dict[str, Any]], guards: list[dict[str, Any]])
     return items
 
 
-def _infra_evidence(exception: dict[str, Any] | None) -> dict[str, Any]:
+def _infra_evidence(exception: dict[str, Any] | None, *, invalid_reward: bool = False) -> dict[str, Any]:
+    if invalid_reward and not exception:
+        return _evidence("infra", detector="result.reward_valid", excerpt="Harbor marked reward_valid=false", path="result.json")
     if not exception:
         return _evidence("infra", detector="verifier_result", excerpt="no verifier reward", path="result.json")
     message = exception.get("exception_message") or exception.get("exception_type") or "no verifier reward"

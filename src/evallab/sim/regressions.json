@@ -642,5 +642,12 @@
     "seed": 26121791,
     "step": 90,
     "subsystem": "reward-readers"
+  },
+  {
+    "found_at_utc": "2026-12-17T10:29:35.521544+00:00",
+    "invariant": "process_job_explicit_reward_validity",
+    "seed": 26121792,
+    "step": 93,
+    "subsystem": "process-job"
   }
 ]

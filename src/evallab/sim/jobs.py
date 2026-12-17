@@ -26,6 +26,10 @@ _REQUIRED = (
     "boolean-reward",
     "string-reward",
     "unscored-sentinel",
+    "invalid-result",
+    "invalid-json",
+    "invalid-txt",
+    "valid-timeout",
 )
 
 
@@ -39,9 +43,11 @@ class Shape:
     kinds: tuple[str, ...] = ()
     flags: tuple[str, ...] = ()
     scored: bool = True
-    exception: bool = False
+    exception: str | None = None
     result_reward: bool = True
     reward_txt: float | None = None
+    reward_json: float | None = None
+    reward_valid: bool | None = None
     unscored_reward: float | None = None
 
 
@@ -105,7 +111,7 @@ def _valid_shapes() -> list[Shape]:
             kinds=("orphan",),
             flags=("reward_report:orphan:0.5",),
             scored=False,
-            exception=True,
+            exception="RuntimeError",
             result_reward=False,
             reward_txt=0.5,
         ),
@@ -116,7 +122,7 @@ def _valid_shapes() -> list[Shape]:
             1,
             1,
             scored=False,
-            exception=True,
+            exception="RuntimeError",
             result_reward=False,
         ),
         Shape("no-reward", None, 0, 0, 0, scored=False, result_reward=False),
@@ -139,6 +145,12 @@ def _invalid_shapes() -> list[Shape]:
             scored=False,
             unscored_reward=-1.0,
         ),
+        Shape("invalid-result", 1.0, 0, 0, 0, scored=False, reward_valid=False, unscored_reward=1.0, exception="ApiError"),
+        Shape("invalid-json", None, 0, 0, 0, scored=False, reward_valid=False, unscored_reward=1.0,
+              result_reward=False, reward_json=1.0),
+        Shape("invalid-txt", None, 0, 0, 0, scored=False, reward_valid=False, unscored_reward=0.0,
+              result_reward=False, reward_txt=0.0),
+        Shape("valid-timeout", 1.0, 0, 0, 0, reward_valid=True, exception="AgentTimeoutError"),
     ]
 
 
@@ -189,7 +201,7 @@ def _random_shape(rng: Random) -> Shape:
             kinds=("orphan",),
             flags=("reward_report:orphan:1",),
             scored=False,
-            exception=True,
+            exception="RuntimeError",
             result_reward=False,
             reward_txt=1.0,
         ),
@@ -240,7 +252,11 @@ def _write_trial(root: Path, name: str, shape: Shape) -> None:
     if shape.result_reward:
         result["verifier_result"] = {"rewards": {"reward": shape.reward}}
     if shape.exception:
-        result["exception_info"] = {"exception_type": "RuntimeError"}
+        result["exception_info"] = {"exception_type": shape.exception}
+    if shape.reward_valid is not None:
+        result["reward_valid"] = shape.reward_valid
+    if shape.reward_json is not None:
+        _write_json(verifier / "reward.json", {"reward": shape.reward_json})
     _write_json(directory / "result.json", result)
     if shape.tests > 0:
         _write_json(
@@ -311,7 +327,7 @@ class ProcessJobSimulation:
     def run(self) -> None:
         shapes = shapes_for(self.sim.rng)
         expected = expectation_for(shapes)
-        assert 14 <= expected.n_trials <= 15
+        assert len(_REQUIRED) <= expected.n_trials <= len(_REQUIRED) + 1
         assert expected.n_pass + expected.n_fail + expected.n_unscored == expected.n_trials
         job = self.root / "job"
         published = self.root / "published"
@@ -413,6 +429,18 @@ class ProcessJobSimulation:
             sim.note(trial=name, reward=record["reward"], scored=record["scored"], flags=flags)
             sim.require(record["trial_name"] == name, "process_job_trial_identity")
             sim.require(record["reward"] == expected_reward, "process_job_trial_reward")
+            if shape.reward_valid is not None:
+                source = "verifier_result" if shape.result_reward else "reward.json" if shape.reward_json is not None else "reward.txt"
+                sim.require(record["reward_source"] == source, "process_job_invalid_reward_source")
+                sim.require(record["counts"]["raw_reward"] == expected_reward, "process_job_invalid_raw_reward")
+                sim.require(record["scored"] is shape.reward_valid, "process_job_explicit_reward_validity")
+                if not shape.reward_valid:
+                    sim.require(record["counts"]["verdict"] == "excluded", "process_job_invalid_reward_excluded")
+                    sim.require("reward_excluded_invalid" in record["flags"], "process_job_invalid_exclusion_visible")
+                    sim.require(record["diagnosis"]["outcome"] == "unscored", "process_job_invalid_diagnosis")
+                    sim.require(record["diagnosis"]["reward"] == expected_reward, "process_job_invalid_diagnosis_reward")
+                    evidence = record["counts"]["evidence"]
+                    sim.require(all(row.get("excerpt") != "no verifier reward" for row in evidence), "process_job_invalid_evidence")
             sim.require(record["scored"] == shape.scored, "process_job_trial_scored")
             sim.require(flags == sorted(shape.flags), "process_job_trial_flags")
 

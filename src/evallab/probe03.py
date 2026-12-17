@@ -50,13 +50,12 @@ def _within_trial(trial_dir: Path, path: Path) -> bool:
 def read_reward(trial_dir: Path) -> tuple[float | None, bool, str]:
     result_path = trial_dir / "result.json"
     result = _read_json(result_path) if _within_trial(trial_dir, result_path) else {}
+    valid = result.get("reward_valid") is not False
     verifier = result.get("verifier_result")
-    verifier = verifier if isinstance(verifier, dict) else {}
-    rewards = verifier.get("rewards")
-    rewards = rewards if isinstance(rewards, dict) else {}
-    if "reward" in rewards:
+    rewards = verifier.get("rewards") if isinstance(verifier, dict) else None
+    if isinstance(rewards, dict) and "reward" in rewards:
         value, scored = normalize_reward(rewards.get("reward"))
-        return value, scored, "verifier_result"
+        return value, scored and valid, "verifier_result"
     reward_json = trial_dir / "verifier" / "reward.json"
     if reward_json.is_symlink() or reward_json.is_file():
         if not _within_trial(trial_dir, reward_json):
@@ -65,7 +64,7 @@ def read_reward(trial_dir: Path) -> tuple[float | None, bool, str]:
             if result.get("exception_info"):
                 return None, False, "exception_no_captured_reward"
             value, scored = normalize_reward(_read_json(reward_json).get("reward"))
-            return value, scored, "reward.json"
+            return value, scored and valid, "reward.json"
     reward_txt = trial_dir / "verifier" / "reward.txt"
     if (reward_txt.is_symlink() or reward_txt.is_file()) and not _within_trial(trial_dir, reward_txt):
         return None, False, "escaping_symlink"
@@ -76,7 +75,7 @@ def read_reward(trial_dir: Path) -> tuple[float | None, bool, str]:
     if result.get("exception_info"):
         return None, False, "exception_no_captured_reward"
     value, scored = normalize_reward(reward)
-    return value, scored, "reward.txt"
+    return value, scored and valid, "reward.txt"
 
 
 def _find_trials(root: Path, depth: int = 3) -> list[Path]:

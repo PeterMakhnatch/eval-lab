@@ -158,6 +158,7 @@ def _process_trial(
     tokens_steps = _step_token_sums(unique_steps)
 
     reward, scored, reward_source = probe03.read_reward(trial_dir)
+    invalid_reward = result.get("reward_valid") is False and reward is not None
     reward_report = _assess_reward_report(trial_dir)
 
     try:
@@ -212,6 +213,9 @@ def _process_trial(
             ],
             "notices": list(diagnosis.notices),
         }
+        if invalid_reward:
+            diagnosis_record.update(outcome="unscored", reward=reward, heuristic_label=None, modes=[],
+                                    notices=["Harbor marked this reward invalid. It does not count toward the score."])
         diagnosis_error = None
     except Exception as exc:  # noqa: BLE001
         diagnosis_record = None
@@ -390,7 +394,7 @@ def _process_trial(
 
     record["stop_category"] = stop_category(stop_reason)
 
-    flags: list[str] = []
+    flags: list[str] = ["reward_excluded_invalid"] if invalid_reward else []
     if stop_reason is not None and stop_reason.startswith("ceiling:"):
         flags.append(f"token_ceiling:{stop_reason.partition(':')[2]}")
     if stop_reason == "agent_timeout":

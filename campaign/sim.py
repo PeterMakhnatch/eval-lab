@@ -22,6 +22,7 @@ from campaign import (
     sim_scorecard_reliability,
     sim_sentinel_budget,
     sim_spend,
+    sim_spend_preview,
 )
 from campaign.sim_base import Run, Violation
 from campaign.sim_checks import (
@@ -75,6 +76,7 @@ def _run_seed(seed: int) -> Run:
         check_status_end(sim)
         check_merge_end(sim)
         sim_spend.scenario(run, seed, root / "spend")
+        sim_spend_preview.replay(run, seed, root / "spend-preview")
         sim_cost.replay(run, seed, root / "cost")
         sim_cost_of_pass.replay(run, seed)
         sim_alloc.replay(run, seed)

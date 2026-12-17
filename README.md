@@ -68,6 +68,22 @@ uv run python -m repo_suites regrade-at "$TRIAL" --through-event "$SEQ" --image 
 `review-impact` exits 0 for a measured comparison, even if a grade falls. Exit 2 means the comparison is unavailable or the arguments are invalid.
 For example, choosing event 13 in the scripted run returns `before_missing_seat_push` because only 1 worker has submitted.
 
+### Compare a directory of saved runs
+
+```sh
+uv run python -m repo_suites review-impact --runs "$RUNS" --max-runs 50 \
+    --image "$IMAGE" --out review-pairs.jsonl --json
+```
+
+Choose a new output file outside the run directory. The command scans immediate trial directories in name order.
+If it finds more than 50 in this example, it stops before starting Docker. It pins the image once and infers a separate cutoff for each trial.
+The JSON summary counts pass and fail transitions by workflow. `revised_by_workflow` includes only trials with a later push.
+Each directory counts once, including copies of a run. Check the evidence hashes before treating trials as independent observations.
+
+The private JSONL file contains one result per directory, including incomplete and unsupported runs.
+Exit 2 signals an unmeasured trial or invalid input. Check `unmeasured_reasons` in the summary.
+An interruption can leave a partial file. Compare its row count and positions with `batch.size` and `batch.index`, then rerun with a new output path.
+
 ## A real run
 
 `run` needs Docker and a model the seat harness can call. Spend only with an approved budget (see `AGENTS.md`).

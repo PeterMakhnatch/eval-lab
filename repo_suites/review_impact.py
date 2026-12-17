@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 import subprocess
+import sys
+from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from itertools import islice
@@ -159,16 +161,77 @@ def _demo(image: str, timeout: int, seq: int | None) -> replay.Row:
     return dict(report, synthetic_demo=True)
 
 
+def _batch_summary(args: argparse.Namespace) -> replay.Row:
+    from . import regrade_batch
+
+    statuses = ("compared", "unmeasured")
+    counts = {name: 0 for name in (*TRANSITIONS.values(), *statuses, "later_push", "changed_refs")}
+    workflows: dict[str, dict[str, int]] = {}
+    revised: dict[str, dict[str, int]] = {}
+    reasons: Counter[str] = Counter()
+    batch_id = None
+    size = 0
+    records = regrade_batch.write_batch(args.runs, args.out, args.image, args.max_runs, args.timeout,
+                                         review_impact, statuses)
+    for record in records:
+        batch = record["batch"]
+        if batch_id is None:
+            batch_id, size = batch["id"], batch["size"]
+        assert batch_id == batch["id"] and size == batch["size"]
+        assert batch["index"] == counts["compared"] + counts["unmeasured"] + 1
+        status = record["status"]
+        counts[status] += 1
+        if status == "unmeasured":
+            reasons[record["reason"]] += 1
+            continue
+        mode = record["orchestration_mode"]
+        assert mode in REVIEWERS and record["boundary"] == "inferred_session_start"
+        group = workflows.setdefault(mode, {name: 0 for name in TRANSITIONS.values()})
+        outcome = record["transition"]
+        group[outcome] += 1
+        counts[outcome] += 1
+        if record["later_pushes"] > 0:
+            revised.setdefault(mode, {name: 0 for name in TRANSITIONS.values()})[outcome] += 1
+            counts["later_push"] += 1
+        counts["changed_refs"] += int(not record["same_refs"])
+    assert batch_id and counts["compared"] + counts["unmeasured"] == size
+    assert sum(sum(g.values()) for g in workflows.values()) == counts["compared"]
+    assert sum(sum(g.values()) for g in revised.values()) == counts["later_push"]
+    assert sum(reasons.values()) == counts["unmeasured"]
+    return {"schema": "repo_suites.review-impact-batch.v1", "batch_id": batch_id, "directories": size,
+            "counts": counts, "compared_by_workflow": workflows, "revised_by_workflow": revised,
+            "unmeasured_reasons": dict(reasons)}
+
+
+def _batch_main(args: argparse.Namespace) -> int:
+    try:
+        summary = _batch_summary(args)
+    except KeyboardInterrupt:
+        print("Interrupted. Completed rows remain in the output file.", file=sys.stderr)
+        return 130
+    if args.json:
+        print(canon(summary))
+    else:
+        print(f"directories={summary['directories']} " + " ".join(f"{k}={v}" for k, v in summary["counts"].items()))
+        for reason, count in sorted(summary["unmeasured_reasons"].items()):
+            print(f"unmeasured {reason}={count}")
+    return 2 if summary["counts"]["unmeasured"] else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m repo_suites review-impact")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("run", nargs="?", type=Path, help="original recorded directory (read only)")
     source.add_argument("--demo", action="store_true", help="try the scripted ledger handoff at the last push (event 14)")
+    source.add_argument("--runs", type=Path, metavar="DIR", help="compare each immediate recorded trial in name order")
+    parser.add_argument("--max-runs", type=int, metavar="N", help="required with --runs, reject larger batches before grading")
+    parser.add_argument("--out", type=Path, metavar="NEW.jsonl", help="required with --runs, new receipts file outside DIR")
     regrade.add_grade_options(parser)
     parser.description = "Compare a submitted revision with the final run using the same offline verifier twice."
     parser.epilog = ("By default, infer the last event before a completed OMP reviewer or falsifier session. "
                      "Keep later messages out of the first grade. A score change does not prove review caused it. "
-                     "Exit 0 compared, 2 unmeasured. The timeout applies to each grade.")
+                     "Exit 0 compared, 2 unmeasured. The timeout applies to each grade. "
+                     "For --runs, infer each cutoff separately. --json prints the batch summary to stdout.")
     parser.add_argument("--through-event", type=int, metavar="SEQ", help="choose the inclusive earlier boundary explicitly")
     return parser
 
@@ -178,6 +241,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 300:
         parser.error("--timeout must be in 1..300 seconds")
+    if args.runs is not None:
+        if args.through_event is not None or args.out is None or args.max_runs is None:
+            parser.error("--runs requires --out and --max-runs and cannot use a shared --through-event")
+        return _batch_main(args)
+    if args.out is not None or args.max_runs is not None:
+        parser.error("--out and --max-runs require --runs")
     r = (_demo(args.image, args.timeout, args.through_event) if args.demo
          else review_impact(args.run, args.image, args.timeout, args.through_event))
     measured = r["status"] == "compared"
@@ -292,7 +361,66 @@ def _dst_demo(seed: int) -> None:
         assert failed["reason"] == "demo_setup_failed" and failed["before"] is failed["final"] is None
 
 
+def _dst_batch(root: Path, seed: int) -> None:
+    import random
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    from . import cli, regrade_diff
+
+    folder = root / "saved"
+    folder.mkdir(parents=True)
+    names = ["a", "b", "c", "d", "e"]
+    digest = f"sha256:{seed:064x}"
+    pairs = random.Random(seed).sample(list(TRANSITIONS), 4)
+    for name in names:
+        (folder / name).mkdir()
+        (folder / name / "summary.json").write_text("{}", encoding="utf-8")
+    command = ["review-impact", "--runs", str(folder), "--image", "tag", "--max-runs", "5", "--json", "--out"]
+    for fault in ("none", "incomplete", "interrupted"):
+        out = root / (fault + ".jsonl")
+
+        def measure(trial: Path, image: str, timeout: int, out: Path = out, fault: str = fault) -> replay.Row:
+            assert (image, timeout) == (digest, 90)
+            idx = names.index(trial.name)
+            assert len(list(regrade_diff._read(out))) == idx
+            if idx == 4 and fault == "incomplete":
+                return {"status": "unmeasured", "reason": "incomplete_review"}
+            if idx == 4 and fault == "interrupted":
+                raise KeyboardInterrupt
+            pair = pairs[idx] if idx < 4 else (1, 1)
+            return {"status": "compared", "trial": trial.name, "transition": TRANSITIONS[pair],
+                    "boundary": "inferred_session_start", "orchestration_mode": "review-loop" if idx < 4 else "team-falsify",
+                    "later_pushes": int(idx < 4), "same_refs": idx >= 4}
+
+        with (patch.object(regrade, "_image", return_value=digest) as inspect,
+              patch("secrets.token_hex", return_value=digest[7:]),
+              patch.object(sys.modules[__name__], "review_impact", measure),
+              redirect_stderr(StringIO()), redirect_stdout(StringIO()) as stdout):
+            code = cli.main([*command, str(out)])
+        inspect.assert_called_once_with("tag")
+        rows = list(regrade_diff._read(out))
+        assert len(rows) == (4 if fault == "interrupted" else 5)
+        assert all(r["batch"] == {"id": rows[0]["batch"]["id"], "size": 5, "index": i} for i, r in enumerate(rows, 1))
+        assert code == {"none": 0, "incomplete": 2, "interrupted": 130}[fault]
+        if fault == "interrupted":
+            assert not stdout.getvalue()
+            continue
+        summary = json.loads(stdout.getvalue())
+        assert summary["batch_id"] == rows[0]["batch"]["id"] and summary["directories"] == 5
+        totals = summary["counts"]
+        assert totals["compared"] == (5 if fault == "none" else 4)
+        assert totals["improved"] == totals["regressed"] == totals["still_failed"] == 1
+        assert totals["changed_refs"] == totals["later_push"] == 4
+        assert totals["still_passed"] == (2 if fault == "none" else 1)
+        assert summary["unmeasured_reasons"] == ({} if fault == "none" else {"incomplete_review": 1})
+        assert set(summary["compared_by_workflow"]["review-loop"].values()) == {1}
+        assert summary["revised_by_workflow"] == {"review-loop": summary["compared_by_workflow"]["review-loop"]}
+
+
 def run_dst(root: Path) -> None:
+    _dst_batch(root / "batch", 132420)
     _dst_demo(132419)
     for seed in (132417, 132418):
         _dst_case(root / str(seed), seed)

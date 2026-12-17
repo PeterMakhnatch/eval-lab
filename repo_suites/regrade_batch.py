@@ -8,9 +8,10 @@ import stat
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from itertools import islice
 from pathlib import Path
+from typing import Any
 
 from . import regrade, regrade_diff, replay_prepare
 from .rt_common import canon, sha256_text
@@ -67,7 +68,11 @@ def _private(name: str, flags: int) -> int:
     return os.open(name, flags | os.O_NOFOLLOW, 0o600)
 
 
-def batch(root: Path, out: Path, image: str, max_runs: int, timeout: int) -> int:
+def write_batch(
+    root: Path, out: Path, image: str, max_runs: int, timeout: int,
+    measure: Callable[[Path, str, int], dict[str, Any]], statuses: Sequence[str],
+) -> Iterator[dict[str, Any]]:
+    assert 1 <= len(statuses) <= 4
     if not 1 <= max_runs <= MAX_RUNS or not 1 <= timeout <= 300:
         raise ValueError(f"--max-runs must be in 1..{MAX_RUNS} and --timeout in 1..300 seconds")
     root, out = _path(root), _path(out)
@@ -83,19 +88,26 @@ def batch(root: Path, out: Path, image: str, max_runs: int, timeout: int) -> int
     print(f"Regrading {len(trials)} trials with {pinned}", file=sys.stderr, flush=True)
     with open(_path(out), "xb", opener=_private) as output:
         for index, trial in enumerate(trials, 1):
-            row = regrade.regrade(trial, pinned, timeout)
+            row = measure(trial, pinned, timeout)
+            assert row["status"] in statuses
             declaration = {"id": batch_id, "size": len(trials), "index": index}
-            line = (canon({**row, "batch": declaration}) + "\n").encode("utf-8")
+            record = {**row, "batch": declaration}
+            line = (canon(record) + "\n").encode("utf-8")
             if len(line) > regrade_diff.MAX_LINE or output.tell() + len(line) > regrade_diff.MAX_BYTES:
-                raise ValueError("regrade-diff size limit reached. Earlier rows retained. Use smaller batches.")
+                raise ValueError("Receipt size limit reached. Earlier rows retained. Use smaller batches.")
             output.write(line)
             output.flush()
             counts[row["status"]] += 1
             if index in (1, len(trials)) or index % 10 == 0:
-                progress = "  ".join(f"{key} {counts[key]}" for key in regrade.EXIT)
+                progress = "  ".join(f"{key} {counts[key]}" for key in statuses)
                 print(f"{index}/{len(trials)}  {progress}", file=sys.stderr, flush=True)
+            yield record
     assert sum(counts.values()) == len(trials)
-    return max(regrade.EXIT[key] for key in counts)
+
+
+def batch(root: Path, out: Path, image: str, max_runs: int, timeout: int) -> int:
+    records = write_batch(root, out, image, max_runs, timeout, regrade.regrade, tuple(regrade.EXIT))
+    return max(regrade.EXIT[row["status"]] for row in records)
 
 
 def build_parser() -> argparse.ArgumentParser:

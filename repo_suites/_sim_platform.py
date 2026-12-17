@@ -10,6 +10,7 @@ from typing import Any
 
 from . import (
     _audit_runs,
+    _sim_runner,
     analyze,
     audit,
     blame,
@@ -261,6 +262,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
     ("store_runner", _check_store_and_runner),
+    ("recorded_options", _sim_runner.run_dst),
     ("harbor_import", _check_harbor_import),
     ("compare", compare.run_dst),
     ("blame", blame.run_dst),

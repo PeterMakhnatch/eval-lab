@@ -18,12 +18,12 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from . import builder, docker_smoke, falsify_loop, flight, harness, spec
+from . import builder, docker_smoke, falsify_loop, flight, harness, runner_options, spec
 from .controls import _atomic_text
 
 DEFAULT_OUT_ROOT = "runs"
@@ -99,6 +99,7 @@ class _Run:
     results: dict[str, dict[str, Any]] = field(default_factory=dict)
     stem_seats: dict[str, str] = field(default_factory=dict)
     cancelled: bool = False
+    started: float = 0.0
 
 
 def _scrubbed_env() -> dict[str, str]:
@@ -453,7 +454,7 @@ def _make_trial(root: Path, content: spec.TaskContent, base_mode: str, run_id: s
     task_dir = root / "tasks" / spec.task_dir_name(content, base_mode)
     config = tomllib.loads((task_dir / "task.toml").read_text(encoding="utf-8"))
     tokens = builder.seat_tokens(content, base_mode, builder.DEFAULT_TOKEN_SEED)
-    env = {**os.environ, **config["environment"].get("env", {}), "CONTEXT_DIR": str(task_dir / "environment")}
+    env = {**config["environment"].get("env", {}), "CONTEXT_DIR": str(task_dir / "environment")}
     host = root / "trial"
     host.mkdir(parents=True)
     return docker_smoke.Trial(content.name, "pilot", task_dir, host, run_id, config, tuple(tokens.values()), env)
@@ -487,7 +488,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=MODES, required=True, help="how the seats share the task")
     parser.add_argument("--label", required=True, help="name of the run directory")
     parser.add_argument("--out-root", default=DEFAULT_OUT_ROOT, help="where run directories go (default: ./runs)")
-    parser.add_argument("--skip-existing", action="store_true", help="print a successful saved summary instead of running the trial")
+    parser.add_argument("--skip-existing", action="store_true", help="reuse only a completed run with matching settings. Give changed or unverifiable runs a new --label")
     parser.add_argument("--seat-model", action="append", default=[], help="seat=model or a bare default model; a swarm:, claude:, codex: or agy: prefix picks the harness (default omp)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="seconds per seat before it counts as hung")
     parser.add_argument("--extra-prompt", default="", help="text appended to every seat's prompt")
@@ -518,22 +519,49 @@ def _preflight(seat_models: dict[str, str], args: argparse.Namespace) -> int:
     return int(any(row["status"] != "ok" for row in rows))
 
 
-def _print_existing(out_dir: Path) -> bool:
-    path = out_dir / "summary.json"
-    if not path.is_file():
-        return False
-    try:
-        text = path.read_text(encoding="utf-8")
-        saved = json.loads(text)
-    except (ValueError, FileNotFoundError):
-        return False
-    if not isinstance(saved, dict) or "error" not in saved or saved["error"] is not None:
-        return False
-    print(text.rstrip("\n"), flush=True)
-    return True
+def _launch(args: argparse.Namespace, run: _Run, options: runner_options.Options, content: spec.TaskContent, state: Path) -> int:
+    run.trial = replace(run.trial, env={**os.environ, **run.trial.env})
+    run.env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()
+    if missing := harness.seat_problems(run.seat_models, run.env):
+        raise ValueError("; ".join(missing))
+    run.scripted = harness.scripted_path(options.scripted, run.root, run.trial.task_dir, content, run.seats, run.base_mode)
+    if args.skip_existing:
+        if os.path.lexists(run.out_dir):
+            raise ValueError(runner_options.REFUSAL)
+    elif run.out_dir.exists():
+        run.out_dir.rename(state / f"previous-{secrets.token_hex(8)}")
+    run.out_dir.mkdir()
+    outcome = _execute(run)
+    summary = _summary(args, run, outcome, round(time.monotonic() - run.started, 2))
+    summary["run_options_sha256"] = options.expected["run_options_sha256"]
+    text = json.dumps(summary, indent=2, sort_keys=True)
+    _atomic_text(run.out_dir / "summary.json", text + "\n")
+    print(text, flush=True)
+    _maybe_ingest(args.db or str(run.out_dir.parent / "repo_suites.db"), run.out_dir)
+    return 130 if outcome["interrupted"] else int(outcome["error"] is not None)
 
 
-def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
+def _dispatch(args: argparse.Namespace, run: _Run, options: runner_options.Options, content: spec.TaskContent) -> int:
+    if args.skip_existing and runner_options.print_existing(run.out_dir, options):
+        return 0
+    state = run.out_dir.parent / ".runner-state" / args.label
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f"trial label already in use: {args.label!r}") from None
+        if args.skip_existing and runner_options.print_existing(run.out_dir, options):
+            return 0
+        return _launch(args, run, options, content, state)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(None if argv is None else list(argv))
+    label = args.label
+    if label in ("", ".", "..", ".runner-state") or Path(label).name != label:
+        raise ValueError(f"invalid output label: {label!r}")
+    out_dir = Path(args.out_root).resolve() / label
     if not 0 < args.timeout <= 86400:
         raise ValueError(f"--timeout must be in (0, 86400]: {args.timeout}")
     contents = {content.name: content for content in builder.all_contents()}
@@ -548,45 +576,11 @@ def _run_new(args: argparse.Namespace, out_dir: Path, state: Path) -> int:
     seat_models = _mode_models(args.mode, seats, raw_specs)
     if args.preflight:
         return _preflight(seat_models, args)
-    env = dict(os.environ) if args.no_scrub_env else _scrubbed_env()
-    if missing := harness.seat_problems(seat_models, env):
-        raise ValueError("; ".join(missing))
-    overlay = Path(args.omp_overlay) if args.omp_overlay and Path(args.omp_overlay).is_file() else None
-    if out_dir.exists():
-        out_dir.rename(state / f"previous-{secrets.token_hex(8)}")
-    out_dir.mkdir()
-    run_id = f"rs-pilot-{secrets.token_hex(8)}"
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="rs-pilot-", ignore_cleanup_errors=True) as raw:
         root = Path(raw).resolve()
-        trial = _make_trial(root, content, base_mode, run_id)
-        scripted = harness.scripted_path(args.scripted, root, trial.task_dir, content, seats, base_mode)
-        run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, env, overlay,
-                   args.agents, args.compact, scripted)
-        outcome = _execute(run)
-    summary = _summary(args, run, outcome, round(time.monotonic() - started, 2))
-    text = json.dumps(summary, indent=2, sort_keys=True)
-    _atomic_text(out_dir / "summary.json", text + "\n")
-    print(text, flush=True)
-    _maybe_ingest(args.db or str(out_dir.parent / "repo_suites.db"), out_dir)
-    return 130 if outcome["interrupted"] else int(outcome["error"] is not None)
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(None if argv is None else list(argv))
-    label = args.label
-    if label in ("", ".", "..", ".runner-state") or Path(label).name != label:
-        raise ValueError(f"invalid output label: {label!r}")
-    out_dir = Path(args.out_root).resolve() / label
-    if args.skip_existing and _print_existing(out_dir):
-        return 0
-    state = out_dir.parent / ".runner-state" / label
-    state.mkdir(parents=True, exist_ok=True)
-    with (state / "lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError(f"trial label already in use: {label!r}") from None
-        if args.skip_existing and _print_existing(out_dir):
-            return 0
-        return _run_new(args, out_dir, state)
+        trial = _make_trial(root, content, base_mode, f"rs-pilot-{secrets.token_hex(8)}")
+        options = runner_options.prepare(args, content, base_mode, seat_models, root, trial.task_dir)
+        run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, {},
+                   options.overlay, args.agents, args.compact, started=started)
+        return _dispatch(args, run, options, content)

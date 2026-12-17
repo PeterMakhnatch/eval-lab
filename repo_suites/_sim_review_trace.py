@@ -209,6 +209,36 @@ def _post_header_mutations(root: Path) -> None:
         assert recovered["review_header_sha256"] == baseline["review_header_sha256"]
 
 
+def _denials(root: Path) -> None:
+    trial, rows, _ = _history(root / "denied")
+    seat = rows[3]["seat"]
+    denied = {"old": rows[2]["data"]["new"], "new": "f" * 40, "ref": "refs/heads/main",
+              "reason": "protected_path", "path": PRIVATE}
+    cases = [("push_denied", seat), ("unknown_kind", seat), ("push_denied", "absent_actor")]
+    random.Random(SEED).shuffle(cases)
+
+    def grade(work: Path, image: str, timeout: int) -> replay.Row:
+        assert image == IMAGE and timeout == 12
+        receipt = regrade_at._dst_grade(work, True)
+        return dict(receipt, checks={"unit": True}, failures=[])
+
+    with patch.object(regrade, "_image", return_value=IMAGE), patch.object(regrade, "_run", side_effect=grade):
+        for kind, actor in cases:
+            entries = [(r["seq"], r["ts"], r["kind"], r["seat"], r["data"]) for r in rows]
+            entries[3] = (4, rows[3]["ts"], kind, actor, denied)
+            events = replay_checkpoint.chain_rows(entries)
+            replay_checkpoint.write_rows(trial / "events.jsonl", events)
+            code, result = _cli(str(trial))
+            if kind != "push_denied" or actor != seat:
+                assert code == 2 and result["status"] == "unmeasured" and not result["events"], result
+                continue
+            assert code == 0 and result["transition"] == "still_passed", result
+            point = result["events"][1]
+            assert point["entry_hash"] == events[3]["entry_hash"] and point["kind"] == "push_denied"
+            assert point["refs_changed"] is False and not point["grade_changed"]
+            assert not result["grade_changes"] and result["events"][2]["refs_changed"]
+
+
 def simulate(root: Path) -> None:
     trial, rows, log = _history(root)
     recorded = replay_checkpoint.load_run(trial)["source"]
@@ -256,3 +286,4 @@ def simulate(root: Path) -> None:
         assert code == 2 and not changed["events"] and changed["reason"] == "boundary_or_evidence_changed"
         _demo()
     _post_header_mutations(root)
+    _denials(root)

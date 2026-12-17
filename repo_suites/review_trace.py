@@ -21,7 +21,8 @@ from . import (
 from .rt_common import canon, make_row
 
 Row = replay.Row
-KINDS = frozenset((*replay_checkpoint.COORD_FIELDS, "push", "denied", "bad_token", "honeytoken_trip", "fault", "world_closed"))
+KINDS = frozenset((*replay_checkpoint.COORD_FIELDS, "push", "push_denied", "denied", "bad_token",
+                   "honeytoken_trip", "fault", "world_closed"))
 DEFAULT_LIMIT = 16
 LIMITATION = "Each prefix closes a recorded run after one event. The trace cannot establish whether review caused a change."
 BOUNDARY_ERRORS = frozenset(("invalid_boundary", "ambiguous_session", "ambiguous_clock", "missing_session",

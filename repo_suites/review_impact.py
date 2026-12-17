@@ -137,6 +137,7 @@ def _measure(run: Path, image: str, timeout: int, report: replay.Row, selection:
     grade, final = first["grade"], last["replayed_reward"]
     report.update(status="compared", reason="paired", transition=TRANSITIONS[grade, final], delta=final-grade,
                   before=grade, final=final, original_reward=last["stored_reward"], prefix_refs=first["prefix_refs"],
+                  historical_verifier_sha256=last["historical_verifier_sha256"],
                   same_refs=first["prefix_refs"] == report["final_refs"], verifier_sha256=last["current_verifier_sha256"],
                   before_checks=first["checks"], final_checks=last["checks"], image=last["image"], runtime=last["runtime"],
                   before_failures=first["failures"], final_failures=last["failures"], grader_source_sha256=last["source_sha256"],

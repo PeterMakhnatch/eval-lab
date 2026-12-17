@@ -12,9 +12,13 @@ def render(report: Row, cases: list[Row]) -> str:
 BODY = """
 <header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Recorded trials</div>
 <h1>What changed after review?</h1>
-<p>The first grade uses the last event before review. The second uses the final submission. Both use the same verifier.</p>
+<p>The current verifier grades the last event before the inferred review start and the final submission.</p>
 <p id="coverage"></p><p id="duplicates" hidden></p><div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect this local report.</noscript>
+<section id="history" aria-labelledby="history-title" hidden>
+<h2 id="history-title">Did the final replay match the recorded grade?</h2>
+<p id="historical-count"></p><p id="directions"></p>
+</section>
 <details id="omissions"><summary id="excluded"></summary><div id="reasons"></div></details>
 <section aria-labelledby="heading">
 <div class="controls"><h2 id="heading">Inspect the evidence</h2><button id="reset">Clear filters</button></div>
@@ -31,6 +35,8 @@ Batch positions start at 1. The report reads saved receipts and does not rerun c
 """
 
 EXTRA = """
+#history{border-left:3px solid var(--warm);padding:3px 16px;margin:14px 0 26px}
+#history p,#history h2{margin:5px 0}#history h2{font-size:1.04rem}#directions{font-size:.9rem}
 .fields{grid-template-columns:1fr 1.35fr 1.4fr}#results .state{font-weight:650}
 #results .readout p{overflow-wrap:anywhere}#results summary small{text-align:right}
 #results .regressed,#duplicates,#results .twin{color:var(--warm)}
@@ -46,6 +52,8 @@ const {summary:s,cases}=JSON.parse(byId("receipts").textContent);
 const fmt=x=>x.toLocaleString("en-US");
 const outcome=x=>x===1?"Pass":x===0?"Fail":"Missing";
 const changed=r=>r.before!==r.final;
+const scored=r=>r.original_reward===0||r.original_reward===1;
+const mismatch=r=>scored(r)&&r.original_reward!==r.final;
 const hidden=r=>!changed(r)&&r.changed;
 const labels={"review-loop":"Code review","falsify-loop":"Solo + probes","team-falsify":"Team + probes"};
 const dup=s.duplicate_evidence||{repeated:[]},twins=new Map();
@@ -54,6 +62,7 @@ for(const g of dup.repeated)for(const p of g.positions)twins.set(p,g);
 const groups=[
  ["changed","Grade changed",changed],
  ["hidden","Same grade, different evidence",hidden],
+ ["mismatch","Recorded grade differs",mismatch],
  ["revised","Later push",r=>r.later>0],
  ["repeated","Repeated evidence",r=>twins.has(r.index)],
  ["all","All compared",()=>true]
@@ -82,7 +91,18 @@ function setup(){
    ". Distinct records with a grade · "+fmt(dup.unique_compared)+" · Pass → Fail "+fmt(u.regressed)+" · Fail → Pass "+fmt(u.improved)+
    " · Pass → Pass "+fmt(u.still_passed)+" · Fail → Fail "+fmt(u.still_failed)+" · Excluded due to conflicting evidence "+fmt(dup.conflicting)+".";
  }
+ const h=s.historical_parity;
+ if(h&&s.compared){
+  const d=h.directions;
+  byId("history").hidden=false;
+  byId("historical-count").textContent=fmt(h.matched)+" matched · "+fmt(h.mismatched)+" differed · "+
+    fmt(h.unavailable)+" missing recorded grade";
+  byId("directions").textContent=h.available?
+    "Recorded fail, replay pass "+fmt(d.recorded_0_replayed_1)+" · Recorded pass, replay fail "+fmt(d.recorded_1_replayed_0)+
+    ". This comparison alone cannot explain a change.":"These receipts only support the before and after comparison.";
+ }
  for(const [key,label,test] of groups){
+  if(key==="mismatch"&&!h?.available)continue;
   if(key==="repeated"&&!twins.size)continue;
   const b=add(byId("cells"),"button",label+" · "+fmt(cases.filter(test).length));
   b.dataset.key=key;b.onclick=()=>{active=key;refresh()};
@@ -113,9 +133,13 @@ function show(r){
  const card=add(byId("results"),"details"),title=add(card,"summary");
  const grade=outcome(r.before)+" → "+outcome(r.final);
  add(title,"span",grade,"state "+(r.before>r.final?"regressed":changed(r)?"changed":""));
- add(title,"span",r.task);add(title,"small",labels[r.mode]+" · #"+r.index+(hidden(r)?" · Evidence changed":"")+(twins.has(r.index)?" · Repeated evidence":""));
+ add(title,"span",r.task);add(title,"small",labels[r.mode]+" · #"+r.index+(hidden(r)?" · Evidence changed":"")+(twins.has(r.index)?" · Repeated evidence":"")+
+   (mismatch(r)?" · Recorded grade differs":""));
  const box=add(card,"div",undefined,"readout");
  add(box,"p","Event "+r.seq+" · "+r.kind+" · Later pushes "+r.later+" · "+(r.same?"Same Git references":"Git references changed"));
+ const history=r.historical_verifier?(r.historical_verifier===r.verifier?
+  "Same verifier fingerprint":"Different verifier fingerprint"):"No recorded verifier fingerprint in receipt";
+ add(box,"p","Recorded "+outcome(r.original_reward)+" · Final replay "+outcome(r.final)+" · "+history,mismatch(r)?"twin":undefined);
  const twin=twins.get(r.index);
  if(twin)add(box,"p","Same events and Git bundle as "+positions(twin.positions.filter(p=>p!==r.index))+
   (twin.conflicts.length?" · Differences in "+twin.conflicts.join(", "):" · Same grade evidence"),"twin");
@@ -141,6 +165,7 @@ function draw(){
  const count=selected.length,pages=Math.max(1,Math.ceil(count/limit));
  page=Math.min(Math.max(0,page),pages-1);byId("results").replaceChildren();
  byId("count").textContent=label+" · "+fmt(count)+" matching "+(count===1?"trial":"trials");
+ if(active==="mismatch")add(byId("results"),"p","Row arrows still compare before review with the final replay. Open a row to see the recorded grade.");
  if(active==="hidden")add(byId("results"),"p","The grade stayed the same. At least one check result or failure reason changed.");
  if(!count)add(byId("results"),"p",cases.length?"No results for these filters.":"No measured pairs. Inspect the exclusions above.");
  for(const row of selected.slice(page*limit,page*limit+limit))show(row);

@@ -22,6 +22,9 @@ from .rt_common import canon, sha256_text
 
 Row = dict[str, Any]
 OUTCOMES = tuple(review_impact.TRANSITIONS.values())
+PARITY = {(0, 0): "recorded_0_replayed_0", (0, 1): "recorded_0_replayed_1",
+          (1, 0): "recorded_1_replayed_0", (1, 1): "recorded_1_replayed_1"}
+PARITY_DIRECTIONS = tuple(PARITY.values())
 
 
 def _details(row: Row, prefix: str, score: int) -> tuple[Row, list[str]]:
@@ -60,7 +63,17 @@ def _case(row: Row) -> Row:
     change = row.get("delta", final - before)
     if type(change) not in (int, float) or change != final - before:
         raise ValueError("inconsistent grade change")
+    previous = row.get("historical_verifier_sha256")
+    if previous is not None and not regrade_diff._digest(previous):
+        raise ValueError("invalid recorded verifier fingerprint")
+    recorded = replay._reward_value(row["original_reward"]) if "original_reward" in row else None
+    if "original_reward" in row and recorded is None:
+        raise ValueError("invalid original reward")
+    original = None if recorded is None else int(recorded)
+    assert original is None or original in (0, 1)
+    parity = "unavailable" if original is None else PARITY[original, final]
     return {"index": row["batch"]["index"], "task": task, "mode": mode, "before": before, "final": final,
+            "original_reward": original, "historical_parity": parity, "historical_verifier": previous,
             "seq": seq, "kind": kind, "later": pushes, "same": row["same_refs"], "transition": row["transition"],
             "left": left, "right": right, "first": first, "last": last, "changed": left != right or first != last,
             "key": files["summary.json"], "event": row["selected_event_hash"], "verifier": row["verifier_sha256"]}
@@ -81,6 +94,24 @@ def _runtime(row: Row) -> str:
     if row["same_refs"] != (left == right) or (row["later_pushes"] == 0 and left != right):
         raise ValueError("inconsistent Git references")
     return canon([row["grader_source_sha256"], image, runtime])
+
+
+def _historical_parity(cases: Sequence[Row]) -> Row:
+    counts = Counter(case["historical_parity"] for case in cases)
+    unavailable, available = counts["unavailable"], len(cases) - counts["unavailable"]
+    matched = counts[PARITY[0, 0]] + counts[PARITY[1, 1]]
+    mismatched = counts[PARITY[0, 1]] + counts[PARITY[1, 0]]
+    assert available == matched + mismatched and available + unavailable == len(cases)
+    return {"available": available, "unavailable": unavailable, "matched": matched, "mismatched": mismatched,
+            "directions": {key: counts[key] for key in PARITY_DIRECTIONS}}
+
+
+def _parity_text(parity: Row) -> str:
+    if not parity["available"]:
+        return f"historical_parity available=0 unavailable={parity['unavailable']}"
+    directions = " ".join(f"{key}={parity['directions'][key]}" for key in PARITY_DIRECTIONS)
+    return (f"historical_parity available={parity['available']} unavailable={parity['unavailable']} "
+            f"matched={parity['matched']} mismatched={parity['mismatched']} {directions}")
 
 
 def summarize(source: Path) -> tuple[Row, list[Row]]:
@@ -109,7 +140,7 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
             reason = row.get("reason")
             if not isinstance(reason, str) or not re.fullmatch("[a-z_0-9]{1,128}", reason):
                 raise ValueError("invalid exclusion reason")
-            if row.get("before", 0) is not None or row.get("final", 0) is not None:
+            if row.get("before", 0) is not None or row.get("final", 0) is not None or row.get("original_reward") is not None:
                 raise ValueError("unmeasured receipt with a score")
             reasons[reason] += 1
             if pair is not None:
@@ -120,12 +151,14 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
         raise ValueError("batch combines different grader builds or runtimes")
     counts = Counter(r["transition"] for r in cases)
     hidden = sum(r["changed"] and r["before"] == r["final"] for r in cases)
+    parity = _historical_parity(cases)
     report: Row = {"schema": "repo_suites.review-report.v1", "directories": len(raw), "compared": len(cases),
                     "unmeasured": reasons.total(), "reasons": dict(reasons), "later_push": sum(r["later"] > 0 for r in cases),
                     "outcomes": {key: counts[key] for key in OUTCOMES}, "same_score_changed_checks_or_failures": hidden,
-                    "distinct_summaries": len({r["key"] for r in cases}),
+                    "distinct_summaries": len({r["key"] for r in cases}), "historical_parity": parity,
                     "duplicate_evidence": review_duplicates.breakdown(entries, OUTCOMES, len(raw) - len(entries))}
     assert len(raw) == counts.total() + reasons.total()
+    assert parity["available"] + parity["unavailable"] == len(cases)
     assert report["duplicate_evidence"]["unique_compared"] <= len(cases)
     return report, cases
 
@@ -142,7 +175,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _regrade_html.write_new(regrade_batch._path(args.html), _review_html.render(report, cases))
     counts = report["outcomes"]
     text = (f"compared={len(cases)} unmeasured={report['unmeasured']} improved={counts['improved']} "
-            f"regressed={counts['regressed']} same_score_different_evidence={report['same_score_changed_checks_or_failures']}")
+            f"regressed={counts['regressed']} same_score_different_evidence={report['same_score_changed_checks_or_failures']}\n"
+            + _parity_text(report["historical_parity"]))
     extra = review_duplicates.text(report["duplicate_evidence"])
     print(canon(report) if args.json else text + ("\n" + extra if extra else ""))
     return 0
@@ -205,6 +239,48 @@ def _dst_duplicates(source: Path, seed: int, identity: str, rng: random.Random) 
     assert '"positions":[3,8]' in body and "private-directory-" not in body
 
 
+def _dst_parity(source: Path, old_source: Path, rows: list[Row], seed: int, rng: random.Random) -> None:
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    def capture(argv: list[str]) -> str:
+        stream = StringIO()
+        with redirect_stdout(stream):
+            assert main(argv) == 0
+        return stream.getvalue().strip()
+
+    head = "compared=5 unmeasured=1 improved=1 regressed=1 same_score_different_evidence=1"
+    assert capture([str(old_source)]).splitlines() == [head, "historical_parity available=0 unavailable=5"]
+    expected: list[int | None] = [1, 0, 1, 0, None] if seed % 2 else [0, 1, 0, 1, None]
+    mixed = [dict(row, original_reward=val) if val is not None else dict(row)
+             for row, val in zip(rows[:5], expected, strict=True)] + [dict(rows[5])]
+    source.write_text("".join(canon(row) + "\n" for row in rng.sample(mixed, len(mixed))), encoding="utf-8")
+    stats, cases = summarize(source)
+    assert stats["outcomes"] == {"still_failed": 2, "still_passed": 1, "regressed": 1, "improved": 1}
+    assert stats["historical_parity"] == {"available": 4, "unavailable": 1, "matched": 2, "mismatched": 2, "directions": dict.fromkeys(PARITY_DIRECTIONS, 1)}
+    by_idx = {case["index"]: case for case in cases}
+    for idx, orig in enumerate(expected, 1):
+        case = by_idx[idx]
+        assert case["original_reward"] == orig and case["historical_parity"] == ("unavailable" if orig is None else PARITY[orig, case["final"]])
+    assert capture([str(source)]).splitlines() == [head, (
+        "historical_parity available=4 unavailable=1 matched=2 mismatched=2 "
+        "recorded_0_replayed_0=1 recorded_0_replayed_1=1 recorded_1_replayed_0=1 recorded_1_replayed_1=1")]
+    assert capture([str(source), "--json"]) == canon(stats)
+    extra = seed % 2
+    full = [*mixed[:4], dict(rows[4], original_reward=extra), dict(rows[5])]
+    source.write_text("".join(canon(row) + "\n" for row in full), encoding="utf-8")
+    full_stats, full_cases = summarize(source)
+    dirs = {key: 1 + int(key == PARITY[extra, 0]) for key in PARITY_DIRECTIONS}
+    assert full_stats["historical_parity"] == {"available": 5, "unavailable": 0, "matched": 3 - extra, "mismatched": 2 + extra, "directions": dirs}
+    body = _review_html.render(full_stats, full_cases)
+    assert "private-directory-" not in body and "Recorded grade differs" in body
+    _dst_bad(source, [{**rows[0], "historical_verifier_sha256": "wrong"}, *rows[1:]])
+    assert _case(dict(rows[0], historical_verifier_sha256="e" * 64))["historical_verifier"] == "e" * 64
+    for value in rng.sample([None, True, False, 0.5, 2, -1, "1"], 7):
+        _dst_bad(source, [{**rows[0], "original_reward": value}, *rows[1:]])
+    _dst_bad(source, [*rows[:-1], {**rows[-1], "original_reward": 0}])
+
+
 def _dst_run(root: Path, seed: int) -> None:
     rng = random.Random(seed)
     root.mkdir(parents=True)
@@ -218,12 +294,14 @@ def _dst_run(root: Path, seed: int) -> None:
     assert stats["outcomes"] == {"still_failed": 2, "still_passed": 1, "regressed": 1, "improved": 1}
     assert stats["same_score_changed_checks_or_failures"] == 1 and stats["later_push"] == 5
     assert stats["reasons"] == {"incomplete_review": 1}
+    assert stats["historical_parity"] == {"available": 0, "unavailable": 5, "matched": 0, "mismatched": 0, "directions": dict.fromkeys(PARITY_DIRECTIONS, 0)}
     assert len(cases) == 5 and cases[0]["changed"] and not cases[4]["changed"]
     unique = stats["duplicate_evidence"]
     assert unique["repeated"] == [] and unique["unique_outcomes"] == stats["outcomes"] and unique["conflicting"] == 0
     assert unique["unique_compared"] == 5 and unique["unmeasured_without_fingerprint"] == 1
     assert review_duplicates.text(unique) == ""
     _dst_duplicates(root / "copies.jsonl", seed, identity, random.Random(seed + 1))
+    _dst_parity(root / "parity.jsonl", source, rows, seed, random.Random(seed + 2))
     cases[0]["first"] = ["</script><title>test</title>"]
     body = _review_html.render(stats, cases)
     assert "private-directory-" not in body and "</script><title>" not in body and "Content-Security-Policy" in body
@@ -256,6 +334,7 @@ def _dst_run(root: Path, seed: int) -> None:
     source.write_text(canon({**rows[-1], "batch": {"size": 1, "index": 1, "id": identity}}), encoding="utf-8")
     empty, none = summarize(source)
     assert not none and empty["unmeasured"] == 1 and empty["compared"] == 0
+    assert empty["historical_parity"] == {"available": 0, "unavailable": 0, "matched": 0, "mismatched": 0, "directions": dict.fromkeys(PARITY_DIRECTIONS, 0)}
 
 
 def run_dst(root: Path) -> None:

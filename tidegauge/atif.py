@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -131,6 +132,43 @@ def parse_trajectory(path: Path, data: Mapping[str, Any]) -> Trajectory:
         last_step_at=_latest(steps),
         marked_complete=bool(acted) and _completes(acted[-1]),
     )
+
+
+def unlisted_seat_logs(trial_dir: Path, seats: tuple[str, ...]) -> tuple[str, ...] | None:
+    assert seats
+    roster = frozenset(seats)
+    root = trial_dir / "seats"
+    if root.is_symlink():
+        return None
+    pending: list[tuple[str, Path]] = []
+    found: set[str] = set()
+    remaining = 4096
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                remaining -= 1
+                if remaining < 0:
+                    return None
+                if entry.name in roster or not entry.is_dir(follow_symlinks=False):
+                    continue
+                agent = Path(entry.path) / "agent"
+                if not agent.is_symlink() and agent.is_dir():
+                    pending.append((entry.name, agent))
+        while pending:
+            seat, folder = pending.pop()
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0:
+                        return None
+                    if entry.is_file(follow_symlinks=False):
+                        found.add(seat)
+                    elif entry.is_dir(follow_symlinks=False):
+                        pending.append((seat, Path(entry.path)))
+    except OSError:
+        return None
+    assert found.isdisjoint(roster)
+    return tuple(sorted(found))
 
 
 def read_trajectory(

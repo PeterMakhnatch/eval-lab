@@ -22,5 +22,11 @@
     "step": "all-invalid/score/json",
     "invariant": "documented-exit",
     "known": false
+  },
+  {
+    "seed": 320321,
+    "step": "adversarial/seat-evidence",
+    "invariant": "detect-logs-outside-roster",
+    "known": false
   }
 ]

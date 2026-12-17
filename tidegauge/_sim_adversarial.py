@@ -538,6 +538,36 @@ def _ordering(paths: list[Path], require: Require) -> None:
         _require(require, f"adversarial/order/{label}", "opposite-directory-orders-produce-identical-bytes", output == reverse[label])
 
 
+def _roster_evidence(seed: int, root: Path, require: Require) -> None:
+    from tidegauge.sim_fixture import TrialSpec, write_trial
+
+    step = "adversarial/seat-evidence"
+    write_trial(root, TrialSpec("handoff", 0, 1.0, 2))
+    path = root / "result.json"
+    result = json.loads(path.read_bytes())
+    omitted = Random(f"{seed}:omit").randrange(2)
+    seat = result["seat_results"].pop(omitted)["seat"]
+    result["config"]["participants"].pop(omitted)
+    _write_json(path, result)
+    agent = root / "seats" / seat / "agent"
+    marker = agent / "trajectory.json"
+    extra = root / "seats" / "helper" / "agent"
+    extra.mkdir(parents=True)
+    (extra / "oracle.txt").write_bytes(b"contribution")
+    text, encoded = _cli_outputs("audit", [root], ("--strict",))
+    rows = [f for f in json.loads(encoded[1])["findings"] if f["code"] == "unlisted-seat-logs"]
+    matched = len(rows) == 1 and rows[0]["detail"]["unlisted_seats"] == sorted([seat, "helper"])
+    _require(require, step, "detect-logs-outside-roster", matched and text[0] == encoded[0] == 1, rows)
+    _require(require, step, "preserve-recorded-score", load_arm(root).trials[0].reward == 1.0)
+    target = root.parent / "elsewhere"
+    extra.rename(target)
+    marker.unlink()
+    extra.symlink_to(target, target_is_directory=True)
+    marker.symlink_to(target / "oracle.txt")
+    clean, report = _cli_outputs("audit", [root], ("--strict",))
+    _require(require, step, "ignore-links-and-empty-directories", clean[0] == report[0] == 0, clean[1])
+
+
 def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require) -> None:
     assert 0 <= seed < 2**64 and root.is_dir()
     rng = Random(f"{seed}:adversarial")
@@ -555,3 +585,4 @@ def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require) ->
     _compare_report(paths, report_fn, require_fn)
     _decompose_report(paths, kinds, report_fn, require_fn)
     _ordering(paths, require_fn)
+    _roster_evidence(seed, home / "roster", require_fn)

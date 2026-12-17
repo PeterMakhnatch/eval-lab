@@ -4,7 +4,8 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from tidegauge.agent_system import read_system
-from tidegauge.model import Arm
+from tidegauge.atif import unlisted_seat_logs
+from tidegauge.model import Arm, Trial
 
 MAX_PROBLEMS = 100_000
 
@@ -14,12 +15,37 @@ def _reason(problem: Mapping[str, Any]) -> str:
     return str(value) if value else "invalid AgentSystem evidence"
 
 
+def _unlisted_logs(trial: Trial, arm: str, finding: Callable[..., Any]) -> list[Any]:
+    if not trial.seats:
+        return []
+    names = unlisted_seat_logs(trial.path, trial.seats)
+    detail = {"trial": trial.trial_name, "path": str(trial.path), "reward": trial.reward}
+    if names is None:
+        return [finding(
+            "seat-log-scan-incomplete", "warn",
+            f"Could not check all seat logs in {trial.trial_name}. Check directory access, links and size.",
+            arm, detail,
+        )]
+    if not names:
+        return []
+    listed = ", ".join(ascii(name) for name in names[:8])
+    return [finding(
+        "unlisted-seat-logs", "warn",
+        f"Trial {trial.trial_name} has agent files for seats outside the recorded roster ({listed}). "
+        "Check whether the verifier used files from an earlier run.",
+        arm, {**detail, "reported_seats": list(trial.seats), "unlisted_seats": list(names)},
+    )]
+
+
 def check_arm(arm: Arm, finding: Callable[..., Any]) -> list[Any]:
     findings = []
     for trial in arm.trials:
         system_dir = trial.path / "system"
         has_system = system_dir.is_dir() or system_dir.is_symlink()
-        if (trial.path / "seats").is_dir() or (not trial.seats and not has_system):
+        if (trial.path / "seats").is_dir():
+            findings.extend(_unlisted_logs(trial, arm.name, finding))
+            continue
+        if not trial.seats and not has_system:
             continue
         report = read_system(trial.path)
         if report is None:

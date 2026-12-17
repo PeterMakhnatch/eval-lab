@@ -151,12 +151,15 @@ def _measure(run: Path, image: str, timeout: int, start: int | None, limit: int,
     report.update(reason="invalid_receipt", failed_event=len(rows))
     closed = _closed(run, pinned, timeout, info)
     points = _points(run, timeout, selection, rows, closed, report)
-    _require(review_impact._locate(run, start) == selection, "boundary_or_evidence_changed")
-    _require(regrade.guest.source_digest(Path(__file__).parent) == closed["source_sha256"], "grader_changed")
     changes = [p["event"] for p in points if p["grade_changed"]]
     before, final = points[0]["grade"], points[-1]["grade"]
+    transition = review_impact.TRANSITIONS[before, final]
+    report["reason"] = "invalid_record"
+    _require(review_impact._locate(run, start) == selection, "boundary_or_evidence_changed")
+    report["reason"] = "grader_changed"
+    _require(regrade.guest.source_digest(Path(__file__).parent) == closed["source_sha256"], "grader_changed")
     report.update(status="traced", reason="complete", events=points, before=before, final=final,
-                  transition=review_impact.TRANSITIONS[before, final], original_reward=closed["stored_reward"],
+                  transition=transition, original_reward=closed["stored_reward"],
                   first_grade_change=changes[0] if changes else None, grade_changes=changes, reversals=changes[1:],
                   image=pinned, runtime=closed["runtime"], grader_source_sha256=closed["source_sha256"],
                   verifier_sha256=closed["current_verifier_sha256"], task_sha256=info["task_sha256"],

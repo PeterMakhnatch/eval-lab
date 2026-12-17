@@ -34,17 +34,23 @@ def _session(run: Path, role: str) -> tuple[float, str]:
             line = stream.readline(8193)
             if len(line) > 8192 or not line.endswith(b"\n"):
                 break
-            row = json.loads(line, object_pairs_hook=replay_prepare.unique_fields)
+            try:
+                row = json.loads(line, object_pairs_hook=replay_prepare.unique_fields)
+            except (ValueError, RecursionError):
+                break
             if not isinstance(row, dict):
                 break
             if row.get("type") == "title" and idx == 0:
                 continue
             if row.get("type") != "session" or not isinstance(row.get("timestamp"), str):
                 break
-            opened = datetime.fromisoformat(row["timestamp"])
-            if opened.tzinfo is None:
+            try:
+                opened = datetime.fromisoformat(row["timestamp"])
+                if opened.tzinfo is None:
+                    break
+                return opened.timestamp(), hashlib.sha256(line).hexdigest()
+            except (ValueError, OverflowError, OSError):
                 break
-            return opened.timestamp(), hashlib.sha256(line).hexdigest()
     raise ValueError("invalid_session_header")
 
 

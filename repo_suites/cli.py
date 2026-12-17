@@ -91,6 +91,19 @@ SUPPORT = (
 )
 
 
+OFFLINE = ("handoff-audit", "review-report", "regrade-diff", "replay-checkpoint", "replay-prepare")
+CONTAINER = ("review-impact", "review-trace", "regrade", "regrade-at", "regrade-batch", "docker-smoke")
+SUPPORT_GROUPS = (
+    ("Inspect saved evidence offline", OFFLINE),
+    ("Regrade or run checks in Docker", CONTAINER),
+    ("Generate, monitor and maintain runs", tuple(name for name in SUPPORT if name not in OFFLINE + CONTAINER)),
+)
+assert len(SUPPORT) == len(set(SUPPORT))
+assert set(OFFLINE + CONTAINER) <= set(SUPPORT)
+assert {name for name, _ in PRODUCT}.isdisjoint(SUPPORT)
+assert {name for name, _ in PRODUCT} | set(SUPPORT) == set(MODULES) | {"generate"}
+
+
 def entry_points() -> list[tuple[tuple[str, ...], str]]:
     points = [((command,), module) for command, module in sorted(MODULES.items())]
     return points + [(("verify", report), module) for report, module in sorted(REPORTS.items())]
@@ -100,9 +113,11 @@ def usage() -> str:
     width = max(len(name) for name, _ in PRODUCT)
     lines = ["usage: python -m repo_suites <command> [args]", "", "Commands:"]
     lines.extend(f"  {name.ljust(width)}  {text}" for name, text in PRODUCT)
-    lines.extend(("", "Supporting: " + ", ".join(SUPPORT)))
-    lines.extend(("Warehouse reports, as verify <report> --db DB: " + ", ".join(sorted(REPORTS)), "",
-                  "Run python -m repo_suites <command> --help for its options."))
+    for label, commands in SUPPORT_GROUPS:
+        lines.extend(("", label, "  " + ", ".join(commands)))
+    lines.extend(("", "Warehouse reports under verify <report>", "  " + ", ".join(sorted(REPORTS)), "",
+                  "Use help <command> or help verify <report> to see the options.",
+                  "Try python -m repo_suites handoff-audit --demo with Git and no Docker."))
     return "\n".join(lines) + "\n"
 
 
@@ -198,6 +213,40 @@ def _generate(argv: Sequence[str]) -> int:
     return 0
 
 
+def _run_module_help(module_name: str) -> int:
+    assert module_name in MODULES.values() or module_name in REPORTS.values()
+    module = importlib.import_module("." + module_name, __package__)
+    try:
+        result = module.main(["--help"])
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return code if type(code) is int else 2
+    return int(result or 0)
+
+
+def _help(rest: Sequence[str]) -> int:
+    if not rest or (len(rest) == 1 and rest[0] in ("help", "-h", "--help")):
+        sys.stdout.write(usage())
+        return 0
+    if len(rest) == 1:
+        target = rest[0]
+        if target == "generate":
+            _parser().print_help(sys.stdout)
+            return 0
+        module = MODULES.get(target)
+        if module is not None:
+            return _run_module_help(module)
+        raise UsageError(f"unknown command: {target}")
+    if len(rest) == 2 and rest[0] == "verify" and rest[1] in REPORTS:
+        return _run_module_help(REPORTS[rest[1]])
+    topic = " ".join(rest[:4])
+    if len(rest) > 4:
+        topic += " ..."
+    raise UsageError(f"unknown command: {topic}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -205,7 +254,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(usage())
             return 2
         command, rest = args[0], args[1:]
-        if command in ("-h", "--help", "help"):
+        if command == "help":
+            return _help(rest)
+        if command in ("-h", "--help"):
             sys.stdout.write(usage())
             return 0
         if command == "generate":

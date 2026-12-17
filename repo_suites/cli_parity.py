@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import random
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import redirect_stderr, redirect_stdout
@@ -228,7 +229,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0 if report["ok"] else 1
 
 
+def _help_simulation(seed: int) -> None:
+    rng = random.Random(seed)
+    entries = [list(prefix) for prefix, _ in cli.entry_points()] + [["generate"]]
+    assert 1 < len(entries) <= MAX_MODULES + 1
+    rng.shuffle(entries)
+    for args in entries:
+        code, out, err = _capture(["help", *args])
+        direct, problems = StringIO(), StringIO()
+        with redirect_stdout(direct), redirect_stderr(problems):
+            try:
+                original = cli.main([*args, "--help"])
+            except SystemExit as exc:
+                original = exc.code
+        assert original == code and out == direct.getvalue() and err == problems.getvalue(), (seed, args)
+    wrong = f"unknown-{rng.getrandbits(48):012x}"
+    for args in ([wrong], ["verify", wrong], ["verify", "compare", "--db", wrong], ["run", "--task", wrong]):
+        code, out, err = _capture(["help", *args])
+        assert code == 2 and not out and err.startswith("error: unknown command"), (seed, args)
+    assert _capture(["help"]) == _capture(["--help"])
+    assert "handoff-audit" in cli.OFFLINE and "review-impact" in cli.CONTAINER and "review-trace" in cli.CONTAINER
+
+
 def run_dst(root: Path) -> None:
+    _help_simulation(2026121706)
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
     report = verify_cli_parity(root / "direct")

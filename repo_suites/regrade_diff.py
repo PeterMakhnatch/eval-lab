@@ -17,6 +17,8 @@ MAX_ROWS, MAX_LINE, MAX_BYTES = 10_000, 64 << 10, 32 << 20
 SIDES = ("before", "after")
 CELLS = ("00", "01", "10", "11")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+ERROR_CODES = frozenset(("check_timeout", "timeout", "gates_exception", "verifier_exception", "verifier_error",
+                         "snapshot_mismatch", "base_mismatch", "wal_chain_broken"))
 Row = dict[str, Any]
 Key = tuple[str, str]
 
@@ -67,6 +69,30 @@ def _key(row: Row) -> Key | None:
     return (events, bundle) if _digest(events) and _digest(bundle) else None
 
 
+def _grading_problem(row: Row, scored: float) -> str:
+    expected = "equal_rewards" if row["status"] == "match" else "different_rewards"
+    if row.get("reason") != expected:
+        return "inconsistent_reason"
+    failures, checks = row.get("failures"), row.get("checks")
+    if not isinstance(failures, list) or len(failures) > 24 or not all(
+        isinstance(f, str) and 0 < len(f) <= 100 and f.isprintable() and f.strip() == f for f in failures
+    ):
+        return "invalid_failures"
+    if not isinstance(checks, dict) or len(checks) > 32 or not all(
+        0 < len(k) <= 64 and k.isprintable() and k.strip() == k and type(v) is bool for k, v in checks.items()
+    ):
+        return "invalid_checks"
+    if any(row.get(k) is not None for k in ("error_type", "error")) or any(
+        f.partition(":")[0] in ERROR_CODES for f in failures
+    ):
+        return "verifier_error"
+    if any(f.startswith("check_failed:") and checks.get(f.partition(":")[2]) is not False for f in failures):
+        return "inconsistent_checks"
+    if (scored == 1 and not checks) or bool(scored) != (not failures and all(checks.values())):
+        return "inconsistent_checks"
+    return ""
+
+
 def _problem(row: Row) -> str:
     if row.get("status") == "unmeasured":
         return "unmeasured" if row.get("replayed_reward") is None else "inconsistent_status"
@@ -78,6 +104,12 @@ def _problem(row: Row) -> str:
         return "inconsistent_status"
     if type(row.get("schema")) is not int or row["schema"] != 1 or "?" in _group(row):
         return "invalid_receipt"
+    if why := _grading_problem(row, scored):
+        return why
+    if "historical_verifier_sha256" not in row or (
+        row["historical_verifier_sha256"] is not None and not _digest(row["historical_verifier_sha256"])
+    ):
+        return "invalid_provenance"
     required = ("event_head", "summary_sha256", "config_sha256", "source_sha256", "current_verifier_sha256")
     if not all(_digest(row.get(k)) for k in required):
         return "invalid_provenance"
@@ -102,10 +134,24 @@ def _difference(a: Row, b: Row) -> str:
         return "runtime_changed"
     if a["files_sha256"]["reward.json"] != b["files_sha256"]["reward.json"]:
         return "recorded_reward_changed"
+    if a["historical_verifier_sha256"] != b["historical_verifier_sha256"]:
+        return "historical_verifier_changed"
     for key in ("stored_reward", "event_head", "base", "config_sha256", "summary_sha256"):
         if a[key] != b[key]:
             return key + "_changed"
     return ""
+
+
+def _mixed_builds(pairs: list[tuple[Row, Row]]) -> dict[Key, str]:
+    builds: dict[Key, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for pair in pairs:
+        fields = builds[_group(pair[0])]
+        for side, row in zip(SIDES, pair, strict=True):
+            fields[f"mixed_{side}_verifiers"].add(row["current_verifier_sha256"])
+            fields[f"mixed_{side}_task_definitions"].add(row["files_sha256"]["task.json"])
+            fields[f"mixed_{side}_sources"].add(row["source_sha256"])
+    return {key: next((why for why, digests in fields.items() if len(digests) > 1), "")
+            for key, fields in builds.items()}
 
 
 @dataclass
@@ -160,10 +206,12 @@ def compare(before: Path, after: Path) -> Row:
             continue
         pairs.append((a, b))
     runtimes = {(a["image"], *a["runtime"]) for a, _ in pairs}
+    mixed = _mixed_builds(pairs)
     for a, b in pairs:
-        if len(runtimes) > 1:
-            exclude(a, "before", "mixed_runtimes")
-            exclude(b, "after", "mixed_runtimes")
+        why = "mixed_runtimes" if len(runtimes) > 1 else mixed[_group(a)]
+        if why:
+            exclude(a, "before", why)
+            exclude(b, "after", why)
             continue
         cell = f"{int(a['replayed_reward'])}{int(b['replayed_reward'])}"
         assert cell in CELLS
@@ -194,7 +242,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m repo_suites regrade-diff",
         description="Compare replayed scores from two JSONL files, one regrade --json receipt per line.",
         epilog="Pairs require the same event file, bundle, task, mode, recorded evidence and runtime. "
-               "Verifier inputs may change. Counts exclude duplicate or unmeasured receipts. "
+               "Each side must use one verifier, task definition and source build per task and mode. "
+               "These may change between sides. Historical verifier hashes must agree, including unknown values. "
+               "Counts exclude mixed builds, duplicates, invalid scores, grading errors and unmeasured receipts. "
                "01 means before 0 and after 1. Exit 0 with pairs, 2 with none or invalid input. "
                "Limits per file are 10,000 receipts, 64 KiB per line and 32 MiB total.",
     )
@@ -215,7 +265,9 @@ def _receipt(i: int, score: int, version: str) -> Row:
         "schema": 1, "trial": version, "task": "example-task", "mode": ("team", "solo")[i % 2],
         "image": "sha256:" + "c" * 64, "runtime": ["3.12.8", "git version 2.39.5"],
         "event_head": event, "base": "b" * 40, "summary_sha256": event, "config_sha256": event,
-        "current_verifier_sha256": digest, "source_sha256": digest,
+        "current_verifier_sha256": digest, "source_sha256": digest, "historical_verifier_sha256": None,
+        "reason": "equal_rewards" if score else "different_rewards",
+        "checks": {"unit": bool(score)}, "failures": [] if score else ["check_failed:unit"],
         "files_sha256": {"events.jsonl": event, "repo.bundle": bundle, "task.json": digest, "reward.json": event},
         "stored_reward": 1, "replayed_reward": score, "status": "match" if score == 1 else "mismatch",
     }
@@ -241,6 +293,26 @@ def _simulate(root: Path, seed: int) -> None:
         ({"replayed_reward": True}, "invalid_reward"),
         ({"replayed_reward": None, "status": "unmeasured"}, "unmeasured"),
         ({"status": "match"}, "inconsistent_status"),
+        ({"reason": "equal_rewards"}, "inconsistent_reason"),
+        ({"reason": "verifier_error"}, "inconsistent_reason"),
+        ({"reason": None}, "inconsistent_reason"),
+        ({"error_type": "TimeoutExpired"}, "verifier_error"),
+        ({"error": "verifier crashed"}, "verifier_error"),
+        ({"failures": ["check_timeout:unit"]}, "verifier_error"),
+        ({"failures": ["check_timeout"]}, "verifier_error"),
+        ({"failures": ["gates_exception"]}, "verifier_error"),
+        ({"failures": ["verifier_exception"]}, "verifier_error"),
+        ({"failures": ["snapshot_mismatch"]}, "verifier_error"),
+        ({"failures": ["base_mismatch"]}, "verifier_error"),
+        ({"failures": "check_failed:unit"}, "invalid_failures"),
+        ({"failures": [None]}, "invalid_failures"),
+        ({"checks": {"unit": 0}}, "invalid_checks"),
+        ({"checks": [], "failures": []}, "invalid_checks"),
+        ({"checks": {"unit": True}}, "inconsistent_checks"),
+        ({"checks": {"unit": True}, "failures": []}, "inconsistent_checks"),
+        ({"checks": {}, "failures": []}, "inconsistent_checks"),
+        ({"historical_verifier_sha256": "bad"}, "invalid_provenance"),
+        ({"historical_verifier_sha256": "e" * 64}, "historical_verifier_changed"),
         ({"event_head": "a" * 64}, "event_head_changed"),
         ({"image": "sha256:" + "d" * 64}, "runtime_changed"),
         ({"runtime": ["3.13", "git version 2"]}, "runtime_changed"),
@@ -264,10 +336,49 @@ def _simulate(root: Path, seed: int) -> None:
     assert mixed["paired"] == 0 and mixed["excluded"]["before"] == {"mixed_runtimes": 4}
 
 
+def _simulate_builds(root: Path, seed: int) -> None:
+    rng = random.Random(seed)
+    paths = (root / "a.jsonl", root / "b.jsonl")
+    arms = [[_receipt(i, j, f"{side}-{i % 2}-{i // 4}") for i in range(6)] for j, side in enumerate(SIDES)]
+    for arm in arms:
+        arm[0]["historical_verifier_sha256"] = "e" * 64
+        for row in arm[4:]:
+            row["task"] = "another-task"
+
+    def count(side: int, change: Row) -> Row:
+        for i, (path, rows) in enumerate(zip(paths, arms, strict=True)):
+            batch = [{**rows[0], **change}, *rows[1:]] if i == side else rows
+            path.write_text("".join(canon(row) + "\n" for row in rng.sample(batch, len(batch))), encoding="utf-8")
+        return compare(*paths)["total"]
+
+    assert count(0, {})["transitions"]["01"] == 6
+    for i, side in enumerate(SIDES):
+        files = arms[i][0]["files_sha256"]
+        for change, category in (
+            ({"current_verifier_sha256": "a" * 64}, "verifiers"),
+            ({"files_sha256": {**files, "task.json": "b" * 64}}, "task_definitions"),
+            ({"source_sha256": "c" * 64}, "sources"),
+        ):
+            result = count(i, change)
+            assert result["paired"] == result["transitions"]["01"] == 4, (seed, side, category)
+            why = f"mixed_{side}_{category}"
+            assert result["excluded"] == {s: {why: 2} for s in SIDES}, (seed, change, result)
+    for change, why in (
+        ({"reason": "different_rewards"}, "inconsistent_reason"),
+        ({"failures": ["check_failed:unit"]}, "inconsistent_checks"),
+        ({"checks": {"unit": False}}, "inconsistent_checks"),
+        ({"checks": {}}, "inconsistent_checks"),
+        ({"historical_verifier_sha256": "a" * 64}, "historical_verifier_changed"),
+    ):
+        result = count(1, change)
+        assert result["paired"] == 5 and result["excluded"]["after"] == {why: 1}, (seed, change, result)
+
+
 def run_dst(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     for seed in (251217, 251218, 251219):
         _simulate(root, seed)
+        _simulate_builds(root, seed)
     invalid = root / "invalid.jsonl"
     for line in (b'{"a":1,"a":2}', b'[]', b'{' * (MAX_LINE + 1), b'\xff'):
         invalid.write_bytes(line)

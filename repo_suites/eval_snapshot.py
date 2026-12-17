@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -13,6 +14,7 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from functools import lru_cache
 from io import StringIO
 from pathlib import Path, PurePosixPath
+from stat import S_ISDIR, S_ISREG
 from typing import Any
 
 from . import builder, spec, store
@@ -286,12 +288,24 @@ def _failed_verification(message: str) -> dict[str, Any]:
     }
 
 
+def _resolve_bundle(path: Path) -> tuple[Path, Path]:
+    assert isinstance(path, Path)
+    info = path.stat()
+    if S_ISDIR(info.st_mode):
+        return path, path / "snapshot.json"
+    if S_ISREG(info.st_mode):
+        return path.parent, path
+    raise ValueError(f"bundle path must be a directory or regular file: {path}")
+
+
 def _verify_bundle(path: Path) -> dict[str, Any]:
-    root = path if path.is_dir() else path.parent
-    snapshot_path = path if path.is_file() else root / "snapshot.json"
+    root, snapshot_path = _resolve_bundle(path)
     if snapshot_path.is_symlink():
         raise ValueError("snapshot.json must not be a symlink")
-    if snapshot_path.stat().st_size > MAX_BUNDLE_BYTES:
+    snapshot_info = snapshot_path.stat(follow_symlinks=False)
+    if not S_ISREG(snapshot_info.st_mode):
+        raise ValueError(f"snapshot.json must be a regular file: {snapshot_path}")
+    if snapshot_info.st_size > MAX_BUNDLE_BYTES:
         raise ValueError(f"snapshot.json exceeds {MAX_BUNDLE_BYTES} bytes")
     raw = snapshot_path.read_bytes()
     document = json.loads(raw)
@@ -402,6 +416,59 @@ def _check_help() -> None:
     assert all(flag in text for flag in ("--db", "--runs-dir", "--out-dir", "--verify", "--json", "--strict", "--out"))
 
 
+def _check_verify_targets(bundle: Path, root: Path, expected_sha: str, seed: int) -> None:
+    rng = random.Random(seed)
+    clean_before = _tree_bytes(bundle)
+    snapshot_file = bundle / "snapshot.json"
+    bundle_link = root / "bundle-link"
+    bundle_link.symlink_to(bundle.name, target_is_directory=True)
+    assert bundle_link.is_symlink() and bundle_link.is_dir()
+    for target in (bundle, snapshot_file, bundle_link):
+        report = verify_bundle(target)
+        assert report["ok"] is True and report["bundle_sha256"] == expected_sha
+        assert report["artifact_count"] == 2 and report["issues"] == []
+        with redirect_stdout(StringIO()) as out:
+            assert main(["--verify", str(target), "--json", "--strict"]) == 0
+        payload = json.loads(out.getvalue())
+        assert payload["ok"] is True and payload["bundle_sha256"] == expected_sha
+    dangling_file = bundle / "dangling.json"
+    dangling_file.symlink_to("absent.json")
+    dangling_dir = bundle / "dangling-dir"
+    dangling_dir.symlink_to("absent-dir", target_is_directory=True)
+    snapshot_link = bundle / "link-snapshot.json"
+    snapshot_link.symlink_to(snapshot_file.name)
+    assert dangling_file.is_symlink() and not dangling_file.exists()
+    assert dangling_dir.is_symlink() and not dangling_dir.exists()
+    assert snapshot_link.is_symlink() and snapshot_link.is_file()
+    during_before = _tree_bytes(bundle)
+    bad_targets = (
+        bundle / f"missing-{rng.getrandbits(32):08x}.json",
+        bundle / "missing.json",
+        bundle / "missing-dir",
+        dangling_file,
+        dangling_dir,
+        snapshot_link,
+        bundle / "artifacts",
+    )
+    for target in rng.sample(bad_targets, len(bad_targets)):
+        report = verify_bundle(target)
+        assert report["ok"] is False and report["bundle_sha256"] is None and report["issues"]
+        with redirect_stdout(StringIO()) as out:
+            assert main(["--verify", str(target), "--json", "--strict"]) == 1
+        payload = json.loads(out.getvalue())
+        assert payload["ok"] is False and payload["bundle_sha256"] is None and payload["issues"]
+    with redirect_stdout(StringIO()) as out:
+        assert main(["--verify", str(bundle / "missing-dir") + "/", "--json", "--strict"]) == 1
+    payload = json.loads(out.getvalue())
+    assert payload["ok"] is False and payload["bundle_sha256"] is None and payload["issues"]
+    assert _tree_bytes(bundle) == during_before
+    dangling_file.unlink()
+    dangling_dir.unlink()
+    snapshot_link.unlink()
+    bundle_link.unlink()
+    assert _tree_bytes(bundle) == clean_before
+
+
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
@@ -416,6 +483,8 @@ def run_dst(root: Path) -> None:
     with redirect_stdout(StringIO()) as out:
         assert main(["--verify", str(first), "--json", "--strict"]) == 0
     assert json.loads(out.getvalue())["ok"] is True
+    for seed in (2026121704, 2026121705):
+        _check_verify_targets(first, root, exported["bundle_sha256"], seed)
     third = root / "third"
     report_path = root / "reports" / "export.json"
     with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()):

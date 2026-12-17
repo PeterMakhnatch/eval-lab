@@ -16,6 +16,32 @@ from .rt_common import canon, seed_commit, sha256_text
 
 LIMITS = {"summary.json": 4 << 20, "events.jsonl": 64 << 20, "repo.bundle": 128 << 20, "reward.json": 4096}
 PROVENANCE = "replay_provenance.json"
+ORCHESTRATIONS = {
+    "team": ("team", "team-falsify"), "silent": ("silent",),
+    "solo": ("solo", "sequential", "review-loop", "falsify-loop", "mini-swarm", "mini-swarm-falsify"),
+}
+assert set(ORCHESTRATIONS) == set(spec.MODES)
+
+
+def orchestration(mode: str, label: Any) -> str | None:
+    return label if isinstance(label, str) and label in ORCHESTRATIONS.get(mode, ()) else None
+
+
+def recorded_orchestration(summary: dict[str, Any], start: dict[str, Any]) -> str | None:
+    label, event = summary.get("orchestration_mode"), start.get("orchestration_mode")
+    for value in (label, event):
+        if value is not None and orchestration(summary["mode"], value) is None:
+            raise ValueError("invalid orchestration_mode for recorded base mode")
+    if label is not None and event is not None and label != event:
+        raise ValueError("recorded orchestration_mode differs from summary.json")
+    return label
+
+
+def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
 
 
 def _root(path: Path) -> Path:
@@ -55,7 +81,7 @@ def _snapshot(source: Path, work: Path) -> dict[str, str]:
 
 
 def _object(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     if not isinstance(value, dict):
         raise ValueError(f"{path.name} must be a JSON object")
     return value
@@ -155,13 +181,14 @@ def prepare(source: Path, out: Path) -> dict[str, Any]:
         reward = _reward(work, summary, verifier_error)
         rows = replay._rows(work)
         content, mode, config = _identity(rows, summary)
+        label = recorded_orchestration(summary, rows[0]["data"])
         base = _check_bundle(work, rows, content)
         (work / "task.json").write_text(canon({**asdict(content), "mode": mode}) + "\n", encoding="utf-8")
         parsed, parsed_mode = replay._task(work)
         report = {
             "schema": 1, "task": content.name, "mode": mode, "source": str(source), "out": str(out),
             "source_sha256": digests, "event_head": rows[-1]["entry_hash"], "base": base,
-            "config_sha256": config, "recorded_reward": reward,
+            "config_sha256": config, "recorded_reward": reward, "orchestration_mode": label,
             "task_sha256": replay_checkpoint.file_sha256(work / "task.json"),
             "current_verifier_sha256": _verifier(parsed, parsed_mode), "historical_verifier_sha256": historical,
             "verifier_error": verifier_error,
@@ -183,7 +210,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("source", type=Path, help="recorded directory with events, bundle, summary and any recorded reward")
     parser.add_argument("--out", type=Path, required=True, help="new replay directory under an existing parent")
-    parser.add_argument("--json", action="store_true", help="print the provenance record as JSON")
+    parser.add_argument("--json", action="store_true",
+                        help="print provenance including the recorded orchestration mode (null if absent)")
     return parser
 
 
@@ -194,7 +222,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = prepare(args.source, args.out)
     except (OSError, RuntimeError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         parser.error(str(exc) or type(exc).__name__)
-    print(canon(result) if args.json else f"Prepared {result['out']} ({result['baseline_status']}). {result['interpretation']}")
+    label = result["orchestration_mode"] or "unknown"
+    print(canon(result) if args.json else f"Prepared {result['out']} ({result['baseline_status']}). "
+          f"Base mode {result['mode']}, orchestration {label}. {result['interpretation']}")
     return 0
 
 
@@ -342,18 +372,24 @@ def _dst_recorded(root: Path, source: Path, recovered: Path) -> None:
     path.write_text(canon(summary), encoding="utf-8")
     saved = prepare(source, root / "same")
     assert saved["historical_verifier_sha256"] == saved["current_verifier_sha256"] == summary["verifier_sha256"]
-    assert saved["verifier_error"] is False
-    path.write_text(canon({**summary, "verifier_sha256": "a" * 64}), encoding="utf-8")
+    assert saved["verifier_error"] is False and saved["orchestration_mode"] == "team"
+    edit = {**summary, "orchestration_mode": "team-falsify", "verifier_sha256": "a" * 64}
+    path.write_text(canon(edit), encoding="utf-8")
     changed = prepare(source, root / "different")
     assert changed["historical_verifier_sha256"] == "a" * 64 != changed["current_verifier_sha256"]
+    assert changed["orchestration_mode"] == "team-falsify" and saved["mode"] == changed["mode"]
+    assert all(saved[k] == changed[k] for k in ("current_verifier_sha256", "task_sha256", "config_sha256"))
     rejected = root / "bad-summary"
     for edit in (
+        {"orchestration_mode": "review-loop"}, {"orchestration_mode": []},
         {"verifier_sha256": "bad"}, {"verifier_sha256": False}, {"verifier_error": True},
         {"failures": ["gates_exception"]}, {"failures": ["verifier_exception"]},
         {"failures": ["check_timeout"]}, {"failures": ["check_timeout:unit"]},
     ):
         path.write_text(canon({**summary, **edit}), encoding="utf-8")
         _dst_reject(source, rejected)
+    path.write_text('{"orchestration_mode":"team-falsify",' + canon(summary)[1:], encoding="utf-8")
+    _dst_reject(source, rejected)
     path.write_bytes(original)
     details = source / "details.json"
     for fault in ({"error": "private diagnostic"}, {"failures": ["gates_exception"]}):
@@ -372,6 +408,7 @@ def run_dst(root: Path) -> None:
     _dst_render_parity(root, out)
     _dst_verifier_parity(root / "parity", seed)
     _dst_recorded(root, source, out)
+    assert report["orchestration_mode"] is None
     assert report["baseline_status"] == "required" and report["recorded_reward"] == 0.0
     assert report["historical_verifier_sha256"] is None and len(report["current_verifier_sha256"]) == 64
     assert _object(out / PROVENANCE) == report and replay._task(out)[0].name == report["task"]
@@ -397,6 +434,13 @@ def run_dst(root: Path) -> None:
         changed = {**rows[0], "data": {**rows[0]["data"], key: fault}}
         replay_checkpoint.write_rows(source / "events.jsonl", replay._rebuild([changed], [], rows[-1]["data"]["refs"]))
         _dst_reject(source, target)
+    metadata = {**rows[0]["data"], "orchestration_mode": "team-falsify"}
+    updated = replay._rebuild([{**rows[0], "data": metadata}], [], rows[-1]["data"]["refs"])
+    replay_checkpoint.write_rows(source / "events.jsonl", updated)
+    summary = {**_object(source / "summary.json"), "orchestration_mode": "team"}
+    (source / "summary.json").write_text(canon(summary), encoding="utf-8")
+    _dst_reject(source, target)
+    (source / "summary.json").write_bytes(before["summary.json"])
     replay_checkpoint.write_rows(source / "events.jsonl", rows[:1])
     _dst_reject(source, target)
     replay_checkpoint.write_rows(source / "events.jsonl", [rows[0], {**rows[1], "ts": 100.0}])

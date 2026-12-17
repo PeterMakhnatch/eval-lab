@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import _regrade_html, replay, spec
+from . import _regrade_html, replay, replay_prepare, spec
 from .rt_common import canon, sha256_text
 
 MAX_ROWS, MAX_LINE, MAX_BYTES = 10_000, 64 << 10, 32 << 20
@@ -21,13 +21,6 @@ ERROR_CODES = frozenset(("check_timeout", "timeout", "gates_exception", "verifie
                          "snapshot_mismatch", "base_mismatch", "wal_chain_broken"))
 Row = dict[str, Any]
 Key = tuple[str, str]
-
-
-def _object(pairs: list[tuple[str, Any]]) -> Row:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return result
 
 
 def _read(path: Path) -> Iterator[Row]:
@@ -43,7 +36,7 @@ def _read(path: Path) -> Iterator[Row]:
             if n > MAX_ROWS or len(line) > MAX_LINE or total > MAX_BYTES:
                 raise ValueError(f"{path}:{n}: receipt input limit exceeded")
             try:
-                row = json.loads(line.decode("utf-8"), object_pairs_hook=_object)
+                row = json.loads(line.decode("utf-8"), object_pairs_hook=replay_prepare.unique_fields)
                 if not isinstance(row, dict):
                     raise ValueError("expected a JSON object")
             except (ValueError, RecursionError) as exc:
@@ -55,6 +48,10 @@ def _group(row: Row) -> Key:
     task, mode = row.get("task"), row.get("mode")
     return (task if isinstance(task, str) and spec.TASK_RE.fullmatch(task) else "?",
             mode if isinstance(mode, str) and mode in spec.MODES else "?")
+
+
+def _orchestration(row: Row) -> str | None:
+    return replay_prepare.orchestration(_group(row)[1], row.get("orchestration_mode"))
 
 
 def _digest(value: Any) -> bool:
@@ -104,6 +101,8 @@ def _problem(row: Row) -> str:
         return "inconsistent_status"
     if type(row.get("schema")) is not int or row["schema"] != 1 or "?" in _group(row):
         return "invalid_receipt"
+    if row.get("orchestration_mode") is not None and _orchestration(row) is None:
+        return "invalid_orchestration_mode"
     if why := _grading_problem(row, scored):
         return why
     if "historical_verifier_sha256" not in row or (
@@ -130,6 +129,9 @@ def _problem(row: Row) -> str:
 def _difference(a: Row, b: Row) -> str:
     if _group(a) != _group(b):
         return "task_or_mode_changed"
+    left, right = _orchestration(a), _orchestration(b)
+    if left and right and left != right:
+        return "orchestration_mode_changed"
     if a["image"] != b["image"] or a["runtime"] != b["runtime"]:
         return "runtime_changed"
     if a["files_sha256"]["reward.json"] != b["files_sha256"]["reward.json"]:
@@ -171,12 +173,14 @@ class Counts:
 
 def compare(before: Path, after: Path, *, cases: list[Row] | None = None) -> Row:
     total, groups = Counts(), defaultdict(Counts)
+    labels: dict[tuple[str, str, str], Counts] = defaultdict(Counts)
     index: dict[Key, dict[str, list[Row]]] = defaultdict(lambda: {s: [] for s in SIDES})
 
     def exclude(row: Row, side: str, why: str) -> None:
         assert why and side in SIDES
         total.excluded[side][why] += 1
         groups[_group(row)].excluded[side][why] += 1
+        labels[*_group(row), _orchestration(row) or ""].excluded[side][why] += 1
 
     for side, path in zip(SIDES, (before, after), strict=True):
         for line, row in enumerate(_read(path), 1):
@@ -218,19 +222,24 @@ def compare(before: Path, after: Path, *, cases: list[Row] | None = None) -> Row
         assert cell in CELLS
         total.transitions[cell] += 1
         groups[_group(a)].transitions[cell] += 1
+        label = _orchestration(a) if a.get("orchestration_mode") == b.get("orchestration_mode") else None
+        labels[*_group(a), label or ""].transitions[cell] += 1
         if cases is not None:
-            cases.append(_regrade_html.case(a, b, cell))
-    results = [{"task": task, "mode": mode, **groups[task, mode].report()} for task, mode in sorted(groups)]
+            cases.append(_regrade_html.case(a, b, cell, label))
+    results: list[Row] = [{"task": task, "mode": mode, **groups[task, mode].report()} for task, mode in sorted(groups)]
+    breakdown: list[Row] = [{"task": task, "mode": mode, "orchestration_mode": label or None, **count.report()}
+                            for (task, mode, label), count in sorted(labels.items())]
     counts = total.report()
-    assert all(sum(row[k] for row in results) == counts[k] for k in (*SIDES, "paired"))
-    return {"schema": 1, "total": counts, "by_task_mode": results}
+    for rows in (results, breakdown):
+        assert all(sum(row[k] for row in rows) == counts[k] for k in (*SIDES, "paired"))
+    return {"schema": 1, "total": counts, "by_task_mode": results, "by_task_orchestration": breakdown}
 
 
 def _text(report: Row) -> str:
     lines = ["Scores read before then after. 01 means a change from 0 to 1.",
-             "before after paired    00    01    10    11  task / mode"]
-    for row in [report["total"], *report["by_task_mode"]]:
-        label = f"{row['task']} / {row['mode']}" if "task" in row else "total"
+             "before after paired    00    01    10    11  task / base mode / orchestration"]
+    for row in [report["total"], *report["by_task_orchestration"]]:
+        label = f"{row['task']} / {row['mode']} / {row['orchestration_mode'] or 'unknown'}" if "task" in row else "total"
         cells = "".join(f"{row['transitions'][k]:6}" for k in CELLS)
         lines.append(f"{row['before']:6}{row['after']:6}{row['paired']:7}{cells}  {label}")
         for side in SIDES:
@@ -245,7 +254,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="python -m repo_suites regrade-diff",
         description="Compare replayed scores from two JSONL files, one regrade --json receipt per line.",
         epilog="Pairs require the same event file, bundle, task, mode, recorded evidence and runtime. "
-               "Each side must use one verifier, task definition and source build per task and mode. "
+               "Orchestration comes from the run summary. Conflicts are excluded. A missing label on either side stays unknown. "
+               "Each side must use one verifier, task definition and source build per task and base mode. "
                "These may change between sides. Historical verifier hashes must agree, including unknown values. "
                "Counts exclude mixed builds, duplicates, invalid scores, grading errors and unmeasured receipts. "
                "01 means before 0 and after 1. Exit 0 with pairs, 2 with none or invalid input. "
@@ -253,7 +263,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("before", type=Path, metavar="BEFORE.jsonl", help="receipts from the earlier verifier")
     parser.add_argument("after", type=Path, metavar="AFTER.jsonl", help="receipts from the later verifier")
-    parser.add_argument("--json", action="store_true", help="print totals, task and mode counts, and exclusions as JSON")
+    parser.add_argument("--json", action="store_true",
+                        help="print totals, task, base mode and orchestration counts, and exclusions as JSON")
     parser.add_argument("--html", type=Path, metavar="NEW.html",
                         help="also save an offline case browser with check names, row numbers and hashes (new path, 32 MiB max)")
     args = parser.parse_args(argv)
@@ -349,6 +360,7 @@ def _simulate_builds(root: Path, seed: int) -> None:
     paths = (root / "a.jsonl", root / "b.jsonl")
     arms = [[_receipt(i, j, f"{side}-{i % 2}-{i // 4}") for i in range(6)] for j, side in enumerate(SIDES)]
     for arm in arms:
+        arm[0]["orchestration_mode"], arm[2]["orchestration_mode"] = "team", "team-falsify"
         arm[0]["historical_verifier_sha256"] = "e" * 64
         for row in arm[4:]:
             row["task"] = "another-task"
@@ -382,6 +394,44 @@ def _simulate_builds(root: Path, seed: int) -> None:
         assert result["paired"] == 5 and result["excluded"]["after"] == {why: 1}, (seed, change, result)
 
 
+def _simulate_orchestration(root: Path, seed: int) -> None:
+    rng = random.Random(seed)
+    a, b = root / "labels-before", root / "labels-after"
+    labels = [(base, value) for base, values in replay_prepare.ORCHESTRATIONS.items() for value in values]
+    rng.shuffle(labels)
+    before = [{**_receipt(i, 0, "old"), "mode": mode, "orchestration_mode": label}
+              for i, (mode, label) in enumerate(labels)]
+    after = [{**_receipt(i, 1, "new"), "mode": mode, "orchestration_mode": label}
+             for i, (mode, label) in enumerate(labels)]
+
+    def write(path: Path, rows: list[Row]) -> None:
+        path.write_text("".join(canon(row) + "\n" for row in rng.sample(rows, len(rows))), encoding="utf-8")
+
+    write(a, before)
+    write(b, after)
+    valid = compare(a, b)
+    assert len(valid["by_task_mode"]) == 3 and valid["total"]["paired"] == len(labels)
+    assert {row["orchestration_mode"] for row in valid["by_task_orchestration"]} == {label for _, label in labels}
+    index = labels.index(("solo", "review-loop"))
+    for label in (False, [], "", "team", "private-method", "mini-swarm"):
+        after[index]["orchestration_mode"] = label
+        write(b, after)
+        report = compare(a, b)
+        reason = "orchestration_mode_changed" if label == "mini-swarm" else "invalid_orchestration_mode"
+        assert report["total"]["excluded"]["after"] == {reason: 1} and "private-method" not in canon(report)
+        assert report["total"]["paired"] == len(labels) - 1
+    del after[index]["orchestration_mode"]
+    write(b, after)
+    for path, other, cell in ((a, b, "01"), (b, a, "10"), (b, b, "11")):
+        cases: list[Row] = []
+        old = compare(path, other, cases=cases)
+        assert old["total"]["transitions"][cell] == len(labels)
+        if path == a:
+            assert old["by_task_mode"] == valid["by_task_mode"]
+        assert sum(row["orchestration_mode"] is None for row in cases) == 1
+        assert "solo / unknown" in _text(old) and "mini-swarm-falsify" in _text(old)
+
+
 def _simulate_html(root: Path, seed: int) -> None:
     rng = random.Random(seed)
     work = root / f"browser-{seed}"
@@ -391,6 +441,8 @@ def _simulate_html(root: Path, seed: int) -> None:
     check = "</script><img src=x>"
     before = [{**_receipt(i, i // 2, "old"), "trial": secret} for i in range(4)]
     after = [_receipt(i, i % 2, "new") for i in range(4)]
+    before[1]["orchestration_mode"] = after[1]["orchestration_mode"] = "review-loop"
+    before[2]["orchestration_mode"] = None
     before[2]["checks"] = {check: True}
     after[3]["reason"] = "verifier_error"
     for path, entries in ((a, before), (b, after)):
@@ -413,6 +465,8 @@ def _simulate_html(root: Path, seed: int) -> None:
     assert "sha256-" in content and "unsafe-inline" not in content
     saved = content.split('id="receipts">', 1)[1].split("</script>", 1)[0]
     assert json.loads(saved) == {"cases": cases, "total": result["total"]}
+    assert {row["orchestration_mode"] for row in cases} == {None, "review-loop"}
+    assert 'id="orchestration_mode"' in content
     for path in (a, b, dest):
         original = path.read_bytes()
         try:
@@ -429,6 +483,7 @@ def run_dst(root: Path) -> None:
     for seed in (251217, 251218, 251219):
         _simulate(root, seed)
         _simulate_builds(root, seed)
+        _simulate_orchestration(root, seed)
         _simulate_html(root, seed)
     invalid = root / "invalid.jsonl"
     for line in (b'{"a":1,"a":2}', b'[]', b'{' * (MAX_LINE + 1), b'\xff'):

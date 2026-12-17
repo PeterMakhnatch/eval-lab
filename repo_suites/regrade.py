@@ -130,7 +130,8 @@ def _accept(report: dict[str, Any], result: dict[str, Any]) -> None:
 def _regrade(report: dict[str, Any], root: Path, run: Path, image: str, timeout: int) -> None:
     trial, package = root / "trial", root / "repo_suites"
     provenance = replay_prepare.prepare(run, trial)
-    keys = ("task", "mode", "base", "config_sha256", "event_head", "current_verifier_sha256", "historical_verifier_sha256")
+    keys = ("task", "mode", "orchestration_mode", "base", "config_sha256", "event_head",
+            "current_verifier_sha256", "historical_verifier_sha256")
     report.update({key: provenance[key] for key in keys})
     report.update(stored_reward=provenance["recorded_reward"], summary_sha256=provenance["source_sha256"]["summary.json"])
     files = {**provenance["source_sha256"], "task.json": provenance["task_sha256"]}
@@ -154,7 +155,7 @@ def regrade(run: Path, image: str, timeout: int = 90) -> dict[str, Any]:
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be in 1..300 seconds")
     report = {"schema": 1, "trial": run.name, "status": "unmeasured", "reason": "invalid_record",
-              "stored_reward": None, "replayed_reward": None, "image": None}
+              "stored_reward": None, "replayed_reward": None, "image": None, "orchestration_mode": None}
     try:
         with TemporaryDirectory(prefix="rs-regrade-") as temp:
             _regrade(report, Path(temp), run, image, timeout)
@@ -174,7 +175,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("run", type=Path, help="original recorded directory (read only)")
     parser.add_argument("--image", required=True, help="trusted local Linux image with /usr/local/bin/python3 and Git, never pulled")
     parser.add_argument("--timeout", type=int, default=90, help="container runtime limit in seconds, 1..300 (default 90)")
-    parser.add_argument("--json", action="store_true", help="print scores, checks and provenance as JSON")
+    parser.add_argument("--json", action="store_true",
+                        help="print scores, checks, base mode and recorded orchestration (null if absent) as JSON")
     return parser
 
 
@@ -185,6 +187,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--timeout must be in 1..300 seconds")
     report = regrade(args.run, args.image, args.timeout)
     text = f"{report['status']} ({report['reason']}) stored={report['stored_reward']} replayed={report['replayed_reward']}"
+    text += f" base={report.get('mode', 'unknown')} orchestration={report['orchestration_mode'] or 'unknown'}"
     print(canon(report) if args.json else text)
     return EXIT[report["status"]]
 
@@ -296,6 +299,16 @@ def run_dst(root: Path) -> None:
         assert EXIT[report["status"]] == code and report["reason"] == reason, (seed, fault, report)
         assert report["stored_reward"] == 0.0 and report["replayed_reward"] == (None if code == 2 else float(code))
         assert all((source / key).read_bytes() == data for key, data in before.items())
+        assert report["orchestration_mode"] is None
+    summary = json.loads(before["summary.json"])
+    for label in rng.sample(("team-falsify", "falsify-loop"), 2):
+        (source / "summary.json").write_text(canon({**summary, "orchestration_mode": label}), encoding="utf-8")
+        calls, report = _dst_case(source, "match", rng.randbytes(12).hex())
+        if label == "team-falsify":
+            assert calls and report["mode"] == "team" and report["orchestration_mode"] == label
+        else:
+            assert not calls and report["reason"] == "invalid_record" and report["orchestration_mode"] is None
+    (source / "summary.json").write_bytes(before["summary.json"])
     (source / "reward.json").unlink()
     for reason in ("invalid_record", "missing_recorded_reward"):
         calls, report = _dst_case(source, "forbidden", rng.randbytes(12).hex())

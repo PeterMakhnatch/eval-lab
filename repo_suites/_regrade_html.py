@@ -12,7 +12,7 @@ Row = dict[str, Any]
 MAX_BYTES = 32 << 20
 
 
-def case(before: Row, after: Row, cell: str) -> Row:
+def case(before: Row, after: Row, cell: str, orchestration_mode: str | None = None) -> Row:
     def side(item: Row) -> Row:
         return {
             "line": item["_line"], "verifier": item["current_verifier_sha256"],
@@ -21,7 +21,7 @@ def case(before: Row, after: Row, cell: str) -> Row:
         }
 
     return {
-        "task": before["task"], "mode": before["mode"], "transition": cell,
+        "task": before["task"], "mode": before["mode"], "orchestration_mode": orchestration_mode, "transition": cell,
         "events": before["files_sha256"]["events.jsonl"], "bundle": before["files_sha256"]["repo.bundle"],
         "recorded": int(before["stored_reward"]), "historical": before["historical_verifier_sha256"],
         "image": before["image"], "before": side(before), "after": side(after),
@@ -69,13 +69,14 @@ BODY = """
 <div class="controls"><h2 id="heading">Paired trials</h2><button id="reset">Clear filters</button></div>
 <div id="cells" class="controls" role="group" aria-label="Score changes"></div>
 <div class="controls fields"><label>Task<select id="task"><option value="">All tasks</option></select></label>
-<label>Mode<select id="mode"><option value="">All modes</option></select></label>
+<label>Base mode<select id="mode"><option value="">All modes</option></select></label>
+<label>Orchestration<select id="orchestration_mode"><option value="">All methods</option></select></label>
 <label>Find evidence<input id="search" type="search" placeholder="Bundle, event, check or verifier"></label></div>
 <p id="count" role="status"></p><div id="results"></div>
 <div class="controls pages"><button id="previous">Previous</button><span id="page"></span><button id="next">Next</button></div>
 </section>
 <footer>Only pairs with matching evidence and runtime appear here. Lines start at 1 in each input file.
-Check values come from the grader receipts. A missing check has no result. This offline file omits prompts, trial names and logs.</footer>
+Unknown means at least one receipt lacks an orchestration label. Check values come from the grader receipts. A missing check has no result. This offline file omits prompts, trial names and logs.</footer>
 </main>
 """
 
@@ -90,7 +91,7 @@ p{margin:10px 0;color:var(--muted)}#numbers{display:grid;grid-template-columns:r
 .metric{padding-left:14px;border-left:2px solid var(--line);font-size:.87rem;color:var(--muted)}.metric b{display:block;font-size:1.85rem;color:var(--ink)}
 #omissions{margin-bottom:28px;padding:14px 18px}summary{cursor:pointer;font-weight:650}details{background:var(--paper);border:1px solid var(--line);border-radius:12px}
 #reasons{display:grid;grid-template-columns:1fr 1fr;gap:14px}#reasons div{min-width:0;overflow-wrap:anywhere}
-.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}.fields{display:grid;grid-template-columns:1.25fr .8fr 1.6fr}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}.fields{display:grid;grid-template-columns:1.1fr .7fr .95fr 1.3fr}
 label{display:grid;gap:6px;min-width:0;color:var(--muted);font-size:.85rem;font-weight:600}
 button,input,select{padding:9px 13px;border-radius:9px;border:1px solid var(--line);font:inherit;background:var(--paper);color:var(--ink)}
 input,select{width:100%;min-width:0;font-size:1rem;font-weight:400}button,select{cursor:pointer}button{font-size:.9rem;font-weight:550}
@@ -102,7 +103,7 @@ table{border-collapse:collapse;width:100%;margin:12px 0;table-layout:fixed}th,td
 th:first-child{width:52%}th{font-size:.85rem}code{font-size:.82rem;overflow-wrap:anywhere}dt{color:var(--muted);font-size:.8rem;margin-top:9px}dd{margin:0}
 .pages{justify-content:space-between;margin:22px 0}footer{font-size:.88rem;color:var(--muted);padding:20px 0;border-top:1px solid var(--line)}
 @media(max-width:640px){.wrap{padding:18px 14px}#numbers{grid-template-columns:1fr 1fr}.metric b{font-size:1.5rem}.fields{grid-template-columns:1fr 1fr}
-.fields label:last-child,#results summary small{grid-column:1/-1}#results summary{grid-template-columns:5.5rem 1fr;padding:12px;gap:8px;font-size:.95rem}
+#results summary small{grid-column:1/-1}#results summary{grid-template-columns:5.5rem 1fr;padding:12px;gap:8px;font-size:.95rem}
 #cells button{padding:8px;font-size:.83rem}.controls{gap:7px}.readout{padding:0 12px 12px}#reasons{grid-template-columns:1fr}}
 """
 
@@ -133,8 +134,10 @@ for(const side of ["before","after"]){
  node(list,"p",count(total[side])+" input receipts");
  for(const [reason,n] of Object.entries(total.excluded[side]))node(list,"p",count(n)+" · "+reason.replaceAll("_"," "));
 }
-for(const k of ["task","mode"]){
- for(const name of [...new Set(cases.map(x=>x[k]))].sort())node(el(k),"option",name).value=name;
+const filters=["task","mode","orchestration_mode"];
+const value=(x,k)=>x[k]??"unknown";
+for(const k of filters){
+ for(const name of [...new Set(cases.map(x=>value(x,k)))].sort())node(el(k),"option",name).value=name;
 }
 function controls(){
  for(const [id,text,value] of [["all","All",total.paired],["changed","Changed",flips],...Object.keys(labels).sort().map(k=>[k,labels[k],scores[k]])]){
@@ -144,16 +147,15 @@ function controls(){
 }
 function checks(x){return [...new Set([...Object.keys(x.before.checks),...Object.keys(x.after.checks)])].sort()}
 function matched(x,q){
- if(el("task").value && el("task").value!==x.task)return false;
- if(el("mode").value && el("mode").value!==x.mode)return false;
+ if(filters.some(k=>el(k).value && el(k).value!==value(x,k)))return false;
  if(choice!=="all" && (choice==="changed"?!changed(x):x.transition!==choice))return false;
  if(!q)return true;
- return [x.task,x.mode,x.bundle,x.events,x.before.verifier,x.after.verifier,...checks(x)].some(v=>v.toLowerCase().includes(q));
+ return [...filters.map(k=>value(x,k)),x.bundle,x.events,x.before.verifier,x.after.verifier,...checks(x)].some(v=>v.toLowerCase().includes(q));
 }
 function detail(x){
  const item=node(el("results"),"details"), caption=node(item,"summary");
  node(caption,"span",labels[x.transition],"state"+(changed(x)?" changed":""));
- node(caption,"span",x.task+" · "+x.mode);
+ node(caption,"span",x.task+" · base "+x.mode+" · orchestration "+value(x,"orchestration_mode"));
  node(caption,"small",x.bundle.slice(0,12)+"  ·  Inspect");
  const view=node(item,"div",undefined,"readout");
  node(view,"p","Input lines "+x.before.line+" before and "+x.after.line+" after. The archived score was "+x.recorded+".");
@@ -181,8 +183,8 @@ function render(){
  if(!n)node(el("results"),"p",cases.length?"No pairs match. Change the filters.":"No comparable pairs. Inspect the excluded receipts above.");
  el("page").textContent=(page+1)+" of "+pages;el("previous").disabled=page===0;el("next").disabled=page>=pages-1;
 }
-for(const k of ["task","mode","search"])el(k).addEventListener("input",()=>{page=0;render()});
-el("reset").onclick=()=>{for(const k of ["task","mode","search"])el(k).value="";choice="all";page=0;render()};
+for(const k of [...filters,"search"])el(k).addEventListener("input",()=>{page=0;render()});
+el("reset").onclick=()=>{for(const k of [...filters,"search"])el(k).value="";choice="all";page=0;render()};
 for(const [id,delta] of [["previous",-1],["next",1]])el(id).onclick=()=>{page+=delta;render();el("heading").scrollIntoView()};
 controls();render();
 """

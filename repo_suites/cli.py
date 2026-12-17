@@ -29,6 +29,7 @@ MODULES = {
     "replay": "replay",
     "replay-checkpoint": "replay_checkpoint",
     "replay-prepare": "replay_prepare",
+    "regrade-diff": "regrade_diff",
     "verify-ext": "rt_verify_ext",
 }
 
@@ -73,6 +74,7 @@ SUPPORT = (
     "replay",
     "replay-checkpoint",
     "replay-prepare",
+    "regrade-diff",
     "verify-ext",
 )
 

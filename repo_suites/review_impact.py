@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from collections import Counter
@@ -88,7 +89,11 @@ def _locate(run: Path, seq: int | None) -> replay.Row:
         until = boundary["through_event"]
         if not 1 < until < len(rows):
             raise ValueError("invalid_boundary")
+        details = run / "details.json"
+        extra = replay_prepare._bounded_read(details, replay_prepare.LIMITS["summary.json"]) if os.path.lexists(details) else None
         return dict(boundary, original_files_sha256=info["source_sha256"], original_event_head=info["event_head"],
+                    details_sha256=hashlib.sha256(extra).hexdigest() if extra is not None else None,
+                    verifier_sha256=info["current_verifier_sha256"], task_sha256=info["task_sha256"],
                     task=info["task"], orchestration_mode=info["orchestration_mode"], event_kind=rows[until-1]["kind"],
                     final_refs=rows[-1]["data"]["refs"], later_pushes=sum(v["kind"] == "push" for v in rows[until:]))
 
@@ -100,7 +105,8 @@ def _consistent(info: replay.Row, first: replay.Row, last: replay.Row) -> bool:
     return (
         info["original_files_sha256"] == first["original_files_sha256"] == files
         and info["original_event_head"] == first["original_event_head"] == last["event_head"]
-        and first["prefix_files_sha256"]["task.json"] == task
+        and first["prefix_files_sha256"]["task.json"] == task == info["task_sha256"]
+        and info["verifier_sha256"] == first["current_verifier_sha256"]
         and first["grader_source_sha256"] == last["source_sha256"]
         and first["original_reward"] == last["stored_reward"]
         and all(first[k] == last[k] for k in MATCH)
@@ -162,7 +168,7 @@ def _demo(image: str, timeout: int, seq: int | None) -> replay.Row:
 
 
 def _batch_summary(args: argparse.Namespace) -> replay.Row:
-    from . import regrade_batch
+    from . import review_impact_batch
 
     statuses = ("compared", "unmeasured")
     counts = {name: 0 for name in (*TRANSITIONS.values(), *statuses, "later_push", "changed_refs")}
@@ -171,9 +177,8 @@ def _batch_summary(args: argparse.Namespace) -> replay.Row:
     reasons: Counter[str] = Counter()
     batch_id = None
     size = 0
-    records = regrade_batch.write_batch(args.runs, args.out, args.image, args.max_runs, args.timeout,
-                                         review_impact, statuses)
-    for record in records:
+    resume: replay.Row = {}
+    for record in review_impact_batch.records(args, resume):
         batch = record["batch"]
         if batch_id is None:
             batch_id, size = batch["id"], batch["size"]
@@ -200,7 +205,7 @@ def _batch_summary(args: argparse.Namespace) -> replay.Row:
     assert sum(reasons.values()) == counts["unmeasured"]
     return {"schema": "repo_suites.review-impact-batch.v1", "batch_id": batch_id, "directories": size,
             "counts": counts, "compared_by_workflow": workflows, "revised_by_workflow": revised,
-            "unmeasured_reasons": dict(reasons)}
+            "unmeasured_reasons": dict(reasons), "resume": resume}
 
 
 def _batch_main(args: argparse.Namespace) -> int:
@@ -215,6 +220,9 @@ def _batch_main(args: argparse.Namespace) -> int:
         print(f"directories={summary['directories']} " + " ".join(f"{k}={v}" for k, v in summary["counts"].items()))
         for reason, count in sorted(summary["unmeasured_reasons"].items()):
             print(f"unmeasured {reason}={count}")
+        if args.resume_from is not None:
+            resume = summary["resume"]
+            print(f"reused={resume['reused']} retried={canon(resume['retried'])} ignored_tail={resume['ignored_tail']}")
     return 2 if summary["counts"]["unmeasured"] else 0
 
 
@@ -226,12 +234,16 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--runs", type=Path, metavar="DIR", help="compare each immediate recorded trial in name order")
     parser.add_argument("--max-runs", type=int, metavar="N", help="required with --runs, reject larger batches before grading")
     parser.add_argument("--out", type=Path, metavar="NEW.jsonl", help="required with --runs, new receipts file outside DIR")
+    parser.add_argument("--resume-from", type=Path, metavar="OLD.jsonl",
+                        help="read a trusted previous batch, check the completed prefix and write a fresh --out")
     regrade.add_grade_options(parser)
     parser.description = "Compare a submitted revision with the final run using the same offline verifier twice."
     parser.epilog = ("By default, infer the last event before a completed OMP reviewer or falsifier session. "
                      "Keep later messages out of the first grade. A score change does not prove review caused it. "
                      "Exit 0 compared, 2 unmeasured. The timeout applies to each grade. "
-                     "For --runs, infer each cutoff separately. --json prints the batch summary to stdout.")
+                     "For --runs, infer each cutoff separately. --json prints the batch summary to stdout. "
+                     "Resume checks trial inputs, session headers, grader, image, timeout and --max-runs. "
+                     "It retries unmeasured, stale and old unsealed rows. An unfinished last line is ignored.")
     parser.add_argument("--through-event", type=int, metavar="SEQ", help="choose the inclusive earlier boundary explicitly")
     return parser
 
@@ -245,8 +257,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.through_event is not None or args.out is None or args.max_runs is None:
             parser.error("--runs requires --out and --max-runs and cannot use a shared --through-event")
         return _batch_main(args)
-    if args.out is not None or args.max_runs is not None:
-        parser.error("--out and --max-runs require --runs")
+    if args.out is not None or args.max_runs is not None or args.resume_from is not None:
+        parser.error("--out, --max-runs and --resume-from require --runs")
     r = (_demo(args.image, args.timeout, args.through_event) if args.demo
          else review_impact(args.run, args.image, args.timeout, args.through_event))
     measured = r["status"] == "compared"
@@ -420,6 +432,9 @@ def _dst_batch(root: Path, seed: int) -> None:
 
 
 def run_dst(root: Path) -> None:
+    from . import _sim_review_resume
+
+    _sim_review_resume.run_dst(root / "resume", 132421)
     _dst_batch(root / "batch", 132420)
     _dst_demo(132419)
     for seed in (132417, 132418):

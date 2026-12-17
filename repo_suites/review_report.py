@@ -8,7 +8,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import _regrade_html, _review_html, regrade_batch, regrade_diff, replay, review_impact, spec
+from . import (
+    _regrade_html,
+    _review_html,
+    regrade_batch,
+    regrade_diff,
+    replay,
+    review_duplicates,
+    review_impact,
+    spec,
+)
 from .rt_common import canon, sha256_text
 
 Row = dict[str, Any]
@@ -83,12 +92,17 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
     reasons: Counter[str] = Counter()
     builds: set[str] = set()
     verifiers: dict[tuple[str, str], str] = {}
+    entries: list[tuple[int, review_duplicates.Pair, Row | None]] = []
     for row in raw:
         if row.get("schema") != "repo_suites.review-impact.v1" or row.get("counterfactual") is not True:
             raise ValueError("expected review-impact receipts")
+        pair = review_duplicates.evidence(row)
         if row.get("status") == "compared":
             cases.append(_case(row))
-            builds.add(_runtime(row))
+            build = _runtime(row)
+            builds.add(build)
+            assert pair is not None
+            entries.append((cases[-1]["index"], pair, review_duplicates.signature(cases[-1], build)))
             group = row["task"], row["orchestration_mode"]
             if verifiers.setdefault(group, row["verifier_sha256"]) != row["verifier_sha256"]:
                 raise ValueError("inconsistent verifier for one task and workflow")
@@ -99,17 +113,21 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
             if row.get("before", 0) is not None or row.get("final", 0) is not None:
                 raise ValueError("unmeasured receipt with a score")
             reasons[reason] += 1
+            if pair is not None:
+                entries.append((row["batch"]["index"], pair, None))
         else:
             raise ValueError("invalid review status")
     if len(builds) > 1:
         raise ValueError("batch combines different grader builds or runtimes")
     counts = Counter(r["transition"] for r in cases)
     hidden = sum(r["changed"] and r["before"] == r["final"] for r in cases)
-    report = {"schema": "repo_suites.review-report.v1", "directories": len(raw), "compared": len(cases),
-              "unmeasured": reasons.total(), "reasons": dict(reasons), "later_push": sum(r["later"] > 0 for r in cases),
-              "outcomes": {key: counts[key] for key in OUTCOMES}, "same_score_changed_checks_or_failures": hidden,
-              "distinct_summaries": len({r["key"] for r in cases})}
+    report: Row = {"schema": "repo_suites.review-report.v1", "directories": len(raw), "compared": len(cases),
+                    "unmeasured": reasons.total(), "reasons": dict(reasons), "later_push": sum(r["later"] > 0 for r in cases),
+                    "outcomes": {key: counts[key] for key in OUTCOMES}, "same_score_changed_checks_or_failures": hidden,
+                    "distinct_summaries": len({r["key"] for r in cases}),
+                    "duplicate_evidence": review_duplicates.breakdown(entries, OUTCOMES, len(raw) - len(entries))}
     assert len(raw) == counts.total() + reasons.total()
+    assert report["duplicate_evidence"]["unique_compared"] <= len(cases)
     return report, cases
 
 
@@ -126,7 +144,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     counts = report["outcomes"]
     text = (f"compared={len(cases)} unmeasured={report['unmeasured']} improved={counts['improved']} "
             f"regressed={counts['regressed']} same_score_different_evidence={report['same_score_changed_checks_or_failures']}")
-    print(canon(report) if args.json else text)
+    extra = review_duplicates.text(report["duplicate_evidence"])
+    print(canon(report) if args.json else text + ("\n" + extra if extra else ""))
     return 0
 
 
@@ -159,6 +178,34 @@ def _dst_bad(source: Path, rows: list[Row]) -> None:
     raise AssertionError("inconsistent review batch accepted")
 
 
+def _dst_duplicates(source: Path, seed: int, identity: str, rng: random.Random) -> None:
+    rows = [_dst_trial(i, seed, identity) for i in range(1, 7)]
+    relabeled = {**rows[1]["original_files_sha256"], "summary.json": sha256_text(f"relabeled-{seed}")}
+    twin = dict(rows[1], original_files_sha256=relabeled)
+    split = dict(rows[2], final=0, transition="still_failed", final_checks={"ledger": False, "unit": True},
+                 final_failures=["ledger_missing"])
+    other = dict(_dst_trial(5, seed + 1, identity), prefix_refs=rows[4]["prefix_refs"])
+    lost = dict(rows[5], original_files_sha256=rows[3]["original_files_sha256"])
+    batch = [{**row, "batch": {"id": identity, "index": n, "size": 10}}
+             for n, row in enumerate([*rows, twin, split, other, lost], 1)]
+    rng.shuffle(batch)
+    source.write_text("".join(canon(row) + "\n" for row in batch), encoding="utf-8")
+    stats, cases = summarize(source)
+    assert stats["directories"] == 10 and stats["compared"] == 8 and stats["reasons"] == {"incomplete_review": 2}
+    assert stats["outcomes"] == {"still_failed": 4, "still_passed": 1, "regressed": 2, "improved": 1}
+    assert stats["distinct_summaries"] == 7 and stats["same_score_changed_checks_or_failures"] == 1
+    dup = stats["duplicate_evidence"]
+    assert dup["repeated"] == [{"positions": [2, 7], "compared": 2, "conflicts": []},
+                               {"positions": [3, 8], "compared": 2, "conflicts": ["outcome", "checks"]},
+                               {"positions": [4, 10], "compared": 1, "conflicts": ["measurement"]}]
+    assert dup["unique_outcomes"] == {"still_failed": 3, "still_passed": 0, "regressed": 1, "improved": 0}
+    assert dup["unique_compared"] == 6 and dup["conflicting"] == 2 and dup["extra_copies"] == 3
+    assert dup["unmeasured_without_fingerprint"] == 1
+    assert "2,7(same_grade_evidence) 3,8(outcome+checks) 4,10(measurement)" in review_duplicates.text(dup)
+    body = _review_html.render(stats, cases)
+    assert '"positions":[3,8]' in body and "private-directory-" not in body
+
+
 def _dst_run(root: Path, seed: int) -> None:
     rng = random.Random(seed)
     root.mkdir(parents=True)
@@ -173,6 +220,11 @@ def _dst_run(root: Path, seed: int) -> None:
     assert stats["same_score_changed_checks_or_failures"] == 1 and stats["later_push"] == 5
     assert stats["reasons"] == {"incomplete_review": 1}
     assert len(cases) == 5 and cases[0]["changed"] and not cases[4]["changed"]
+    unique = stats["duplicate_evidence"]
+    assert unique["repeated"] == [] and unique["unique_outcomes"] == stats["outcomes"] and unique["conflicting"] == 0
+    assert unique["unique_compared"] == 5 and unique["unmeasured_without_fingerprint"] == 1
+    assert review_duplicates.text(unique) == ""
+    _dst_duplicates(root / "copies.jsonl", seed, identity, random.Random(seed + 1))
     cases[0]["first"] = ["</script><title>test</title>"]
     body = _review_html.render(stats, cases)
     assert "private-directory-" not in body and "</script><title>" not in body and "Content-Security-Policy" in body

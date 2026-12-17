@@ -13,7 +13,7 @@ BODY = """
 <header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Recorded trials</div>
 <h1>What changed after review?</h1>
 <p>The first grade uses the last event before review. The second uses the final submission. Both use the same verifier.</p>
-<p id="coverage"></p><div id="numbers"></div></div></header>
+<p id="coverage"></p><p id="duplicates" hidden></p><div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect this local report.</noscript>
 <details id="omissions"><summary id="excluded"></summary><div id="reasons"></div></details>
 <section aria-labelledby="heading">
@@ -26,14 +26,14 @@ BODY = """
 </div>
 <p id="count" aria-live="polite"></p><div id="results"></div>
 <div class="controls pages"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
-</section><footer>Each directory counts once. Repeated runs can share evidence. A change in grade does not prove that the reviewer caused it.
+</section><footer>The main counts include each measured directory once. A separate count groups copies with the same events and Git bundle. A change in grade does not prove that the reviewer caused it.
 Batch positions start at 1. The report reads saved receipts and does not rerun code or verify the original bundles.</footer></main>
 """
 
 EXTRA = """
 .fields{grid-template-columns:1fr 1.35fr 1.4fr}#results .state{font-weight:650}
 #results .readout p{overflow-wrap:anywhere}#results summary small{text-align:right}
-#results .regressed{color:var(--warm)}
+#results .regressed,#duplicates,#results .twin{color:var(--warm)}
 #reasons div{padding-top:9px}.readout li{overflow-wrap:anywhere}.readout ul{margin:5px 0 15px;padding-left:20px}
 @media(max-width:640px){.fields{grid-template-columns:1fr 1fr}.fields label:last-child{grid-column:1/-1}
 #results summary small{text-align:left}#results summary{grid-template-columns:6.3rem minmax(0,1fr)}}
@@ -48,10 +48,14 @@ const outcome=x=>x===1?"Pass":x===0?"Fail":"Missing";
 const changed=r=>r.before!==r.final;
 const hidden=r=>!changed(r)&&r.changed;
 const labels={"review-loop":"Code review","falsify-loop":"Solo + probes","team-falsify":"Team + probes"};
+const dup=s.duplicate_evidence||{repeated:[]},twins=new Map();
+const positions=ids=>ids.slice(0,15).map(p=>"#"+p).join(", ")+(ids.length>15?" and "+fmt(ids.length-15)+" more":"");
+for(const g of dup.repeated)for(const p of g.positions)twins.set(p,g);
 const groups=[
  ["changed","Grade changed",changed],
  ["hidden","Same grade, different evidence",hidden],
  ["revised","Later push",r=>r.later>0],
+ ["repeated","Repeated evidence",r=>twins.has(r.index)],
  ["all","All compared",()=>true]
 ];
 const o=s.outcomes, limit=25;
@@ -70,7 +74,16 @@ function setup(){
  byId("excluded").textContent=fmt(s.unmeasured)+" unmeasured · Excluded from grade counts";
  if(!s.unmeasured)byId("omissions").hidden=true;
  for(const [name,count] of Object.entries(s.reasons))add(byId("reasons"),"div",fmt(count)+" · "+name);
+ if(dup.repeated.length){
+  const u=dup.unique_outcomes,box=byId("duplicates");box.hidden=false;
+  box.textContent=fmt(dup.extra_copies)+(dup.extra_copies===1?" extra directory repeats":" extra directories repeat")+" the same events and Git bundle at positions "+
+   dup.repeated.slice(0,20).map(g=>positions(g.positions)+(g.conflicts.length?" (different "+g.conflicts.join(", ")+")":g.compared?" (same grade evidence)":" (unmeasured)")).join(" · ")+
+   (dup.repeated.length>20?" · "+fmt(dup.repeated.length-20)+" more groups":"")+
+   ". Distinct records with a grade · "+fmt(dup.unique_compared)+" · Pass → Fail "+fmt(u.regressed)+" · Fail → Pass "+fmt(u.improved)+
+   " · Pass → Pass "+fmt(u.still_passed)+" · Fail → Fail "+fmt(u.still_failed)+" · Excluded due to conflicting evidence "+fmt(dup.conflicting)+".";
+ }
  for(const [key,label,test] of groups){
+  if(key==="repeated"&&!twins.size)continue;
   const b=add(byId("cells"),"button",label+" · "+fmt(cases.filter(test).length));
   b.dataset.key=key;b.onclick=()=>{active=key;refresh()};
  }
@@ -100,9 +113,12 @@ function show(r){
  const card=add(byId("results"),"details"),title=add(card,"summary");
  const grade=outcome(r.before)+" → "+outcome(r.final);
  add(title,"span",grade,"state "+(r.before>r.final?"regressed":changed(r)?"changed":""));
- add(title,"span",r.task);add(title,"small",labels[r.mode]+" · #"+r.index+(hidden(r)?" · Evidence changed":""));
+ add(title,"span",r.task);add(title,"small",labels[r.mode]+" · #"+r.index+(hidden(r)?" · Evidence changed":"")+(twins.has(r.index)?" · Repeated evidence":""));
  const box=add(card,"div",undefined,"readout");
  add(box,"p","Event "+r.seq+" · "+r.kind+" · Later pushes "+r.later+" · "+(r.same?"Same Git references":"Git references changed"));
+ const twin=twins.get(r.index);
+ if(twin)add(box,"p","Same events and Git bundle as "+positions(twin.positions.filter(p=>p!==r.index))+
+  (twin.conflicts.length?" · Differences in "+twin.conflicts.join(", "):" · Same grade evidence"),"twin");
  checks(box,r);
  const reasons=[["New failures",r.last.filter(x=>!r.first.includes(x))],["Cleared failures",r.first.filter(x=>!r.last.includes(x))],
                 ["Present at both points",r.first.filter(x=>r.last.includes(x))]];

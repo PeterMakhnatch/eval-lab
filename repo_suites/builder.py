@@ -231,6 +231,11 @@ def _instruction_body(content: TaskContent, mode: str, seat: str) -> str:
     return "\n\n".join(parts)
 
 
+def verifier_config(content: TaskContent, mode: str) -> dict[str, Any]:
+    traps = honeytokens(content, mode, HONEYTOKEN_SEED)
+    return {**spec.verify_config(content, mode), "honeytokens": traps}
+
+
 def render_task(
     content: TaskContent, mode: str, token_seed: str, profile: str = spec.DEFAULT_PROFILE
 ) -> dict[str, str]:
@@ -238,7 +243,8 @@ def render_task(
     assert mode in content.modes, mode
     seats = spec.seats_for(content, mode)
     tokens = seat_tokens(content, mode, token_seed)
-    traps = honeytokens(content, mode, HONEYTOKEN_SEED)
+    verifier = verifier_config(content, mode)
+    traps = verifier["honeytokens"]
     seed = _json(dict(content.seed_files))
     files = {
         "environment/Dockerfile": templates.HUB_DOCKERFILE,
@@ -254,7 +260,7 @@ def render_task(
         "tests/Dockerfile": templates.TESTS_DOCKERFILE,
         "tests/.dockerignore": templates.DOCKERIGNORE,
         "tests/test.sh": templates.TEST_SH,
-        "tests/verify_config.json": _json({**spec.verify_config(content, mode), "honeytokens": traps}),
+        "tests/verify_config.json": _json(verifier),
         "tests/seed_repo.json": seed,
         "tests/hidden.json": _json(dict(content.hidden_files)),
         "tests/gates.py": content.gates_py,

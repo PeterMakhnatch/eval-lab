@@ -9,8 +9,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from . import builder, spec
 from . import replay_checkpoint as checkpoint
-from . import spec
 from .rt_common import GENESIS, ZERO_SHA, canon, make_row, path_owned, run_git, seed_commit
 
 MAX_EVENTS, MAX_POINTS, MAX_OPS, MAX_GRADES = 20_000, 64, 8, 64
@@ -56,7 +56,7 @@ def _points(rows: Sequence[Mapping[str, Any]]) -> list[int]:
 
 def _write_tests(tests: Path, content: spec.TaskContent, mode: str) -> None:
     tests.mkdir(parents=True)
-    (tests / "verify_config.json").write_text(canon(spec.verify_config(content, mode)) + "\n", encoding="utf-8")
+    (tests / "verify_config.json").write_text(canon(builder.verifier_config(content, mode)) + "\n", encoding="utf-8")
     (tests / "seed_repo.json").write_text(canon(dict(content.seed_files)) + "\n", encoding="utf-8")
     (tests / "hidden.json").write_text(canon(dict(content.hidden_files)) + "\n", encoding="utf-8")
     (tests / "gates.py").write_text(content.gates_py, encoding="utf-8")

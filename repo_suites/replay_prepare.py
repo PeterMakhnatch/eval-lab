@@ -106,7 +106,7 @@ def _check_bundle(work: Path, rows: list[dict[str, Any]], content: spec.TaskCont
 
 def _verifier(content: spec.TaskContent, mode: str) -> str:
     modules = {name: replay_checkpoint.file_sha256(builder.RUNTIME_DIR / name) for name in builder.VERIFIER_MODULES}
-    inputs = {"modules": modules, "config": spec.verify_config(content, mode),
+    inputs = {"modules": modules, "config": builder.verifier_config(content, mode),
               "seed": content.seed_files, "hidden": content.hidden_files, "gates": content.gates_py}
     return sha256_text(canon(inputs))
 
@@ -219,12 +219,28 @@ def _dst_baseline(out: Path, root: Path, scored: bool, actual: float | None) -> 
                 assert not calls and report["reward"] is None and report["status"] == "unmeasured"
 
 
+def _dst_render_parity(root: Path, recovered: Path) -> None:
+    task, _ = replay._task(recovered)
+    for mode in task.modes:
+        rendered = builder.render_task(task, mode, builder.DEFAULT_TOKEN_SEED)
+        verifier = json.loads(rendered["tests/verify_config.json"])
+        hub = json.loads(rendered["environment/hub/hub_config.json"])
+        assert verifier["honeytokens"] and verifier["honeytokens"] == hub["honeytokens"]
+        tests = root / f"checks-{mode}"
+        replay._write_tests(tests, task, mode)
+        assert _object(tests / "verify_config.json") == verifier
+        for name in ("hidden.json", "seed_repo.json"):
+            assert _object(tests / name) == json.loads(rendered["tests/" + name])
+        assert (tests / "gates.py").read_text(encoding="utf-8") == rendered["tests/gates.py"]
+
+
 def run_dst(root: Path) -> None:
     seed = 26121733
     source, rows = _dst_source(root, seed)
     before = {key: (source / key).read_bytes() for key in LIMITS}
     out = root / "recovered"
     report = prepare(source, out)
+    _dst_render_parity(root, out)
     assert report["baseline_status"] == "required" and report["recorded_reward"] == 0.0
     assert report["historical_verifier_sha256"] is None and len(report["current_verifier_sha256"]) == 64
     assert _object(out / PROVENANCE) == report and replay._task(out)[0].name == report["task"]

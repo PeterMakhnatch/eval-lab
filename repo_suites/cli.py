@@ -32,6 +32,7 @@ MODULES = {
     "review-report": "review_report",
     "review-trace": "review_trace",
     "trace-report": "trace_report",
+    "verifier-archive": "verifier_archive",
     "regrade-batch": "regrade_batch",
     "replay": "replay",
     "replay-checkpoint": "replay_checkpoint",
@@ -84,6 +85,7 @@ SUPPORT = (
     "review-report",
     "review-trace",
     "trace-report",
+    "verifier-archive",
     "regrade-batch",
     "replay",
     "replay-checkpoint",
@@ -93,7 +95,7 @@ SUPPORT = (
 )
 
 
-OFFLINE = ("handoff-audit", "review-report", "trace-report", "regrade-diff", "replay-checkpoint", "replay-prepare")
+OFFLINE = ("handoff-audit", "review-report", "trace-report", "verifier-archive", "regrade-diff", "replay-checkpoint", "replay-prepare")
 CONTAINER = ("review-impact", "review-trace", "regrade", "regrade-at", "regrade-batch", "docker-smoke")
 SUPPORT_GROUPS = (
     ("Inspect saved evidence offline", OFFLINE),

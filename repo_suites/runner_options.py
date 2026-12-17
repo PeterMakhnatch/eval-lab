@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import builder, harness, replay_prepare, spec
+from . import builder, harness, replay_prepare, spec, verifier_archive
 from .rt_common import canon, sha256_text
 
 MAX_INPUT_BYTES = 4 << 20
@@ -20,6 +20,7 @@ class Options:
     models: dict[str, tuple[str, str]]
     overlay: Path | None
     scripted: str | None
+    archive: verifier_archive.Plan | None = None
 
 
 def _snapshot(path: Path, target: Path, option: str) -> str:
@@ -43,8 +44,16 @@ def prepare(args: argparse.Namespace, content: spec.TaskContent, base: str, seat
     assert 0 < len(seat_models) <= 10 and task_dir.is_dir()
     models = {role: harness.split_spec(text) for role, text in seat_models.items()}
     names = {name for name, _ in models.values()}
-    expected = {"task": content.name, "mode": base, "orchestration_mode": args.mode,
-                "verifier_sha256": builder.staged_verifier_sha256(task_dir / "tests")}
+    expected = {"task": content.name, "mode": base, "orchestration_mode": args.mode}
+    archive = None
+    if args.verifier_archive is None:
+        expected["verifier_sha256"] = builder.staged_verifier_sha256(task_dir / "tests")
+    else:
+        expected["verifier_sha256"] = replay_prepare._verifier(content, base)
+        inputs = tuple(Path(name) for name in (args.db, args.omp_overlay, args.scripted) if name)
+        archive = verifier_archive.prepare(args.verifier_archive, task_dir / "tests", expected,
+                                           (root, Path(args.out_root), *inputs))
+        expected["verifier_archive_sha256"] = archive.anchor.verifier_archive_sha256
     request: dict[str, Any] = {
         **expected, "schema": 1, "task_tree": builder.tree_digest(task_dir), "assignments": models,
         "extra_prompt": sha256_text(args.extra_prompt), "timeout": args.timeout, "scrub_env": not args.no_scrub_env,
@@ -70,7 +79,7 @@ def prepare(args: argparse.Namespace, content: spec.TaskContent, base: str, seat
             request["replies"] = _snapshot(Path(args.scripted), target, "--scripted")
             scripted = str(target)
     expected["run_options_sha256"] = sha256_text(canon(request))
-    return Options(expected, models, overlay, scripted)
+    return Options(expected, models, overlay, scripted, archive)
 
 
 def _recorded_seats(seats: Any, options: Options) -> bool:
@@ -124,6 +133,8 @@ def print_existing(out_dir: Path, options: Options) -> bool:
         saved = json.loads(text, object_pairs_hook=replay_prepare.unique_fields)
         if not _matches(saved, options, out_dir.name):
             raise ValueError
+        if options.archive:
+            verifier_archive.require_existing(options.archive)
     except (OSError, ValueError, RecursionError, AssertionError):
         raise ValueError(REFUSAL) from None
     print(text.rstrip("\n"), flush=True)

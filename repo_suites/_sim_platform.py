@@ -50,6 +50,7 @@ from . import (
     trace_audit,
     trace_report,
     triage,
+    verifier_archive,
     view,
     wal_verify,
 )
@@ -290,6 +291,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("review_report", review_report.run_dst),
     ("review_trace", review_trace.run_dst),
     ("trace_report", trace_report.run_dst),
+    ("verifier_archive", verifier_archive.run_dst),
     ("regressions", regressions.run_dst),
     ("cli_parity", cli_parity.run_dst),
     ("outliers", outliers.run_dst),

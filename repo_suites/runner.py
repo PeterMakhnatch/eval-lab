@@ -25,6 +25,8 @@ from typing import Any
 
 from . import builder, docker_smoke, falsify_loop, flight, harness, runner_options, spec
 from .controls import _atomic_text
+from .verifier_archive import Plan as ArchivePlan
+from .verifier_archive import capture, receipt
 
 DEFAULT_OUT_ROOT = "runs"
 DEFAULT_OVERLAY = "/tmp/rs-omp-overlay.yml"
@@ -100,6 +102,7 @@ class _Run:
     stem_seats: dict[str, str] = field(default_factory=dict)
     cancelled: bool = False
     started: float = 0.0
+    archive: ArchivePlan | None = None
 
 
 def _scrubbed_env() -> dict[str, str]:
@@ -425,9 +428,12 @@ def _execute(run: _Run) -> dict[str, Any]:
                     docker_smoke._compose(run.trial, "cp", f"main:/{docker_smoke.EVENTS}", str(events))
             if not errors and not interrupted:
                 with _attempt(errors, "verify"):
-                    verifier_sha256 = builder.staged_verifier_sha256(run.trial.task_dir / "tests")
-                    outcome["reward"], outcome["details"] = docker_smoke._verify(run.trial)
-                    outcome["verifier_sha256"] = verifier_sha256
+                    fingerprint = (capture(run.archive) if run.archive
+                                   else builder.staged_verifier_sha256(run.trial.task_dir / "tests"))
+                    reward, details = docker_smoke._verify(run.trial)
+                    if run.archive:
+                        outcome.update(receipt(run.archive, run.trial.verifier))
+                    outcome.update(reward=reward, details=details, verifier_sha256=fingerprint)
     finally:
         try:
             try:
@@ -467,6 +473,7 @@ def _summary(args: argparse.Namespace, run: _Run, outcome: dict[str, Any], secon
         "label": args.label, "run_id": run.trial.project, "task": args.task, "mode": run.base_mode,
         "orchestration_mode": run.orch_mode, "seat_models": run.seat_models, "total_seconds": seconds,
         **{key: outcome[key] for key in keys},
+        **{key: outcome[key] for key in ("verifier_archive_sha256", "verifier_image_sha256") if key in outcome},
         "verifier_sha256": outcome.get("verifier_sha256"), "verifier_error": details.get("error") is not None,
         **{key: details.get(key) for key in ("failures", "checks", "chain_ok", "gates")},
         "flight": flight.summarize(run.out_dir / flight.LOG_NAME),
@@ -488,6 +495,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=MODES, required=True, help="how the seats share the task")
     parser.add_argument("--label", required=True, help="name of the run directory")
     parser.add_argument("--out-root", default=DEFAULT_OUT_ROOT, help="where run directories go (default: ./runs)")
+    parser.add_argument("--verifier-archive", type=Path, help="save exact grader inputs in a dedicated private directory outside the repository and runs")
     parser.add_argument("--skip-existing", action="store_true", help="reuse only a completed run with matching settings. Give changed or unverifiable runs a new --label")
     parser.add_argument("--seat-model", action="append", default=[], help="seat=model or a bare default model; a swarm:, claude:, codex: or agy: prefix picks the harness (default omp)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="seconds per seat before it counts as hung")
@@ -582,5 +590,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         trial = _make_trial(root, content, base_mode, f"rs-pilot-{secrets.token_hex(8)}")
         options = runner_options.prepare(args, content, base_mode, seat_models, root, trial.task_dir)
         run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, {},
-                   options.overlay, args.agents, args.compact, started=started)
+                   options.overlay, args.agents, args.compact, started=started, archive=options.archive)
         return _dispatch(args, run, options, content)

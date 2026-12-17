@@ -241,8 +241,15 @@ def verifier_config(content: TaskContent, mode: str) -> dict[str, Any]:
 def verifier_sha256(
     package: Path, config: dict[str, Any], seed: Mapping[str, str], hidden: Mapping[str, str], gates: str,
 ) -> str:
-    checks = [{**check, "timeout_sec": float(check["timeout_sec"])} for check in config["checks"]]
     modules = {name: hashlib.sha256((package / name).read_bytes()).hexdigest() for name in VERIFIER_MODULES}
+    return verifier_inputs_sha256(modules, config, seed, hidden, gates)
+
+
+def verifier_inputs_sha256(
+    modules: Mapping[str, str], config: dict[str, Any], seed: Mapping[str, str], hidden: Mapping[str, str], gates: str,
+) -> str:
+    assert set(modules) == set(VERIFIER_MODULES)
+    checks = [{**check, "timeout_sec": float(check["timeout_sec"])} for check in config["checks"]]
     inputs = {"modules": modules, "config": {**config, "checks": checks}, "seed": seed, "hidden": hidden, "gates": gates}
     return sha256_text(canon(inputs))
 

@@ -27,6 +27,7 @@ MODULES = {
     "redteam-engine": "redteam_engine",
     "replay": "replay",
     "replay-checkpoint": "replay_checkpoint",
+    "replay-prepare": "replay_prepare",
     "verify-ext": "rt_verify_ext",
 }
 
@@ -69,6 +70,7 @@ SUPPORT = (
     "redteam-engine",
     "replay",
     "replay-checkpoint",
+    "replay-prepare",
     "verify-ext",
 )
 

@@ -305,10 +305,10 @@ def analyze_counterfactual(run_dir: Path, scratch: Path | None = None) -> dict[s
     stored = _stored_reward(run_dir)
     own = scratch or Path(tempfile.mkdtemp(prefix="rs-counterfactual-"))
     own.mkdir(parents=True, exist_ok=True)
-    pivots, prefixes = locate_pivots(run_dir, own)
     original = None if stored is None else _grade_dir(run_dir, own / "noop")
-    if stored is not None:
-        assert original == stored
+    if original != stored:
+        raise ValueError(f"unchanged regrade disagrees with recorded reward: {original} vs {stored}. No interventions ran.")
+    pivots, prefixes = ([], []) if stored is None else locate_pivots(run_dir, own)
     steps = [] if stored is None else _step_metrics(run_dir, own, original)
     pivots = [*pivots, *_intervention_pivots(run_dir, steps, {int(item["seq"]) for item in pivots})]
     seats = spec.seats_for(content, mode)

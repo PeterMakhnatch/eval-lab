@@ -84,6 +84,23 @@ The private JSONL file contains one result per directory, including incomplete a
 Exit 2 signals an unmeasured trial or invalid input. Check `unmeasured_reasons` in the summary.
 An interruption can leave a partial file. Compare its row count and positions with `batch.size` and `batch.index`, then rerun with a new output path.
 
+### Inspect changes with the same score
+
+```sh
+uv run python -m repo_suites review-report review-pairs.jsonl --html review.html
+```
+
+Open `review.html` offline. Select **Same grade, different evidence** to find a run where the score stayed fixed but a check or failure reason changed.
+For example, a worker can revise a shared contract after another worker marks the task complete.
+A failing trial can then acquire a second failure without changing the binary grade.
+
+Filter by task, workflow or later push. Expand a record to see the selected event, paired checks, new and cleared failures, and evidence hashes.
+Use the batch position to find the original JSONL row. The page omits trial directory names and groups unmeasured runs by reason.
+Treat the HTML as private if your task names or check labels contain sensitive information.
+
+The viewer needs a complete batch and a new output path. It reads the saved receipts locally without Docker or model access.
+Use `--json` for summary counts. The viewer does not repeat the grading or authenticate the source files.
+
 ## A real run
 
 `run` needs Docker and a model the seat harness can call. Spend only with an approved budget (see `AGENTS.md`).

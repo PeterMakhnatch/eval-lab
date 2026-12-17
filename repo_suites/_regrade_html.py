@@ -47,17 +47,22 @@ def coverage_text(report: Row) -> str:
 
 def render(report: Row, cases: list[Row]) -> str:
     assert len(cases) == report["total"]["paired"] <= 10_000
-    data = json.dumps({"total": report["total"], "cases": cases}, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-    data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
-    policy = f"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-{_hash(CSS)}'; script-src 'sha256-{_hash(JS)}'"
     body = BODY.format(coverage=escape(coverage_text(report)))
+    return document("Verifier comparison", body, JS, {"total": report["total"], "cases": cases})
+
+
+def document(title: str, body: str, script: str, payload: Row, extra_css: str = "") -> str:
+    css = CSS + extra_css
+    data = json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+    data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+    policy = f"default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'sha256-{_hash(css)}'; script-src 'sha256-{_hash(script)}'"
     html = (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>Verifier comparison · Eval Lab</title>'
-        f'<style>{CSS}</style></head><body>{body}'
-        f'<script type="application/json" id="receipts">{data}</script><script>{JS}</script></body></html>'
+        f'<title>{escape(title)} · Eval Lab</title>'
+        f'<style>{css}</style></head><body>{body}'
+        f'<script type="application/json" id="receipts">{data}</script><script>{script}</script></body></html>'
     )
     if len(html.encode()) > MAX_BYTES:
         raise ValueError("HTML report exceeds 32 MiB. Compare fewer tasks.")
@@ -65,7 +70,10 @@ def render(report: Row, cases: list[Row]) -> str:
 
 
 def write(path: Path, report: Row, cases: list[Row]) -> None:
-    text = render(report, cases)
+    write_new(path, render(report, cases))
+
+
+def write_new(path: Path, text: str) -> None:
     with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", newline="\n") as tmp:
         tmp.write(text)
         tmp.flush()

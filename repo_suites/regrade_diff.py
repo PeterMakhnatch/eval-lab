@@ -61,7 +61,7 @@ def _digest(value: Any) -> bool:
 
 
 def _coverage(rows: list[Row], side: str) -> Row:
-    assert side in SIDES and len(rows) <= MAX_ROWS
+    assert side in (*SIDES, "review") and len(rows) <= MAX_ROWS
     declarations = [row["batch"] for row in rows if "batch" in row]
     if not declarations:
         return {"status": "unknown" if rows else "empty", "received": len(rows), "expected": None}

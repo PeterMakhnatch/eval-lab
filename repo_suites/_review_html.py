@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+from . import _regrade_html as html
+from .replay import Row
+
+
+def render(report: Row, cases: list[Row]) -> str:
+    assert report["compared"] == len(cases)
+    return html.document("Review outcomes", BODY, JS, {"summary": report, "cases": cases}, EXTRA)
+
+
+BODY = """
+<header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Recorded trials</div>
+<h1>What changed after review?</h1>
+<p>The first grade uses the last event before review. The second uses the final submission. Both use the same verifier.</p>
+<p id="coverage"></p><div id="numbers"></div></div></header>
+<main class="wrap"><noscript>Enable JavaScript to inspect this local report.</noscript>
+<details id="omissions"><summary id="excluded"></summary><div id="reasons"></div></details>
+<section aria-labelledby="heading">
+<div class="controls"><h2 id="heading">Inspect the evidence</h2><button id="reset">Clear filters</button></div>
+<div id="cells" class="controls" role="group" aria-label="Compare outcomes"></div>
+<div class="controls fields">
+<label>Workflow<select id="mode"><option value="">All workflows</option></select></label>
+<label>Task<select id="task"><option value="">All tasks</option></select></label>
+<label>Search evidence<input type="search" id="search" placeholder="Check, failure or hash" maxlength="256"></label>
+</div>
+<p id="count" aria-live="polite"></p><div id="results"></div>
+<div class="controls pages"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
+</section><footer>Each directory counts once. Repeated runs can share evidence. A change in grade does not prove that the reviewer caused it.
+Batch positions start at 1. The report reads saved receipts and does not rerun code or verify the original bundles.</footer></main>
+"""
+
+EXTRA = """
+.fields{grid-template-columns:1fr 1.35fr 1.4fr}#results .state{font-weight:650}
+#results .readout p{overflow-wrap:anywhere}#results summary small{text-align:right}
+#results .regressed{color:var(--warm)}
+#reasons div{padding-top:9px}.readout li{overflow-wrap:anywhere}.readout ul{margin:5px 0 15px;padding-left:20px}
+@media(max-width:640px){.fields{grid-template-columns:1fr 1fr}.fields label:last-child{grid-column:1/-1}
+#results summary small{text-align:left}#results summary{grid-template-columns:6.3rem minmax(0,1fr)}}
+"""
+
+JS = """
+"use strict";
+const byId=id=>document.getElementById(id);
+const {summary:s,cases}=JSON.parse(byId("receipts").textContent);
+const fmt=x=>x.toLocaleString("en-US");
+const outcome=x=>x===1?"Pass":x===0?"Fail":"Missing";
+const changed=r=>r.before!==r.final;
+const hidden=r=>!changed(r)&&r.changed;
+const labels={"review-loop":"Code review","falsify-loop":"Solo + probes","team-falsify":"Team + probes"};
+const groups=[
+ ["changed","Grade changed",changed],
+ ["hidden","Same grade, different evidence",hidden],
+ ["revised","Later push",r=>r.later>0],
+ ["all","All compared",()=>true]
+];
+const o=s.outcomes, limit=25;
+let active=cases.some(changed)?"changed":cases.some(hidden)?"hidden":"all", page=0;
+function add(parent,tag,value,cls){
+ const el=document.createElement(tag);
+ if(value!==undefined)el.textContent=value;
+ if(cls)el.className=cls;
+ parent.appendChild(el);return el;
+}
+function setup(){
+ byId("coverage").textContent=fmt(s.directories)+" directories · "+fmt(s.compared)+" compared · "+fmt(s.distinct_summaries)+" distinct compared summaries";
+ for(const [name,value] of [["Pass → Fail",o.regressed],["Fail → Pass",o.improved],["Pass → Pass",o.still_passed],["Fail → Fail",o.still_failed]]){
+  const item=add(byId("numbers"),"div",undefined,"metric");add(item,"b",fmt(value));add(item,"span",name);
+ }
+ byId("excluded").textContent=fmt(s.unmeasured)+" unmeasured · Excluded from grade counts";
+ if(!s.unmeasured)byId("omissions").hidden=true;
+ for(const [name,count] of Object.entries(s.reasons))add(byId("reasons"),"div",fmt(count)+" · "+name);
+ for(const [key,label,test] of groups){
+  const b=add(byId("cells"),"button",label+" · "+fmt(cases.filter(test).length));
+  b.dataset.key=key;b.onclick=()=>{active=key;refresh()};
+ }
+ for(const id of ["mode","task"]){
+  for(const value of [...new Set(cases.map(r=>r[id]))].sort()){
+   const opt=add(byId(id),"option",id==="mode"?labels[value]:value);opt.value=value;
+  }
+  byId(id).onchange=refresh;
+ }
+ byId("search").oninput=refresh;
+ byId("reset").onclick=()=>{for(const k of ["mode","task","search"])byId(k).value="";active="all";refresh()};
+ byId("prev").onclick=()=>move(-1);byId("next").onclick=()=>move(1);
+}
+function checks(parent,r){
+ const table=add(parent,"table"),head=add(add(table,"thead"),"tr");
+ for(const v of ["Check","Earlier","Final"])add(head,"th",v);
+ const body=add(table,"tbody");
+ for(const name of [...new Set([...Object.keys(r.left),...Object.keys(r.right)])].sort()){
+  const tr=add(body,"tr");add(tr,"td",name);
+  for(const v of [r.left,r.right]){
+   const score=Object.hasOwn(v,name)?Number(v[name]):null;
+   add(tr,"td",outcome(score),score===1?"pass":score===0?"failed":"");
+  }
+ }
+}
+function show(r){
+ const card=add(byId("results"),"details"),title=add(card,"summary");
+ const grade=outcome(r.before)+" → "+outcome(r.final);
+ add(title,"span",grade,"state "+(r.before>r.final?"regressed":changed(r)?"changed":""));
+ add(title,"span",r.task);add(title,"small",labels[r.mode]+" · #"+r.index+(hidden(r)?" · Evidence changed":""));
+ const box=add(card,"div",undefined,"readout");
+ add(box,"p","Event "+r.seq+" · "+r.kind+" · Later pushes "+r.later+" · "+(r.same?"Same Git references":"Git references changed"));
+ checks(box,r);
+ const reasons=[["New failures",r.last.filter(x=>!r.first.includes(x))],["Cleared failures",r.first.filter(x=>!r.last.includes(x))],
+                ["Present at both points",r.first.filter(x=>r.last.includes(x))]];
+ for(const [label,items] of reasons){
+  if(!items.length)continue;add(box,"strong",label);const list=add(box,"ul");
+  for(const item of items)add(add(list,"li"),"code",item);
+ }
+ const dl=add(box,"dl");
+ for(const [name,value] of [["Summary SHA-256",r.key],["Selected event hash",r.event],["Verifier SHA-256",r.verifier]]){
+  add(dl,"dt",name);add(add(dl,"dd"),"code",value);
+ }
+}
+function move(n){page+=n;draw();byId("heading").scrollIntoView()}
+function refresh(){page=0;draw()}
+function draw(){
+ const [,label,test]=groups.find(([k])=>k===active);
+ for(const b of byId("cells").children)b.setAttribute("aria-pressed",String(b.dataset.key===active));
+ const term=byId("search").value.trim().toLowerCase(),mode=byId("mode").value,task=byId("task").value;
+ const selected=cases.filter(r=>test(r)&&(!mode||r.mode===mode)&&(!task||r.task===task)&&(!term||JSON.stringify(r).toLowerCase().includes(term)));
+ const count=selected.length,pages=Math.max(1,Math.ceil(count/limit));
+ page=Math.min(Math.max(0,page),pages-1);byId("results").replaceChildren();
+ byId("count").textContent=label+" · "+fmt(count)+" matching "+(count===1?"trial":"trials");
+ if(active==="hidden")add(byId("results"),"p","The grade stayed the same. At least one check result or failure reason changed.");
+ if(!count)add(byId("results"),"p",cases.length?"No results for these filters.":"No measured pairs. Inspect the exclusions above.");
+ for(const row of selected.slice(page*limit,page*limit+limit))show(row);
+ byId("prev").disabled=page===0;byId("next").disabled=page+1>=pages;
+ byId("page").textContent="Page "+(page+1)+" of "+pages;
+}
+setup();draw();
+"""

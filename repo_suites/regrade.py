@@ -8,7 +8,7 @@ import secrets
 import selectors
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -17,6 +17,7 @@ from . import _regrade_guest as guest
 from . import replay, replay_prepare
 from .rt_common import canon
 
+Selector = Callable[[dict[str, Any], Path], bool]
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
 LIMIT = 16384
@@ -121,13 +122,13 @@ def _accept(report: dict[str, Any], result: dict[str, Any]) -> None:
     if reward is None or replay._reward_value(result.get("stored_reward")) is None:
         report["reason"] = "invalid_sandbox_reward"
         return
-    match = reward == report["stored_reward"]
     report.update({key: result[key] for key in ("runtime", "checks", "failures")})
-    report.update(replayed_reward=reward, status="match" if match else "mismatch",
-                  reason="equal_rewards" if match else "different_rewards")
+    report.update(replayed_reward=reward, status="graded", reason="graded")
 
 
-def _regrade(report: dict[str, Any], root: Path, run: Path, image: str, timeout: int) -> None:
+def _regrade(
+    report: dict[str, Any], root: Path, run: Path, image: str, timeout: int, select: Selector | None,
+) -> None:
     trial, package = root / "trial", root / "repo_suites"
     provenance = replay_prepare.prepare(run, trial)
     keys = ("task", "mode", "orchestration_mode", "base", "config_sha256", "event_head",
@@ -138,6 +139,8 @@ def _regrade(report: dict[str, Any], root: Path, run: Path, image: str, timeout:
     report["files_sha256"] = {key: files[key] for key in guest.FILES if key in files}
     if report["stored_reward"] is None:
         report["reason"] = "missing_recorded_reward"
+        return
+    if select is not None and not select(report, trial):
         return
     report["reason"] = "invalid_grader_source"
     package.mkdir()
@@ -151,18 +154,26 @@ def _regrade(report: dict[str, Any], root: Path, run: Path, image: str, timeout:
     _accept(report, _run(root, report["image"], timeout))
 
 
-def regrade(run: Path, image: str, timeout: int = 90) -> dict[str, Any]:
+def _evaluate(run: Path, image: str, timeout: int, select: Selector | None) -> dict[str, Any]:
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be in 1..300 seconds")
     report = {"schema": 1, "trial": run.name, "status": "unmeasured", "reason": "invalid_record",
               "stored_reward": None, "replayed_reward": None, "image": None, "orchestration_mode": None}
     try:
         with TemporaryDirectory(prefix="rs-regrade-") as temp:
-            _regrade(report, Path(temp), run, image, timeout)
+            _regrade(report, Path(temp), run, image, timeout, select)
     except (TimeoutError, subprocess.TimeoutExpired):
         report.update(reason="timeout", status="unmeasured", replayed_reward=None)
     except (OSError, ValueError, RuntimeError, AssertionError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         report.update(error_type=type(exc).__name__, status="unmeasured", replayed_reward=None)
+    return report
+
+
+def regrade(run: Path, image: str, timeout: int = 90) -> dict[str, Any]:
+    report = _evaluate(run, image, timeout, None)
+    if report["status"] == "graded":
+        match = report["replayed_reward"] == report["stored_reward"]
+        report.update(status="match" if match else "mismatch", reason="equal_rewards" if match else "different_rewards")
     return report
 
 

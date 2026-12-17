@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from random import Random
 
+from evallab.sim._mac_bench import check_mac_bench
 from evallab.sim._multiagent_adversarial_ext import check_multiagent_adversarial_ext_invariants
 from evallab.sim._multiagent_bridge import check_unified_bridge_invariants
 from evallab.sim._multiagent_cooperbridge import check_cooperbridge_invariants
@@ -85,6 +86,7 @@ class MultiAgentSimulation:
         if self.sim.seed % 4 == 2:
             md_path = build_bespoke_public_md(self.root / "public", self.rng, t0)
             check_bespoke_public_invariants(self.sim, md_path)
+            check_mac_bench(self.sim, self.root / "mac_bench")
             check_seat_cli_parser_invariants(self.sim, self.root, tdir)
             check_hardening_invariants(self.sim, self.rng)
         if self.sim.seed % 4 == 3:

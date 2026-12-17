@@ -206,6 +206,21 @@ def _seat_lint_task_command(
     return 0 if report.passed else 1
 
 
+def _seat_mac_bench_command(
+    args: argparse.Namespace, root: Path, *, harbor: HarborBackend | None = None
+) -> int:
+    import json
+
+    from evallab.evidence.mac_bench import analyze_mac_bench, render_mac_bench
+
+    report = analyze_mac_bench(_resolve_input(root, args.path))
+    if args.json:
+        print(json.dumps(report, allow_nan=False, sort_keys=True, indent=2))
+    else:
+        print(render_mac_bench(report))
+    return 2 if report["excluded"] else 0
+
+
 def _seat_bespoke_public_command(
     args: argparse.Namespace, root: Path, *, harbor: HarborBackend | None = None
 ) -> int:
@@ -395,6 +410,19 @@ def _register_export_and_lint_parsers(seat_commands: argparse._SubParsersAction)
     lint_cmd.add_argument("path", type=Path, metavar="TASK_DIR")
     lint_cmd.add_argument("--json", action="store_true", help="emit deterministic JSON report")
     lint_cmd.set_defaults(func=_seat_lint_task_command)
+
+    mac = seat_commands.add_parser(
+        "mac-bench",
+        help="Inspect Chen et al. MAC_Bench v1 published case studies offline",
+        description=(
+            "Compare recorded outcomes, goals, agent counts and world revisions in Chen et al. "
+            "MAC_Bench v1. Read the public catalog and paired case files without running a "
+            "verifier. Exit 2 for invalid inputs or excluded cases."
+        ),
+    )
+    mac.add_argument("path", type=Path, metavar="PATH", help="MAC_Bench repository root")
+    mac.add_argument("--json", action="store_true", help="include full revision IDs and exclusions")
+    mac.set_defaults(func=_seat_mac_bench_command)
 
     bp_cmd = seat_commands.add_parser(
         "bespoke-public",

@@ -145,9 +145,26 @@ def review_impact(run: Path, image: str, timeout: int, seq: int | None = None) -
     return report
 
 
+def _demo(image: str, timeout: int, seq: int | None) -> replay.Row:
+    from . import _review_demo
+
+    try:
+        with TemporaryDirectory(prefix="review-demo-") as folder:
+            trial, push = _review_demo.build(Path(folder))
+            report = review_impact(trial, image, timeout, push if seq is None else seq)
+    except (OSError, RuntimeError, AssertionError, subprocess.SubprocessError, KeyError, ValueError) as exc:
+        report = {"schema": "repo_suites.review-impact.v1", "trial": _review_demo.NAME, "status": "unmeasured",
+                  "reason": "demo_setup_failed", "error_type": type(exc).__name__, "counterfactual": True,
+                  "before": None, "final": None}
+    return dict(report, synthetic_demo=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = regrade.build_parser()
-    parser.prog = "python -m repo_suites review-impact"
+    parser = argparse.ArgumentParser(prog="python -m repo_suites review-impact")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("run", nargs="?", type=Path, help="original recorded directory (read only)")
+    source.add_argument("--demo", action="store_true", help="try the scripted ledger handoff at the last push (event 14)")
+    regrade.add_grade_options(parser)
     parser.description = "Compare a submitted revision with the final run using the same offline verifier twice."
     parser.epilog = ("By default, infer the last event before a completed OMP reviewer or falsifier session. "
                      "Keep later messages out of the first grade. A score change does not prove review caused it. "
@@ -161,15 +178,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 300:
         parser.error("--timeout must be in 1..300 seconds")
-    r = review_impact(args.run, args.image, args.timeout, args.through_event)
+    r = (_demo(args.image, args.timeout, args.through_event) if args.demo
+         else review_impact(args.run, args.image, args.timeout, args.through_event))
     measured = r["status"] == "compared"
     if measured:
         text = (f"{r['transition']} {r['before']} -> {r['final']} trial={r['trial']} through_event={r['through_event']} "
                 f"boundary={r['boundary']} later_pushes={r['later_pushes']} same_refs={r['same_refs']}")
     else:
         text = f"unmeasured ({r['reason']}) trial={r['trial']}"
+    if args.demo and measured:
+        failures = ",".join(r["before_failures"]) or "none"
+        text += f" same_checks={r['before_checks'] == r['final_checks']} before_failures={failures}"
     print(canon(r) if args.json else text)
     return 0 if measured else 2
+
 
 def _dst_session(run: Path, role: str, stamp: str, seed: int) -> Path:
     directory = run / f"omp-session-{role}"
@@ -235,6 +257,42 @@ def _dst_case(root: Path, seed: int) -> None:
     assert {p.name: replay_checkpoint.file_sha256(p) for p in run.iterdir() if p.is_file()} == original
 
 
+def _dst_demo(seed: int) -> None:
+    from unittest.mock import patch
+
+    from . import replay_checkpoint
+
+    image = f"sha256:{seed:064x}"
+
+    def grade(work: Path, digest: str, timeout: int) -> replay.Row:
+        trial = work / "trial"
+        events = replay._rows(trial)
+        done = events[-2]["kind"] == "task_done"
+        assert digest == image and timeout == 14 and events[-2]["seq"] == (15 if done else 14)
+        assert events[-2]["seat"] == "settlement" and len(events) in (15, 16)
+        return {"reason": "graded", "runtime": ["py", "git"], "stored_reward": 1, "replayed_reward": int(done),
+                "checks": {"unit": True, "ledgerskew": True}, "failures": [] if done else ["settlement_done_missing"],
+                "source_sha256": regrade.guest.source_digest(work / "repo_suites"),
+                "files_sha256": {f: replay_checkpoint.file_sha256(trial / f) for f in regrade.guest.FILES}}
+
+    assert build_parser().parse_args(["--demo", "--image", image]).demo
+    with patch.object(regrade, "_image", return_value=image), patch.object(regrade, "_run", side_effect=grade) as run:
+        early, late = _demo(image, 14, None), _demo(image, 14, 15)
+        assert early["transition"] == "improved" and late["transition"] == "still_passed"
+        assert early["original_files_sha256"] == late["original_files_sha256"]
+        assert early["before_failures"] == ["settlement_done_missing"] and not late["before_failures"]
+        for result in (early, late):
+            assert result["synthetic_demo"] and result["same_refs"] and result["later_pushes"] == 0
+            assert result["before_checks"] == result["final_checks"] and result["final"] == 1
+        assert _demo(image, 14, 13)["reason"] == "before_missing_seat_push" and run.call_count == 4
+        run.side_effect = TimeoutError
+        assert _demo(image, 14, None)["reason"] == "before_timeout" and run.call_count == 5
+    with patch("repo_suites._review_demo.build", side_effect=OSError):
+        failed = _demo(image, 14, None)
+        assert failed["reason"] == "demo_setup_failed" and failed["before"] is failed["final"] is None
+
+
 def run_dst(root: Path) -> None:
+    _dst_demo(132419)
     for seed in (132417, 132418):
         _dst_case(root / str(seed), seed)

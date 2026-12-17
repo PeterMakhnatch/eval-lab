@@ -177,6 +177,13 @@ def regrade(run: Path, image: str, timeout: int = 90) -> dict[str, Any]:
     return report
 
 
+def add_grade_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--image", required=True, help="trusted local Linux image with /usr/local/bin/python3 and Git, never pulled")
+    parser.add_argument("--timeout", type=int, default=90, help="container runtime limit in seconds, 1..300 (default 90)")
+    parser.add_argument("--json", action="store_true",
+                        help="print scores, checks, base mode and recorded orchestration (null if absent) as JSON")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m repo_suites regrade",
@@ -184,10 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Exit 0 match, 1 mismatch, 2 unmeasured. A match only checks fixed evidence with the current verifier.",
     )
     parser.add_argument("run", type=Path, help="original recorded directory (read only)")
-    parser.add_argument("--image", required=True, help="trusted local Linux image with /usr/local/bin/python3 and Git, never pulled")
-    parser.add_argument("--timeout", type=int, default=90, help="container runtime limit in seconds, 1..300 (default 90)")
-    parser.add_argument("--json", action="store_true",
-                        help="print scores, checks, base mode and recorded orchestration (null if absent) as JSON")
+    add_grade_options(parser)
     return parser
 
 

@@ -635,5 +635,12 @@
     "seed": 16767438871866701360,
     "step": 70,
     "subsystem": "multiagent-forensics"
+  },
+  {
+    "found_at_utc": "2026-12-17T10:21:02.327825+00:00",
+    "invariant": "reward_invalid_excluded_from_job_stats",
+    "seed": 26121791,
+    "step": 90,
+    "subsystem": "reward-readers"
   }
 ]

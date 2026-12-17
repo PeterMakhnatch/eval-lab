@@ -273,6 +273,54 @@ class RewardSimulation:
             checked = self._check_file(case)
             escaping_ok = checked and escaping_ok
         self.sim.require(escaping_ok, "reward_files_reject_escaping_symlink")
+        self._check_job_validity()
+
+    def _check_job_validity(self) -> None:
+        cases = [(mixed, inflated) for mixed in (True, False) for inflated in (True, False)]
+        Random(self.sim.seed).shuffle(cases)
+        for step, (mixed, inflated) in enumerate(cases):
+            sim = self.sim
+            sim.note(reward_validity_step=step, mixed=mixed, inflated=inflated)
+            root = self.root / f"job-{step}"
+            trials = {"invalid": (False, "ApiError", {"reward": 1, "side": 0.5})}
+            if mixed:
+                trials.update(timeout=(True, "AgentTimeoutError", {"reward": 0}), legacy=(None, None, {"reward": 1}))
+            for name, (valid, error, rewards) in trials.items():
+                directory = root / name
+                (directory / "verifier").mkdir(parents=True)
+                seat = {"seat": "worker", "under_test": True, "exception_info": {"exception_type": error} if error else None}
+                trial: dict[str, Any] = {
+                    "task_name": "simulation", "trial_name": name, "config": {"participants": [{"seat": "worker"}]},
+                    "seat_results": [seat], "verifier_result": {"rewards": rewards},
+                }
+                if valid is not None:
+                    trial["reward_valid"] = valid
+                _write_json(directory / "result.json", trial)
+                _write_json(directory / "verifier" / "reward.json", rewards)
+            buckets = {"reward": {"0": ["timeout"], "1": ["legacy"]}} if mixed else {}
+            if inflated:
+                buckets.setdefault("reward", {}).setdefault("1", []).append("invalid")
+                buckets["side"] = {"0.5": ["invalid"]}
+            stats = {"evals": {"agent": {"n_trials": len(trials) - int(not inflated), "reward_stats": buckets}}}
+            _write_json(root / "result.json", {"n_total_trials": len(trials), "stats": stats, "finished_at": sim.runtime.now().isoformat()})
+            raw = root / "invalid" / "result.json"
+            file = root / "invalid" / "verifier" / "reward.json"
+            before = _file_state(raw, file, None)
+            report = job_verify.verify_job(root)
+            sim.require(report.trials_indexed == len(trials), "reward_invalid_trial_stays_indexed")
+            sim.require(report.verdict == ("block" if inflated else "pass"), "reward_invalid_excluded_from_job_stats")
+            codes = {(f.code, f.trial) for f in report.findings}
+            sim.require(("reward_excluded_invalid", "invalid") in codes, "reward_invalid_exclusion_visible")
+            sim.require(("pass_at_k_empty", None) not in codes, "reward_invalid_does_not_change_dimensions")
+            sim.require((("job_stats_reward_desync", None) in codes) == inflated, "reward_invalid_stats_membership")
+            if mixed:
+                sim.require(("seat_exception_beside_reward", "timeout") in codes, "reward_valid_timeout_visible")
+            sim.require(_file_state(raw, file, None) == before, "reward_invalid_preserves_raw_files")
+            _write_json(file, {"reward": 0})
+            sim.require(
+                any(f.code == "reward_mismatch_result_vs_file" for f in job_verify.verify_job(root).findings),
+                "reward_invalid_still_checks_raw_consistency",
+            )
 
     def _check(self, shape: Shape, directory: Path, expected: Expectation) -> None:
         sim = self.sim

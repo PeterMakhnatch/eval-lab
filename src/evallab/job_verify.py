@@ -127,11 +127,11 @@ def _check_trial(
     if not isinstance(raw_rewards, dict):
         raw_rewards = {}
 
-    scored: dict[str, int | float] = {}
+    recorded: dict[str, int | float] = {}
     for name, value in sorted(raw_rewards.items()):
         problem = _reward_value_problem(value)
         if problem is None:
-            scored[str(name)] = value
+            recorded[str(name)] = value
         else:
             report.add(
                 problem,
@@ -165,7 +165,7 @@ def _check_trial(
             trial=trial_name,
         )
 
-    _check_seats(report, trial_name, result, scored)
+    _check_seats(report, trial_name, result, recorded)
 
     if not raw_rewards and file_rewards is None:
         exception = result.get("exception_info")
@@ -183,14 +183,18 @@ def _check_trial(
                 "no reward in result.json or verifier reward file",
                 trial=trial_name,
             )
-    return scored
+    if recorded and result.get("reward_valid") is False:
+        report.add("reward_excluded_invalid", WARN, "Harbor marked reward_valid=false. "
+                   "The recorded rewards are excluded from job statistics.", trial=trial_name)
+        return {}
+    return recorded
 
 
 def _check_seats(
     report: JobReport,
     trial_name: str,
     result: dict[str, Any],
-    scored: dict[str, int | float],
+    recorded: dict[str, int | float],
 ) -> None:
     config = result.get("config")
     participants = config.get("participants") if isinstance(config, dict) else None
@@ -233,12 +237,12 @@ def _check_seats(
             continue
         name = str(seat.get("seat"))
         exception = seat.get("exception_info")
-        if scored and isinstance(exception, dict) and exception.get("exception_type"):
+        if recorded and isinstance(exception, dict) and exception.get("exception_type"):
             report.add(
                 "seat_exception_beside_reward",
                 WARN,
                 f"seat {name!r} errored ({exception.get('exception_type')}) "
-                "beside a scored trial reward; quote the reward with this seat error",
+                "beside a recorded verifier reward. Check reward validity before quoting the score.",
                 trial=trial_name,
             )
         if seat.get("logs_downloaded") is False:
@@ -318,21 +322,27 @@ def _check_job_stats(
             "stats.evals reward_stats does not match rewards recomputed from trial result.json files",
         )
 
-    if pass_at_k_empty and trial_rewards:
-        multi_dim = any(len(rewards) != 1 for rewards in trial_rewards.values())
-        non_binary = any(
-            value not in (0.0, 1.0)
-            for rewards in trial_rewards.values()
-            for value in rewards.values()
-        )
+    if pass_at_k_empty and scored_trials:
+        multi_dim = any(len(rewards) > 1 for rewards in trial_rewards.values())
+        non_binary = any(value not in (0, 1) for rewards in trial_rewards.values() for value in rewards.values())
         if multi_dim or non_binary:
             reason = "multi-dimension rewards" if multi_dim else "non-{0,1} reward values"
-            report.add(
-                "pass_at_k_empty",
-                INFO,
-                f"Harbor pass_at_k is empty because of {reason}; "
-                "Harbor only fills it for single-dimension binary rewards",
-            )
+            report.add("pass_at_k_empty", INFO, f"Harbor leaves pass_at_k empty for {reason}. "
+                       "It requires one binary reward.")
+
+
+def _check_completion(report: JobReport, result: dict[str, Any]) -> None:
+    if not result.get("finished_at"):
+        report.add("job_unfinished", BLOCK, "job result.json has no finished_at")
+
+    expected = result.get("n_total_trials")
+    report.trials_expected = (
+        expected if isinstance(expected, int) and not isinstance(expected, bool) else None
+    )
+    if report.trials_expected is None:
+        report.add(
+            "job_trial_count_invalid", BLOCK, f"n_total_trials is not an integer: {expected!r}"
+        )
 
 
 def verify_job(job_dir: Path) -> JobReport:
@@ -351,17 +361,7 @@ def verify_job(job_dir: Path) -> JobReport:
             "result.json lacks n_total_trials/stats; not a Harbor job directory",
         )
         return report
-    if not result.get("finished_at"):
-        report.add("job_unfinished", BLOCK, "job result.json has no finished_at")
-
-    expected = result.get("n_total_trials")
-    report.trials_expected = (
-        expected if isinstance(expected, int) and not isinstance(expected, bool) else None
-    )
-    if report.trials_expected is None:
-        report.add(
-            "job_trial_count_invalid", BLOCK, f"n_total_trials is not an integer: {expected!r}"
-        )
+    _check_completion(report, result)
 
     trial_rewards: dict[str, dict[str, int | float]] = {}
     seen_ids: dict[str, str] = {}

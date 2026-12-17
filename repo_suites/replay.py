@@ -61,6 +61,18 @@ def _write_tests(tests: Path, content: spec.TaskContent, mode: str) -> None:
     (tests / "hidden.json").write_text(canon(dict(content.hidden_files)) + "\n", encoding="utf-8")
     (tests / "gates.py").write_text(content.gates_py, encoding="utf-8")
 
+def _grade_issue(details: Mapping[str, Any]) -> str:
+    failures = details["failures"]
+    if "check_timeout" in failures:
+        return "check_timeout"
+    if details.get("error") or any(code in failures for code in ("verifier_exception", "gates_exception")):
+        return "verifier_error"
+    if not details.get("chain_ok") or not details.get("closed"):
+        return "invalid_or_open_event_chain"
+    if any(code in failures for code in ("snapshot_mismatch", "base_mismatch")):
+        return "evidence_mismatch"
+    return ""
+
 def _grade_dir(run_dir: Path, work: Path) -> Reward:
     content, mode = _task(run_dir)
     _write_tests(work / "tests", content, mode)
@@ -78,7 +90,11 @@ def _grade_dir(run_dir: Path, work: Path) -> Reward:
     finally:
         for key, value in old.items():
             os.environ.pop(key, None) if value is None else os.environ.__setitem__(key, value)
-    return None if code == 2 else _stored_reward(out)
+    if code != 0:
+        return None
+    details = json.loads((out / "details.json").read_bytes())
+    value = _stored_reward(out)
+    return None if _grade_issue(details) or _reward_value(details.get("reward")) != value else value
 
 def _heads(bundle: Path) -> dict[str, str]:
     lines = run_git(["bundle", "list-heads", str(bundle)]).stdout.decode().splitlines()

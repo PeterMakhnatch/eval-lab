@@ -44,12 +44,8 @@ def verify(record: dict[str, Any], reward: replay.Reward, details: dict[str, Any
     failures, checks = details["failures"], details["checks"]
     record["failures"] = [item[:100] for item in failures[:24] if isinstance(item, str)]
     record["checks"] = {key[:64]: result for key, result in list(checks.items())[:32] if type(result) is bool}
-    if details.get("error") or "verifier_exception" in failures:
-        return "verifier_error"
-    if not details.get("chain_ok") or not details.get("closed"):
-        return "invalid_or_open_event_chain"
-    if any(code in failures for code in ("snapshot_mismatch", "base_mismatch")):
-        return "evidence_mismatch"
+    if problem := replay._grade_issue(details):
+        return problem
     if reward is None or replay._reward_value(details.get("reward")) != reward:
         return "inconsistent_verifier_outputs"
     record["replayed_reward"] = reward
@@ -68,11 +64,8 @@ def main() -> None:
         record["reason"] = "regrade_exception"
         work = Path("/tmp/grade")
         value = replay._grade_dir(TRIAL, work)
-        if value is None:
-            record["reason"] = "no_replay_reward"
-        else:
-            details = json.loads((work / "verifier/details.json").read_bytes())
-            record["reason"] = verify(record, value, details)
+        details = work / "verifier/details.json"
+        record["reason"] = verify(record, value, json.loads(details.read_bytes())) if details.is_file() else "no_replay_reward"
     except Exception as exc:
         record["error_type"] = type(exc).__name__
     print(json.dumps(record, separators=(",", ":"), allow_nan=False))

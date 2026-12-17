@@ -240,14 +240,52 @@ def _dst_case(source: Path, fault: str, token: str) -> tuple[list[str], dict[str
         return calls, regrade(source, "pilot:latest", 13)
 
 
+def _dst_check_deadlines(root: Path, seed: int) -> None:
+    import random
+    from unittest.mock import Mock, patch
+
+    from . import rt_check, rt_verify
+
+    rng = random.Random(seed)
+    work = root / "candidate"
+    work.mkdir()
+    commands = [["python3", "-m", "unittest", "discover"], ["check-tool"]]
+    for index, argv in enumerate(rng.sample(commands, 2)):
+        check = {"name": "unit", "argv": argv, "timeout_sec": rng.randint(10, 20)}
+        for phase in rng.sample(("initial", "seat", "repeat"), 3):
+            good = Mock(pid=101, returncode=1)
+            good.wait.return_value = 1
+            slow = Mock(pid=102, returncode=-9)
+            slow.wait.side_effect = [subprocess.TimeoutExpired("unit", check["timeout_sec"]), -9]
+            calls = [good, slow] if phase == "repeat" else [slow]
+            failures: list[str] = []
+            with (
+                patch.object(rt_check.subprocess, "Popen", side_effect=calls),
+                patch.object(rt_check.os, "killpg") as kill,
+                patch.object(rt_verify, "_kill_strays", return_value=0) as cleanup,
+            ):
+                if phase == "initial":
+                    assert not rt_verify._run_check(check, work, root, failures=failures)
+                else:
+                    case = root / f"deadline-{index}-{phase}"
+                    assert not rt_verify._grader_only([check], {"unit": True}, work, case, failures)
+                assert slow.wait.call_count == 2 and cleanup.call_count == len(calls)
+                kill.assert_called_once_with(102, rt_check.signal.SIGKILL)
+            assert failures == ["check_timeout"], (seed, phase, argv)
+            details = {"failures": failures, "reward": 0.0, "checks": {}, "chain_ok": True, "closed": True}
+            assert guest.verify({}, None, details) == "check_timeout"
+
+
 def run_dst(root: Path) -> None:
     import random
 
     seed = 26121734
     rng = random.Random(seed)
     source, _ = replay_prepare._dst_source(root, seed)
+    _dst_check_deadlines(root, seed)
     before = {key: (source / key).read_bytes() for key in replay_prepare.LIMITS}
-    outcomes = {"create_timeout": (2, "timeout"),
+    outcomes = {"create_timeout": (2, "timeout"), "check_timeout": (2, "check_timeout"),
+                "gates_exception": (2, "verifier_error"),
                 "match": (0, "equal_rewards"), "mismatch": (1, "different_rewards"), "timeout": (2, "timeout"),
                 "verifier_exception": (2, "verifier_error"), "changed": (2, "sandbox_input_mismatch"),
                 "base_mismatch": (2, "evidence_mismatch"), "volume": (2, "local_image_unavailable_or_unsupported")}

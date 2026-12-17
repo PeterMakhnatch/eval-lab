@@ -328,9 +328,22 @@ def _read_pipe_json(fd: int) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, dict)]
 
 
+def _wait_check(proc: subprocess.Popen[bytes], timeout: float, failures: list[str] | None) -> bool:
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=4)
+        if failures is not None and "check_timeout" not in failures:
+            failures.append("check_timeout")
+        return False
+    return True
+
+
 def _run_isolated(
     exe: str, mode: str, targets: Sequence[str], work: Path, env: Mapping[str, str], timeout_sec: float,
-    signals: list[str] | None = None,
+    signals: list[str] | None = None, failures: list[str] | None = None,
 ) -> bool:
     runner = _UNITTEST_RUNNER if mode == "unittest" else _SCRIPT_RUNNER
     nonce = secrets.token_hex(16)
@@ -349,12 +362,7 @@ def _run_isolated(
         os.close(token_r)
         os.close(res_w)
         token_r = res_w = -1
-        try:
-            proc.wait(timeout=timeout_sec)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+        if not _wait_check(proc, timeout_sec, failures):
             return False
         rows = _read_pipe_json(res_r)
         payload, flags = (rows[-1] if rows else None), {row.get("flag") for row in rows}
@@ -384,7 +392,7 @@ def grader_digest() -> list[tuple[str, int, int]]:
 
 
 def run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapping[str, str] | None = None,
-              signals: list[str] | None = None) -> bool:
+              signals: list[str] | None = None, failures: list[str] | None = None) -> bool:
     argv = list(check["argv"])
     assert argv and isinstance(check["timeout_sec"], int | float)
     if argv[0] == "python3":
@@ -399,19 +407,12 @@ def run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mappi
     }
     parsed = _parse_check_target(argv)
     if parsed is not None:
-        return _run_isolated(argv[0], parsed[0], parsed[1], work, env, float(check["timeout_sec"]), signals)
+        return _run_isolated(argv[0], parsed[0], parsed[1], work, env, float(check["timeout_sec"]), signals, failures)
     proc = subprocess.Popen(
         argv, cwd=work, env=env, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
-    try:
-        proc.wait(timeout=float(check["timeout_sec"]))
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
-        return False
-    return proc.returncode == 0
+    return _wait_check(proc, float(check["timeout_sec"]), failures) and proc.returncode == 0
 
 
 def _root(node: ast.AST) -> str | None:

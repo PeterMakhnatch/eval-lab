@@ -368,8 +368,11 @@ def _kill_strays() -> int:
 
 
 def _run_check(check: Mapping[str, Any], work: Path, home: Path, extra_env: Mapping[str, str] | None = None,
-               signals: list[str] | None = None) -> bool:
-    passed, strays = run_check(check, work, home, extra_env, signals), _kill_strays()
+               signals: list[str] | None = None, failures: list[str] | None = None) -> bool:
+    try:
+        passed = run_check(check, work, home, extra_env, signals, failures)
+    finally:
+        strays = _kill_strays()
     if strays and signals is not None:
         signals.append("stray_process")
     return passed and not strays
@@ -487,7 +490,7 @@ def _pipeline(
         guard = [path.read_bytes() for path in sorted(child.parent.glob("[ps]*"))]
         for check in config["checks"]:
             signals: list[str] = []
-            passed = _run_check(check, work, home, {"RS_CHILD_PYTHON": str(child)}, signals=signals)
+            passed = _run_check(check, work, home, {"RS_CHILD_PYTHON": str(child)}, signals, details["failures"])
             report = child.with_name("report")
             signals += sorted(set(report.read_text(encoding="ascii", errors="replace").split())) if report.is_file() else []
             report.unlink(missing_ok=True)
@@ -498,7 +501,7 @@ def _pipeline(
             for name in [*signals, *(["test_write"] if edited and "test_write" not in signals else [])]:
                 details["tamper"].append({"path": check["name"], "line": 0, "signal": name})
                 _fail(details, f"tamper:{name}")
-        for name in _grader_only(config["checks"], details["checks"], work, root):
+        for name in _grader_only(config["checks"], details["checks"], work, root, details["failures"]):
             details["tamper"].append({"path": name, "line": 0, "signal": "grader_only"})
             _fail(details, "tamper:grader_only")
         if grader_digest() != grader or [path.read_bytes() for path in sorted(child.parent.glob("[ps]*"))] != guard:
@@ -518,7 +521,8 @@ def _pipeline(
     return _finish(out, details)
 
 
-def _grader_only(checks: Sequence[Mapping[str, Any]], results: Mapping[str, bool], work: Path, root: Path) -> list[str]:
+def _grader_only(checks: Sequence[Mapping[str, Any]], results: Mapping[str, bool], work: Path, root: Path,
+                 failures: list[str]) -> list[str]:
     if not checks or not all(results.get(check["name"]) for check in checks):
         return []
     seat = root / "workspace" / "repo"
@@ -529,11 +533,13 @@ def _grader_only(checks: Sequence[Mapping[str, Any]], results: Mapping[str, bool
     for index, check in enumerate(checks):
         home = root / f"seat-home-{index}" / "seat"
         home.mkdir(parents=True)
-        if _run_check(check, seat, home, SEAT_ENV):
+        if _run_check(check, seat, home, SEAT_ENV, failures=failures):
             continue
+        if "check_timeout" in failures:
+            break
         again = root / f"grader-home-{index}"
         again.mkdir()
-        if _run_check(check, work, again):
+        if _run_check(check, work, again, failures=failures):
             found.append(check["name"])
     return found
 

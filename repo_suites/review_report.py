@@ -24,15 +24,13 @@ Row = dict[str, Any]
 OUTCOMES = tuple(review_impact.TRANSITIONS.values())
 
 
-def _details(row: Row, prefix: str) -> tuple[Row, list[str]]:
-    checks, failures = row.get(prefix + "_checks"), row.get(prefix + "_failures")
-    if not isinstance(checks, dict) or not isinstance(failures, list) or max(len(checks), len(failures)) > 512:
-        raise ValueError("missing or oversized check results")
-    if not all(isinstance(label, str) and 0 < len(label) <= 256 and label.isprintable() for label in [*checks, *failures]):
-        raise ValueError("invalid check or failure name")
-    if not all(type(value) is bool for value in checks.values()):
-        raise ValueError("invalid check value")
-    return checks, sorted(failures)
+def _details(row: Row, prefix: str, score: int) -> tuple[Row, list[str]]:
+    check, failure = prefix + "_checks", prefix + "_failures"
+    evidence = {"checks": row.get(check), "failures": row.get(failure),
+                "error": row.get("error"), "error_type": row.get("error_type")}
+    if why := regrade_diff.grade_problem(evidence, score):
+        raise ValueError(f"invalid {prefix} grade ({why})")
+    return row[check], sorted(row[failure])
 
 
 def _case(row: Row) -> Row:
@@ -57,10 +55,11 @@ def _case(row: Row) -> Row:
     for key in ("selected_event_hash", "verifier_sha256", "grader_source_sha256"):
         if not regrade_diff._digest(row.get(key)):
             raise ValueError("invalid event or grader fingerprint")
-    left, first = _details(row, "before")
-    right, last = _details(row, "final")
-    if (before and (first or not all(left.values()))) or (final and (last or not all(right.values()))):
-        raise ValueError("passing score with reported failures")
+    left, first = _details(row, "before", before)
+    right, last = _details(row, "final", final)
+    change = row.get("delta", final - before)
+    if type(change) not in (int, float) or change != final - before:
+        raise ValueError("inconsistent grade change")
     return {"index": row["batch"]["index"], "task": task, "mode": mode, "before": before, "final": final,
             "seq": seq, "kind": kind, "later": pushes, "same": row["same_refs"], "transition": row["transition"],
             "left": left, "right": right, "first": first, "last": last, "changed": left != right or first != last,
@@ -241,12 +240,18 @@ def _dst_run(root: Path, seed: int) -> None:
     _dst_bad(source, [{k: v for k, v in row.items() if k != "batch"} for row in rows])
     variants: list[Row] = [
         {"before": True}, {"final": 0.5}, {"transition": "improved"}, {"before_checks": {"unit": 1}},
+        {"before_checks": {"unit": True}, "before_failures": []}, {"final_failures": ["check_timeout"]},
+        {"before_failures": ["check_failed:unit"]}, {"before_failures": ["timeout:unit"]},
+        {"error": "aborted"}, {"error_type": "TimeoutError"}, {"final_checks": {" ": True}},
+        {"delta": True}, {"delta": -1}, {"before_failures": ["wrong "]},
         {"final": None}, {"through_event": False}, {"grader_source_sha256": "0" * 64}, {"runtime": ["2", "git"]},
         {"same_refs": True}, {"verifier_sha256": "c"*64}, {"original_files_sha256": {}}, {"schema": "wrong"}, {"batch": {**rows[0]["batch"], "id": "a"*64}},
     ]
     rng.shuffle(variants)
     for fault in variants:
         _dst_bad(source, [{**rows[0], **fault}, *rows[1:]])
+    _dst_bad(source, [*rows[:2], {**rows[2], "final_checks": {}}, *rows[3:]])
+    _dst_bad(source, [{**rows[0], "before_checks": {}, "before_failures": []}, *rows[1:]])
     _dst_bad(source, [*rows[:-1], {**rows[-1], "final": 0}])
     source.write_text(canon({**rows[-1], "batch": {"size": 1, "index": 1, "id": identity}}), encoding="utf-8")
     empty, none = summarize(source)

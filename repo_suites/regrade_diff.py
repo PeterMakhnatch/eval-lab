@@ -99,13 +99,19 @@ def _grading_problem(row: Row, scored: float) -> str:
     expected = "equal_rewards" if row["status"] == "match" else "different_rewards"
     if row.get("reason") != expected:
         return "inconsistent_reason"
+    return grade_problem(row, scored)
+
+
+def grade_problem(row: Row, scored: float) -> str:
+    if replay._reward_value(scored) is None:
+        return "invalid_reward"
     failures, checks = row.get("failures"), row.get("checks")
     if not isinstance(failures, list) or len(failures) > 24 or not all(
         isinstance(f, str) and 0 < len(f) <= 100 and f.isprintable() and f.strip() == f for f in failures
     ):
         return "invalid_failures"
     if not isinstance(checks, dict) or len(checks) > 32 or not all(
-        0 < len(k) <= 64 and k.isprintable() and k.strip() == k and type(v) is bool for k, v in checks.items()
+        isinstance(k, str) and 0 < len(k) <= 64 and k.isprintable() and k.strip() == k and type(v) is bool for k, v in checks.items()
     ):
         return "invalid_checks"
     if any(row.get(k) is not None for k in ("error_type", "error")) or any(

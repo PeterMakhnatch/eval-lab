@@ -13,7 +13,7 @@ from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import regrade, regrade_at, replay, replay_prepare
+from . import regrade, regrade_at, regrade_diff, replay, replay_prepare
 from .rt_common import canon
 
 REVIEWERS = {"review-loop": "reviewer", "falsify-loop": "falsifier", "team-falsify": "falsifier"}
@@ -118,9 +118,15 @@ def _measure(run: Path, image: str, timeout: int, report: replay.Row, selection:
     if first["status"] != "graded":
         report.update(reason="before_" + first["reason"])
         return
+    if issue := regrade_diff.grade_problem(first, first["grade"]):
+        report.update(reason="before_" + issue)
+        return
     last = regrade.regrade(run, image, timeout)
     if last["status"] not in ("match", "mismatch"):
         report.update(reason="final_" + last["reason"])
+        return
+    if issue := regrade_diff.grade_problem(last, last["replayed_reward"]):
+        report.update(reason="final_" + issue)
         return
     if not _consistent(report, first, last):
         report.update(reason="inconsistent_evidence_or_grader")
@@ -312,8 +318,11 @@ def _dst_case(root: Path, seed: int) -> None:
         if not earlier and state["fault"] == "boundary":
             log.write_text(log.read_text().replace(":50+", ":49.900+"))
         outcome = state["grades"][0 if earlier else 1]
+        if earlier and state["fault"] == "contradiction":
+            outcome = 0
         return {"reason": "graded", "runtime": ["py", "git"], "stored_reward": 0, "replayed_reward": outcome,
-                "checks": {"unit": bool(outcome)}, "failures": [] if outcome else ["check_failed:unit"],
+                "checks": {"unit": bool(outcome) or state["fault"] == "contradiction"},
+                "failures": ["check_timeout"] if not earlier and state["fault"] == "invalid" else ([] if outcome else ["check_failed:unit"]),
                 "source_sha256": regrade.guest.source_digest(work / "repo_suites"),
                 "files_sha256": {f: replay_checkpoint.file_sha256(trial / f) for f in regrade.guest.FILES}}
 
@@ -324,6 +333,13 @@ def _dst_case(root: Path, seed: int) -> None:
             assert (info["before"], info["final"]) == pair and info["transition"] == decision, (seed, info)
             assert info["prefix_refs"] == refs and not info["same_refs"] and info["through_event"] == 3
             assert info["later_pushes"] == 1 and info["original_reward"] == 0 and info["counterfactual"]
+        count = execute.call_count
+        for fault, expected in (("contradiction", "before_inconsistent_checks"), ("invalid", "final_verifier_error")):
+            state["fault"] = fault
+            rejected = review_impact(run, image, 11)
+            assert rejected["reason"] == expected and rejected["status"] == "unmeasured"
+            assert rejected["before"] is rejected["final"] is None
+        assert execute.call_count == count + 3
         state["fault"] = "timeout"
         assert review_impact(run, image, 11)["reason"] == "final_timeout"
         state["fault"] = "boundary"

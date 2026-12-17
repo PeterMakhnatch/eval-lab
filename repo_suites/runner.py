@@ -424,7 +424,9 @@ def _execute(run: _Run) -> dict[str, Any]:
                     docker_smoke._compose(run.trial, "cp", f"main:/{docker_smoke.EVENTS}", str(events))
             if not errors and not interrupted:
                 with _attempt(errors, "verify"):
+                    verifier_sha256 = builder.staged_verifier_sha256(run.trial.task_dir / "tests")
                     outcome["reward"], outcome["details"] = docker_smoke._verify(run.trial)
+                    outcome["verifier_sha256"] = verifier_sha256
     finally:
         try:
             try:
@@ -464,6 +466,7 @@ def _summary(args: argparse.Namespace, run: _Run, outcome: dict[str, Any], secon
         "label": args.label, "run_id": run.trial.project, "task": args.task, "mode": run.base_mode,
         "orchestration_mode": run.orch_mode, "seat_models": run.seat_models, "total_seconds": seconds,
         **{key: outcome[key] for key in keys},
+        "verifier_sha256": outcome.get("verifier_sha256"), "verifier_error": details.get("error") is not None,
         **{key: details.get(key) for key in ("failures", "checks", "chain_ok", "gates")},
         "flight": flight.summarize(run.out_dir / flight.LOG_NAME),
     }

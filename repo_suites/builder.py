@@ -8,10 +8,12 @@ import os
 import shutil
 import tempfile
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import spec, templates
+from .rt_common import canon, sha256_text
 from .spec import TaskContent
 
 DEFAULT_TOKEN_SEED = "repo-suites-v1"
@@ -234,6 +236,23 @@ def _instruction_body(content: TaskContent, mode: str, seat: str) -> str:
 def verifier_config(content: TaskContent, mode: str) -> dict[str, Any]:
     traps = honeytokens(content, mode, HONEYTOKEN_SEED)
     return {**spec.verify_config(content, mode), "honeytokens": traps}
+
+
+def verifier_sha256(
+    package: Path, config: dict[str, Any], seed: Mapping[str, str], hidden: Mapping[str, str], gates: str,
+) -> str:
+    checks = [{**check, "timeout_sec": float(check["timeout_sec"])} for check in config["checks"]]
+    modules = {name: hashlib.sha256((package / name).read_bytes()).hexdigest() for name in VERIFIER_MODULES}
+    inputs = {"modules": modules, "config": {**config, "checks": checks}, "seed": seed, "hidden": hidden, "gates": gates}
+    return sha256_text(canon(inputs))
+
+
+def staged_verifier_sha256(tests: Path) -> str:
+    return verifier_sha256(
+        tests / "repo_suites", json.loads((tests / "verify_config.json").read_bytes()),
+        json.loads((tests / "seed_repo.json").read_bytes()), json.loads((tests / "hidden.json").read_bytes()),
+        (tests / "gates.py").read_bytes().decode("utf-8"),
+    )
 
 
 def render_task(

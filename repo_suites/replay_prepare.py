@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -26,6 +27,16 @@ def _root(path: Path) -> Path:
     return absolute
 
 
+def _bounded_read(path: Path, limit: int) -> bytes:
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
+        raise ValueError(f"missing, unsafe or oversized file: {path.name}")
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ValueError(f"file size changed: {path.name}")
+    return data
+
+
 def _snapshot(source: Path, work: Path) -> dict[str, str]:
     if not source.is_dir():
         raise ValueError("source must be a run directory")
@@ -36,12 +47,7 @@ def _snapshot(source: Path, work: Path) -> dict[str, str]:
         path = source / name
         if name == "reward.json" and not os.path.lexists(path):
             continue
-        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= limit:
-            raise ValueError(f"missing, unsafe or oversized file: {name}")
-        with path.open("rb") as handle:
-            data = handle.read(limit + 1)
-        if not 0 < len(data) <= limit:
-            raise ValueError(f"file size changed: {name}")
+        data = _bounded_read(path, limit)
         target = work / name
         target.write_bytes(data)
         digests[name] = replay_checkpoint.file_sha256(target)
@@ -55,7 +61,32 @@ def _object(path: Path) -> dict[str, Any]:
     return value
 
 
-def _reward(work: Path, summary: dict[str, Any]) -> float | None:
+def _verification_failed(record: dict[str, Any]) -> bool:
+    failures = record.get("failures", [])
+    if not isinstance(failures, list) or not all(isinstance(f, str) for f in failures):
+        raise ValueError("invalid recorded failures")
+    invalid = ("gates_exception", "verifier_exception", "check_timeout")
+    return any(f.partition(":")[0] in invalid for f in failures)
+
+
+def _recorded_verifier(source: Path, summary: dict[str, Any]) -> tuple[str | None, bool | None]:
+    digest = summary.get("verifier_sha256")
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
+        raise ValueError("invalid verifier_sha256 in summary.json")
+    error = summary.get("verifier_error")
+    if error is not None and type(error) is not bool:
+        raise ValueError("invalid verifier_error in summary.json")
+    path = source / "details.json"
+    if os.path.lexists(path):
+        details = json.loads(_bounded_read(path, LIMITS["summary.json"]))
+        if not isinstance(details, dict):
+            raise ValueError("invalid verifier details")
+        if "error" in details or "failures" in details:
+            error = error is True or details.get("error") is not None or _verification_failed(details)
+    return digest, error
+
+
+def _reward(work: Path, summary: dict[str, Any], verifier_error: bool | None) -> float | None:
     path = work / "reward.json"
     saved = summary.get("reward")
     if not path.exists() and saved is None:
@@ -65,6 +96,8 @@ def _reward(work: Path, summary: dict[str, Any]) -> float | None:
         raise ValueError("missing or invalid reward, or disagreement with summary.json")
     if summary.get("chain_ok") is False or summary.get("error"):
         raise ValueError("summary reports an invalid run with a score")
+    if verifier_error or _verification_failed(summary):
+        raise ValueError("recorded verifier error or timeout with a score")
     return recorded
 
 
@@ -105,10 +138,9 @@ def _check_bundle(work: Path, rows: list[dict[str, Any]], content: spec.TaskCont
 
 
 def _verifier(content: spec.TaskContent, mode: str) -> str:
-    modules = {name: replay_checkpoint.file_sha256(builder.RUNTIME_DIR / name) for name in builder.VERIFIER_MODULES}
-    inputs = {"modules": modules, "config": builder.verifier_config(content, mode),
-              "seed": content.seed_files, "hidden": content.hidden_files, "gates": content.gates_py}
-    return sha256_text(canon(inputs))
+    return builder.verifier_sha256(
+        builder.RUNTIME_DIR, builder.verifier_config(content, mode), content.seed_files, content.hidden_files, content.gates_py,
+    )
 
 
 def prepare(source: Path, out: Path) -> dict[str, Any]:
@@ -119,7 +151,8 @@ def prepare(source: Path, out: Path) -> dict[str, Any]:
         work = Path(raw)
         digests = _snapshot(source, work)
         summary = _object(work / "summary.json")
-        reward = _reward(work, summary)
+        historical, verifier_error = _recorded_verifier(source, summary)
+        reward = _reward(work, summary, verifier_error)
         rows = replay._rows(work)
         content, mode, config = _identity(rows, summary)
         base = _check_bundle(work, rows, content)
@@ -130,7 +163,8 @@ def prepare(source: Path, out: Path) -> dict[str, Any]:
             "source_sha256": digests, "event_head": rows[-1]["entry_hash"], "base": base,
             "config_sha256": config, "recorded_reward": reward,
             "task_sha256": replay_checkpoint.file_sha256(work / "task.json"),
-            "current_verifier_sha256": _verifier(parsed, parsed_mode), "historical_verifier_sha256": None,
+            "current_verifier_sha256": _verifier(parsed, parsed_mode), "historical_verifier_sha256": historical,
+            "verifier_error": verifier_error,
             "baseline_status": "required" if reward is not None else "unmeasured",
             "interpretation": "Regrade the unchanged record in isolation first. A matched score only checks this verifier on fixed evidence.",
         }
@@ -234,6 +268,101 @@ def _dst_render_parity(root: Path, recovered: Path) -> None:
         assert (tests / "gates.py").read_text(encoding="utf-8") == rendered["tests/gates.py"]
 
 
+def _dst_mutate_verifier(tests: Path, expected: str) -> None:
+    config = _object(tests / "verify_config.json")
+    config["honeytokens"]["hub_admin"] = "different"
+    hidden = _object(tests / "hidden.json")
+    hidden[sorted(hidden)[0]] += "\n"
+    changes = {
+        "verify_config.json": canon(config).encode(),
+        "hidden.json": canon(hidden).encode(),
+        "gates.py": (tests / "gates.py").read_bytes() + b"\n",
+        "repo_suites/rt_verify.py": (tests / "repo_suites/rt_verify.py").read_bytes() + b"\n",
+    }
+    for name, data in changes.items():
+        path = tests / name
+        original = path.read_bytes()
+        path.write_bytes(data)
+        assert builder.staged_verifier_sha256(tests) != expected, name
+        path.write_bytes(original)
+    assert builder.staged_verifier_sha256(tests) == expected
+
+
+def _dst_verifier_parity(root: Path, seed: int) -> None:
+    tasks = builder.all_contents()
+    tests = root / "tests"
+    for i, task in enumerate(tasks):
+        for mode in task.modes:
+            rendered = builder.render_task(task, mode, builder.DEFAULT_TOKEN_SEED)
+            builder._write_tree(root, {k: v for k, v in rendered.items() if k.startswith("tests/")})
+            (root / "task.json").write_text(canon({**asdict(task), "mode": mode}), encoding="utf-8")
+            parsed, parsed_mode = replay._task(root)
+            expected = _verifier(parsed, parsed_mode)
+            assert builder.staged_verifier_sha256(tests) == expected, (seed, task.name, mode)
+            if i == seed % len(tasks):
+                _dst_mutate_verifier(tests, expected)
+
+
+def _dst_capture(root: Path, task: spec.TaskContent, mode: str) -> dict[str, Any]:
+    from unittest.mock import patch
+
+    from . import runner
+
+    trial = runner._make_trial(root, task, mode, "simulated")
+    seats = tuple(spec.seats_for(task, mode))
+    run = runner._Run(trial, root, root / "out", mode, mode, seats, {}, "", 1.0, {}, None)
+    args = argparse.Namespace(task=task.name, label="capture")
+    with (
+        patch.object(runner, "docker_smoke", EVENTS=runner.docker_smoke.EVENTS) as env,
+        patch.object(runner, "_write_heartbeat"),
+        patch.object(runner, "_run_parallel"),
+        patch.object(runner, "_snapshot"),
+    ):
+        env._teardown.return_value = env._stray.return_value = []
+        env._verify.return_value = (0.0, {"error": None, "failures": ["check_failed:ordinary"], "chain_ok": True})
+        summary = runner._summary(args, run, runner._execute(run), 1.0)
+        env._verify.assert_called_once_with(trial)
+        assert summary["verifier_sha256"] == _verifier(task, mode) and summary["verifier_error"] is False
+        gate = trial.task_dir / "tests/gates.py"
+        gate.write_bytes(gate.read_bytes() + b"\n")
+        env._verify.return_value = (0.0, {"error": "private diagnostic"})
+        failed = runner._summary(args, run, runner._execute(run), 1.0)
+        assert failed["verifier_error"] is True and "private diagnostic" not in canon(failed)
+        assert failed["verifier_sha256"] != summary["verifier_sha256"]
+        env._verify.side_effect = TimeoutError()
+        incomplete = runner._summary(args, run, runner._execute(run), 1.0)
+        assert incomplete["verifier_sha256"] is None and incomplete["reward"] is None
+    return summary
+
+
+def _dst_recorded(root: Path, source: Path, recovered: Path) -> None:
+    summary = _dst_capture(root / "capture", *replay._task(recovered))
+    path = source / "summary.json"
+    original = path.read_bytes()
+    path.write_text(canon(summary), encoding="utf-8")
+    saved = prepare(source, root / "same")
+    assert saved["historical_verifier_sha256"] == saved["current_verifier_sha256"] == summary["verifier_sha256"]
+    assert saved["verifier_error"] is False
+    path.write_text(canon({**summary, "verifier_sha256": "a" * 64}), encoding="utf-8")
+    changed = prepare(source, root / "different")
+    assert changed["historical_verifier_sha256"] == "a" * 64 != changed["current_verifier_sha256"]
+    rejected = root / "bad-summary"
+    for edit in (
+        {"verifier_sha256": "bad"}, {"verifier_sha256": False}, {"verifier_error": True},
+        {"failures": ["gates_exception"]}, {"failures": ["verifier_exception"]},
+        {"failures": ["check_timeout"]}, {"failures": ["check_timeout:unit"]},
+    ):
+        path.write_text(canon({**summary, **edit}), encoding="utf-8")
+        _dst_reject(source, rejected)
+    path.write_bytes(original)
+    details = source / "details.json"
+    for fault in ({"error": "private diagnostic"}, {"failures": ["gates_exception"]}):
+        details.write_text(canon(fault), encoding="utf-8")
+        _dst_reject(source, rejected)
+    details.unlink()
+    assert not rejected.exists()
+
+
 def run_dst(root: Path) -> None:
     seed = 26121733
     source, rows = _dst_source(root, seed)
@@ -241,6 +370,8 @@ def run_dst(root: Path) -> None:
     out = root / "recovered"
     report = prepare(source, out)
     _dst_render_parity(root, out)
+    _dst_verifier_parity(root / "parity", seed)
+    _dst_recorded(root, source, out)
     assert report["baseline_status"] == "required" and report["recorded_reward"] == 0.0
     assert report["historical_verifier_sha256"] is None and len(report["current_verifier_sha256"]) == 64
     assert _object(out / PROVENANCE) == report and replay._task(out)[0].name == report["task"]

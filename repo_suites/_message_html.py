@@ -126,7 +126,7 @@ const extra=[["redacted_text","Text replaced"],["retagged","Tags changed"]];
 const trials=r=>[...arms.slice(0,3),...extra.filter(([key])=>r.grades[key]),arms[3]];
 const runs=n=>n===1?"run":"runs";
 const differs=r=>r.stored_reward!==r.grades.original.grade;
-let choice="all",page=0,pin=null;
+let choice="all",page=0;
 function add(parent,tag,text,cls){
  const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;parent.append(n);return n;
 }
@@ -216,6 +216,7 @@ function source(box,r){
  for(const [k,name] of trials(r)){field(name+" · event log",r.grades[k].events_sha256);field(name+" · event head",r.grades[k].event_head)}
 }
 function expand(card,r){
+ if(card.children.length>1)return;
  const box=add(card,"div",undefined,"readout");
  add(box,"p",fmt(r.sends)+" sends · "+fmt(r.receives)+" receives · "+fmt(r.deliveries)+" messages delivered");
  add(box,"p","Stored grade "+grade(r.stored_reward)+" · Full-log replay "+grade(r.grades.original.grade)+
@@ -244,8 +245,7 @@ function show(r){
  add(title,"span",r.pattern,"state pattern");const task=add(title,"span",r.task);add(task,"small",labels[r.pattern]);
  add(title,"small","Line "+r.line+" · "+(r.orchestration_mode||r.mode)+(r.copies>1?" · "+fmt(r.copies)+" records":"")+
   (differs(r)?" · Stored grade differs":""),differs(r)?"alert":"");
- card.ontoggle=()=>{if(card.open&&card.children.length===1)expand(card,r)};
- if(pin===r.line){expand(card,r);card.open=true}
+ card.ontoggle=()=>{if(card.open)expand(card,r)};
 }
 function draw(){
  const q=el("search").value.trim().toLowerCase(),only=el("different").checked;
@@ -266,14 +266,16 @@ function draw(){
 }
 function reset(){choice="all";el("search").value="";el("different").checked=false;el("workflow").value="";el("transition").value="";el("tag-move").value=""}
 function refresh(next=0){
- pin=null;if(location.hash.startsWith("#line-"))history.replaceState(null,"",location.href.split("#")[0]);
+ if(location.hash.startsWith("#line-"))history.replaceState(null,"",location.href.split("#")[0]);
  page=next;draw();
 }
 function jump(){
- const i=cases.findIndex(r=>r.lines.some(n=>"#line-"+n===location.hash));pin=null;
- if(i<0){draw();return}
- reset();pin=cases[i].line;page=Math.floor(i/limit);draw();
- const target=el("line-"+pin);target.firstElementChild.focus({preventScroll:true});target.scrollIntoView();
+ const i=cases.findIndex(r=>r.lines.some(n=>"#line-"+n===location.hash));
+ if(i<0){if(!el("results").firstElementChild)draw();return}
+ const r=cases[i],id="line-"+r.line;
+ if(!el(id)){reset();page=Math.floor(i/limit);draw()}
+ const card=el(id);expand(card,r);card.open=true;
+ card.firstElementChild.focus({preventScroll:true});card.scrollIntoView();
 }
 overview();patterns();el("reset").onclick=()=>{reset();refresh()};el("search").oninput=()=>refresh();el("different").onchange=()=>refresh();
 el("workflow").onchange=el("transition").onchange=el("tag-move").onchange=()=>refresh();

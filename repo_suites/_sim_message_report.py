@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
+import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -154,12 +156,94 @@ def _tag_faults(root: Path, source: Path, row: Row, rng: random.Random) -> None:
     _reject(root, source, _write(source, [dict(missing(), failed_arm="retagged")]))
 
 
+LINK_DOM = """
+"use strict";
+const assert=require("assert").strict,location={hash:"#line-1",href:"file:///links.html#line-1"},history={replaceState(){location.hash=""}};
+const window={addEventListener(name,fn){this[name]=fn}};
+class Element {
+ constructor(){this.children=[];this.dataset={};this.value=""}
+ get firstElementChild(){return this.children[0]}
+ append(item){this.children.push(item)}
+ replaceChildren(){this.children=[]}
+ setAttribute(k,v){this[k]=v}
+ createCaption(){return new Element()}
+ querySelector(){return new Element()}
+ querySelectorAll(){return []}
+ focus(){document.activeElement=this}
+ scrollIntoView(){}
+}
+const nodes=new Map(),pair=new Element();
+pair.dataset.pair="110";
+const document={
+ createElement:()=>new Element(),
+ querySelectorAll:selector=>selector==="[data-pair]"?[pair]:[],
+ getElementById(id){
+  if(id.startsWith("line-"))return nodes.get("results")?.children.find(n=>n.id===id);
+  if(!nodes.has(id))nodes.set(id,new Element());
+  return nodes.get(id);
+ }
+};
+"""
+
+LINK_STEPS = """
+const deep=el("line-"+cases.find(r=>r.lines.includes(1)).line);
+assert.equal(page,1);assert(deep.open&&document.activeElement===deep.firstElementChild);
+deep.ontoggle();assert.equal(deep.children.length,2);
+pair.onclick();
+el("search").value="ledger";el("workflow").value="team-falsify";el("different").checked=true;
+choice="110";refresh();
+assert.equal(page,0);assert.equal(el("results").children.length,2);
+const [card,sibling]=el("results").children;
+for(const item of [card,sibling]){item.open=true;item.ontoggle()}
+const readout=card.children[1],proof=readout.children.find(n=>n.className==="proof");
+proof.open=true;
+const link=readout.children[readout.children.length-1];
+assert.equal(link.href,"#"+card.id);
+for(const hash of [link.href,"","#line-99999"]){
+ location.hash=hash;window.hashchange();
+ assert.equal(pair["aria-pressed"],"true");
+ assert.equal(choice,"110");assert.equal(el("search").value,"ledger");
+ assert.equal(el("workflow").value,"team-falsify");assert(el("different").checked);
+ assert.equal(el("results").children[0],card);assert.equal(el("results").children[1],sibling);
+ assert(card.open&&proof.open&&sibling.open&&card.children.length===2);
+ assert.equal(document.activeElement,card.firstElementChild);
+}
+location.hash="#line-2";window.hashchange();
+assert(el("line-2").open&&document.activeElement===el("line-2").firstElementChild);
+"""
+
+
+def _links(root: Path, source: Path, seed: int, rng: random.Random) -> None:
+    pair = [dict(receipt(f"paired-{seed}-{i}", "110"), stored_reward=0) for i in range(2)]
+    edits = [_tagged(_marked(r), 1, True) for r in pair]
+    rng.shuffle(edits)
+    others = [receipt(f"plain-{seed}-{i}", "111") for i in range(12)]
+    _write(source, [pair[0], *others, *edits])
+    target = root / "links.html"
+    assert _cli(str(source), "--html", str(target))[0] == 0
+    text = target.read_text()
+    assert "<noscript>" in text and 'id="answer"' in text
+    data, js = text.split('id="receipts">', 1)[1].split("</script><script>")
+    cases = json.loads(data)["cases"]
+    assert len(cases) == 14 and any(row["lines"] == [1, row["line"]] for row in cases[12:])
+    node = shutil.which("node")
+    if node:
+        payload = f'document.getElementById("receipts").textContent={json.dumps(data)};\n'
+        script = LINK_DOM + payload + js.split("</script>", 1)[0] + LINK_STEPS
+        result = subprocess.run([node, "-"], input=script, text=True, capture_output=True, timeout=10, check=False)
+        assert result.returncode == 0, result.stderr[:2000]
+
+
+def _marked(base: Row) -> Row:
+    marker = dict(base["grades"]["original"], event_head=sha256_text("marker"), events_sha256=sha256_text("marked"))
+    return dict(base, schema=message_report.V2, grades=dict(base["grades"], redacted_text=marker),
+                redaction_marker=message_report.REDACTED)
+
+
 def _tag_edit(root: Path, source: Path, seed: int, rng: random.Random) -> None:
     base = receipt(f"tag-{seed}", "110")
     tagged = _tagged(base, 2, True)
-    marker = dict(base["grades"]["original"], event_head=sha256_text("marker"), events_sha256=sha256_text("marked"))
-    text: Row = dict(base, schema=message_report.V2, grades=dict(base["grades"], redacted_text=marker),
-                     redaction_marker=message_report.REDACTED)
+    text = _marked(base)
     both = _tagged(text, 2, True)
     missing_arm = dict(missing(), schema=message_report.V3, failed_arm="retagged")
     empty = _tagged(receipt(str(seed + 1), "111"), 0, False)
@@ -219,6 +303,7 @@ def _run(root: Path, seed: int) -> None:
     _faults(root, source, fixed[4], rng)
     _text_edit(root, source, seed)
     _tag_edit(root, source, seed, rng)
+    _links(root, source, seed, rng)
     _write(source, [missing()])
     assert _cli(str(source), "--html", str(root / "empty.html"))[0] == 0
     assert "No distinct, measured runs to compare." in (root / "empty.html").read_text()

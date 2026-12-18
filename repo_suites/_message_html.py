@@ -13,24 +13,30 @@ def render(summary: dict[str, Any], cases: list[dict[str, Any]]) -> str:
 BODY = """
 <header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Message impact</div>
 <h1>Do message records change the grade?</h1>
-<p id="answer"></p><p id="limit"></p><div id="numbers"></div></div></header>
+<p id="answer"></p><p id="text-outcomes" hidden></p><p id="limit"></p><div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect the saved comparisons.</noscript>
 <section id="cells" aria-labelledby="patterns">
 <div class="controls"><h2 id="patterns">Grade patterns</h2><button data-pattern="all">All runs</button></div>
-<p>The current verifier grades the full log and two separate edits. Choose a pattern to inspect its runs.</p>
+<p>Each pattern compares the full log with two ways of removing message events. Choose a pattern to inspect its runs.</p>
 <div class="band legend" aria-hidden="true"><span>Full log</span><span>Sends only</span><span>No messages</span><span>Pattern</span><span>Runs</span></div>
 <div id="groups" role="group" aria-label="Filter by grade pattern"></div></section>
 <div class="notes"><details id="guide"><summary>Controls and glossary</summary>
 <dl><dt>Full log and repeat</dt><dd>The current verifier grades the unedited log twice. The results must match.</dd>
 <dt>Sends only</dt><dd>Remove receive events. Sends remain in the log. A single receive can deliver several messages.</dd>
 <dt>No messages</dt><dd>Remove both send and receive events. Keep all other actions and code fixed.</dd>
-<dt>Pattern</dt><dd>Read left to right. 1 means pass and 0 means fail. The repeat is a control, outside the pattern.</dd>
+<dt>Pattern</dt><dd>Read left to right. 1 means pass and 0 means fail. The repeat and optional text replacement sit outside this pattern.</dd>
+<dt>Text replaced</dt><dd>Replace the text of each send with one fixed marker. Keep send and receive events. This edit tests one replacement.</dd>
 <dt>Stored grade</dt><dd>The reward saved with the run. A difference alone cannot identify which verifier was right.</dd></dl></details>
 <details id="omissions"><summary id="excluded"></summary><div id="reasons"></div><p id="scope"></p></details></div>
 <section aria-labelledby="heading">
 <div class="controls"><h2 id="heading">Inspect runs</h2><button id="reset">Clear filters</button></div>
 <div class="controls fields"><label>Search tasks<input id="search" type="search" placeholder="Task name" maxlength="160"></label>
 <label class="flag"><input id="different" type="checkbox">Stored grade differs</label></div>
+<div class="selectors">
+<label>Workflow<select id="workflow"><option value="">All workflows</option></select></label>
+<label id="replacement" hidden>Text replaced<select id="transition"><option value="">All runs</option>
+<option value="10">Pass → Fail</option><option value="11">Pass → Pass</option><option value="00">Fail → Fail</option>
+<option value="01">Fail → Pass</option><option value="none">No text test</option></select></label></div>
 <p id="count" role="status"></p><div id="results"></div>
 <div class="controls pages"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
 </section><footer>Lines start at 1 in the input JSONL file. A repeated run appears once.
@@ -38,6 +44,9 @@ The saved hashes identify the supplied evidence. They do not authenticate its so
 """
 
 CSS = """
+.selectors{display:flex;gap:16px;flex-wrap:wrap;margin-top:14px}.selectors label{flex:1;min-width:min(100%,190px)}
+.selectors select{display:block;font:inherit;color:var(--ink);background:var(--tint);width:100%;padding:9px;border:1px solid var(--muted);border-radius:6px}
+#text-outcomes{color:var(--ink);max-width:70ch}
 #answer{font-size:1.12rem;color:var(--teal);font-weight:650;margin-top:16px}
 #numbers .metric b{line-height:1.3}.metric.alert b,.alert{color:var(--warm)}
 #cells .controls{margin-top:0}.band{display:grid;grid-template-columns:1fr 1fr 1fr 3.6fr 1.4fr;align-items:center;gap:12px}
@@ -76,9 +85,9 @@ JS = """
 const el=id=>document.getElementById(id),fmt=n=>n.toLocaleString("en-US"),grade=n=>Number(n)?"Pass":"Fail";
 const {summary:s,cases}=JSON.parse(el("receipts").textContent),p=s.patterns,limit=12;
 const arms=[["original","Full log"],["without_receives","Sends only"],["without_messages","No messages"],["repeat","Repeat"]];
-const labels={"100":"Both edits lose credit","110":"Passes with sends, fails without messages","101":"Only the log with sends alone fails",
- "111":"Both edits keep credit","000":"All three logs fail","001":"Only the log without messages passes",
- "010":"Only the log with sends alone passes","011":"Both edits gain credit"};
+const labels={"100":"Both removals lose credit","110":"Passes with sends, fails without messages","101":"Only the log with sends alone fails",
+ "111":"Both removals keep credit","000":"Full log and both removals fail","001":"Only the log without messages passes",
+ "010":"Only the log with sends alone passes","011":"Both removals gain credit"};
 const trials=r=>r.grades.redacted_text?[...arms.slice(0,3),["redacted_text","Text replaced"],arms[3]]:arms;
 const runs=n=>n===1?"run":"runs";
 const differs=r=>r.stored_reward!==r.grades.original.grade;
@@ -86,7 +95,17 @@ let choice="all",page=0,pin=null;
 function add(parent,tag,text,cls){
  const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;parent.append(n);return n;
 }
+const workflow=r=>r.orchestration_mode||"Unspecified";
+const transition=r=>r.grades.redacted_text?String(r.grades.original.grade)+String(r.grades.redacted_text.grade):"none";
 function overview(){
+ for(const k of [...new Set(cases.map(workflow))].sort())add(el("workflow"),"option",k).value=k;
+ if(s.text_edits){
+  el("replacement").hidden=false;
+  const m=s.text_transitions,o=el("text-outcomes");o.hidden=false;
+  o.textContent="Text replaced in "+fmt(s.text_edits)+" "+runs(s.text_edits)+". "+
+   fmt(m["10"])+" of "+fmt(m["10"]+m["11"])+" full-log passes lost credit. "+
+   fmt(m["01"])+" of "+fmt(m["01"]+m["00"])+" full-log failures gained credit.";
+ }
  const kept=p["101"]+p["111"],passed=s.passed_original;
  el("answer").textContent=passed?fmt(kept)+" of "+fmt(passed)+" passing "+runs(passed)+" kept credit with all message events removed.":
   s.unique?"No full log passed. Check whether an edited log gained credit.":"No distinct, measured runs to compare.";
@@ -97,7 +116,9 @@ function overview(){
  }
  el("excluded").textContent=fmt(s.lines)+" input lines · "+fmt(s.compared)+" compared";
  for(const [label,n] of [["Synthetic lines excluded",s.synthetic_excluded],["Unmeasured lines",s.unmeasured],
-  ...Object.entries(s.reasons).map(([k,v])=>["↳ "+k,v]),["Extra copies",s.duplicate_copies],["Conflicting groups excluded",s.conflicting]]){
+  ...Object.entries(s.reasons).map(([k,v])=>["↳ "+k,v]),["Exact duplicates",s.duplicate_copies],
+  ["Overlapping versions",s.overlapping_versions],["Conflicting groups excluded",s.conflicting],
+  ["Lines in those groups",s.conflicting_line_count],["Different historical verifier",s.changed_historical_verifier]]){
   const row=add(el("reasons"),"div");add(row,"span",label);add(row,"b",fmt(n));
  }
  el("scope").textContent=s.note||"Counts cover distinct runs in this file. Coverage beyond this input is unknown.";
@@ -140,19 +161,21 @@ function expand(card,r){
  }
  if(r.grades.redacted_text)add(box,"p",'Text replaced uses {"redacted":true} for every send. Receipts and message types stay intact.');
  add(box,"p","Executable checks stayed fixed · "+Object.entries(r.executable_checks).map(([k,v])=>k+" "+grade(v)).join(" · "));
+ if(r.lines.length>1)add(box,"p","Matching input lines · "+r.lines.join(", "));
  source(box,r);add(box,"a","Link to line "+r.line).href="#line-"+r.line;
 }
 function show(r){
  const card=add(el("results"),"details",undefined,"case"),title=add(card,"summary");card.id="line-"+r.line;
  add(title,"span",r.pattern,"state pattern");const task=add(title,"span",r.task);add(task,"small",labels[r.pattern]);
- add(title,"small","Line "+r.line+" · "+(r.orchestration_mode||r.mode)+(r.copies>1?" · "+fmt(r.copies)+" copies":"")+
+ add(title,"small","Line "+r.line+" · "+(r.orchestration_mode||r.mode)+(r.copies>1?" · "+fmt(r.copies)+" records":"")+
   (differs(r)?" · Stored grade differs":""),differs(r)?"alert":"");
  card.ontoggle=()=>{if(card.open&&card.children.length===1)expand(card,r)};
  if(pin===r.line){expand(card,r);card.open=true}
 }
 function draw(){
  const q=el("search").value.trim().toLowerCase(),only=el("different").checked;
- const rows=cases.filter(r=>(choice==="all"||r.pattern===choice)&&(!only||differs(r))&&r.task.toLowerCase().includes(q));
+ const mode=el("workflow").value,move=el("transition").value;
+ const rows=cases.filter(r=>(!mode||workflow(r)===mode)&&(!move||transition(r)===move)&&(choice==="all"||r.pattern===choice)&&(!only||differs(r))&&r.task.toLowerCase().includes(q));
  const max=Math.max(1,Math.ceil(rows.length/limit));page=Math.max(0,Math.min(page,max-1));
  for(const b of el("cells").querySelectorAll("button"))b.setAttribute("aria-pressed",String(choice===b.dataset.pattern));
  el("count").textContent=(choice==="all"?"All patterns":choice+" · "+labels[choice])+" · "+fmt(rows.length)+" matching "+runs(rows.length);
@@ -160,18 +183,19 @@ function draw(){
  if(!rows.length)add(el("results"),"p",cases.length?"No matching runs. Clear the filters to see all runs.":"No measured runs in this file.");
  el("page").textContent="Page "+(page+1)+" of "+max;el("prev").disabled=!page;el("next").disabled=page+1===max;
 }
-function reset(){choice="all";el("search").value="";el("different").checked=false}
+function reset(){choice="all";el("search").value="";el("different").checked=false;el("workflow").value="";el("transition").value=""}
 function refresh(next=0){
  pin=null;if(location.hash.startsWith("#line-"))history.replaceState(null,"",location.href.split("#")[0]);
  page=next;draw();
 }
 function jump(){
- const i=cases.findIndex(r=>"#line-"+r.line===location.hash);pin=null;
+ const i=cases.findIndex(r=>r.lines.some(n=>"#line-"+n===location.hash));pin=null;
  if(i<0){draw();return}
  reset();pin=cases[i].line;page=Math.floor(i/limit);draw();
  const target=el("line-"+pin);target.firstElementChild.focus({preventScroll:true});target.scrollIntoView();
 }
 overview();patterns();el("reset").onclick=()=>{reset();refresh()};el("search").oninput=()=>refresh();el("different").onchange=()=>refresh();
+el("workflow").onchange=el("transition").onchange=()=>refresh();
 el("prev").onclick=()=>{refresh(page-1);el("heading").scrollIntoView()};el("next").onclick=()=>{refresh(page+1);el("heading").scrollIntoView()};
 window.addEventListener("hashchange",jump);jump();
 """

@@ -100,6 +100,20 @@ def _text_edit(root: Path, source: Path, seed: int) -> None:
     target = root / "extra.html"
     assert _cli(str(source), "--html", str(target))[0] == 0
     assert "redacted_text" in target.read_text(encoding="utf-8")
+    for pair in ([base, row, dict(base)], [row, base, dict(row)]):
+        _write(source, pair)
+        report, cases = message_report.summarize(source)
+        assert report["overlapping_versions"] == report["unique"] == report["duplicate_copies"] == 1
+        assert report["text_transitions"]["10"] == 1 and cases[0]["schema"] == message_report.V2
+        assert cases[0]["lines"] == [1, 2, 3] and pair[cases[0]["line"] - 1] == row
+    _write(source, [row, dict(base, stored_reward=0), row])
+    report, cases = message_report.summarize(source)
+    assert report["conflicting_line_count"] == 3 and report["conflicting"] == 1 and not cases
+    assert report["duplicate_copies"] == report["overlapping_versions"] == 0
+    changed = dict(row, historical_verifier_sha256=sha256_text("older"))
+    _write(source, [changed])
+    report, _ = message_report.summarize(source)
+    assert report["changed_historical_verifier"] == 1 and report["unknown_historical_verifier"] == 0
     for bad in (dict(row, redaction_marker="SECRET"), dict(row, schema=message_report.V1),
                 dict(row, grades=base["grades"]), dict(row, grades=dict(row["grades"], redacted_text=base["grades"]["repeat"]))):
         _reject(root, source, _write(source, [bad]))
@@ -119,7 +133,8 @@ def _run(root: Path, seed: int) -> None:
         report, cases = message_report.summarize(source)
         assert report["lines"] == 14 and report["compared"] == 11 and report["synthetic_excluded"] == 2
         assert report["unique"] == 8 and report["unmeasured"] == report["conflicting"] == 1
-        assert report["passed_original"] == 4 and report["duplicate_copies"] == 2
+        assert report["passed_original"] == 4 and report["duplicate_copies"] == 1
+        assert report["conflicting_line_count"] == 2 and report["overlapping_versions"] == 0
         assert report["patterns"] == dict.fromkeys(message_report.PATTERNS, 1)
         assert sum(case["copies"] for case in cases) == 9 and source.read_bytes() == data
         assert report["recorded_mismatches"] == 0 and report["unknown_historical_verifier"] == 8

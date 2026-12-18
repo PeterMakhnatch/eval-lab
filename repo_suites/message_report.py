@@ -102,7 +102,13 @@ def _validate(row: Row) -> str | None:
     return reason
 
 
-def _distinct(measured: list[tuple[int, Row]]) -> tuple[list[Row], int, list[list[int]]]:
+def _common(row: Row) -> str:
+    shared = {k: v for k, v in row.items() if k not in ("schema", "redaction_marker", "grades")}
+    shared["grades"] = {k: row["grades"][k] for k in message_impact.ARMS}
+    return canon(shared)
+
+
+def _distinct(measured: list[tuple[int, Row]]) -> tuple[list[Row], int, int, list[list[int]]]:
     groups: dict[tuple[str, str], list[tuple[int, Row]]] = {}
     versions: dict[str, tuple[str, str]] = {}
     builds = set()
@@ -115,15 +121,22 @@ def _distinct(measured: list[tuple[int, Row]]) -> tuple[list[Row], int, list[lis
         files = row["original_files_sha256"]
         groups.setdefault((files["events.jsonl"], files["repo.bundle"]), []).append((line, row))
     cases, conflicts = [], []
+    duplicates, overlap = 0, 0
     for members in groups.values():
-        line, row = members[0]
-        if len(members) > 1 and len({canon(r) for _, r in members}) > 1:
+        versions_present = {r["schema"] for _, r in members}
+        distinct = {canon(r) for _, r in members}
+        if len(distinct) != len(versions_present) or len({_common(r) for _, r in members}) != 1:
             conflicts.append([n for n, _ in members])
             continue
+        preferred = V2 if V2 in versions_present else V1
+        line, row = next((n, r) for n, r in members if r["schema"] == preferred)
+        duplicates += len(members) - len(distinct)
+        overlap += len(distinct) - 1
         pattern = "".join(str(row["grades"][k]["grade"]) for k in message_impact.ARMS[:3])
-        cases.append(dict(row, line=line, copies=len(members), pattern=pattern))
+        sources = [n for n, _ in members]
+        cases.append(dict(row, line=line, copies=len(members), lines=sources, pattern=pattern))
     assert len(cases) + len(conflicts) == len(groups)
-    return cases, len(measured) - len(groups), conflicts
+    return sorted(cases, key=lambda c: c["line"]), duplicates, overlap, conflicts
 
 
 def summarize(source: Path) -> tuple[Row, list[Row]]:
@@ -147,20 +160,24 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
         else:
             measured.append((line, row))
     _need(not batch or batch["size"] == len(raw), "incomplete message batch")
-    cases, copies, conflicts = _distinct(measured)
+    cases, copies, overlap, conflicts = _distinct(measured)
     patterns = Counter(case["pattern"] for case in cases)
     counts = {key: patterns[key] for key in PATTERNS}
     assert sum(counts.values()) == len(cases)
     assert len(raw) == excluded + reasons.total() + len(measured)
-    assert len(measured) == copies + len(cases) + len(conflicts)
+    excluded_lines = sum(len(g) for g in conflicts)
+    assert len(measured) == copies + overlap + len(cases) + excluded_lines
     edits = [c for c in cases if c["schema"] == V2]
     outcomes = Counter(str(c["grades"]["original"]["grade"]) + str(c["grades"]["redacted_text"]["grade"]) for c in edits)
     report = dict(schema="repo_suites.message-report.v1", lines=len(raw), compared=len(measured), unmeasured=reasons.total(),
                   synthetic_excluded=excluded, reasons=dict(sorted(reasons.items())), duplicate_copies=copies,
+                  overlapping_versions=overlap, conflicting_line_count=excluded_lines,
                   conflicting=len(conflicts), conflicting_lines=conflicts, unique=len(cases), patterns=counts,
                   pattern_order=list(message_impact.ARMS[:3]), passed_original=sum(c["grades"]["original"]["grade"] for c in cases),
                   text_edits=len(edits), text_transitions={k: outcomes[k] for k in ("00", "01", "10", "11")},
                   recorded_mismatches=sum(c["stored_reward"] != c["grades"]["original"]["grade"] for c in cases),
+                  changed_historical_verifier=sum(c["historical_verifier_sha256"] not in (None, c["current_verifier_sha256"])
+                                                  for c in cases),
                   unknown_historical_verifier=sum(c["historical_verifier_sha256"] is None for c in cases),
                   limitation=message_impact.LIMITATION, note=NOTE)
     if batch:
@@ -172,13 +189,17 @@ def _text(report: Row) -> str:
     lines = [f"{report['lines']} lines, {report['compared']} compared, {report['unmeasured']} unmeasured, "
              f"{report['synthetic_excluded']} demos excluded.",
              f"{report['unique']} distinct runs, {report['duplicate_copies']} extra copies, "
-             f"{report['conflicting']} conflicting groups excluded.",
+             f"{report['overlapping_versions']} overlapping versions. Excluded {report['conflicting_line_count']} "
+             f"lines from {report['conflicting']} conflicting groups.",
              "Grades show the original, then receives removed, then all messages removed. 1 means pass."]
     lines.extend(f"{k}  {v}" for k, v in report["patterns"].items() if v)
     if report["text_edits"]:
-        lines.append(f"Text replaced in {report['text_edits']} runs. Pass to fail in {report['text_transitions']['10']}.")
+        moves = report["text_transitions"]
+        lines.append(f"Text replaced in {report['text_edits']} runs. {moves['10']} of {moves['10'] + moves['11']} passes "
+                     f"lost credit. {moves['01']} of {moves['00'] + moves['01']} failures gained credit.")
     lines.append(f"Stored grade differs in {report['recorded_mismatches']} runs. "
-                 f"Historical verifier unknown for {report['unknown_historical_verifier']} runs.")
+                 f"Historical verifier differs in {report['changed_historical_verifier']} runs "
+                 f"and is unknown for {report['unknown_historical_verifier']} runs.")
     return "\n".join([*lines, NOTE, message_impact.LIMITATION])
 
 

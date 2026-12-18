@@ -272,8 +272,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="use a scripted two-seat ledger handoff")
     parser.add_argument("--redact-text", action="store_true",
                         help="add a fifth grade with each sent message body replaced by " + REDACTED)
+    parser.add_argument("--runs", type=Path, help="batch immediate trials, including unmeasured rows for ineligible runs")
+    parser.add_argument("--max-runs", type=int, help="refuse a larger batch before grading")
+    parser.add_argument("--out", type=Path, help="new JSONL outside --runs for message-report")
+    parser.add_argument("--resume-from", type=Path, help="reuse matching comparisons from a trusted prior batch")
     regrade.add_grade_options(parser)
     args = parser.parse_args(argv)
+    if args.runs is not None:
+        from . import message_impact_batch
+
+        if args.demo or args.run or args.max_runs is None or args.out is None:
+            parser.error("--runs requires --max-runs and --out, without a single trial or --demo")
+        return message_impact_batch.main(args)
+    if args.out is not None or args.max_runs is not None or args.resume_from is not None:
+        parser.error("--out, --max-runs and --resume-from require --runs")
     result: Row
     if args.demo == bool(args.run):
         parser.error("select one recorded run or --demo")
@@ -285,7 +297,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run, _ = _review_demo.build(Path(raw))
                 result = message_impact(run, args.image, args.timeout, redact_text=args.redact_text)
         except ERRORS:
-            result = {"schema": "repo_suites.message-impact.v1", "status": "unmeasured", "reason": "demo_setup_failed",
+            schema = "repo_suites.message-impact.v2" if args.redact_text else "repo_suites.message-impact.v1"
+            result = {"schema": schema, "status": "unmeasured", "reason": "demo_setup_failed",
                       "limitation": LIMITATION}
         result["synthetic_demo"] = True
     else:
@@ -295,6 +308,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_dst(root: Path) -> None:
-    from . import _sim_message_impact
+    from . import _sim_message_batch, _sim_message_impact
 
     _sim_message_impact.simulate(root)
+    _sim_message_batch.simulate(root / "batch")

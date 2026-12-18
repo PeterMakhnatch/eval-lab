@@ -236,7 +236,7 @@ def _unmeasured(row: Row) -> str:
     return row["reason"]
 
 
-def _batch(row: Row, number: int, previous: Row | None) -> Row | None:
+def _batch(row: Row, number: int, previous: Row | None, *, measured: str = "traced") -> Row | None:
     if "batch" not in row:
         _need(previous is None, "mixed single and batch receipts")
         return None
@@ -246,9 +246,9 @@ def _batch(row: Row, number: int, previous: Row | None) -> Row | None:
     _need(isinstance(meta, dict) and set(meta) == fields and "synthetic_demo" not in row, "invalid batch receipt")
     _need(all(_match(DIGEST, meta[key]) for key in keys[:-1]), "invalid batch identity")
     _need(_int(meta["size"], number, MAX_LINES) and _int(meta["index"], number, number), "invalid batch position")
-    _need((number == 1) if previous is None else all(meta[k] == previous[k] for k in keys), "mixed trace batches")
+    _need((number == 1) if previous is None else all(meta[k] == previous[k] for k in keys), "mixed receipt batches")
     selected = meta["selection_sha256"]
-    _need(_match(DIGEST, selected) if row.get("status") == "traced" else selected is None, "invalid selection")
+    _need(_match(DIGEST, selected) if row.get("status") == measured else selected is None, "invalid selection")
     receipt = meta["receipt_sha256"]
     body = {k: v for k, v in meta.items() if k != "receipt_sha256"}
     _need(receipt == sha256_text(canon([body, row])), "batch receipt digest differs")

@@ -131,8 +131,10 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
     measured = []
     reasons: Counter[str] = Counter()
     excluded = 0
+    batch = None
     for line, row in raw:
         try:
+            batch = trace_report._batch(row, line, batch, measured="compared")
             reason = _validate(row)
         except (KeyError, TypeError, AttributeError):
             raise ValueError(f"line {line}: invalid receipt shape") from None
@@ -144,6 +146,7 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
             reasons[reason] += 1
         else:
             measured.append((line, row))
+    _need(not batch or batch["size"] == len(raw), "incomplete message batch")
     cases, copies, conflicts = _distinct(measured)
     patterns = Counter(case["pattern"] for case in cases)
     counts = {key: patterns[key] for key in PATTERNS}
@@ -160,6 +163,8 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
                   recorded_mismatches=sum(c["stored_reward"] != c["grades"]["original"]["grade"] for c in cases),
                   unknown_historical_verifier=sum(c["historical_verifier_sha256"] is None for c in cases),
                   limitation=message_impact.LIMITATION, note=NOTE)
+    if batch:
+        report["batch"] = {k: batch[k] for k in ("id", "size", "names_sha256", "options_sha256")}
     return report, cases
 
 

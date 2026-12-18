@@ -15,6 +15,11 @@ BODY = """
 <p>The current verifier grades the last event before the inferred review start and the final submission.</p>
 <p id="coverage"></p><p id="duplicates" hidden></p><div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect this local report.</noscript>
+<section id="split" aria-labelledby="split-title" hidden>
+<h2 id="split-title">Where did grades change?</h2>
+<p>Choose a workflow to see all its trials. The arrows compare the score before review with the final replay.</p>
+<div id="workflows"></div>
+</section>
 <section id="history" aria-labelledby="history-title" hidden>
 <h2 id="history-title">Did the final replay match the recorded grade?</h2>
 <p id="historical-count"></p><p id="directions"></p>
@@ -35,6 +40,9 @@ Batch positions start at 1. The report reads saved receipts and does not rerun c
 """
 
 EXTRA = """
+#workflows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;margin:14px 0 24px}
+#workflows button{padding:15px;text-align:left;display:grid;gap:7px;align-content:start}
+#workflows span{font-size:.9rem}#workflows small{font-weight:500}#workflows strong{font-size:1rem}
 #history{border-left:3px solid var(--warm);padding:3px 16px;margin:14px 0 26px}
 #history p,#history h2{margin:5px 0}#history h2{font-size:1.04rem}#directions{font-size:.9rem}
 .fields{grid-template-columns:1fr 1.35fr 1.4fr}#results .state{font-weight:650}
@@ -90,6 +98,20 @@ function setup(){
    (dup.repeated.length>20?" · "+fmt(dup.repeated.length-20)+" more groups":"")+
    ". Distinct records with a grade · "+fmt(dup.unique_compared)+" · Pass → Fail "+fmt(u.regressed)+" · Fail → Pass "+fmt(u.improved)+
    " · Pass → Pass "+fmt(u.still_passed)+" · Fail → Fail "+fmt(u.still_failed)+" · Excluded due to conflicting evidence "+fmt(dup.conflicting)+".";
+ }
+ if(s.workflows?.length){
+  byId("split").hidden=false;
+  for(const w of s.workflows){
+   const name=w.workflow,b=add(byId("workflows"),"button"),g=w.outcomes;
+   b.dataset.workflow=name;
+   add(b,"strong",labels[name]+" · "+fmt(w.compared));
+   add(b,"span","Pass → Fail "+fmt(g.regressed)+" · Fail → Pass "+fmt(g.improved));
+   add(b,"small",fmt(w.same_score_changed_checks_or_failures)+" changed checks or failures only");
+   b.onclick=()=>{
+    active="all";byId("mode").value=name;byId("task").value="";byId("search").value="";
+    refresh();byId("heading").scrollIntoView();
+   };
+  }
  }
  const h=s.historical_parity;
  if(h&&s.compared){
@@ -161,6 +183,7 @@ function draw(){
  const [,label,test]=groups.find(([k])=>k===active);
  for(const b of byId("cells").children)b.setAttribute("aria-pressed",String(b.dataset.key===active));
  const term=byId("search").value.trim().toLowerCase(),mode=byId("mode").value,task=byId("task").value;
+ for(const b of byId("workflows").children)b.setAttribute("aria-pressed",String(mode===b.dataset.workflow));
  const selected=cases.filter(r=>test(r)&&(!mode||r.mode===mode)&&(!task||r.task===task)&&(!term||JSON.stringify(r).toLowerCase().includes(term)));
  const count=selected.length,pages=Math.max(1,Math.ceil(count/limit));
  page=Math.min(Math.max(0,page),pages-1);byId("results").replaceChildren();

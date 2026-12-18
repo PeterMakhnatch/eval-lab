@@ -114,6 +114,50 @@ def _parity_text(parity: Row) -> str:
             f"matched={parity['matched']} mismatched={parity['mismatched']} {directions}")
 
 
+def _outcomes(cases: Sequence[Row]) -> tuple[dict[str, int], int]:
+    counts = Counter(case["transition"] for case in cases)
+    hidden = sum(case["changed"] and case["before"] == case["final"] for case in cases)
+    assert counts.total() == len(cases) and 0 <= hidden <= counts["still_failed"] + counts["still_passed"]
+    return {key: counts[key] for key in OUTCOMES}, hidden
+
+
+def _workflows(cases: Sequence[Row]) -> list[Row]:
+    assert len(cases) <= regrade_batch.MAX_RUNS
+    groups: dict[str, list[Row]] = {}
+    for case in cases:
+        mode = case["mode"]
+        assert mode in review_impact.REVIEWERS
+        groups.setdefault(mode, []).append(case)
+    rows: list[Row] = []
+    for mode in sorted(groups):
+        group = groups[mode]
+        outcomes, hidden = _outcomes(group)
+        parity = _historical_parity(group)
+        rows.append({"workflow": mode, "compared": len(group), "outcomes": outcomes,
+                     "historical_parity": parity, "same_score_changed_checks_or_failures": hidden})
+    assert sum(item["compared"] for item in rows) == len(cases)
+    assert all(sum(item["outcomes"].values()) == item["compared"] for item in rows)
+    return rows
+
+
+def _workflow_text(workflows: Sequence[Row]) -> str:
+    if len(workflows) <= 1:
+        return ""
+    has_parity = any(item["historical_parity"]["available"] for item in workflows)
+    lines: list[str] = []
+    for item in workflows:
+        counts = item["outcomes"]
+        parity = item["historical_parity"]
+        line = (f"workflow={item['workflow']} compared={item['compared']} improved={counts['improved']} "
+                f"regressed={counts['regressed']} still_passed={counts['still_passed']} still_failed={counts['still_failed']} "
+                f"same_score_different_evidence={item['same_score_changed_checks_or_failures']}")
+        if has_parity:
+            line += (f" parity_matched={parity['matched']} parity_mismatched={parity['mismatched']} "
+                     f"parity_unavailable={parity['unavailable']}")
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def summarize(source: Path) -> tuple[Row, list[Row]]:
     raw = list(regrade_diff._read(regrade_batch._path(source)))
     if not 1 <= len(raw) <= regrade_batch.MAX_RUNS or regrade_diff._coverage(raw, "review")["status"] != "complete":
@@ -149,16 +193,23 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
             raise ValueError("invalid review status")
     if len(builds) > 1:
         raise ValueError("batch combines different grader builds or runtimes")
-    counts = Counter(r["transition"] for r in cases)
-    hidden = sum(r["changed"] and r["before"] == r["final"] for r in cases)
+    outcomes, hidden = _outcomes(cases)
     parity = _historical_parity(cases)
+    workflows = _workflows(cases)
     report: Row = {"schema": "repo_suites.review-report.v1", "directories": len(raw), "compared": len(cases),
                     "unmeasured": reasons.total(), "reasons": dict(reasons), "later_push": sum(r["later"] > 0 for r in cases),
-                    "outcomes": {key: counts[key] for key in OUTCOMES}, "same_score_changed_checks_or_failures": hidden,
+                    "outcomes": outcomes, "same_score_changed_checks_or_failures": hidden,
                     "distinct_summaries": len({r["key"] for r in cases}), "historical_parity": parity,
+                    "workflows": workflows,
                     "duplicate_evidence": review_duplicates.breakdown(entries, OUTCOMES, len(raw) - len(entries))}
-    assert len(raw) == counts.total() + reasons.total()
+    assert len(raw) == sum(outcomes.values()) + reasons.total()
     assert parity["available"] + parity["unavailable"] == len(cases)
+    assert all(sum(item["outcomes"][key] for item in workflows) == outcomes[key] for key in OUTCOMES)
+    assert sum(item["same_score_changed_checks_or_failures"] for item in workflows) == hidden
+    assert all(sum(item["historical_parity"][key] for item in workflows) == parity[key]
+               for key in ("available", "unavailable", "matched", "mismatched"))
+    assert all(sum(item["historical_parity"]["directions"][key] for item in workflows) == parity["directions"][key]
+               for key in PARITY_DIRECTIONS)
     assert report["duplicate_evidence"]["unique_compared"] <= len(cases)
     return report, cases
 
@@ -174,11 +225,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.html is not None:
         _regrade_html.write_new(regrade_batch._path(args.html), _review_html.render(report, cases))
     counts = report["outcomes"]
-    text = (f"compared={len(cases)} unmeasured={report['unmeasured']} improved={counts['improved']} "
-            f"regressed={counts['regressed']} same_score_different_evidence={report['same_score_changed_checks_or_failures']}\n"
-            + _parity_text(report["historical_parity"]))
-    extra = review_duplicates.text(report["duplicate_evidence"])
-    print(canon(report) if args.json else text + ("\n" + extra if extra else ""))
+    lines = [
+        f"compared={len(cases)} unmeasured={report['unmeasured']} improved={counts['improved']} "
+        f"regressed={counts['regressed']} same_score_different_evidence={report['same_score_changed_checks_or_failures']}",
+        _parity_text(report["historical_parity"]),
+    ]
+    for extra in (_workflow_text(report["workflows"]), review_duplicates.text(report["duplicate_evidence"])):
+        if extra:
+            lines.append(extra)
+    print(canon(report) if args.json else "\n".join(lines))
     return 0
 
 
@@ -281,6 +336,67 @@ def _dst_parity(source: Path, old_source: Path, rows: list[Row], seed: int, rng:
     _dst_bad(source, [*rows[:-1], {**rows[-1], "original_reward": 0}])
 
 
+def _dst_workflows(source: Path, rows: list[Row], seed: int, rng: random.Random) -> None:
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    def capture(argv: list[str]) -> str:
+        stream = StringIO()
+        with redirect_stdout(stream):
+            assert main(argv) == 0
+        return stream.getvalue().strip()
+
+    modes = ("team-falsify", "team-falsify", "falsify-loop", "falsify-loop", "review-loop")
+    plain = [dict(row, orchestration_mode=mode) for row, mode in zip(rows[:5], modes, strict=True)] + [dict(rows[5])]
+    source.write_text("".join(canon(row) + "\n" for row in rng.sample(plain, len(plain))), encoding="utf-8")
+    stats, _ = summarize(source)
+    zeros = dict.fromkeys(PARITY_DIRECTIONS, 0)
+    expected: list[Row] = [
+        {"workflow": "falsify-loop", "compared": 2, "outcomes": {"still_failed": 0, "improved": 1, "regressed": 0, "still_passed": 1},
+         "historical_parity": {"available": 0, "unavailable": 2, "matched": 0, "mismatched": 0, "directions": zeros},
+         "same_score_changed_checks_or_failures": 0},
+        {"workflow": "review-loop", "compared": 1, "outcomes": {"still_failed": 1, "improved": 0, "regressed": 0, "still_passed": 0},
+         "historical_parity": {"available": 0, "unavailable": 1, "matched": 0, "mismatched": 0, "directions": zeros},
+         "same_score_changed_checks_or_failures": 0},
+        {"workflow": "team-falsify", "compared": 2, "outcomes": {"still_failed": 1, "improved": 0, "regressed": 1, "still_passed": 0},
+         "historical_parity": {"available": 0, "unavailable": 2, "matched": 0, "mismatched": 0, "directions": zeros},
+         "same_score_changed_checks_or_failures": 1},
+    ]
+    assert stats["workflows"] == expected
+    head = "compared=5 unmeasured=1 improved=1 regressed=1 same_score_different_evidence=1"
+    wf_lines = [
+        "workflow=falsify-loop compared=2 improved=1 regressed=0 still_passed=1 still_failed=0 same_score_different_evidence=0",
+        "workflow=review-loop compared=1 improved=0 regressed=0 still_passed=0 still_failed=1 same_score_different_evidence=0",
+        "workflow=team-falsify compared=2 improved=0 regressed=1 still_passed=0 still_failed=1 same_score_different_evidence=1",
+    ]
+    assert capture([str(source)]).splitlines() == [head, "historical_parity available=0 unavailable=5", *wf_lines]
+    flip = seed % 2
+    rewards: tuple[int | None, ...] = (flip, 1 - flip, flip, None, None)
+    scored = [dict(row, original_reward=val) if val is not None else dict(row)
+              for row, val in zip(plain[:5], rewards, strict=True)] + [dict(plain[5])]
+    source.write_text("".join(canon(row) + "\n" for row in rng.sample(scored, len(scored))), encoding="utf-8")
+    p_stats, p_cases = summarize(source)
+    p_expected = [
+        {**expected[0], "historical_parity": {"available": 1, "unavailable": 1, "matched": flip, "mismatched": 1 - flip,
+         "directions": {"recorded_0_replayed_0": 0, "recorded_0_replayed_1": 1 - flip, "recorded_1_replayed_0": 0, "recorded_1_replayed_1": flip}}},
+        expected[1],
+        {**expected[2], "historical_parity": {"available": 2, "unavailable": 0, "matched": 1, "mismatched": 1,
+         "directions": {"recorded_0_replayed_0": 1, "recorded_0_replayed_1": 0, "recorded_1_replayed_0": 1, "recorded_1_replayed_1": 0}}},
+    ]
+    assert p_stats["workflows"] == p_expected
+    assert capture([str(source)]).splitlines() == [
+        head,
+        f"historical_parity available=3 unavailable=2 matched={1 + flip} mismatched={2 - flip} "
+        f"recorded_0_replayed_0=1 recorded_0_replayed_1={1 - flip} recorded_1_replayed_0=1 recorded_1_replayed_1={flip}",
+        f"{wf_lines[0]} parity_matched={flip} parity_mismatched={1 - flip} parity_unavailable=1",
+        f"{wf_lines[1]} parity_matched=0 parity_mismatched=0 parity_unavailable=1",
+        f"{wf_lines[2]} parity_matched=1 parity_mismatched=1 parity_unavailable=0",
+    ]
+    assert capture([str(source), "--json"]) == canon(p_stats)
+    body = _review_html.render(p_stats, p_cases)
+    assert '"workflows":[{' in body and '"workflow":"falsify-loop"' in body and "private-directory-" not in body
+
+
 def _dst_run(root: Path, seed: int) -> None:
     rng = random.Random(seed)
     root.mkdir(parents=True)
@@ -295,6 +411,8 @@ def _dst_run(root: Path, seed: int) -> None:
     assert stats["same_score_changed_checks_or_failures"] == 1 and stats["later_push"] == 5
     assert stats["reasons"] == {"incomplete_review": 1}
     assert stats["historical_parity"] == {"available": 0, "unavailable": 5, "matched": 0, "mismatched": 0, "directions": dict.fromkeys(PARITY_DIRECTIONS, 0)}
+    assert stats["workflows"] == [{"workflow": "team-falsify", "compared": 5, "outcomes": stats["outcomes"],
+                                   "historical_parity": stats["historical_parity"], "same_score_changed_checks_or_failures": 1}]
     assert len(cases) == 5 and cases[0]["changed"] and not cases[4]["changed"]
     unique = stats["duplicate_evidence"]
     assert unique["repeated"] == [] and unique["unique_outcomes"] == stats["outcomes"] and unique["conflicting"] == 0
@@ -302,6 +420,7 @@ def _dst_run(root: Path, seed: int) -> None:
     assert review_duplicates.text(unique) == ""
     _dst_duplicates(root / "copies.jsonl", seed, identity, random.Random(seed + 1))
     _dst_parity(root / "parity.jsonl", source, rows, seed, random.Random(seed + 2))
+    _dst_workflows(root / "workflows.jsonl", rows, seed, random.Random(seed + 3))
     cases[0]["first"] = ["</script><title>test</title>"]
     body = _review_html.render(stats, cases)
     assert "private-directory-" not in body and "</script><title>" not in body and "Content-Security-Policy" in body
@@ -333,7 +452,7 @@ def _dst_run(root: Path, seed: int) -> None:
     _dst_bad(source, [*rows[:-1], {**rows[-1], "final": 0}])
     source.write_text(canon({**rows[-1], "batch": {"size": 1, "index": 1, "id": identity}}), encoding="utf-8")
     empty, none = summarize(source)
-    assert not none and empty["unmeasured"] == 1 and empty["compared"] == 0
+    assert not none and empty["unmeasured"] == 1 and empty["compared"] == 0 and empty["workflows"] == []
     assert empty["historical_parity"] == {"available": 0, "unavailable": 0, "matched": 0, "mismatched": 0, "directions": dict.fromkeys(PARITY_DIRECTIONS, 0)}
 
 

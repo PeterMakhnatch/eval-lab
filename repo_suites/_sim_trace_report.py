@@ -307,6 +307,35 @@ def _check_tampers(root: Path, rows: dict[str, Row], rng: random.Random) -> None
     assert report["duplicates"]["repeated"] == [{"lines": [1, 2], "conflicts": []}]
 
 
+def _check_overlaps(root: Path, seed: int, rng: random.Random) -> None:
+    token = f"{seed}/overlap"
+    run = _trace(_spec(token, ["push", "push", "task_done"], "MMMM"))
+    source = root / "overlaps.jsonl"
+    short = json.loads(canon(run))
+    short.update(boundary="explicit_event", from_event=3, required_events=3, review_header_sha256=None,
+                 events=short["events"][1:])
+    short["events"][0]["refs_changed"] = None
+    swap = json.loads(canon(run))
+    swap["events"][1].update(failures_added=1, failures_cleared=1)
+    later = json.loads(canon(swap))
+    later["events"][rng.randrange(2, 4)].update(failures_added=1, failures_cleared=1)
+    refs = json.loads(canon(short))
+    refs["events"][1]["refs_changed"] = not refs["events"][1]["refs_changed"]
+    groups = [([run, swap], ["checks"]), ([run, short], ["window"]), ([short, swap], ["window"]),
+              ([run, dict(run, orchestration_mode=None)], ["workflow"]), ([short, refs], ["refs"]),
+              ([run, short, swap], ["window", "checks"]), ([short, later], ["window", "checks"]),
+              ([run, swap, short, later, refs], ["window", "checks", "refs"])]
+    for members, expected in groups:
+        rng.shuffle(members)
+        for ordered in (members, members[::-1]):
+            _write(source, ordered)
+            report, _ = trace_report.summarize(source)
+            duplicates = report["duplicates"]
+            assert duplicates["repeated"] == [{"lines": list(range(1, len(members) + 1)), "conflicts": expected}]
+            assert duplicates["conflicting"] == 1 and report["unique_counts"]["traced"] == 0
+            assert report["counts"]["traced"] == len(members)
+
+
 def _check_input(root: Path, rows: dict[str, Row]) -> None:
     path = root / "input.jsonl"
     valid = canon(rows["a"]).encode("utf-8")
@@ -368,6 +397,7 @@ def _run(root: Path, seed: int) -> None:
     _check_tampers(root, rows, rng)
     _check_input(root, rows)
     _check_html(root, rows, rng)
+    _check_overlaps(root, seed, rng)
 
 
 def run_dst(root: Path) -> None:

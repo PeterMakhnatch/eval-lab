@@ -47,7 +47,7 @@ TRACED_KEYS = WINDOW_KEYS | {"schema", "status", "reason", "events", "limitation
 UNMEASURED_REQUIRED = frozenset(("schema", "status", "reason", "events"))
 UNMEASURED_KEYS = UNMEASURED_REQUIRED | WINDOW_KEYS | {"limitation", "failed_event"}
 OPTIONAL = frozenset(("synthetic_demo",))
-SIGNATURE = ("window", "grades", "checks", "build")
+SIGNATURE = ("window", "workflow", "grades", "checks", "build", "refs")
 NOTE = "Counts describe the supplied receipts only. Repeated evidence can affect the totals."
 
 
@@ -307,12 +307,29 @@ def _tally(cases: Sequence[Row]) -> Row:
             "first_change_kind": dict(sorted(first.items())), "change_kind": dict(sorted(kinds.items()))}
 
 
-def _signature(case: Row) -> Row:
-    points = case["events"]
-    return {"window": [case["from_event"], case["through_event"], case["boundary"]],
-            "grades": [case["original_reward"], [p["grade"] for p in points]],
-            "checks": [[p["checks"], p["failure_count"]] for p in points],
-            "build": [case["build"], case["verifier"]]}
+def _conflicts(members: list[Row]) -> list[str]:
+    markers: dict[tuple[str, int], str] = {}
+    conflicts: set[str] = set()
+
+    def compare(field: str, event: int, value: Any) -> None:
+        encoded = canon(value)
+        if markers.setdefault((field, event), encoded) != encoded:
+            conflicts.add(field)
+
+    for case in members:
+        compare("window", 0, [case["from_event"], case["through_event"], case["boundary"]])
+        compare("workflow", 0, case["orchestration_mode"])
+        compare("grades", 0, case["original_reward"])
+        compare("build", 0, [case["build"], case["verifier"]])
+        for point in case["events"]:
+            event = point["event"]
+            compare("grades", event, point["grade"])
+            compare("checks", event, [point["checks"], point["failure_count"]])
+            if event != case["from_event"]:
+                compare("checks", -event, [point["failures_added"], point["failures_cleared"]])
+                compare("refs", event, point["refs_changed"])
+    assert conflicts <= set(SIGNATURE)
+    return [name for name in SIGNATURE if name in conflicts]
 
 
 def _consistent(members: list[Row]) -> None:
@@ -337,8 +354,7 @@ def _duplicates(cases: list[Row]) -> tuple[Row, list[Row]]:
     conflicting = 0
     for members in groups.values():
         _consistent(members)
-        signatures = [_signature(c) for c in members]
-        conflicts = [name for name in SIGNATURE if len({canon(s[name]) for s in signatures}) > 1]
+        conflicts = _conflicts(members) if len(members) > 1 else []
         conflicting += bool(conflicts)
         if not conflicts:
             unique.append(members[0])

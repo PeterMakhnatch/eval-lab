@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import subprocess
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import (
+    builder,
+    regrade,
+    regrade_diff,
+    replay,
+    replay_checkpoint,
+    replay_prepare,
+    review_trace,
+)
+from .rt_common import canon
+
+Row = replay.Row
+ARMS = ("original", "without_receives", "without_messages", "repeat")
+REMOVED = ((), ("recv",), ("send", "recv"), ())
+INPUTS = ("mode", "task", "orchestration_mode", "base", "config_sha256", "historical_verifier_sha256",
+          "current_verifier_sha256")
+IDENTITY = INPUTS + ("stored_reward", "source_sha256", "summary_sha256", "runtime", "image")
+LIMITATION = ("Each edit holds code and the other recorded actions fixed. "
+              "The grades cannot tell us how the agents would work without communication.")
+ERRORS = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, RuntimeError, OverflowError,
+          AssertionError, subprocess.SubprocessError)
+MAX_MESSAGES = 2048
+
+
+class Gap(ValueError):
+    pass
+
+
+def _need(condition: bool, reason: str) -> None:
+    if not condition:
+        raise Gap(reason)
+
+
+def _state(rows: list[Row]) -> Row:
+    _need(2 < len(rows) <= replay.MAX_EVENTS and rows[0]["kind"] == "world_started"
+          and rows[-1]["kind"] == "world_closed", "incomplete_run")
+    start = rows[0]["data"]
+    seats = start["seats"]
+    _need(start["mode"] == "team" and 2 <= len(seats) <= replay_checkpoint.MAX_SEATS
+          and len(set(seats)) == len(seats), "expected_team")
+    coord = replay_checkpoint.Coord(start)
+    messages = 0
+    for pos, row in enumerate(rows):
+        data, kind, seat = row["data"], row["kind"], row["seat"]
+        if 0 < pos < len(rows) - 1:
+            _need(kind in review_trace.KINDS and kind != "world_closed", "unsupported_event")
+        if pos:
+            _need(rows[pos - 1]["ts"] <= row["ts"], "invalid_event_time")
+        if kind in ("send", "recv"):
+            _need(seat in seats, "invalid_sender_or_recipient")
+            if kind == "send":
+                messages += 1
+                _need(messages <= MAX_MESSAGES, "message_limit")
+                _need(data["to"] in seats and data["to"] != seat, "invalid_sender_or_recipient")
+                decision = coord.send(seat, data)
+            else:
+                decision = coord.receive(seat)
+            _need(decision[0] == 200 and decision[2] == [(kind, data)], "invalid_message_history")
+        coord.apply(row)
+    state = replay_checkpoint.replay_state(rows, start["base"], seats)
+    _need(state["refs"] == rows[-1]["data"]["refs"], "invalid_final_refs")
+    _need(len(state["delivered"]) + len(state["pending"]) == messages, "invalid_message_history")
+    return state
+
+
+def _variant(rows: list[Row], state: Row, drop: tuple[str, ...]) -> list[Row]:
+    entries = [(e["seq"], e["ts"], e["kind"], e["seat"], e["data"]) for e in rows if e["kind"] not in drop]
+    edited = replay_checkpoint.chain_rows(entries)
+    _need(all(canon([r["ts"], r["kind"], r["seat"], r["data"]]) == canon(parts[1:])
+              for r, parts in zip(edited, entries, strict=True)), "other_action_changed")
+    if not drop:
+        _need(canon(edited) == canon(rows), "noncanonical_log")
+        return edited
+    new = _state(edited)
+    _need(all(state[k] == new[k] for k in ("refs", "claims", "reservations", "tasks")), "coordination_changed")
+    expected = 0 if "send" in drop else len(state["delivered"]) + len(state["pending"])
+    _need(not new["delivered"] and len(new["pending"]) == expected, "unexpected_delivery")
+    return edited
+
+
+def _original(run: Path) -> tuple[Row, list[Row]]:
+    with TemporaryDirectory(prefix="rs-message-") as raw:
+        target = Path(raw) / "trial"
+        info = replay_prepare.prepare(run, target)
+        rows = replay._rows(target)
+    _need(info["recorded_reward"] is not None, "missing_recorded_reward")
+    return {k: v for k, v in info.items() if k not in ("source", "out")}, rows
+
+
+def _grade(run: Path, info: Row, edited: list[Row], image: str, timeout: int, original: bool) -> Row:
+    files = {**info["source_sha256"], "task.json": info["task_sha256"]}
+    expected = {name: files[name] for name in regrade.guest.FILES}
+    digest = hashlib.sha256("".join(canon(r) + "\n" for r in edited).encode()).hexdigest()
+    if original:
+        _need(expected["events.jsonl"] == digest, "noncanonical_log")
+
+    def select(report: Row, staged: Path) -> bool:
+        report["reason"] = "original_changed"
+        if report["files_sha256"] != expected or report["event_head"] != info["event_head"]:
+            return False
+        report["reason"] = "invalid_edit"
+        path = staged / "events.jsonl"
+        if path.stat().st_nlink != 1 or path.samefile(run / "events.jsonl"):
+            return False
+        if not original:
+            replay_checkpoint.write_rows(path, edited)
+        checked = {key: replay_checkpoint.file_sha256(staged / key) for key in regrade.guest.FILES}
+        if checked != {**expected, "events.jsonl": digest} or replay._rows(staged) != edited:
+            return False
+        report.update(files_sha256=checked, event_head=edited[-1]["entry_hash"])
+        return True
+
+    receipt = regrade._evaluate(run, image, timeout, select)
+    reasons = review_trace.GRADE_ERRORS | {"original_changed", "invalid_edit"}
+    if receipt["status"] != "graded":
+        raise Gap(receipt["reason"] if receipt["reason"] in reasons else "unmeasured_grade")
+    _need(receipt["reason"] == "graded", "invalid_grader_result")
+    matched = receipt["stored_reward"] == receipt["replayed_reward"]
+    receipt.update(status="match" if matched else "mismatch", reason="equal_rewards" if matched else "different_rewards")
+    if problem := regrade_diff._problem(receipt):
+        raise Gap(problem)
+    _need(receipt["image"] == image and receipt["files_sha256"] == {**expected, "events.jsonl": digest}
+          and receipt["event_head"] == edited[-1]["entry_hash"], "wrong_evidence")
+    _need(all(receipt[key] == info[key] for key in INPUTS) and receipt["stored_reward"] == info["recorded_reward"]
+          and receipt["summary_sha256"] == files["summary.json"], "original_changed")
+    _need(len(receipt["failures"]) < 24 and all(len(f) < 100 for f in receipt["failures"]), "possibly_truncated")
+    return receipt
+
+
+def _comparison(base: Row, current: Row, removed: int) -> Row:
+    _need(all(base[k] == current[k] for k in IDENTITY), "different_grader_or_runtime")
+    _need(base["checks"] == current["checks"], "executable_checks_changed")
+    before, after = Counter(base["failures"]), Counter(current["failures"])
+    return {"grade": int(current["replayed_reward"]), "grade_changed": base["replayed_reward"] != current["replayed_reward"],
+            "failures": after.total(), "added": (after - before).total(), "cleared": (before - after).total(),
+            "removed_events": removed, "event_head": current["event_head"],
+            "events_sha256": current["files_sha256"]["events.jsonl"]}
+
+
+def _measure(run: Path, image: str, timeout: int, result: Row) -> None:
+    _need(type(timeout) is int and 1 <= timeout <= 300, "invalid_timeout")
+    info, rows = _original(run)
+    state = _state(rows)
+    _need(bool(state["delivered"]), "no_recorded_delivery")
+    result["reason"] = "local_image_unavailable_or_unsupported"
+    pinned = regrade._image(image)
+    _need(not image.startswith("sha256:") or image == pinned, "image_changed")
+    result["reason"] = "invalid_record"
+    grades: dict[str, Row] = {}
+    receipts: dict[str, Row] = {}
+    for arm, drop in zip(ARMS, REMOVED, strict=True):
+        result["failed_arm"] = arm
+        edited = _variant(rows, state, drop)
+        receipts[arm] = _grade(run, info, edited, pinned, timeout, not drop)
+        grades[arm] = _comparison(receipts["original"], receipts[arm], len(rows) - len(edited))
+    _need(grades["original"] == grades["repeat"], "unstable_original_grade")
+    first = receipts["original"]
+    checks = next({c.name for c in task.checks} for task in builder.all_contents() if task.name == info["task"])
+    _need(set(first["checks"]) == checks and bool(checks), "incomplete_checks")
+    _need(all(re.fullmatch(r"[a-zA-Z0-9 ._+-]{1,128}", part) for part in first["runtime"]), "invalid_runtime")
+    _need(first["source_sha256"] == regrade.guest.source_digest(Path(__file__).parent), "grader_changed")
+    _need(_original(run)[0] == info, "original_changed")
+    del result["failed_arm"]
+    result.update(status="compared", reason="complete", task=info["task"], mode=info["mode"],
+                  orchestration_mode=info["orchestration_mode"], stored_reward=first["stored_reward"],
+                  sends=len(state["pending"]) + len(state["delivered"]), deliveries=len(state["delivered"]),
+                  receives=sum(e["kind"] == "recv" for e in rows), executable_checks=first["checks"], grades=grades,
+                  image=pinned, runtime=first["runtime"], grader_source_sha256=first["source_sha256"],
+                  current_verifier_sha256=first["current_verifier_sha256"],
+                  historical_verifier_sha256=first["historical_verifier_sha256"], config_sha256=first["config_sha256"],
+                  original_files_sha256=info["source_sha256"], task_sha256=info["task_sha256"])
+
+
+def message_impact(run: Path, image: str, timeout: int = 90) -> Row:
+    result: Row = {"schema": "repo_suites.message-impact.v1", "status": "unmeasured", "reason": "invalid_record",
+                   "limitation": LIMITATION}
+    try:
+        _measure(run, image, timeout, result)
+    except Gap as exc:
+        result["reason"] = str(exc)
+    except (*ERRORS, StopIteration):
+        pass
+    assert ("grades" in result) == (result["status"] == "compared")
+    return result
+
+
+def _finding(grades: Row) -> str:
+    before, unread, silent = (grades[arm]["grade"] for arm in ARMS[:3])
+    if not before:
+        if unread or silent:
+            return "A failing run passed after a log edit. Check the verification rules."
+        return "All versions failed. Compare failure counts before interpreting the unchanged grade."
+    if unread and silent:
+        return "The run kept credit even after all messages disappeared from the log."
+    if unread:
+        return "The run kept credit with sends alone. Removing the sends also removed credit."
+    if silent:
+        return "The run failed with unread messages but kept credit with no messages."
+    return "Removing receipt events alone removed credit. Both edited logs failed."
+
+
+def _text(result: Row) -> str:
+    if result["status"] != "compared":
+        where = f" at {result['failed_arm']}" if "failed_arm" in result else ""
+        return f"Unmeasured{where} ({result['reason']}). No grade comparison."
+    lines = [f"{result['task']}  Sends {result['sends']}  Receives {result['receives']}  "
+             f"Delivered messages {result['deliveries']}. Executable checks stayed fixed."]
+    for name in ARMS:
+        grade = result["grades"][name]
+        lines.append(f"{name:20} grade {grade['grade']}  removed {grade['removed_events']} events  "
+                     f"failures +{grade['added']} -{grade['cleared']}")
+    lines.append(_finding(result["grades"]))
+    if result["historical_verifier_sha256"] is None:
+        lines.append("The recorded run lacks a verifier fingerprint. These grades use the current verifier.")
+    elif result["historical_verifier_sha256"] != result["current_verifier_sha256"]:
+        lines.append("The current verifier differs from the recorded verifier.")
+    if result["stored_reward"] != result["grades"]["original"]["grade"]:
+        lines.append(f"Stored reward {result['stored_reward']:g} differs from the replayed original.")
+    return "\n".join([*lines, LIMITATION])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m repo_suites message-impact",
+                                     description="Regrade a closed team run, remove receives, remove all messages, "
+                                                 "then repeat the original. Four offline Docker grades, no model calls.")
+    parser.add_argument("run", type=Path, nargs="?", help="trusted original recorded team run directory")
+    parser.add_argument("--demo", action="store_true", help="use a scripted two-seat ledger handoff")
+    regrade.add_grade_options(parser)
+    args = parser.parse_args(argv)
+    result: Row
+    if args.demo == bool(args.run):
+        parser.error("select one recorded run or --demo")
+    if args.demo:
+        from . import _review_demo
+
+        try:
+            with TemporaryDirectory(prefix="rs-message-demo-") as raw:
+                run, _ = _review_demo.build(Path(raw))
+                result = message_impact(run, args.image, args.timeout)
+        except ERRORS:
+            result = {"schema": "repo_suites.message-impact.v1", "status": "unmeasured", "reason": "demo_setup_failed",
+                      "limitation": LIMITATION}
+        result["synthetic_demo"] = True
+    else:
+        result = message_impact(args.run, args.image, args.timeout)
+    print(canon(result) if args.json else _text(result))
+    return 0 if result["status"] == "compared" else 2
+
+
+def run_dst(root: Path) -> None:
+    from . import _sim_message_impact
+
+    _sim_message_impact.simulate(root)

@@ -334,6 +334,32 @@ def _check_input(root: Path, rows: dict[str, Row]) -> None:
     assert not none and empty["traced"] == 0 and empty["unmeasured"] == 2 and empty["counts"]["grade_changed"] == 0
 
 
+def _check_html(root: Path, rows: dict[str, Row], rng: random.Random) -> None:
+    source, target = root / "display.jsonl", root / "report.html"
+    seq = rng.sample(["a", "b", "c", "d", "u1", "u2"], 6)
+    _write(source, [rows[k] for k in seq])
+    original = source.read_bytes()
+    cmd = (str(source), "--json", "--html", str(target))
+    code, raw, err = _cli(*cmd)
+    assert code == 0 and not err and json.loads(raw)["traced"] == 4
+    body = target.read_text(encoding="utf-8")
+    assert "Which event changed the result?" in body and "Content-Security-Policy" in body
+    assert PRIVATE not in body and str(root) not in body and "innerHTML" not in body
+    assert rows["a"]["original_event_head"] in body
+    code, raw, err = _cli(*cmd)
+    assert code == 2 and not raw and "output exists" in err
+    assert target.read_text(encoding="utf-8") == body and source.read_bytes() == original
+    other = root / "foreign.html"
+    other.symlink_to(target)
+    assert _cli(*cmd[:-1], str(other))[0] == 2 and target.read_text(encoding="utf-8") == body
+    invalid = root / "bad-output.html"
+    _write(source, [rows["c"], dict(rows["a"], status="unknown")])
+    assert _cli(*cmd[:-1], str(invalid))[0] == 2 and not invalid.exists()
+    _write(source, [rows["u1"]])
+    code, raw, err = _cli(*cmd[:-1], str(root / "unmeasured.html"))
+    assert code == 0 and not err and json.loads(raw)["unmeasured"] == 1
+
+
 def _run(root: Path, seed: int) -> None:
     rng = random.Random(seed)
     root.mkdir(parents=True)
@@ -341,6 +367,7 @@ def _run(root: Path, seed: int) -> None:
     _check_random(root, seed, rng)
     _check_tampers(root, rows, rng)
     _check_input(root, rows)
+    _check_html(root, rows, rng)
 
 
 def run_dst(root: Path) -> None:

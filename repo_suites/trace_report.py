@@ -9,7 +9,15 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import regrade, replay, replay_prepare, review_impact, review_trace
+from . import (
+    _regrade_html,
+    _trace_html,
+    regrade,
+    replay,
+    replay_prepare,
+    review_impact,
+    review_trace,
+)
 from .rt_common import canon
 
 Row = dict[str, Any]
@@ -435,14 +443,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                                      description="Summarize review-trace --json receipts offline, without Docker.")
     parser.add_argument("source", type=Path, metavar="SOURCE", help="file with one review-trace JSON receipt per line")
     parser.add_argument("--json", action="store_true", help="print the summary as JSON")
+    parser.add_argument("--html", type=Path, help="new standalone HTML file with filterable event timelines")
     args = parser.parse_args(argv)
     try:
-        report, _ = summarize(args.source)
+        report, cases = summarize(args.source)
+        if args.html is not None:
+            _regrade_html.write_new(args.html, _trace_html.render(report, cases))
+    except FileExistsError:
+        print("trace-report: output exists. Select a new file.", file=sys.stderr)
+        return 2
     except ValueError as exc:
         print(f"trace-report: {exc}", file=sys.stderr)
         return 2
     except OSError:
-        print("trace-report: cannot read SOURCE", file=sys.stderr)
+        print("trace-report: cannot read the input or write the report", file=sys.stderr)
         return 2
     print(canon(report) if args.json else _text(report))
     return 0

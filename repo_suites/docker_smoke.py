@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import FrameType
 from typing import Any, NoReturn
@@ -43,6 +43,8 @@ UP_TIMEOUT = 300.0
 EXEC_TIMEOUT = 120.0
 ORACLE_TIMEOUT = 600.0
 DOWN_TIMEOUT = 180.0
+STOP_STEP_TIMEOUT = 15.0
+STOP_QUERY_TIMEOUT = 5.0
 MAX_ARGS = 32
 MAX_ARTIFACTS = 16
 MAX_HOOKS = 8
@@ -103,6 +105,15 @@ class Trial:
     config: dict[str, Any]
     tokens: tuple[str, ...]
     env: dict[str, str]
+    cancelled: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def stopping(self) -> bool:
+        return self.cancelled is not None and self.cancelled()
+
+    def require_active(self) -> None:
+        if self.stopping:
+            raise InterruptedError("trial cancelled")
 
     @property
     def seats(self) -> tuple[str, ...]:
@@ -120,6 +131,15 @@ class Trial:
         assert 0 < len(sources) <= MAX_ARTIFACTS
         assert all(PurePosixPath(source).is_absolute() for source in sources)
         return sources
+
+
+@contextlib.contextmanager
+def _trial_signals(handler: Callable[[int, FrameType | None], None]) -> Iterator[None]:
+    with contextlib.ExitStack() as handlers:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(sig, handler)
+            handlers.callback(signal.signal, sig, previous)
+        yield
 
 
 def _tail(text: str) -> str:
@@ -154,6 +174,7 @@ def _compose_argv(trial: Trial, *args: str) -> list[str]:
 def _compose(
     trial: Trial, *args: str, timeout: float = EXEC_TIMEOUT, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
+    trial.require_active()
     return _run(_compose_argv(trial, *args), timeout=timeout, env=trial.env, check=check)
 
 
@@ -165,6 +186,7 @@ def _exec(
 
 
 def _verifier_exec(trial: Trial, command: str, timeout: float = EXEC_TIMEOUT) -> str:
+    trial.require_active()
     return _run(["docker", "exec", trial.verifier, "bash", "-c", command], timeout=timeout).stdout
 
 
@@ -245,10 +267,21 @@ def _collect(trial: Trial) -> None:
         _compose(trial, "cp", f"main:{source}", str(target))
 
 
+def _recover_events(trial: Trial) -> None:
+    events = trial.host / "artifacts" / EVENTS
+    if events.is_file():
+        return
+    events.parent.mkdir(parents=True, exist_ok=True)
+    argv = _compose_argv(trial, "cp", f"main:/{EVENTS}", str(events))
+    _run(argv, env=trial.env, timeout=STOP_QUERY_TIMEOUT if trial.stopping else EXEC_TIMEOUT)
+
+
 def _verify(trial: Trial) -> tuple[float, dict[str, Any]]:
+    trial.require_active()
     name = trial.verifier
     logs = trial.host / "verifier"
     _run(["docker", "build", "--quiet", "--tag", name, str(trial.task_dir / "tests")], timeout=BUILD_TIMEOUT)
+    trial.require_active()
     _run(
         ["docker", "run", "--detach", "--name", name, "--network", "none",
          "--volume", f"{logs}:/logs/verifier", name, "sh", "-c", "sleep infinity"],
@@ -258,6 +291,7 @@ def _verify(trial: Trial) -> tuple[float, dict[str, Any]]:
     dirs = " ".join(shlex.quote(path) for path in ("/logs/verifier", *parents))
     _verifier_exec(trial, f"mkdir -p {dirs} && chmod 777 {dirs}")
     for source in trial.artifacts:
+        trial.require_active()
         host_path = trial.host / "artifacts" / source.lstrip("/")
         _run(["docker", "cp", str(host_path), f"{name}:{source}"], timeout=EXEC_TIMEOUT)
     _verifier_exec(trial, "chmod +x /tests/test.sh")
@@ -339,7 +373,7 @@ def _teardown(trial: Trial) -> list[str]:
     errors: list[str] = []
     for argv in steps:
         try:
-            done = _run(argv, timeout=DOWN_TIMEOUT, env=trial.env, check=False)
+            done = _run(argv, timeout=STOP_STEP_TIMEOUT if trial.stopping else DOWN_TIMEOUT, env=trial.env, check=False)
         except (RuntimeError, OSError) as exc:
             errors.append(str(exc))
             continue
@@ -348,7 +382,7 @@ def _teardown(trial: Trial) -> list[str]:
     return errors
 
 
-def _stray(run_id: str) -> list[str]:
+def _stray(run_id: str, *, cancelled: Callable[[], bool] | None = None) -> list[str]:
     queries = (
         ("container", ["docker", "ps", "--all", "--filter", f"name={run_id}", "--format", "{{.Names}}"]),
         ("network", ["docker", "network", "ls", "--filter", f"name={run_id}", "--format", "{{.Name}}"]),
@@ -358,7 +392,7 @@ def _stray(run_id: str) -> list[str]:
     return [
         f"{kind}:{name}"
         for kind, argv in queries
-        for name in _run(argv, timeout=EXEC_TIMEOUT).stdout.split()
+        for name in _run(argv, timeout=STOP_QUERY_TIMEOUT if cancelled and cancelled() else EXEC_TIMEOUT).stdout.split()
     ]
 
 

@@ -11,6 +11,7 @@ from typing import Any
 from . import (
     _audit_runs,
     _sim_runner,
+    _sim_runner_signals,
     analyze,
     audit,
     blame,
@@ -273,6 +274,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("monitor", _check_monitor),
     ("store_runner", _check_store_and_runner),
     ("recorded_options", _sim_runner.run_dst),
+    ("runner_signals", _sim_runner_signals.run_dst),
     ("harbor_import", _check_harbor_import),
     ("compare", compare.run_dst),
     ("blame", blame.run_dst),

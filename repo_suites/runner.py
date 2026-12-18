@@ -202,6 +202,7 @@ def _last_words(logs: Sequence[Path]) -> str:
 
 def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool = False) -> dict[str, Any]:
     assert stem and model_spec and timeout_sec > 0
+    run.trial.require_active()
     name, call = _seat_call(run, stem, model_spec, seat_dir, prompt, timeout_sec, read_only)
     record: dict[str, Any] = {"seat": stem, "model": model_spec, "harness": name, "exit_code": None, "timed_out": False,
                               "seconds": 0.0, "tokens_in": 0, "tokens_out": 0, "cost_usd": None}
@@ -213,6 +214,7 @@ def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str
         env = {**run.env, "RS_HARNESS": name, "RS_STEM": stem}
         rc, timed_out = _spawn(run, harness.argv(name, call), seat_dir, *logs, timeout_sec, env)
         record.update(exit_code=rc, timed_out=timed_out)
+        run.trial.require_active()
         if timed_out:
             raise TimeoutError(f"{stem} exceeded {timeout_sec:g}s{_last_words(logs)}")
         if rc != 0:
@@ -360,7 +362,7 @@ def _write_heartbeat(run: _Run) -> None:
         "live_events_path": str(run.trial.host / "artifacts" / docker_smoke.EVENTS),
     }
     text = json.dumps(heartbeat, indent=2, sort_keys=True)
-    (run.out_dir / "heartbeat.json").write_text(text, encoding="utf-8")
+    _atomic_text(run.out_dir / "heartbeat.json", text)
 
 
 @contextlib.contextmanager
@@ -397,45 +399,47 @@ def _copy_outputs(trial: docker_smoke.Trial, out_dir: Path, errors: list[str]) -
 def _execute(run: _Run) -> dict[str, Any]:
     errors: list[str] = []
     outcome: dict[str, Any] = {"seats": run.results, "reward": None, "details": {}, "teardown_errors": [], "stray": []}
-    interrupted = prepared = False
+    interrupted: signal.Signals | None = None
 
     def interrupt(signum: int, frame: FrameType | None) -> None:
         nonlocal interrupted
-        interrupted = run.cancelled = True
+        interrupted = interrupted or signal.Signals(signum)
+        run.cancelled = True
 
-    previous = signal.signal(signal.SIGINT, interrupt)
-    try:
-        with _attempt(errors, "trial"):
-            docker_smoke._prepare(run.trial)
-            prepared = True
-            docker_smoke._start(run.trial)
-            _write_heartbeat(run)
-            with _sealed(run.trial.task_dir):
-                if not interrupted and run.orch_mode == "team-falsify":
-                    falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, _extract_assistant_text)
-                elif not interrupted:
-                    (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
-        if prepared:
-            for seat in run.seats:
-                with _attempt(errors, f"{seat}.diff"):
-                    _snapshot(run, seat)
-            with _attempt(errors, "collect"):
-                docker_smoke._collect(run.trial)
-            events = run.trial.host / "artifacts" / docker_smoke.EVENTS
-            if errors and not events.is_file():
-                with _attempt(errors, "partial events"):
-                    events.parent.mkdir(parents=True, exist_ok=True)
-                    docker_smoke._compose(run.trial, "cp", f"main:/{docker_smoke.EVENTS}", str(events))
-            if not errors and not interrupted:
-                with _attempt(errors, "verify"):
-                    fingerprint = (capture(run.archive) if run.archive
-                                   else builder.staged_verifier_sha256(run.trial.task_dir / "tests"))
-                    reward, details = docker_smoke._verify(run.trial)
-                    if run.archive:
-                        outcome.update(receipt(run.archive, run.trial.verifier))
-                    outcome.update(reward=reward, details=details, verifier_sha256=fingerprint)
-    finally:
+    run.trial = replace(run.trial, cancelled=lambda: interrupted is not None)
+    with docker_smoke._trial_signals(interrupt):
+        started = False
         try:
+            with _attempt(errors, "trial"):
+                _write_heartbeat(run)
+                docker_smoke._prepare(run.trial)
+                docker_smoke._start(run.trial)
+                started = True
+                with _sealed(run.trial.task_dir):
+                    if not interrupted and run.orch_mode == "team-falsify":
+                        falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, _extract_assistant_text)
+                    elif not interrupted:
+                        (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
+            if started:
+                for seat in run.seats:
+                    if interrupted:
+                        break
+                    with _attempt(errors, f"{seat}.diff"):
+                        _snapshot(run, seat)
+                if not interrupted:
+                    with _attempt(errors, "collect"):
+                        docker_smoke._collect(run.trial)
+                if errors or interrupted:
+                    with _attempt(errors, "partial events"):
+                        docker_smoke._recover_events(run.trial)
+                else:
+                    with _attempt(errors, "verify"):
+                        fingerprint = capture(run.archive) if run.archive else builder.staged_verifier_sha256(run.trial.task_dir / "tests")
+                        reward, details = docker_smoke._verify(run.trial)
+                        if run.archive:
+                            outcome.update(receipt(run.archive, run.trial.verifier))
+                        outcome.update(reward=reward, details=details, verifier_sha256=fingerprint)
+        finally:
             try:
                 _copy_outputs(run.trial, run.out_dir, errors)
                 with _attempt(errors, "flight"):
@@ -444,14 +448,16 @@ def _execute(run: _Run) -> dict[str, Any]:
                 with _attempt(errors, "teardown"):
                     outcome["teardown_errors"] = docker_smoke._teardown(run.trial)
                 with _attempt(errors, "stray"):
-                    outcome["stray"] = docker_smoke._stray(run.trial.project)
-        finally:
-            signal.signal(signal.SIGINT, previous)
+                    outcome["stray"] = docker_smoke._stray(run.trial.project, cancelled=run.trial.cancelled)
     if outcome["teardown_errors"] or outcome["stray"]:
         errors.append("Docker cleanup incomplete")
     if interrupted:
-        errors.insert(0, "SIGINT")
-    outcome.update(error="; ".join(errors) or None, interrupted=interrupted)
+        errors.insert(0, interrupted.name)
+        outcome["reward"] = None
+        with _attempt(errors, "interrupted reward"):
+            if (run.out_dir / "reward.json").is_file():
+                (run.out_dir / "reward.json").rename(run.out_dir / "interrupted-reward.json")
+    outcome.update(error="; ".join(errors) or None, interrupted=bool(interrupted), signal=interrupted)
     return outcome
 
 
@@ -546,7 +552,7 @@ def _launch(args: argparse.Namespace, run: _Run, options: runner_options.Options
     _atomic_text(run.out_dir / "summary.json", text + "\n")
     print(text, flush=True)
     _maybe_ingest(args.db or str(run.out_dir.parent / "repo_suites.db"), run.out_dir)
-    return 130 if outcome["interrupted"] else int(outcome["error"] is not None)
+    return 128 + outcome["signal"] if outcome["interrupted"] else int(outcome["error"] is not None)
 
 
 def _dispatch(args: argparse.Namespace, run: _Run, options: runner_options.Options, content: spec.TaskContent) -> int:

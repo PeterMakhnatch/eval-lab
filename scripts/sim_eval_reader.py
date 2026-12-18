@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from repo_suites import _handoff_demo, regrade_diff, review_report  # noqa: E402
+from repo_suites import _handoff_demo, _sim_trace_report, regrade_diff, review_report  # noqa: E402
 from repo_suites import cli as suites_cli  # noqa: E402
 from repo_suites.rt_common import canon  # noqa: E402
 from tidegauge import cli as gauge_cli  # noqa: E402
@@ -27,7 +27,9 @@ from tidegauge import sim_fixture  # noqa: E402
 
 SEEDS = (2026121711, 2026121712, 2026121713)
 BUILD = ROOT / "scripts" / "build_eval_reader.py"
-REFUSED = ("run", "regrade", "regrade-at", "replay", "docker-smoke", "store", "verify health", "tidegauge live", "tidegauge")
+REFUSED = ("run", "regrade", "regrade-at", "regrade-batch", "review-trace", "review-impact", "replay",
+           "docker-smoke", "store", "verify health", "tidegauge live", "tidegauge", "tidegauge process",
+           "help run", "help tidegauge live", "help invalid", "--version extra", "--license extra")
 RUN_FAULTS = ("missing_bundle", "truncated_events", "flipped_event_byte", "planted_task_json")
 Main = Callable[[list[str]], int]
 
@@ -48,7 +50,7 @@ def _proc(work: Path, argv: list[str], env: dict[str, str], clean: bool = True) 
 
 def _reader(app: Path, work: Path, args: Sequence[str], poison: Path | None = None, clean: bool = True) -> tuple[int, str, str]:
     env = _env(work) | ({"PYTHONPATH": str(poison)} if poison else {})
-    return _proc(work, [sys.executable, *([] if poison else ["-I"]), str(app), *args], env, clean)
+    return _proc(work, [sys.executable, "-S", *([] if poison else ["-I"]), str(app), *args], env, clean)
 
 
 def _same(app: Path, work: Path, args: list[str], main: Main = suites_cli.main, poison: Path | None = None) -> int:
@@ -83,28 +85,64 @@ def _build(work: Path) -> tuple[Path, dict]:
     assert names[:2] == ["__main__.py", "eval_reader.json"] and names[2:] == sorted(manifest["members"])
     assert all((i.date_time, i.external_attr, i.compress_type) == ((1980, 1, 1, 0, 0, 0), 0o100644 << 16, 0) for i in infos)
     assert manifest["source_commit"] == reports[0]["source_commit"] and len(names) - 2 == reports[0]["members"]
-    for needed in ("repo_suites/handoff_audit.py", "repo_suites/rt_verify_ext.py", "tidegauge/commands/audit.py"):
+    for needed in ("repo_suites/handoff_audit.py", "repo_suites/rt_verify_ext.py", "tidegauge/commands/audit.py",
+                   "repo_suites/trace_report.py", "repo_suites/review_trace.py", "repo_suites/replay_prepare.py"):
         assert needed in manifest["members"], needed
     return app, reports[0]
 
 
-def _front(app: Path, work: Path, report: dict, rng: random.Random) -> None:
+def _license(app: Path, work: Path, commit: str) -> None:
+    git = ["git", "-C", str(ROOT)]
+    env = _env(work) | {"GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
+    names = subprocess.check_output([*git, "ls-tree", "--name-only", commit, "--", "LICENSE", "NOTICE"],
+                                    env=env, timeout=30).decode().splitlines()
+    assert names in (["LICENSE"], ["LICENSE", "NOTICE"])
+    pinned = [subprocess.check_output([*git, "show", f"{commit}:{name}"], env=env, timeout=30) for name in names]
+    with zipfile.ZipFile(app) as bundle:
+        assert [n for n in bundle.namelist() if not n.endswith(".py")] == ["eval_reader.json", *names]
+        assert [bundle.read(name) for name in names] == pinned
+    code, out, err = _reader(app, work, ["--license"])
+    assert (code, out.encode(), err) == (0, b"\n".join(pinned), "")
+
+
+def _help(app: Path, work: Path) -> None:
     code, out, _ = _reader(app, work, ["--help"])
     assert code == 0 and "Only open trusted archives" in out and "handoff-audit" in out
-    assert _reader(app, work, [])[0] == 2 and _reader(app, work, ["handoff-audit", "--help"])[0] == 0
+    assert "trace-report" in out and "--license" in out and "review-trace" not in out
+    code, gauge, err = _reader(app, work, ["tidegauge", "--help"])
+    assert code == 0 and not err and "reader.pyz tidegauge" in gauge
+    assert all(command in gauge for command in ("audit", "score", "compare", "rank"))
+    assert not any(command in gauge for command in ("live", "process", "gate", "timeline", "plan"))
+    assert _reader(app, work, ["help", "tidegauge"]) == (code, gauge, err)
+    code, out, err = _reader(app, work, ["trace-report"])
+    assert code == 2 and not out and "reader.pyz trace-report" in err and "python -m repo_suites" not in err
+    for name in ("trace-report", "handoff-audit", "review-report", "regrade-diff", "tidegauge compare"):
+        args = name.split()
+        code, text, err = _reader(app, work, [*args, "--help"])
+        assert code == 0 and not err and f"reader.pyz {name}" in text, name
+        assert "python -m repo_suites" not in text and "review-trace" not in text and "review-impact" not in text
+        assert _reader(app, work, ["help", *args]) == (code, text, err)
+
+
+def _front(app: Path, work: Path, report: dict, rng: random.Random) -> None:
+    _help(app, work)
+    _license(app, work, report["source_commit"])
+    assert _reader(app, work, [])[0] == 2
     code, out, _ = _reader(app, work, ["--version"])
     assert code == 0 and out.split() == ["eval-reader", report["source_commit"], "sha256", report["sha256"]]
     for command in rng.sample(REFUSED, len(REFUSED)):
         code, out, err = _reader(app, work, command.split())
         assert code == 2 and not out and "unsupported command" in err, command
-    data = bytearray(app.read_bytes())
-    with zipfile.ZipFile(app) as bundle:
-        info = rng.choice([i for i in bundle.infolist()[1:] if i.file_size])
-    data[info.header_offset + 30 + len(info.filename) + rng.randrange(info.file_size)] ^= 1 << rng.randrange(8)
     broken = work / "broken" / "reader.pyz"
-    broken.write_bytes(data)
-    code, out, err = _reader(broken, work, ["regrade-diff", "--help"])
-    assert code == 2 and not out and "integrity check failed" in err, info.filename
+    with zipfile.ZipFile(app) as bundle:
+        targets = (bundle.getinfo("LICENSE"), rng.choice([i for i in bundle.infolist()[1:] if i.file_size]))
+    for info in targets:
+        data = bytearray(app.read_bytes())
+        data[info.header_offset + 30 + len(info.filename) + rng.randrange(info.file_size)] ^= 1 << rng.randrange(8)
+        broken.write_bytes(data)
+        args = ["--license"] if info.filename == "LICENSE" else ["regrade-diff", "--help"]
+        code, out, err = _reader(broken, work, args)
+        assert code == 2 and not out and "integrity check failed" in err, info.filename
     broken.write_bytes(app.read_bytes()[:rng.randrange(64, len(data) - 1)])
     code, out, _ = _reader(broken, work, ["--version"], clean=False)
     assert code != 0 and not out
@@ -133,6 +171,24 @@ def _receipts(app: Path, work: Path, rng: random.Random, seed: int) -> None:
     before.write_bytes(b'{"schema":1,"schema":2}\n')
     assert _same(app, work, ["regrade-diff", str(before), str(after)]) == 2
     assert _same(app, work, ["review-report", str(work / "missing.jsonl")]) == 2
+
+
+def _trace(app: Path, work: Path, seed: int) -> None:
+    source = work / "review trace.jsonl"
+    spec = _sim_trace_report._spec(str(seed), ["push", "send", "push"], "PUPP", lead=1)
+    rows = [_sim_trace_report._trace(spec), _sim_trace_report._unmeasured("invalid_boundary")]
+    original = _sim_trace_report._write(source, rows)
+    args = ["trace-report", str(source)]
+    assert _same(app, work, args) == 0 and _same(app, work, [*args, "--json"]) == 0
+    relative = Path(os.path.relpath(app, work / "cwd"))
+    code, text, err = _reader(relative, work, ["trace-report", os.path.relpath(source, work / "cwd"), "--json"])
+    assert code == 0 and not err and source.read_bytes() == original
+    report = json.loads(text)
+    assert report["traced"] == report["unmeasured"] == report["counts"]["returned_to_start"] == 1
+    assert report["counts"]["multiple_changes_or_reversals"] == 1
+    rows[0]["status"] = "unknown"
+    _sim_trace_report._write(source, rows)
+    assert _same(app, work, [*args, "--json"]) == 2
 
 
 def _digests(trial: Path) -> dict[str, str]:
@@ -174,6 +230,10 @@ def _harbor(app: Path, work: Path, rng: random.Random) -> None:
     job.parent.mkdir()
     sim_fixture.write_health_job(job, sim_fixture.health_plan(rng, stall))
     sim_fixture.write_arm(arm, sim_fixture.draw(rng, [0.5] * 4, [2] * 4), rng.choice((0, 2, 3)))
+    other = arm.with_name("candidate")
+    sim_fixture.write_arm(other, sim_fixture.draw(rng, [0.75] * 4, [2] * 4), 2)
+    for name in ("compare", "rank"):
+        assert _same(app, work, ["tidegauge", name, str(arm), str(other), "--json"], gauge_cli.main) == 0
     for args in (["audit", str(job), "--stall-seconds", str(stall), "--json"], ["audit", str(job)],
                  ["score", str(arm), "--json"], ["audit", str(work / "harbor" / "absent")]):
         _same(app, work, ["tidegauge", *args], gauge_cli.main)
@@ -186,6 +246,7 @@ def run(seed: int, root: Path) -> None:
     app, report = _build(work)
     _front(app, work, report, rng)
     _receipts(app, work, rng, seed)
+    _trace(app, work, seed)
     _saved_runs(app, work, rng)
     _harbor(app, work, rng)
 

@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -17,30 +18,44 @@ from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("repo_suites", "tidegauge")
-FOREIGN = ("seatcore", "coordkit", "evallab", "worldwatch", "muster", "campaign", "cooperseats", "asyncode_harbor")
+LEGAL = ("LICENSE", "NOTICE")
 ROOTS = ("repo_suites/cli.py", "repo_suites/handoff_audit.py", "repo_suites/_handoff_demo.py",
-         "repo_suites/review_report.py", "repo_suites/regrade_diff.py", "tidegauge/cli.py")
+         "repo_suites/review_report.py", "repo_suites/trace_report.py", "repo_suites/regrade_diff.py", "tidegauge/cli.py")
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 REV = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,127}")
 SECRET = re.compile(rb"sk-(?:or-v1|ant-api\d\d)-[\w-]{20}|AKIA[0-9A-Z]{16}|gh[opsu]_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY")
 MAX_MEMBERS, MAX_MEMBER, MAX_TOTAL, MAX_LISTING = 1024, 4 << 20, 64 << 20, 8192
 STAMP, MANIFEST, SHEBANG = (1980, 1, 1, 0, 0, 0), "eval_reader.json", b"#!/usr/bin/env python3\n"
-BOOT = r'''import hashlib, importlib, json, os, re, sys, tempfile, zipfile
+BOOT = r'''import contextlib, hashlib, importlib, io, json, os, re, shlex, sys, tempfile, zipfile
 from pathlib import Path
 
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
-SHARED, GAUGE = ("handoff-audit", "review-report", "regrade-diff"), ("audit", "score", "compare", "rank")
-USAGE = """usage: python3 -I eval-reader.pyz COMMAND [ARGS]   (Python 3.12+ and git, offline)
+LEGAL = ("LICENSE", "NOTICE")
+SHARED = ("handoff-audit", "review-report", "trace-report", "regrade-diff")
+GAUGE = ("audit", "score", "compare", "rank")
+PROGRAM = "python3 -I " + shlex.quote(sys.argv[0])
+USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
 
   handoff-audit --demo | RUN [RUN ...]   trace task_done hashes through a shipped demo or saved runs
-  review-report RECEIPTS.jsonl           summarize a complete review-impact batch
+  review-report RECEIPTS.jsonl           summarize a complete review batch
+  trace-report TRACES.jsonl              summarize saved review traces and grade reversals
   regrade-diff BEFORE AFTER              compare two files of regrade receipts
-  tidegauge audit|score|compare|rank JOB [JOB ...]   read Harbor job directories
+  tidegauge audit|score|compare|rank      read Harbor job directories
+  --license                              print the bundled license and any notices
   --version                              print the source commit and archive sha256
 
 Add --help after a command for its options. No grader or recorded agent code runs.
 The reader runs Git as your user. Only open trusted archives.
-"""
+""" % PROGRAM
+GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
+
+  audit JOB [JOB ...]      check saved Harbor trials
+  score JOB [JOB ...]      estimate scores and error bars
+  compare BEFORE AFTER     compare two arms by task
+  rank JOB [JOB ...]       rank arms and report uncertainty
+
+Add --help after a command for its options.
+""" % PROGRAM
 
 def fail(message):
     print("eval-reader: " + message, file=sys.stderr)
@@ -53,33 +68,76 @@ def unpack(archive, target):
         names = sorted(set(listed) - {"__main__.py", "eval_reader.json"})
         if manifest["schema"] != "eval-reader.v1" or len(names) + 2 != len(listed) or names != sorted(members):
             raise ValueError("member list")
+        if "LICENSE" not in names:
+            raise ValueError("missing license")
+        legal = {}
         for name in names:
             data = bundle.read(name)
-            if not MEMBER.fullmatch(name) or hashlib.sha256(data).hexdigest() != members[name]:
+            if hashlib.sha256(data).hexdigest() != members[name]:
                 raise ValueError(name)
+            if name in LEGAL:
+                legal[name] = data
+                continue
+            if not MEMBER.fullmatch(name):
+                raise ValueError(name)
+            if target is None:
+                continue
             path = target.joinpath(*name.split("/"))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-    return manifest
+    return manifest, legal
+
+def run(module, args, gauge):
+    options = args[:args.index("--")] if "--" in args else args
+    help_requested = any(flag in options for flag in ("-h", "--help"))
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out if help_requested else sys.stdout), contextlib.redirect_stderr(err):
+        try:
+            code = module.main(args)
+        except SystemExit as exc:
+            code = exc.code
+    original = "tidegauge " if gauge else "python -m repo_suites "
+    command = PROGRAM + (" tidegauge " if gauge else " ")
+    text = out.getvalue().replace("review-trace --json", "saved trace").replace("review-impact --runs", "review")
+    text = text.replace("review-trace", "review trace").replace("review-impact", "review impact")
+    sys.stdout.write(text.replace("regrade --json", "saved score").replace("usage: " + original, "usage: " + command))
+    error = err.getvalue()
+    if error.startswith("usage: " + original):
+        error = error.replace("usage: " + original, "usage: " + command).replace("\n" + original, "\n" + command)
+    sys.stderr.write(error)
+    return code
 
 def main(argv):
     if sys.version_info < (3, 12):
         return fail("Python 3.12 or newer is required")
-    if not argv or argv[0] in ("-h", "--help", "help"):
+    if not argv or (len(argv) == 1 and argv[0] in ("-h", "--help", "help")):
         (sys.stdout if argv else sys.stderr).write(USAGE)
         return 0 if argv else 2
+    if argv[0] == "help" and (len(argv) == 2 and argv[1] in (*SHARED, "tidegauge")
+                              or len(argv) == 3 and argv[1] == "tidegauge" and argv[2] in GAUGE):
+        argv = [*argv[1:], "--help"]
+    if len(argv) == 2 and argv[0] == "tidegauge" and argv[1] in ("--help", "-h"):
+        sys.stdout.write(GAUGE_USAGE)
+        return 0
     gauge = argv[0] == "tidegauge" and len(argv) > 1 and argv[1] in GAUGE
-    if argv[0] not in (*SHARED, "--version") and not gauge:
+    meta = len(argv) == 1 and argv[0] in ("--version", "--license")
+    if argv[0] not in SHARED and not gauge and not meta:
         return fail("unsupported command: " + " ".join(argv[:2]) + ". Run --help for the offline commands.")
     archive = os.path.dirname(os.path.abspath(__file__))
-    sys.dont_write_bytecode, tempfile.tempdir = True, os.path.realpath(tempfile.gettempdir())
-    with tempfile.TemporaryDirectory(prefix="eval-reader-") as root:
+    sys.dont_write_bytecode = True
+    if not meta:
+        tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+    with (contextlib.nullcontext() if meta else tempfile.TemporaryDirectory(prefix="eval-reader-")) as root:
         try:
-            manifest = unpack(archive, Path(root))
-            with open(archive, "rb") as handle:
-                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+            manifest, legal = unpack(archive, None if meta else Path(root))
+            if argv[0] == "--version":
+                with open(archive, "rb") as handle:
+                    digest = hashlib.file_digest(handle, "sha256").hexdigest()
         except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
             return fail("archive integrity check failed (" + type(exc).__name__ + ")")
+        if argv[0] == "--license":
+            sys.stdout.buffer.write(b"\n".join(legal[name] for name in LEGAL if name in legal))
+            return 0
         if argv[0] == "--version":
             print("eval-reader " + manifest["source_commit"] + " sha256 " + digest)
             return 0
@@ -87,7 +145,7 @@ def main(argv):
         module = importlib.import_module(("tidegauge" if gauge else "repo_suites") + ".cli")
         if not Path(module.__file__).resolve().is_relative_to(Path(root).resolve()):
             return fail("refusing a package loaded from outside the archive")
-        return module.main(argv[1:] if gauge else argv)
+        return run(module, argv[1:] if gauge else argv, gauge)
 
 raise SystemExit(main(sys.argv[1:]))
 '''
@@ -99,7 +157,7 @@ def _fail(message: str) -> NoReturn:
 
 def _git(*args: str, data: bytes = b"") -> bytes:
     env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.devnull, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
     try:
         proc = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(ROOT), *args], input=data,
                               capture_output=True, env=env, timeout=120, check=False)
@@ -127,7 +185,7 @@ def _blobs(oids: list[str]) -> dict[str, bytes]:
 
 
 def _tree(commit: str) -> dict[str, bytes]:
-    items = _git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *PACKAGES).split(b"\0")[:-1]
+    items = _git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *PACKAGES, *LEGAL).split(b"\0")[:-1]
     if not 0 < len(items) <= MAX_LISTING:
         _fail("unexpected number of committed package files")
     paths: dict[str, str] = {}
@@ -135,10 +193,12 @@ def _tree(commit: str) -> dict[str, bytes]:
         meta, _, raw = item.partition(b"\t")
         mode, kind, oid = meta.decode("ascii").split(" ")
         name = raw.decode("utf-8")
-        if name.endswith(".py"):
+        if name.endswith(".py") or name in LEGAL:
             if kind != "blob" or mode not in ("100644", "100755"):
                 _fail(f"not a regular committed file: {name}")
             paths[name] = oid
+    if "LICENSE" not in paths:
+        _fail("the pinned revision has no root LICENSE")
     blobs = _blobs(sorted(set(paths.values())))
     return {name: blobs[oid] for name, oid in paths.items()}
 
@@ -164,7 +224,8 @@ def _imports(path: str, files: dict[str, bytes]) -> list[str]:
             found += [(stem, True), *((f"{stem}.{alias.name}", False) for alias in node.names)]
     paths = []
     for name, required in found:
-        if name.split(".")[0] in FOREIGN:
+        package_name = name.split(".")[0]
+        if package_name not in PACKAGES and package_name not in sys.stdlib_module_names:
             _fail(f"{path} imports {name}, which is outside the reader packages")
         stem = name.replace(".", "/")
         hit = next((p for p in (stem + ".py", stem + "/__init__.py") if p in files), None)
@@ -198,7 +259,7 @@ def _check(name: str, data: bytes) -> None:
         data.decode("utf-8")
     except UnicodeDecodeError:
         _fail(f"{name} is not UTF-8")
-    if not MEMBER.fullmatch(name) or len(data) > MAX_MEMBER or b"\0" in data or SECRET.search(data):
+    if not (name in LEGAL or MEMBER.fullmatch(name)) or len(data) > MAX_MEMBER or b"\0" in data or SECRET.search(data):
         _fail(f"refusing member {name}: unexpected path, size, binary data or credential pattern")
 
 
@@ -252,9 +313,10 @@ def main() -> int:
     assert re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit), commit
     files = _tree(commit)
     chosen = {name: files[name] for name in _closure(files)}
+    chosen.update({name: files[name] for name in LEGAL if name in files})
     for name, data in chosen.items():
         _check(name, data)
-    if sum(map(len, chosen.values())) > MAX_TOTAL:
+    if len(chosen) > MAX_MEMBERS or sum(map(len, chosen.values())) > MAX_TOTAL:
         _fail("archive members exceed the size limit")
     manifest = {"schema": "eval-reader.v1", "source_commit": commit, "source_tree": tree,
                 "builder_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

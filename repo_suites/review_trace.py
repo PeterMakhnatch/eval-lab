@@ -223,12 +223,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--from-event", type=int, metavar="N", help="use event N as the first grade instead of inferring the review boundary")
     parser.add_argument("--max-events", type=int, default=DEFAULT_LIMIT, metavar="N",
                         help=f"refuse longer windows including both endpoints (2..{replay.MAX_GRADES}, default {DEFAULT_LIMIT})")
+    parser.add_argument("--runs", type=Path, help="batch all immediate recorded trials in directory name order")
+    parser.add_argument("--max-runs", type=int, help="refuse the batch above this many trials, before grading")
+    parser.add_argument("--out", type=Path, help="new batch JSONL file outside --runs, suitable for trace-report")
+    parser.add_argument("--resume-from", type=Path, help="reuse matching traces from a trusted previous batch")
     regrade.add_grade_options(parser)
     args = parser.parse_args(argv)
-    if args.demo == bool(args.run):
-        parser.error("select one recorded run or --demo")
     if not 2 <= args.max_events <= replay.MAX_GRADES or not 1 <= args.timeout <= 300:
         parser.error("invalid event limit or timeout")
+    if args.runs is not None:
+        from . import review_trace_batch
+
+        if args.run or args.demo or args.from_event is not None or args.out is None or args.max_runs is None:
+            parser.error("--runs requires --max-runs and --out, without a single run, --from-event or --demo")
+        return review_trace_batch.main(args)
+    if args.out is not None or args.max_runs is not None or args.resume_from is not None:
+        parser.error("--out, --max-runs and --resume-from require --runs")
+    if args.demo == bool(args.run):
+        parser.error("select one recorded run, --runs or --demo")
     report: Row
     if args.demo:
         from . import _review_demo
@@ -248,9 +260,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_dst(root: Path) -> None:
-    from . import _sim_review_trace
+    from . import _sim_review_trace, _sim_review_trace_batch
 
     _sim_review_trace.simulate(root)
+    _sim_review_trace_batch.simulate(root / 'batch')
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from . import (
     review_impact,
     review_trace,
 )
-from .rt_common import canon
+from .rt_common import canon, sha256_text
 
 Row = dict[str, Any]
 SCHEMA = "repo_suites.trace-report.v1"
@@ -91,7 +91,7 @@ def _decode(line: bytes, budget: list[int]) -> Row:
     return value
 
 
-def _read(source: Path) -> list[tuple[int, Row]]:
+def _read(source: Path, torn: list[bool] | None = None) -> list[tuple[int, Row]]:
     _need(not source.is_symlink() and source.is_file(), "expected a regular review-trace JSONL file")
     _need(source.stat().st_size <= MAX_BYTES, f"input exceeds {MAX_BYTES} bytes")
     rows: list[tuple[int, Row]] = []
@@ -104,11 +104,14 @@ def _read(source: Path) -> list[tuple[int, Row]]:
             total += len(line)
             _need(number <= MAX_LINES and len(line) <= MAX_LINE and total <= MAX_BYTES,
                   f"line {number}: input limit exceeded")
+            if torn is not None and not line.endswith(b"\n"):
+                torn.append(True)
+                break
             try:
                 rows.append((number, _decode(line, budget)))
             except (ValueError, RecursionError):
                 raise ValueError(f"line {number}: invalid, duplicate-key or oversized JSON object") from None
-    _need(bool(rows), "expected at least one review-trace receipt")
+    _need(bool(rows) or torn is not None, "expected at least one review-trace receipt")
     assert len(rows) <= MAX_LINES and total <= MAX_BYTES
     return rows
 
@@ -231,6 +234,25 @@ def _unmeasured(row: Row) -> str:
     if "failed_event" in row:
         _need(bool(window) and _int(row["failed_event"], row["from_event"], row["through_event"]), "invalid failed event")
     return row["reason"]
+
+
+def _batch(row: Row, number: int, previous: Row | None) -> Row | None:
+    if "batch" not in row:
+        _need(previous is None, "mixed single and batch receipts")
+        return None
+    meta = row.pop("batch")
+    keys = ("id", "names_sha256", "options_sha256", "size")
+    fields = set(keys) | {"index", "selection_sha256", "receipt_sha256"}
+    _need(isinstance(meta, dict) and set(meta) == fields and "synthetic_demo" not in row, "invalid batch receipt")
+    _need(all(_match(DIGEST, meta[key]) for key in keys[:-1]), "invalid batch identity")
+    _need(_int(meta["size"], number, MAX_LINES) and _int(meta["index"], number, number), "invalid batch position")
+    _need((number == 1) if previous is None else all(meta[k] == previous[k] for k in keys), "mixed trace batches")
+    selected = meta["selection_sha256"]
+    _need(_match(DIGEST, selected) if row.get("status") == "traced" else selected is None, "invalid selection")
+    receipt = meta["receipt_sha256"]
+    body = {k: v for k, v in meta.items() if k != "receipt_sha256"}
+    _need(receipt == sha256_text(canon([body, row])), "batch receipt digest differs")
+    return meta
 
 
 def _receipt(row: Row) -> str | None:
@@ -370,8 +392,10 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
     reasons: Counter[str] = Counter()
     builds: dict[str, int] = {}
     synthetic = 0
+    latest = None
     for line, row in rows:
         try:
+            latest = _batch(row, line, latest)
             reason = _receipt(row)
         except (KeyError, TypeError):
             raise ValueError(f"line {line}: invalid receipt shape") from None
@@ -383,6 +407,7 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
             reasons[reason] += 1
         else:
             cases.append(_case(line, row, builds))
+    _need(latest is None or latest["size"] == len(rows), "incomplete trace batch, use --resume-from")
     duplicates, unique = _duplicates(cases)
     table, mixed = _groups(cases, builds)
     report: Row = {"schema": SCHEMA, "lines": len(rows), "traced": len(cases), "unmeasured": reasons.total(),
@@ -390,6 +415,8 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
                    "boundaries": dict(sorted(Counter(c["boundary"] for c in cases).items())),
                    "counts": _tally(cases), "unique_counts": _tally(unique), "duplicates": duplicates,
                    "builds": table, "workflows": _workflows(cases), "mixed_verifiers": mixed, "note": NOTE, "limitation": review_trace.LIMITATION}
+    if latest is not None:
+        report["batch"] = {k: latest[k] for k in ("id", "size", "names_sha256", "options_sha256")}
     assert len(cases) + reasons.total() + synthetic == len(rows)
     assert sum(b["counts"]["traced"] for b in table) == len(cases)
     return report, cases

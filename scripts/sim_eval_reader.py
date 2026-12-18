@@ -19,7 +19,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from repo_suites import _handoff_demo, _sim_trace_report, regrade_diff, review_report  # noqa: E402
+from repo_suites import (  # noqa: E402
+    _handoff_demo,
+    _sim_message_report,
+    _sim_trace_report,
+    regrade_diff,
+    review_report,
+)
 from repo_suites import cli as suites_cli  # noqa: E402
 from repo_suites.rt_common import canon  # noqa: E402
 from tidegauge import cli as gauge_cli  # noqa: E402
@@ -86,7 +92,7 @@ def _build(work: Path) -> tuple[Path, dict]:
     assert all((i.date_time, i.external_attr, i.compress_type) == ((1980, 1, 1, 0, 0, 0), 0o100644 << 16, 0) for i in infos)
     assert manifest["source_commit"] == reports[0]["source_commit"] and len(names) - 2 == reports[0]["members"]
     for needed in ("repo_suites/handoff_audit.py", "repo_suites/rt_verify_ext.py", "tidegauge/commands/audit.py",
-                   "repo_suites/trace_report.py", "repo_suites/review_trace.py", "repo_suites/replay_prepare.py"):
+                   "repo_suites/message_report.py", "repo_suites/trace_report.py", "repo_suites/review_trace.py", "repo_suites/replay_prepare.py"):
         assert needed in manifest["members"], needed
     return app, reports[0]
 
@@ -116,7 +122,7 @@ def _help(app: Path, work: Path) -> None:
     assert _reader(app, work, ["help", "tidegauge"]) == (code, gauge, err)
     code, out, err = _reader(app, work, ["trace-report"])
     assert code == 2 and not out and "reader.pyz trace-report" in err and "python -m repo_suites" not in err
-    for name in ("trace-report", "handoff-audit", "review-report", "regrade-diff", "tidegauge compare"):
+    for name in ("message-report", "trace-report", "handoff-audit", "review-report", "regrade-diff", "tidegauge compare"):
         args = name.split()
         code, text, err = _reader(app, work, [*args, "--help"])
         assert code == 0 and not err and f"reader.pyz {name}" in text, name
@@ -191,6 +197,20 @@ def _trace(app: Path, work: Path, seed: int) -> None:
     assert _same(app, work, [*args, "--json"]) == 2
 
 
+def _messages(app: Path, work: Path, seed: int) -> None:
+    source = work / "message impact.jsonl"
+    rows = [_sim_message_report.receipt(str(seed), "110"), _sim_message_report.missing()]
+    original = _sim_message_report._write(source, rows)
+    args = ["message-report", str(source)]
+    assert _same(app, work, args) == 0 and _same(app, work, [*args, "--json"]) == 0
+    output = work / "messages.html"
+    code, text, err = _reader(app, work, [*args, "--json", "--html", str(output)])
+    assert code == 0 and not err and output.is_file() and source.read_bytes() == original
+    report = json.loads(text)
+    assert report["patterns"]["110"] == report["unmeasured"] == report["unique"] == 1
+    assert _reader(app, work, ["message-impact", "--demo"])[0] == 2
+
+
 def _digests(trial: Path) -> dict[str, str]:
     files = sorted(p for p in trial.rglob("*") if p.is_file())
     assert len(files) <= 64
@@ -247,6 +267,7 @@ def run(seed: int, root: Path) -> None:
     _front(app, work, report, rng)
     _receipts(app, work, rng, seed)
     _trace(app, work, seed)
+    _messages(app, work, seed)
     _saved_runs(app, work, rng)
     _harbor(app, work, rng)
 

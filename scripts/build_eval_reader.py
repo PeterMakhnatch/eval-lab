@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("repo_suites", "tidegauge")
 LEGAL = ("LICENSE", "NOTICE")
 ROOTS = ("repo_suites/cli.py", "repo_suites/handoff_audit.py", "repo_suites/_handoff_demo.py",
-         "repo_suites/review_report.py", "repo_suites/trace_report.py", "repo_suites/regrade_diff.py", "tidegauge/cli.py")
+         "repo_suites/message_report.py", "repo_suites/review_report.py", "repo_suites/trace_report.py", "repo_suites/regrade_diff.py", "tidegauge/cli.py")
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 REV = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,127}")
 SECRET = re.compile(rb"sk-(?:or-v1|ant-api\d\d)-[\w-]{20}|AKIA[0-9A-Z]{16}|gh[opsu]_[A-Za-z0-9]{36}|-----BEGIN [A-Z ]*PRIVATE KEY")
@@ -31,13 +31,14 @@ from pathlib import Path
 
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 LEGAL = ("LICENSE", "NOTICE")
-SHARED = ("handoff-audit", "review-report", "trace-report", "regrade-diff")
+SHARED = ("handoff-audit", "message-report", "review-report", "trace-report", "regrade-diff")
 GAUGE = ("audit", "score", "compare", "rank")
 PROGRAM = "python3 -I " + shlex.quote(sys.argv[0])
 USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
 
   handoff-audit --demo | RUN [RUN ...]   trace task_done hashes through a shipped demo or saved runs
   review-report RECEIPTS.jsonl           summarize a complete review batch
+  message-report IMPACT.jsonl           compare the grades after removing message records
   trace-report TRACES.jsonl              summarize saved review traces and grade reversals
   regrade-diff BEFORE AFTER              compare two files of regrade receipts
   tidegauge audit|score|compare|rank      read Harbor job directories

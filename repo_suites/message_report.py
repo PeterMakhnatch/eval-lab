@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from . import _regrade_html, message_impact, replay_prepare, trace_report
+from .rt_common import canon
+
+Row = dict[str, Any]
+V1, V2 = "repo_suites.message-impact.v1", "repo_suites.message-impact.v2"
+REDACTED = '{"redacted":true}'
+PATTERNS = tuple(f"{score:03b}" for score in range(8))
+FIELDS = frozenset(["schema", "status", "reason", "limitation", "task", "mode", "orchestration_mode", "stored_reward", "sends", "deliveries", "receives", "executable_checks", "grades", "image", "runtime", "grader_source_sha256", "current_verifier_sha256", "historical_verifier_sha256", "config_sha256", "original_files_sha256", "task_sha256"])
+POINT = frozenset(["added", "cleared", "event_head", "events_sha256", "failures", "grade", "grade_changed", "removed_events"])
+BASE = frozenset(("schema", "status", "reason", "limitation"))
+KEYS = ("grader_source_sha256", "config_sha256", "current_verifier_sha256", "task_sha256")
+NOTE = "Counts use distinct, nonconflicting event logs and Git bundles in this file. Coverage of a larger collection is unknown."
+
+
+def _need(condition: bool, reason: str) -> None:
+    if not condition:
+        raise ValueError(reason)
+
+
+def _point(point: Row, before: Row, removed: int, checks_pass: bool, *, text_edit: bool = False) -> None:
+    _need(isinstance(point, dict) and set(point) == POINT, "invalid grade fields")
+    _need(trace_report._int(point["removed_events"], removed, removed), "wrong number of removed events")
+    for key in ("event_head", "events_sha256"):
+        _need(trace_report._match(trace_report.DIGEST, point[key]), "invalid event fingerprint")
+    grade = trace_report._grade(point["grade"])
+    _need(point["grade_changed"] is (grade != before["grade"]), "inconsistent grade change")
+    added, cleared, count = point["added"], point["cleared"], point["failures"]
+    _need(all(trace_report._int(n, 0, 23) for n in (added, cleared, count)), "invalid failure count")
+    _need(added <= count and cleared <= before["failures"] and count == before["failures"] + added - cleared,
+          "failure counts disagree")
+    _need(removed > 0 or text_edit or added == cleared == 0, "unmodified failure count changed")
+    _need(bool(grade) == (checks_pass and count == 0), "grade disagrees with checks or failures")
+    point["grade"] = grade
+
+
+def _grades(row: Row) -> None:
+    grades = row["grades"]
+    arms = message_impact.ARMS
+    extended = row["schema"] == V2
+    expected = set(arms) | ({"redacted_text"} if extended else set())
+    _need(isinstance(grades, dict) and set(grades) == expected, "expected both edits and two controls")
+    checks = trace_report._checks(row["executable_checks"])
+    _need(bool(checks), "missing executable checks")
+    first = grades["original"]
+    removed = (0, row["receives"], row["receives"] + row["sends"], 0)
+    for name, n in zip(arms, removed, strict=True):
+        _point(grades[name], first, n, all(checks.values()))
+    if extended:
+        _need(row["redaction_marker"] == REDACTED, "incorrect redaction marker")
+        _point(grades["redacted_text"], first, 0, all(checks.values()), text_edit=True)
+    _need(first == grades["repeat"], "original and repeat disagree")
+    _need(first["events_sha256"] == row["original_files_sha256"]["events.jsonl"], "wrong original evidence")
+    for key in ("events_sha256", "event_head"):
+        _need(len({p[key] for p in grades.values()}) == len(expected) - 1, "missing or repeated edit")
+
+
+def _compared(row: Row) -> None:
+    expected = FIELDS | ({"redaction_marker"} if row["schema"] == V2 else set())
+    _need(set(row) == expected and row["reason"] == "complete", "unexpected compared fields")
+    _need(row["mode"] == "team" and trace_report._match(trace_report.LABEL, row["task"]), "invalid task or mode")
+    workflow = row["orchestration_mode"]
+    _need(workflow is None or replay_prepare.orchestration("team", workflow) is not None, "invalid orchestration")
+    row["stored_reward"] = trace_report._grade(row["stored_reward"])
+    _need(all(trace_report._int(row[k], 1, message_impact.MAX_MESSAGES) for k in ("receives", "sends", "deliveries"))
+          and row["receives"] <= row["deliveries"] <= row["sends"], "invalid message counts")
+    _need(all(trace_report._match(trace_report.DIGEST, row[k]) for k in KEYS), "invalid provenance")
+    archived = row["historical_verifier_sha256"]
+    _need(archived is None or trace_report._match(trace_report.DIGEST, archived), "invalid historical verifier")
+    _need(trace_report._match(trace_report.IMAGE, row["image"]), "invalid image")
+    runtime = row["runtime"]
+    _need(isinstance(runtime, list) and len(runtime) == 2 and all(trace_report._match(trace_report.RUNTIME, v) for v in runtime),
+          "invalid runtime")
+    trace_report._files(row["original_files_sha256"], trace_report.ORIGINAL)
+    _grades(row)
+
+
+def _validate(row: Row) -> str | None:
+    _need(row.get("schema") in (V1, V2) and row.get("status") in ("compared", "unmeasured"),
+          "expected a message-impact receipt")
+    _need(row.get("synthetic_demo", True) is True, "invalid demo flag")
+    clean = {k: v for k, v in row.items() if k != "synthetic_demo"}
+    if row["status"] == "compared":
+        _need(clean.get("limitation") == message_impact.LIMITATION, "invalid limitation")
+        _compared(clean)
+        row.update(clean)
+        return None
+    _need(BASE <= set(clean) <= BASE | {"failed_arm"} and clean["limitation"] == message_impact.LIMITATION,
+          "invalid unmeasured fields")
+    allowed = message_impact.ARMS + (("redacted_text",) if clean["schema"] == V2 else ())
+    _need("failed_arm" not in clean or clean["failed_arm"] in allowed, "invalid failed arm")
+    reason = clean["reason"]
+    _need(trace_report._match(trace_report.TOKEN, reason) and reason != "complete", "invalid unmeasured reason")
+    return reason
+
+
+def _distinct(measured: list[tuple[int, Row]]) -> tuple[list[Row], int, list[list[int]]]:
+    groups: dict[tuple[str, str], list[tuple[int, Row]]] = {}
+    versions: dict[str, tuple[str, str]] = {}
+    builds = set()
+    for line, row in measured:
+        key = row["task"]
+        version = (row["current_verifier_sha256"], row["task_sha256"])
+        _need(versions.setdefault(key, version) == version, f"line {line}: mixed task or verifier versions")
+        builds.add(canon([row["image"], row["runtime"], row["grader_source_sha256"]]))
+        _need(len(builds) == 1, f"line {line}: separate different grader builds, images or runtimes")
+        files = row["original_files_sha256"]
+        groups.setdefault((files["events.jsonl"], files["repo.bundle"]), []).append((line, row))
+    cases, conflicts = [], []
+    for members in groups.values():
+        line, row = members[0]
+        if len(members) > 1 and len({canon(r) for _, r in members}) > 1:
+            conflicts.append([n for n, _ in members])
+            continue
+        pattern = "".join(str(row["grades"][k]["grade"]) for k in message_impact.ARMS[:3])
+        cases.append(dict(row, line=line, copies=len(members), pattern=pattern))
+    assert len(cases) + len(conflicts) == len(groups)
+    return cases, len(measured) - len(groups), conflicts
+
+
+def summarize(source: Path) -> tuple[Row, list[Row]]:
+    raw = trace_report._read(source, label="message-impact")
+    measured = []
+    reasons: Counter[str] = Counter()
+    excluded = 0
+    for line, row in raw:
+        try:
+            reason = _validate(row)
+        except (KeyError, TypeError, AttributeError):
+            raise ValueError(f"line {line}: invalid receipt shape") from None
+        except ValueError as exc:
+            raise ValueError(f"line {line}: {exc}") from None
+        if row.get("synthetic_demo"):
+            excluded += 1
+        elif reason is not None:
+            reasons[reason] += 1
+        else:
+            measured.append((line, row))
+    cases, copies, conflicts = _distinct(measured)
+    patterns = Counter(case["pattern"] for case in cases)
+    counts = {key: patterns[key] for key in PATTERNS}
+    assert sum(counts.values()) == len(cases)
+    assert len(raw) == excluded + reasons.total() + len(measured)
+    assert len(measured) == copies + len(cases) + len(conflicts)
+    edits = [c for c in cases if c["schema"] == V2]
+    outcomes = Counter(str(c["grades"]["original"]["grade"]) + str(c["grades"]["redacted_text"]["grade"]) for c in edits)
+    report = dict(schema="repo_suites.message-report.v1", lines=len(raw), compared=len(measured), unmeasured=reasons.total(),
+                  synthetic_excluded=excluded, reasons=dict(sorted(reasons.items())), duplicate_copies=copies,
+                  conflicting=len(conflicts), conflicting_lines=conflicts, unique=len(cases), patterns=counts,
+                  pattern_order=list(message_impact.ARMS[:3]), passed_original=sum(c["grades"]["original"]["grade"] for c in cases),
+                  text_edits=len(edits), text_transitions={k: outcomes[k] for k in ("00", "01", "10", "11")},
+                  recorded_mismatches=sum(c["stored_reward"] != c["grades"]["original"]["grade"] for c in cases),
+                  unknown_historical_verifier=sum(c["historical_verifier_sha256"] is None for c in cases),
+                  limitation=message_impact.LIMITATION, note=NOTE)
+    return report, cases
+
+
+def _text(report: Row) -> str:
+    lines = [f"{report['lines']} lines, {report['compared']} compared, {report['unmeasured']} unmeasured, "
+             f"{report['synthetic_excluded']} demos excluded.",
+             f"{report['unique']} distinct runs, {report['duplicate_copies']} extra copies, "
+             f"{report['conflicting']} conflicting groups excluded.",
+             "Grades show the original, then receives removed, then all messages removed. 1 means pass."]
+    lines.extend(f"{k}  {v}" for k, v in report["patterns"].items() if v)
+    if report["text_edits"]:
+        lines.append(f"Text replaced in {report['text_edits']} runs. Pass to fail in {report['text_transitions']['10']}.")
+    lines.append(f"Stored grade differs in {report['recorded_mismatches']} runs. "
+                 f"Historical verifier unknown for {report['unknown_historical_verifier']} runs.")
+    return "\n".join([*lines, NOTE, message_impact.LIMITATION])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m repo_suites message-report",
+                                     description="Compare saved message-impact receipts offline, without Docker.")
+    parser.add_argument("source", type=Path, help="JSONL file with one message-impact receipt per line")
+    parser.add_argument("--json", action="store_true", help="print aggregate counts as JSON")
+    parser.add_argument("--html", type=Path, help="write a new offline report with filters and evidence")
+    args = parser.parse_args(argv)
+    try:
+        report, cases = summarize(args.source)
+        if args.html is not None:
+            from . import _message_html
+
+            _regrade_html.write_new(args.html, _message_html.render(report, cases))
+    except FileExistsError:
+        print("message-report: output exists. Select a new file.", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"message-report: {exc}", file=sys.stderr)
+        return 2
+    except OSError:
+        print("message-report: cannot read input or write report", file=sys.stderr)
+        return 2
+    print(canon(report) if args.json else _text(report))
+    return 0
+
+
+def run_dst(root: Path) -> None:
+    from . import _sim_message_report
+
+    _sim_message_report.simulate(root)

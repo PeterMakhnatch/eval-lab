@@ -1,0 +1,143 @@
+from __future__ import annotations
+
+import json
+import random
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from typing import Any
+
+from . import message_impact, message_report
+from .rt_common import canon, sha256_text
+
+Row = message_report.Row
+SEEDS = (2026121881, 2026121882, 2026121883)
+
+
+def receipt(token: str, pattern: str) -> Row:
+    assert pattern in message_report.PATTERNS
+    original = int(pattern[0])
+    files = {k: sha256_text(token + k) for k in message_report.trace_report.ORIGINAL}
+    grades = {}
+    for arm, bit, removed in zip(message_impact.ARMS, pattern + pattern[0], (0, 2, 5, 0), strict=True):
+        grade = int(bit)
+        grades[arm] = dict(grade=grade, added=int(grade < original), cleared=int(grade > original),
+                           grade_changed=grade != original, failures=1 - grade, removed_events=removed,
+                           event_head=sha256_text(token + str(removed)),
+                           events_sha256=sha256_text(token + arm) if removed else files["events.jsonl"])
+    return dict(schema="repo_suites.message-impact.v1", status="compared", reason="complete",
+                limitation=message_impact.LIMITATION, task="ledger-wire-agreement", mode="team",
+                orchestration_mode="team-falsify", stored_reward=original, sends=3, receives=2, deliveries=3,
+                executable_checks={"unit": True}, grades=grades, image="sha256:" + sha256_text("image"),
+                runtime=["Python 3.12", "git 2.46"], grader_source_sha256=sha256_text("source"),
+                current_verifier_sha256=sha256_text("verifier"), historical_verifier_sha256=None,
+                config_sha256=sha256_text("config"), task_sha256=sha256_text("task"), original_files_sha256=files)
+
+
+def missing() -> Row:
+    return dict(schema="repo_suites.message-impact.v1", status="unmeasured", reason="no_recorded_delivery",
+                limitation=message_impact.LIMITATION)
+
+
+def _cli(*args: str) -> tuple[int, str, str]:
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = message_report.main(list(args))
+    return code, out.getvalue(), err.getvalue()
+
+
+def _write(path: Path, rows: list[Row]) -> bytes:
+    data = "".join(canon(row) + "\n" for row in rows).encode()
+    path.write_bytes(data)
+    return data
+
+
+def _reject(root: Path, source: Path, data: bytes) -> None:
+    target = root / "rejected.html"
+    source.write_bytes(data)
+    code, out, err = _cli(str(source), "--json", "--html", str(target))
+    assert code == 2 and not out and err and not target.exists()
+    assert "SECRET" not in err and str(root) not in err
+
+
+def _faults(root: Path, source: Path, row: Row, rng: random.Random) -> None:
+    faults = [
+        ("grades.repeat.grade", 0), ("grades.original.grade", True),
+        ("grades.without_messages.added", 25), ("grades.without_messages.removed_events", 2),
+        ("grades.without_receives.event_head", row["grades"]["original"]["event_head"]),
+        ("grades.without_receives.grade_changed", False), ("grades.without_receives.failures", 0),
+        ("grades.original.events_sha256", sha256_text("changed")), ("receives", 4), ("deliveries", False),
+        ("sends", 0), ("stored_reward", 0.2), ("task", "</script>SECRET"), ("synthetic_demo", False),
+        ("runtime", ["git"]), ("executable_checks", {"unit": False}), ("grades.repeat", 1),
+        ("image", "sha256:" + sha256_text("another")), ("current_verifier_sha256", sha256_text("other")),
+        ("grader_source_sha256", sha256_text("mixed")), ("historical_verifier_sha256", "SECRET"),
+        ("task_sha256", sha256_text("not the same")), ("status", "unmeasured"), ("extras", "SECRET"),
+    ]
+    rng.shuffle(faults)
+    for path, value in faults:
+        altered = json.loads(canon(row))
+        field = altered
+        parts = path.split(".")
+        for key in parts[:-1]:
+            field = field[key]
+        field[parts[-1]] = value
+        _reject(root, source, _write(source, [row, altered]))
+    for broken in (b"", b"{}\n", b'{"k":"SECRET","k":2}', b"[]", b"\x80", b"\n", b"NaN"):
+        _reject(root, source, broken)
+    _reject(root, source, _write(source, [dict(missing(), grades=row["grades"])]))
+
+
+def _text_edit(root: Path, source: Path, seed: int) -> None:
+    base = receipt(str(seed), "111")
+    control = dict(base["grades"]["original"], grade=0, grade_changed=True, added=1, failures=1,
+                   event_head=sha256_text("redaction-head"), events_sha256=sha256_text("redaction-log"))
+    row: dict[str, Any] = dict(base, schema=message_report.V2, grades=dict(base["grades"], redacted_text=control),
+               redaction_marker=message_report.REDACTED)
+    _write(source, [row, receipt(str(seed + 1), "000")])
+    report, _ = message_report.summarize(source)
+    assert report["text_edits"] == report["text_transitions"]["10"] == 1
+    assert report["unique"] == 2 and sum(report["text_transitions"].values()) == 1
+    target = root / "extra.html"
+    assert _cli(str(source), "--html", str(target))[0] == 0
+    assert "redacted_text" in target.read_text(encoding="utf-8")
+    for bad in (dict(row, redaction_marker="SECRET"), dict(row, schema=message_report.V1),
+                dict(row, grades=base["grades"]), dict(row, grades=dict(row["grades"], redacted_text=base["grades"]["repeat"]))):
+        _reject(root, source, _write(source, [bad]))
+
+
+def _run(root: Path, seed: int) -> None:
+    root.mkdir(parents=True)
+    rng = random.Random(seed)
+    source, target = root / "input.jsonl", root / "messages.html"
+    fixed = [receipt(f"{seed}-{p}", p) for p in message_report.PATTERNS]
+    pair = receipt(f"{seed}-conflict", "111")
+    mix = [*fixed, dict(fixed[-1]), missing(), dict(missing(), synthetic_demo=True),
+           dict(fixed[2], synthetic_demo=True), pair, dict(pair, stored_reward=0)]
+    rng.shuffle(mix)
+    for rows in (mix, mix[::-1]):
+        data = _write(source, rows)
+        report, cases = message_report.summarize(source)
+        assert report["lines"] == 14 and report["compared"] == 11 and report["synthetic_excluded"] == 2
+        assert report["unique"] == 8 and report["unmeasured"] == report["conflicting"] == 1
+        assert report["passed_original"] == 4 and report["duplicate_copies"] == 2
+        assert report["patterns"] == dict.fromkeys(message_report.PATTERNS, 1)
+        assert sum(case["copies"] for case in cases) == 9 and source.read_bytes() == data
+        assert report["recorded_mismatches"] == 0 and report["unknown_historical_verifier"] == 8
+    code, out, err = _cli(str(source), "--json", "--html", str(target))
+    assert code == 0 and not err and json.loads(out) == report
+    body = target.read_text()
+    assert "Content-Security-Policy" in body and str(root) not in body and "innerHTML" not in body
+    assert _cli(str(source), "--html", str(target))[0] == 2 and target.read_text() == body
+    assert _cli(str(source))[0] == 0
+    _faults(root, source, fixed[4], rng)
+    _text_edit(root, source, seed)
+    _write(source, [missing()])
+    assert _cli(str(source), "--html", str(root / "empty.html"))[0] == 0
+    link = root / "link"
+    link.symlink_to(source)
+    assert _cli(str(link))[0] == 2
+
+
+def simulate(root: Path) -> None:
+    for seed in SEEDS:
+        _run(root / str(seed), seed)

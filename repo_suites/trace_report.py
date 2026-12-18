@@ -91,8 +91,8 @@ def _decode(line: bytes, budget: list[int]) -> Row:
     return value
 
 
-def _read(source: Path, torn: list[bool] | None = None) -> list[tuple[int, Row]]:
-    _need(not source.is_symlink() and source.is_file(), "expected a regular review-trace JSONL file")
+def _read(source: Path, torn: list[bool] | None = None, *, label: str = "review-trace") -> list[tuple[int, Row]]:
+    _need(not source.is_symlink() and source.is_file(), f"expected a regular {label} JSONL file")
     _need(source.stat().st_size <= MAX_BYTES, f"input exceeds {MAX_BYTES} bytes")
     rows: list[tuple[int, Row]] = []
     total, budget = 0, [MAX_OBJECTS]
@@ -111,7 +111,7 @@ def _read(source: Path, torn: list[bool] | None = None) -> list[tuple[int, Row]]
                 rows.append((number, _decode(line, budget)))
             except (ValueError, RecursionError):
                 raise ValueError(f"line {number}: invalid, duplicate-key or oversized JSON object") from None
-    _need(bool(rows) or torn is not None, "expected at least one review-trace receipt")
+    _need(bool(rows) or torn is not None, f"expected at least one {label} receipt")
     assert len(rows) <= MAX_LINES and total <= MAX_BYTES
     return rows
 

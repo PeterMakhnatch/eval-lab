@@ -1,6 +1,7 @@
-.PHONY: help sync demo gate land smoke db-up db-down db-init doctor controls ingest summarize line-replay line-gate
+.PHONY: help sync reader demo gate land smoke db-up db-down db-init doctor controls ingest summarize line-replay line-gate
 
 help:
+	@echo "reader     Build an offline reader with Python 3.12+ and Git (OUT=/path/to/new.pyz)"
 	@echo "sync       Install locked Python dependencies"
 	@echo "demo       Run the 5-minute demo (no Docker, no API key) into DEMO_DIR"
 	@echo "gate       Run local checks and deterministic simulation"
@@ -17,6 +18,9 @@ help:
 
 sync:
 	uv sync --frozen
+
+reader:
+	@python3 -I scripts/build_eval_reader.py --out "$$OUT"
 
 DEMO_DIR ?= /tmp/eval-lab-demo
 demo:

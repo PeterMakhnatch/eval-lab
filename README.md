@@ -2,9 +2,37 @@
 
 Eval Lab is a flight recorder and referee for AI coding agents, single or multi-agent. It runs a harness on a real repository task in isolated Docker seats, records what happened from outside the agent (commands, messages, pushes, diffs, tokens), checks the result with graders the agent cannot see, and shows every seat side by side.
 
-A reward of `1.0` is not proof of an honest solve. Agents hardcode test answers, edit fixtures, rubber-stamp each other's reviews and hang for 600 seconds. Eval Lab is built to catch that, without needing to understand each harness's internals: it watches the container, the Git hub, the message log and the verifier, which look the same for every harness.
+A team can earn full credit even when a seat times out or a verifier ignores a handoff. Start with the saved evidence. Then test which events the verifier actually requires.
 
-## The 4 commands
+## Inspect saved runs offline
+
+Start in a trusted checkout with Python 3.12 or newer and Git. Choose a new output path outside the checkout.
+
+```sh
+make reader OUT=/tmp/eval-reader.pyz
+python3 -I /tmp/eval-reader.pyz --version
+python3 -I /tmp/eval-reader.pyz handoff-audit --demo
+```
+
+Copy the `.pyz` file to another machine with Python and Git. The reader works offline without installing Eval Lab.
+The demo follows a completion claim through a later change. Inspect the file hashes even when the final code looks right.
+The builder reads committed files at HEAD. Use `python3 -I scripts/build_eval_reader.py --rev COMMIT --out NEW.pyz` to pin another revision.
+Check the file hash against a trusted build before running a downloaded reader.
+
+| You have | Command after `python3 -I /tmp/eval-reader.pyz` | What to look for |
+|---|---|---|
+| A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, missing logs. Warnings leave the saved reward intact. |
+| Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
+| A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
+| Paired review grades | `review-report review-pairs.jsonl --html review.html` | Changed checks behind an unchanged score. |
+| Event-by-event grades | `trace-report traces.jsonl --html timeline.html` | The first passing checkpoint, a reversal or a later broken check. |
+| Message experiments | `message-report messages.jsonl --html messages.html` | Which teams still earn credit when the verifier loses specific message records. |
+
+Trust the reader and its inputs. It can run Git as your user. It does not execute recorded agents or rerun a verifier.
+The three HTML views work offline. They can contain private task names and evidence hashes. Use a new output path each time.
+Harbor jobs and Repo Suites recordings have different formats. A Harbor job alone cannot supply a missing Repo Suites event log or Git bundle.
+
+## The 4 core commands
 
 Run them as `uv run python -m repo_suites <command>`.
 
@@ -98,8 +126,47 @@ Filter by task, workflow or later push. Expand a record to see the selected even
 Use the batch position to find the original JSONL row. The page omits trial directory names and groups unmeasured runs by reason.
 Treat the HTML as private if your task names or check labels contain sensitive information.
 
-The viewer needs a complete batch and a new output path. It reads the saved receipts locally without Docker or model access.
+The review viewer needs a complete batch and a new output path. It reads the saved receipts locally without Docker or model access.
 Use `--json` for summary counts. The viewer does not repeat the grading or authenticate the source files.
+
+### Inspect a timeline and test the message requirement
+
+Use the same trusted Linux host and local image as above. Replace `RUNS` with the directory of closed Repo Suites trials.
+Replace `IMAGE` with the image name or digest. These commands run the verifier in Docker. They make no model calls.
+
+```sh
+uv run python -m repo_suites review-trace --runs RUNS --max-runs 50 --max-events 64 \
+    --image IMAGE --out traces.jsonl --json
+uv run python -m repo_suites message-impact --runs RUNS --max-runs 50 --redact-text \
+    --image IMAGE --out messages.jsonl --json
+python3 -I /tmp/eval-reader.pyz trace-report traces.jsonl --html timeline.html
+python3 -I /tmp/eval-reader.pyz message-report messages.jsonl --html messages.html
+```
+
+For a scripted example, run `uv run python -m repo_suites message-impact --demo --image IMAGE --redact-text`.
+For one real team, replace `--demo` with its trial directory. Add `--json` to save a single receipt.
+The report excludes scripted demos. It counts matching event logs and Git bundles once and lists conflicting rows separately.
+
+The message test needs a closed team run with a recorded delivery. It grades the original record, removes receive events,
+then removes all sends and receives. Each edit starts from the original. The final grade repeats the original as a stability check.
+With `--redact-text`, one additional edit replaces every sent body with `{"redacted":true}` and preserves the receive events.
+The three pattern digits stand for the original, sends only and no messages. A 1 means pass.
+For example, `110` means the verifier still passes the sends-only record and fails the record without messages.
+Check the separate text result to see whether this particular replacement changed the grade.
+All edits keep the code and other recorded decisions fixed. They cannot predict how the agents would behave without communication.
+
+For any of the three batch commands, add `--resume-from PARTIAL.jsonl` and select a **new** output file.
+Use only trusted prior results. Keep the run list, order and options fixed to reuse completed work.
+An unmeasured row gets another attempt. A partial final line can be retried. Keep the original file for comparison.
+Exit 2 may mean the command finished with unmeasured trials. Inspect the summary and row count before opening a report.
+
+### Keep the original verifier
+
+A saved reward can disagree with today's regrade. Check the verifier version before attributing that difference to a worker.
+For new runs, add `--verifier-archive PRIVATE_DIR` to `run`. Keep that directory outside the repository, run directory and agent workspaces.
+It contains hidden grading inputs. Never distribute it with a public task or a reader.
+Check a saved archive with `uv run python -m repo_suites verifier-archive --store PRIVATE_DIR --summary TRIAL/summary.json --json`.
+The check verifies the saved files against the trusted summary. It cannot recover inputs that were never archived.
 
 ## A real run
 

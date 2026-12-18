@@ -370,6 +370,12 @@ SEAT_TRIAL_FINDINGS = {
         "The model call did not return.",
     ),
     "zero-calls": ("zero-call-seats", "warn", "with a model made 0 model calls", "The seat did not play."),
+    "cancelled": (
+        "cancelled-seats",
+        "warn",
+        "ended with CancelledError in seat_results while the trial kept a valid reward",
+        "Check whether the task permits cancellation before treating this as a full-team result.",
+    ),
 }
 SEAT_ARM_FINDINGS = {
     "turn-cap": ("turn-cap-seats", "reached their turn cap. Their reward is real, but the cap bounded it"),
@@ -449,7 +455,7 @@ def _seat_errors(arm: Arm, explained: set[tuple[Path, str]]) -> Iterator[Finding
 def check_seats(arm: Arm, stall_seconds: float = STALL_SECONDS) -> Iterator[Finding]:
     assert stall_seconds > 0
     found = [(t, f) for t in arm.trials for f in trial_faults(t, stall_seconds)]
-    yield from _seat_errors(arm, {(t.path, f.seat) for t, f in found if f.kind == "stalled"})
+    yield from _seat_errors(arm, {(t.path, f.seat) for t, f in found if f.kind in ("stalled", "cancelled")})
     for kind in SEAT_TRIAL_FINDINGS:
         by_trial: dict[Path, tuple[Trial, list[SeatFault]]] = {}
         for trial, fault in found:

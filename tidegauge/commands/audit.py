@@ -18,7 +18,9 @@ from tidegauge.model import Arm
 DESCRIPTION = """``tidegauge audit``: can these numbers be trusted and compared?
 
 An unlisted-seat-logs warning means agent files exist for a seat outside the
-recorded roster. Check those files before trusting the score. This audit leaves
+recorded roster. A cancelled-seats warning identifies an explicit CancelledError
+on a seat in a trial that kept a valid reward. Check the task's cancellation policy.
+This audit leaves
 the recorded reward unchanged. Use --strict to fail on warnings.
 
 Seat trials also get health checks: stalled seats (AgentTimeoutError and no agent

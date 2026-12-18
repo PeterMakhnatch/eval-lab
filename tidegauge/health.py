@@ -9,8 +9,9 @@ from tidegauge.model import Seat, Trial
 
 STALL_SECONDS = 300.0
 EARLY_SHARE = 0.5
-KINDS = ("lost", "stalled", "zero-calls", "turn-cap", "early-end")
-UNMEASURED = frozenset({"lost", "stalled", "zero-calls"})
+CANCELLED = "CancelledError"
+KINDS = ("lost", "stalled", "zero-calls", "cancelled", "turn-cap", "early-end")
+UNMEASURED = frozenset({"lost", "stalled", "zero-calls", "cancelled"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +92,16 @@ def _early(seat: Seat, trial: Trial) -> SeatFault | None:
     return SeatFault("early-end", seat.name, {"played_s": seconds(played), "median_s": seconds(median)})
 
 
+def _cancelled(seat: Seat, trial: Trial) -> SeatFault | None:
+    if seat.exception != CANCELLED or trial.reward is None or not trial.valid:
+        return None
+    return SeatFault(
+        "cancelled",
+        seat.name,
+        {"exception": seat.exception, "calls": seat.calls, "turns": seat.turns, "played_s": seconds(seat.seconds())},
+    )
+
+
 def classify(seat: Seat, trial: Trial, stall_seconds: float = STALL_SECONDS) -> SeatFault | None:
     assert stall_seconds > 0
     fault = _lost(seat, trial) or _stalled(seat, trial, stall_seconds)
@@ -98,6 +109,9 @@ def classify(seat: Seat, trial: Trial, stall_seconds: float = STALL_SECONDS) -> 
         return fault
     if seat.model and seat.calls == 0:
         return SeatFault("zero-calls", seat.name, {"turns": seat.turns, "exception": seat.exception})
+    if (cancelled := _cancelled(seat, trial)) is not None:
+        assert cancelled.evidence["exception"] == CANCELLED
+        return cancelled
     if seat.turns is not None and seat.max_turns and seat.turns >= seat.max_turns:
         return SeatFault("turn-cap", seat.name, {"turns": seat.turns, "max_turns": seat.max_turns})
     return _early(seat, trial)

@@ -12,11 +12,15 @@ Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a pr
 out="$(mktemp -d)"
 make reader OUT="$out/eval-reader.pyz"
 python3 -I "$out/eval-reader.pyz" --version
+python3 -I "$out/eval-reader.pyz" tidegauge audit --demo
 python3 -I "$out/eval-reader.pyz" handoff-audit --demo
 ```
 
 Copy the `.pyz` file to another machine with Python 3.12 or newer and Git. The reader works offline without installing Eval Lab.
-The demo follows a completion claim through a later change. Inspect the file hashes even when the final code looks right.
+The Harbor demo reads 2 synthetic patch-review jobs. Each records a valid reward of 1.
+In one job, the reviewer was cancelled. The audit leaves the reward intact and marks the full team's performance unmeasured.
+Try `tidegauge audit --demo --json` to inspect both records. This warning exits 0 by default and 1 with `--strict`.
+The handoff demo follows a completion claim through a later change. Inspect the file hashes even when the final code looks right.
 The builder reads committed files at HEAD. To select another tool revision, replace COMMIT with its Git hash.
 Run `python3 -I scripts/build_eval_reader.py --rev COMMIT --out "$out/pinned.pyz"` from the checkout root. Each build needs a new file.
 The launcher comes from the local build script. For a reproducible build, use a clean checkout of the same commit.

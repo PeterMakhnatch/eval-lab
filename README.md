@@ -6,21 +6,23 @@ A team can earn full credit even when a seat times out or a verifier ignores a h
 
 ## Inspect saved runs offline
 
-Start in a trusted checkout with Python 3.12 or newer and Git. Choose a new output path outside the checkout.
+Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.
 
 ```sh
-make reader OUT=/tmp/eval-reader.pyz
-python3 -I /tmp/eval-reader.pyz --version
-python3 -I /tmp/eval-reader.pyz handoff-audit --demo
+out="$(mktemp -d)"
+make reader OUT="$out/eval-reader.pyz"
+python3 -I "$out/eval-reader.pyz" --version
+python3 -I "$out/eval-reader.pyz" handoff-audit --demo
 ```
 
 Copy the `.pyz` file to another machine with Python 3.12 or newer and Git. The reader works offline without installing Eval Lab.
 The demo follows a completion claim through a later change. Inspect the file hashes even when the final code looks right.
-The builder reads the tools from committed files at HEAD. Use `python3 -I scripts/build_eval_reader.py --rev COMMIT --out NEW.pyz` to select another tool revision.
+The builder reads committed files at HEAD. To select another tool revision, replace COMMIT with its Git hash.
+Run `python3 -I scripts/build_eval_reader.py --rev COMMIT --out "$out/pinned.pyz"` from the checkout root. Each build needs a new file.
 The launcher comes from the local build script. For a reproducible build, use a clean checkout of the same commit.
 Check the file hash against a trusted build before running a downloaded reader.
 
-| You have | Command after `python3 -I /tmp/eval-reader.pyz` | What to look for |
+| You have | Command after `python3 -I "$out/eval-reader.pyz"` | What to look for |
 |---|---|---|
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
@@ -29,6 +31,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | Event-by-event grades | `trace-report traces.jsonl --html timeline.html` | The first passing checkpoint, a reversal or a later broken check. |
 | Message experiments | `message-report messages.jsonl --html messages.html` | Which teams still earn credit when the verifier loses specific message records. |
 
+Use `python3 -I "$out/eval-reader.pyz" --help` to see all offline commands.
 Trust the reader and its inputs. It can run Git as your user. It does not execute recorded agents or rerun a verifier.
 The three HTML views work offline. They can contain private task names and evidence hashes. Use a new output path each time.
 Harbor jobs and Repo Suites recordings have different formats. A Harbor job alone cannot supply a missing Repo Suites event log or Git bundle.
@@ -148,7 +151,7 @@ For a scripted example, run `uv run python -m repo_suites message-impact --demo 
 For one real team, replace `--demo` with its trial directory. Add `--json` and redirect standard output to a new JSONL file for one receipt.
 The report excludes scripted demos. It counts matching event logs and Git bundles once and lists conflicting rows separately.
 
-The timeline batch needs a recorded review boundary. The message test needs a closed team run with a recorded delivery.
+The timeline batch needs a recorded review boundary. The message test needs a closed team run with a recorded reward and a receive event that delivered a message.
 The same directory can qualify for one test and remain unmeasured in the other.
 For eligible teams, the message test grades the original record, removes receive events,
 then removes all sends and receives. Each edit starts from the original. The final grade repeats the original as a stability check.

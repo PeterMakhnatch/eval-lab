@@ -5,15 +5,30 @@ from typing import Any
 from . import _regrade_html as html
 
 
+def _headline(summary: dict[str, Any]) -> str:
+    groups = summary["patterns"]
+    total = summary["unique"]
+    losses = sum(groups[k] for k in ("100", "101", "110"))
+    gains = sum(groups[k] for k in ("001", "010", "011"))
+    changed = losses + gains
+    assert 0 <= changed <= total and total == changed + groups["000"] + groups["111"]
+    if not total:
+        return "No distinct, measured runs to compare."
+    noun = "run" if total == 1 else "runs"
+    return (f"At least one removal changed the grade in {changed:,} of {total:,} {noun}. "
+            f"{losses:,} lost credit and {gains:,} gained it.")
+
+
 def render(summary: dict[str, Any], cases: list[dict[str, Any]]) -> str:
     assert summary["unique"] == len(cases) == sum(summary["patterns"].values())
-    return html.document("Message impact", BODY, JS, {"summary": summary, "cases": cases}, CSS)
+    body = BODY.replace("REMOVAL_TOTALS", _headline(summary))
+    return html.document("Message impact", body, JS, {"summary": summary, "cases": cases}, CSS)
 
 
 BODY = """
 <header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Message impact</div>
 <h1>Do message records change the grade?</h1>
-<p id="answer"></p><p id="text-outcomes" hidden></p><p id="limit"></p><p class="alert" id="cautions" hidden></p><div id="numbers"></div></div></header>
+<p id="answer">REMOVAL_TOTALS</p><p id="kept" hidden></p><p id="text-outcomes" hidden></p><p id="limit"></p><p class="alert" id="cautions" hidden></p><div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect the saved comparisons.</noscript>
 <section id="cells" aria-labelledby="patterns">
 <div class="controls"><h2 id="patterns">Grade patterns</h2><button data-pattern="all">All runs</button></div>
@@ -102,13 +117,15 @@ function overview(){
  if(s.text_edits){
   el("replacement").hidden=false;
   const m=s.text_transitions,o=el("text-outcomes");o.hidden=false;
-  o.textContent="Text replaced in "+fmt(s.text_edits)+" "+runs(s.text_edits)+". "+
+  o.textContent="Text replaced in "+fmt(s.text_edits)+" "+runs(s.text_edits)+". In that group, "+
    fmt(m["10"])+" of "+fmt(m["10"]+m["11"])+" full-log passes lost credit. "+
    fmt(m["01"])+" of "+fmt(m["01"]+m["00"])+" full-log failures gained credit.";
  }
  const kept=p["101"]+p["111"],passed=s.passed_original;
- el("answer").textContent=passed?fmt(kept)+" of "+fmt(passed)+" passing "+runs(passed)+" kept credit with all message events removed.":
-  s.unique?"No full log passed. Check whether an edited log gained credit.":"No distinct, measured runs to compare.";
+ if(passed){
+  el("kept").hidden=false;
+  el("kept").textContent=fmt(kept)+" of "+fmt(passed)+" passing "+runs(passed)+" kept credit with all message events removed.";
+ }
  el("limit").textContent=s.limitation;
  for(const [n,label,warn] of [[s.unique,"Distinct runs"],[passed,"Full-log passes"],[s.recorded_mismatches,"Stored grades differ",true],
   [s.unknown_historical_verifier,"Historical verifier unknown",true]]){
@@ -116,14 +133,14 @@ function overview(){
  }
  const alerts=[];
  if(s.conflicting_line_count)alerts.push(fmt(s.conflicting_line_count)+" input lines omitted for conflicts");
- if(s.changed_historical_verifier)alerts.push(fmt(s.changed_historical_verifier)+" runs with a different historical verifier");
+ if(s.changed_historical_verifier)alerts.push(fmt(s.changed_historical_verifier)+" included "+runs(s.changed_historical_verifier)+" with a different historical verifier");
  if(s.unmeasured)alerts.push(fmt(s.unmeasured)+" unmeasured lines");
  if(alerts.length){el("cautions").hidden=false;el("cautions").textContent=alerts.join(" · ")}
  el("excluded").textContent=fmt(s.lines)+" input lines · "+fmt(s.compared)+" compared";
  for(const [label,n] of [["Synthetic lines excluded",s.synthetic_excluded],["Unmeasured lines",s.unmeasured],
   ...Object.entries(s.reasons).map(([k,v])=>["↳ "+k,v]),["Exact duplicates",s.duplicate_copies],
   ["Overlapping versions",s.overlapping_versions],["Conflicting groups excluded",s.conflicting],
-  ["Lines in those groups",s.conflicting_line_count],["Different historical verifier",s.changed_historical_verifier]]){
+  ["Lines in those groups",s.conflicting_line_count]]){
   const row=add(el("reasons"),"div");add(row,"span",label);add(row,"b",fmt(n));
  }
  if(s.batch){
@@ -161,7 +178,9 @@ function expand(card,r){
  const box=add(card,"div",undefined,"readout");
  add(box,"p",fmt(r.sends)+" sends · "+fmt(r.receives)+" receives · "+fmt(r.deliveries)+" messages delivered");
  add(box,"p","Stored grade "+grade(r.stored_reward)+" · Full-log replay "+grade(r.grades.original.grade)+
-  (r.historical_verifier_sha256?"":" · Historical verifier unknown"),differs(r)?"alert":"");
+  (!r.historical_verifier_sha256?" · Historical verifier unknown":
+   r.historical_verifier_sha256!==r.current_verifier_sha256?" · Historical verifier differs":""),
+  differs(r)||(r.historical_verifier_sha256&&r.historical_verifier_sha256!==r.current_verifier_sha256)?"alert":"");
  const table=add(box,"table"),head=add(add(table,"thead"),"tr");
  table.createCaption().textContent="Failure totals show how many were added (+) or cleared (−) compared with the full log.";
  for(const h of ["Log","Grade","Events cut","Failures"])add(head,"th",h).scope="col";

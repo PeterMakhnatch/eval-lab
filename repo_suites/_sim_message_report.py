@@ -114,6 +114,11 @@ def _text_edit(root: Path, source: Path, seed: int) -> None:
     _write(source, [changed])
     report, _ = message_report.summarize(source)
     assert report["changed_historical_verifier"] == 1 and report["unknown_historical_verifier"] == 0
+    _write(source, [dict(receipt(str(seed), "101"), historical_verifier_sha256=sha256_text("other")),
+                    receipt(str(seed + 1), "001")])
+    mixed = root / "mixed.html"
+    assert _cli(str(source), "--html", str(mixed))[0] == 0
+    assert "2 of 2 runs. 1 lost credit and 1 gained it." in mixed.read_text()
     for bad in (dict(row, redaction_marker="SECRET"), dict(row, schema=message_report.V1),
                 dict(row, grades=base["grades"]), dict(row, grades=dict(row["grades"], redacted_text=base["grades"]["repeat"]))):
         _reject(root, source, _write(source, [bad]))
@@ -141,6 +146,7 @@ def _run(root: Path, seed: int) -> None:
     code, out, err = _cli(str(source), "--json", "--html", str(target))
     assert code == 0 and not err and json.loads(out) == report
     body = target.read_text()
+    assert "At least one removal changed the grade in 6 of 8 runs. 3 lost credit and 3 gained it." in body
     assert 'id="cautions"' in body and 'id="page" role="status"' in body and 'tabindex="-1"' in body
     assert "Content-Security-Policy" in body and str(root) not in body and "innerHTML" not in body
     assert _cli(str(source), "--html", str(target))[0] == 2 and target.read_text() == body
@@ -149,6 +155,7 @@ def _run(root: Path, seed: int) -> None:
     _text_edit(root, source, seed)
     _write(source, [missing()])
     assert _cli(str(source), "--html", str(root / "empty.html"))[0] == 0
+    assert "No distinct, measured runs to compare." in (root / "empty.html").read_text()
     link = root / "link"
     link.symlink_to(source)
     assert _cli(str(link))[0] == 2

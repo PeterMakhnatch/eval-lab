@@ -16,10 +16,10 @@ IMAGE = "sha256:" + "7" * 64
 PRIVATE = "private-control-text"
 
 
-def _cli(trial: Path) -> tuple[int, Row]:
+def _cli(trial: Path, *options: str) -> tuple[int, Row]:
     buf = StringIO()
     with redirect_stdout(buf):
-        code = message_impact.main([str(trial), "--image", IMAGE, "--json", "--timeout", "11"])
+        code = message_impact.main([str(trial), "--image", IMAGE, "--json", "--timeout", "11", *options])
     output = buf.getvalue()
     assert str(trial) not in output and PRIVATE not in output and trial.name not in output
     return code, json.loads(output)
@@ -164,6 +164,81 @@ def _text_control(trial: Path, seed: int) -> None:
     assert replay_checkpoint.load_run(trial)["source"] == source
 
 
+def _tag_history(rows: list[Row], rng: random.Random) -> list[Row]:
+    items: list[replay_checkpoint.Entry] = []
+    send = next(e for e in rows if e["kind"] == "send")
+    others = ["ordinary", "Contract", "contract ", "note"]
+    rng.shuffle(others)
+    for row in rows:
+        data, kind, ts = row["data"], row["kind"], row["ts"]
+        if kind == "recv":
+            data = {"ids": [f"m{i}" for i in range(1, 6)]}
+        items.append((None, ts, kind, row["seat"], data))
+        if kind == "send":
+            for i, label in enumerate(others, 2):
+                extra = dict(data, id=f"m{i}", text=f"{PRIVATE} contract {i}", kind=label)
+                items.append((None, ts, kind, row["seat"], extra))
+        if kind == "recv":
+            pending = dict(send["data"], id="m6", text=PRIVATE)
+            items.append((None, ts, "send", send["seat"], pending))
+    return replay_checkpoint.chain_rows(items)
+
+
+def _tag_control(trial: Path, rng: random.Random) -> None:
+    path = trial / "events.jsonl"
+    original = replay._rows(trial)
+    rows = _tag_history(original, rng)
+    replay_checkpoint.write_rows(path, rows)
+    state = message_impact._state(rows)
+    assert len(state["delivered"]) == 5 and len(state["pending"]) == 1
+    edited = message_impact._retagged(rows, state)
+    for a, b in zip(rows, edited, strict=True):
+        data = a["data"]
+        if a["kind"] == "send" and data["id"] in ("m1", "m6"):
+            data = dict(data, kind="ordinary")
+        assert b == dict(a, data=data, prev_hash=b["prev_hash"], entry_hash=b["entry_hash"])
+    staged: list[list[Row]] = []
+    fault = False
+
+    def grade(work: Path, image: str, timeout: int) -> Row:
+        assert image == IMAGE and timeout == 11 and len(staged) < 6
+        events = replay._rows(work / "trial")
+        staged.append(events)
+        if fault and events == edited:
+            raise TimeoutError
+        passed = any(e["kind"] == "send" and e["data"]["kind"] == "contract" for e in events)
+        return dict(regrade_at._dst_grade(work, passed), stored_reward=1, checks={"ledgerskew": True, "unit": True})
+
+    with patch.object(regrade, "_image", return_value=IMAGE), patch.object(regrade, "_run", side_effect=grade):
+        for options in ([], ["--redact-text"]):
+            staged.clear()
+            code, receipt = _cli(trial, "--retag", *options)
+            assert code == 0 and receipt["schema"] == message_impact.V3
+            assert receipt["retag"] == {"from": "contract", "to": "ordinary", "count": 2,
+                                        "status": "compared", "reason": "complete"}
+            assert staged[0] == staged[-1] == replay._rows(trial) == rows and staged[-2] == edited
+            assert len(staged) == 5 + len(options)
+            if options:
+                assert staged[-3] == message_impact._redacted(rows, state)
+            point = receipt["grades"]["retagged"]
+            assert point["grade"] == 0 and point["grade_changed"] and point["removed_events"] == 0
+            assert point["event_head"] == edited[-1]["entry_hash"] and "Changed 2 contract" in message_impact._text(receipt)
+        staged.clear()
+        fault = True
+        code, failed = _cli(trial, "--retag")
+        assert code == 2 and failed["failed_arm"] == "retagged" and failed["reason"] == "timeout" and "grades" not in failed
+        assert "retag" not in failed and len(staged) == 4 and replay._rows(trial) == rows
+        staged.clear()
+        fault = False
+        replay_checkpoint.write_rows(path, edited)
+        code, skipped = _cli(trial, "--retag")
+        assert code == 0 and len(staged) == 4 and "retagged" not in skipped["grades"]
+        assert skipped["retag"] == {"from": "contract", "to": "ordinary", "count": 0,
+                                    "status": "unmeasured", "reason": "no_contract_sends"}
+        assert "Tag edit unmeasured" in message_impact._text(skipped) and replay._rows(trial) == edited
+    replay_checkpoint.write_rows(path, original)
+
+
 def _post_checks(trial: Path) -> None:
     before = message_impact._original(trial)
     calls = 0
@@ -201,5 +276,6 @@ def simulate(root: Path) -> None:
             _measure(trial, kind, rng)
         _history(trial)
         _text_control(trial, seed)
+        _tag_control(trial, rng)
         _post_checks(trial)
         assert replay_checkpoint.load_run(trial)["source"] == source

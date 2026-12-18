@@ -25,7 +25,9 @@ ARMS = ("original", "without_receives", "without_messages", "repeat")
 REMOVED = ((), ("recv",), ("send", "recv"), ())
 TEXT_ARM = "redacted_text"
 REDACTED = '{"redacted":true}'
-TEXT_ORDER = (*ARMS[:3], TEXT_ARM, ARMS[-1])
+TAG_ARM, TAG_FROM, TAG_TO = "retagged", "contract", "ordinary"
+V3 = "repo_suites.message-impact.v3"
+ORDER = (*ARMS[:3], TEXT_ARM, TAG_ARM, ARMS[-1])
 INPUTS = ("mode", "task", "orchestration_mode", "base", "config_sha256", "historical_verifier_sha256",
           "current_verifier_sha256")
 IDENTITY = INPUTS + ("stored_reward", "source_sha256", "summary_sha256", "runtime", "image")
@@ -92,24 +94,49 @@ def _variant(rows: list[Row], state: Row, drop: tuple[str, ...]) -> list[Row]:
     return edited
 
 
-def _redacted(rows: list[Row], state: Row) -> list[Row]:
+def _rewrite(rows: list[Row], state: Row, *, field: str, before: str | None, after: str) -> list[Row]:
+    assert (field, before, after) in (("text", None, REDACTED), ("kind", TAG_FROM, TAG_TO))
+
+    def edit(data: Row) -> Row:
+        if before is not None and data[field] != before:
+            return data
+        return {**data, field: after}
+
     entries: list[replay_checkpoint.Entry] = []
     for e in rows:
-        data = e["data"]
-        if e["kind"] == "send":
-            _need(data["text"] != REDACTED, "placeholder_already_present")
-            data = dict(data, text=REDACTED)
+        data = edit(e["data"]) if e["kind"] == "send" else e["data"]
         entries.append((e["seq"], e["ts"], e["kind"], e["seat"], data))
     edited = replay_checkpoint.chain_rows(entries)
     new = _state(edited)
+    _need(edited[-1]["entry_hash"] != rows[-1]["entry_hash"], "unchanged_edit")
     for e, changed in zip(rows, edited, strict=True):
         _need(all(e[k] == changed[k] for k in ("seq", "ts", "kind", "seat")), "other_action_changed")
-        expected = dict(e["data"], text=REDACTED) if e["kind"] == "send" else e["data"]
+        expected = edit(e["data"]) if e["kind"] == "send" else e["data"]
         _need(canon(expected) == canon(changed["data"]), "other_action_changed")
     for queue in ("delivered", "pending"):
-        _need([dict(m, text=REDACTED) for m in state[queue]] == new[queue], "unexpected_delivery")
+        _need([edit(m) for m in state[queue]] == new[queue], "unexpected_delivery")
     _need(all(state[k] == new[k] for k in ("refs", "claims", "reservations", "tasks")), "coordination_changed")
     return edited
+
+
+def _redacted(rows: list[Row], state: Row) -> list[Row]:
+    _need(all(e["data"]["text"] != REDACTED for e in rows if e["kind"] == "send"), "placeholder_already_present")
+    return _rewrite(rows, state, field="text", before=None, after=REDACTED)
+
+
+def _tag_summary(rows: list[Row]) -> Row:
+    count = sum(e["kind"] == "send" and e["data"]["kind"] == TAG_FROM for e in rows)
+    _need(0 <= count <= MAX_MESSAGES, "message_limit")
+    return {"from": TAG_FROM, "to": TAG_TO, "count": count, "status": "compared" if count else "unmeasured",
+            "reason": "complete" if count else "no_contract_sends"}
+
+
+def _retagged(rows: list[Row], state: Row) -> list[Row]:
+    return _rewrite(rows, state, field="kind", before=TAG_FROM, after=TAG_TO)
+
+
+def _events_sha256(rows: list[Row]) -> str:
+    return hashlib.sha256("".join(canon(r) + "\n" for r in rows).encode()).hexdigest()
 
 
 def _original(run: Path) -> tuple[Row, list[Row]]:
@@ -124,7 +151,7 @@ def _original(run: Path) -> tuple[Row, list[Row]]:
 def _grade(run: Path, info: Row, edited: list[Row], image: str, timeout: int, original: bool) -> Row:
     files = {**info["source_sha256"], "task.json": info["task_sha256"]}
     expected = {name: files[name] for name in regrade.guest.FILES}
-    digest = hashlib.sha256("".join(canon(r) + "\n" for r in edited).encode()).hexdigest()
+    digest = _events_sha256(edited)
     if original:
         _need(expected["events.jsonl"] == digest, "noncanonical_log")
 
@@ -171,12 +198,17 @@ def _comparison(base: Row, current: Row, removed: int) -> Row:
             "events_sha256": current["files_sha256"]["events.jsonl"]}
 
 
-def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool) -> None:
+def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool, retag: bool) -> None:
     _need(type(timeout) is int and 1 <= timeout <= 300, "invalid_timeout")
     info, rows = _original(run)
     state = _state(rows)
     _need(bool(state["delivered"]), "no_recorded_delivery")
-    body = _redacted(rows, state) if redact else None
+    edits: dict[str, list[Row]] = {}
+    if redact:
+        edits[TEXT_ARM] = _redacted(rows, state)
+    tags = _tag_summary(rows) if retag else None
+    if tags and tags["count"]:
+        edits[TAG_ARM] = _retagged(rows, state)
     result["reason"] = "local_image_unavailable_or_unsupported"
     pinned = regrade._image(image)
     _need(not image.startswith("sha256:") or image == pinned, "image_changed")
@@ -184,10 +216,9 @@ def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool) -> 
     grades: dict[str, Row] = {}
     receipts: dict[str, Row] = {}
     changes = dict(zip(ARMS, REMOVED, strict=True))
-    for arm in TEXT_ORDER if redact else ARMS:
+    for arm in (*ARMS[:3], *edits, ARMS[-1]):
         result["failed_arm"] = arm
-        edited = body if arm == TEXT_ARM else _variant(rows, state, changes[arm])
-        assert edited is not None
+        edited = edits[arm] if arm in edits else _variant(rows, state, changes[arm])
         receipts[arm] = _grade(run, info, edited, pinned, timeout, arm in ("original", "repeat"))
         grades[arm] = _comparison(receipts["original"], receipts[arm], len(rows) - len(edited))
     del result["failed_arm"]
@@ -201,6 +232,8 @@ def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool) -> 
     _need(_original(run)[0] == info, "original_changed")
     if redact:
         result["redaction_marker"] = REDACTED
+    if tags is not None:
+        result["retag"] = tags
     result.update(status="compared", reason="complete", task=info["task"], mode=info["mode"],
                   orchestration_mode=info["orchestration_mode"], stored_reward=first["stored_reward"],
                   sends=len(state["pending"]) + len(state["delivered"]), deliveries=len(state["delivered"]),
@@ -211,13 +244,19 @@ def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool) -> 
                   original_files_sha256=info["source_sha256"], task_sha256=info["task_sha256"])
 
 
-def message_impact(run: Path, image: str, timeout: int = 90, *, redact_text: bool = False) -> Row:
-    result: Row = {"schema": "repo_suites.message-impact.v2" if redact_text else "repo_suites.message-impact.v1",
+def _schema(redact_text: bool, retag: bool) -> str:
+    if retag:
+        return V3
+    return "repo_suites.message-impact.v2" if redact_text else "repo_suites.message-impact.v1"
+
+
+def message_impact(run: Path, image: str, timeout: int = 90, *, redact_text: bool = False, retag: bool = False) -> Row:
+    result: Row = {"schema": _schema(redact_text, retag),
                    "status": "unmeasured", "reason": "invalid_record",
                    "limitation": LIMITATION}
     try:
-        _need(type(redact_text) is bool, "invalid_option")
-        _measure(run, image, timeout, result, redact_text)
+        _need(type(redact_text) is type(retag) is bool, "invalid_option")
+        _measure(run, image, timeout, result, redact_text, retag)
     except Gap as exc:
         result["reason"] = str(exc)
     except (*ERRORS, StopIteration):
@@ -248,13 +287,19 @@ def _text(result: Row) -> str:
         return prefix + f"Unmeasured{where} ({result['reason']}). No grade comparison."
     lines = [prefix + f"{result['task']}  Sends {result['sends']}  Receives {result['receives']}  "
              f"Delivered messages {result['deliveries']}. Executable checks stayed fixed."]
-    for name in TEXT_ORDER if TEXT_ARM in result["grades"] else ARMS:
+    for name in ORDER:
+        if name not in result["grades"]:
+            continue
         grade = result["grades"][name]
         lines.append(f"{name:20} grade {grade['grade']}  removed {grade['removed_events']} events  "
                      f"failures {grade['failures']} (+{grade['added']} -{grade['cleared']})")
     lines.append(_finding(result["grades"]))
     if TEXT_ARM in result["grades"]:
         lines.append("The text edit kept sends and receipts. A different grade can reflect a format requirement.")
+    if "retag" in result:
+        count = result["retag"]["count"]
+        lines.append(f"Changed {count} contract tags to ordinary. Text and receipts stayed fixed."
+                     if count else "Tag edit unmeasured. No send had the exact contract tag.")
     if result["historical_verifier_sha256"] is None:
         lines.append("The recorded run lacks a verifier fingerprint. These grades use the current verifier.")
     elif result["historical_verifier_sha256"] != result["current_verifier_sha256"]:
@@ -267,11 +312,14 @@ def _text(result: Row) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites message-impact",
                                      description="Regrade a closed team run, remove receives, remove all messages, "
-                                                 "then repeat the original. Four offline Docker grades, no model calls.")
+                                                 "then repeat the original. Four baseline Docker grades, no model calls.")
     parser.add_argument("run", type=Path, nargs="?", help="trusted original recorded team run directory")
     parser.add_argument("--demo", action="store_true", help="use a scripted two-seat ledger handoff")
     parser.add_argument("--redact-text", action="store_true",
-                        help="add a fifth grade with each sent message body replaced by " + REDACTED)
+                        help="add a grade with each sent message body replaced by " + REDACTED)
+    parser.add_argument("--retag", action="store_true",
+                        help="separately change only exact contract send tags to ordinary, keeping text and receives. "
+                             "Skip this grade if no send qualifies.")
     parser.add_argument("--runs", type=Path, help="batch immediate trials, including unmeasured rows for ineligible runs")
     parser.add_argument("--max-runs", type=int, help="refuse a larger batch before grading")
     parser.add_argument("--out", type=Path, help="new JSONL outside --runs for message-report")
@@ -295,14 +343,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             with TemporaryDirectory(prefix="rs-message-demo-") as raw:
                 run, _ = _review_demo.build(Path(raw))
-                result = message_impact(run, args.image, args.timeout, redact_text=args.redact_text)
+                result = message_impact(run, args.image, args.timeout, redact_text=args.redact_text, retag=args.retag)
         except ERRORS:
-            schema = "repo_suites.message-impact.v2" if args.redact_text else "repo_suites.message-impact.v1"
+            schema = _schema(args.redact_text, args.retag)
             result = {"schema": schema, "status": "unmeasured", "reason": "demo_setup_failed",
                       "limitation": LIMITATION}
         result["synthetic_demo"] = True
     else:
-        result = message_impact(args.run, args.image, args.timeout, redact_text=args.redact_text)
+        result = message_impact(args.run, args.image, args.timeout, redact_text=args.redact_text, retag=args.retag)
     print(canon(result) if args.json else _text(result))
     return 0 if result["status"] == "compared" else 2
 

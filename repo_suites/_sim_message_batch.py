@@ -16,6 +16,7 @@ from . import (
     regrade,
     regrade_at,
     replay,
+    replay_checkpoint,
     review_trace_batch,
 )
 from ._sim_message_impact import IMAGE, PRIVATE
@@ -25,12 +26,15 @@ Row = message_impact.Row
 SEEDS = (2026121891, 2026121892, 2026121893)
 
 
-def _cli(root: Path, name: str, previous: str | None = None, *, redact: bool = False, maximum: int = 3) -> tuple[int, Row]:
+def _cli(root: Path, name: str, previous: str | None = None, *, redact: bool = False,
+         retag: bool = False, maximum: int = 3) -> tuple[int, Row]:
     args = ["--runs", str(root / "runs"), "--max-runs", str(maximum), "--image", IMAGE, "--json", "--out", str(root / name)]
     if previous is not None:
         args.extend(["--resume-from", str(root / previous)])
     if redact:
         args.append("--redact-text")
+    if retag:
+        args.append("--retag")
     log, err = StringIO(), StringIO()
     with redirect_stdout(log), redirect_stderr(err):
         code = message_impact.main(args)
@@ -95,6 +99,58 @@ def _resume(root: Path, calls: list[bool], trial: Path) -> None:
     assert _cli(root, "refuse", "v2", redact=True) == (2, {}) and not (root / "refuse").exists()
 
 
+def _alter_edit(line: bytes, fault: str) -> bytes:
+    row = json.loads(line)
+    batch = row.pop("batch")
+    del batch["receipt_sha256"]
+    if fault == "wrong_log":
+        row["grades"]["retagged"]["events_sha256"] = "b" * 64
+    elif fault == "retagged":
+        del row["grades"][fault]
+        row["retag"].update(count=0, status="unmeasured", reason="no_contract_sends")
+    else:
+        assert fault == "redacted_text"
+        del row["grades"][fault], row["redaction_marker"]
+    return review_trace_batch._record(row, batch, batch["selection_sha256"], [10_000])
+
+
+def _tag_resume(root: Path, calls: list[bool]) -> None:
+    before = len(calls)
+    code, summary = _cli(root, "tags", "first", retag=True)
+    assert code == 2 and summary["retried"] == {"options": 2, "unmeasured": 1} and len(calls) == before + 10
+    first = json.loads((root / "tags").read_bytes().splitlines()[0])
+    assert first["schema"] == message_impact.V3 and "redaction_marker" not in first and first["retag"]["count"] == 1
+    code, summary = _cli(root, "both", "tags", redact=True, retag=True)
+    assert code == 2 and summary["retried"] == {"options": 2, "unmeasured": 1} and len(calls) == before + 22
+    code, summary = _cli(root, "unchanged", "both", redact=True, retag=True)
+    assert code == 2 and summary["reused"] == 2 and len(calls) == before + 22
+    full = (root / "both").read_bytes().splitlines(keepends=True)
+    tag = _alter_edit(full[0], "retagged")
+    text = _alter_edit(full[1], "redacted_text")
+    (root / "incomplete").write_bytes(tag + text + full[2])
+    code, summary = _cli(root, "regenerated", "incomplete", redact=True, retag=True)
+    assert code == 2 and summary["retried"] == {"evidence": 2, "unmeasured": 1} and len(calls) == before + 34
+    refreshed = (root / "regenerated").read_bytes().splitlines()
+    for original, current in zip(full, refreshed, strict=True):
+        assert json.loads(original).get("grades") == json.loads(current).get("grades")
+    wrong = _alter_edit(full[0], "wrong_log")
+    (root / "wrong").write_bytes(wrong + full[1] + full[2])
+    code, summary = _cli(root, "recovered", "wrong", redact=True, retag=True)
+    assert code == 2 and summary["retried"] == {"evidence": 1, "unmeasured": 1} and len(calls) == before + 40
+    other = root / "runs" / "b"
+    source = replay._rows(other)
+    path = other / "events.jsonl"
+    replay_checkpoint.write_rows(path, message_impact._retagged(source, message_impact._state(source)))
+    code, summary = _cli(root, "absent", "both", redact=True, retag=True)
+    assert code == 2 and summary["reused"] == 1 and len(calls) == before + 45
+    skipped = json.loads((root / "absent").read_bytes().splitlines()[1])
+    assert skipped["retag"]["reason"] == "no_contract_sends" and "retagged" not in skipped["grades"]
+    code, summary = _cli(root, "absent-resume", "absent", redact=True, retag=True)
+    assert code == 2 and summary["reused"] == 2 and len(calls) == before + 45
+    replay_checkpoint.write_rows(path, source)
+    assert (root / "both").read_bytes() == b"".join(full)
+
+
 def _run(root: Path, seed: int) -> None:
     rng = random.Random(seed)
     runs = root / "runs"
@@ -107,7 +163,7 @@ def _run(root: Path, seed: int) -> None:
     calls: list[bool] = []
 
     def grade(work: Path, image: str, timeout: int) -> Row:
-        assert image == IMAGE and timeout == 90 and len(calls) < 40
+        assert image == IMAGE and timeout == 90 and len(calls) < 78
         rows = replay._rows(work / "trial")
         bodies = [r["data"]["text"] for r in rows if r["kind"] == "send"]
         passed = bool(bodies) and bodies != [message_impact.REDACTED]
@@ -124,6 +180,7 @@ def _run(root: Path, seed: int) -> None:
         assert report["patterns"]["110"] == report["duplicate_copies"] == len(cases) == 1
         assert report["batch"]["id"] == summary["batch_id"] and report["batch"]["size"] == 3
         _alter(root, rng, calls)
+        _tag_resume(root, calls)
         _resume(root, calls, original)
 
 

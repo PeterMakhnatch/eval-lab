@@ -13,7 +13,7 @@ def render(summary: dict[str, Any], cases: list[dict[str, Any]]) -> str:
 BODY = """
 <header><div class="wrap"><div class="eyebrow">Eval Lab &nbsp; / &nbsp; Message impact</div>
 <h1>Do message records change the grade?</h1>
-<p id="answer"></p><p id="text-outcomes" hidden></p><p id="limit"></p><div id="numbers"></div></div></header>
+<p id="answer"></p><p id="text-outcomes" hidden></p><p id="limit"></p><p class="alert" id="cautions" hidden></p><div id="numbers"></div></div></header>
 <main class="wrap"><noscript>Enable JavaScript to inspect the saved comparisons.</noscript>
 <section id="cells" aria-labelledby="patterns">
 <div class="controls"><h2 id="patterns">Grade patterns</h2><button data-pattern="all">All runs</button></div>
@@ -29,8 +29,8 @@ BODY = """
 <dt>Stored grade</dt><dd>The reward saved with the run. A difference alone cannot identify which verifier was right.</dd></dl></details>
 <details id="omissions"><summary id="excluded"></summary><div id="reasons"></div><p id="scope"></p></details></div>
 <section aria-labelledby="heading">
-<div class="controls"><h2 id="heading">Inspect runs</h2><button id="reset">Clear filters</button></div>
-<div class="controls fields"><label>Search tasks<input id="search" type="search" placeholder="Task name" maxlength="160"></label>
+<div class="controls"><h2 id="heading" tabindex="-1">Inspect runs</h2><button id="reset">Clear filters</button></div>
+<div class="controls fields"><label>Search tasks or lines<input id="search" type="search" placeholder="Task name or #952" maxlength="160"></label>
 <label class="flag"><input id="different" type="checkbox">Stored grade differs</label></div>
 <div class="selectors">
 <label>Workflow<select id="workflow"><option value="">All workflows</option></select></label>
@@ -38,7 +38,7 @@ BODY = """
 <option value="10">Pass → Fail</option><option value="11">Pass → Pass</option><option value="00">Fail → Fail</option>
 <option value="01">Fail → Pass</option><option value="none">No text test</option></select></label></div>
 <p id="count" role="status"></p><div id="results"></div>
-<div class="controls pages"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button></div>
+<div class="controls pages"><button id="prev">Previous</button><span id="page" role="status" aria-live="polite"></span><button id="next">Next</button></div>
 </section><footer>Lines start at 1 in the input JSONL file. A repeated run appears once.
 The saved hashes identify the supplied evidence. They do not authenticate its source.</footer></main>
 """
@@ -59,7 +59,7 @@ progress{width:100%;height:9px;accent-color:var(--teal);min-width:0;flex:1}
 .notes{display:grid;grid-template-columns:1fr 1fr;align-items:start;gap:12px;margin:20px 0 30px}
 .notes details,#omissions{padding:14px 16px;margin:0;min-width:0}.notes summary{overflow-wrap:anywhere}
 .notes dl,.notes p,#reasons{font-size:.9rem;margin:12px 0 0}.notes dt{font-weight:700;color:var(--ink)}
-#reasons{display:block}#reasons div{display:flex;justify-content:space-between;gap:12px;margin-top:6px}
+#reasons{display:block;overflow-wrap:anywhere}#heading{scroll-margin-top:18px}#reasons div{display:flex;justify-content:space-between;gap:12px;margin-top:6px}
 .fields{grid-template-columns:1fr auto;gap:18px}.flag{display:flex;align-items:center;cursor:pointer;align-self:end;min-height:44px}
 .flag input{width:1.15rem;height:1.15rem;accent-color:var(--teal)}#count{font-size:.9rem}
 #results .case>summary{grid-template-columns:4.4rem 1fr auto 1rem;line-height:1.4}
@@ -114,6 +114,11 @@ function overview(){
   [s.unknown_historical_verifier,"Historical verifier unknown",true]]){
   const metric=add(el("numbers"),"div",undefined,"metric"+(warn&&n?" alert":""));add(metric,"b",fmt(n));metric.append(label);
  }
+ const alerts=[];
+ if(s.conflicting_line_count)alerts.push(fmt(s.conflicting_line_count)+" input lines omitted for conflicts");
+ if(s.changed_historical_verifier)alerts.push(fmt(s.changed_historical_verifier)+" runs with a different historical verifier");
+ if(s.unmeasured)alerts.push(fmt(s.unmeasured)+" unmeasured lines");
+ if(alerts.length){el("cautions").hidden=false;el("cautions").textContent=alerts.join(" · ")}
  el("excluded").textContent=fmt(s.lines)+" input lines · "+fmt(s.compared)+" compared";
  for(const [label,n] of [["Synthetic lines excluded",s.synthetic_excluded],["Unmeasured lines",s.unmeasured],
   ...Object.entries(s.reasons).map(([k,v])=>["↳ "+k,v]),["Exact duplicates",s.duplicate_copies],
@@ -121,6 +126,13 @@ function overview(){
   ["Lines in those groups",s.conflicting_line_count],["Different historical verifier",s.changed_historical_verifier]]){
   const row=add(el("reasons"),"div");add(row,"span",label);add(row,"b",fmt(n));
  }
+ if(s.batch){
+  const info=add(el("reasons"),"p","Batch · "+fmt(s.batch.size)+" lines");
+  for(const [k,v] of [["ID",s.batch.id],["Directory list",s.batch.names_sha256],["Options",s.batch.options_sha256]]){
+   const item=add(info,"span",k+" ");add(item,"code",v);add(info,"br");
+  }
+ }
+ if(s.conflicting_lines.length)add(el("reasons"),"p","Conflicting input lines · "+s.conflicting_lines.map(g=>g.join(", ")).join(" / "));
  el("scope").textContent=s.note||"Counts cover distinct runs in this file. Coverage beyond this input is unknown.";
 }
 function patterns(){
@@ -175,7 +187,8 @@ function show(r){
 function draw(){
  const q=el("search").value.trim().toLowerCase(),only=el("different").checked;
  const mode=el("workflow").value,move=el("transition").value;
- const rows=cases.filter(r=>(!mode||workflow(r)===mode)&&(!move||transition(r)===move)&&(choice==="all"||r.pattern===choice)&&(!only||differs(r))&&r.task.toLowerCase().includes(q));
+ const matches=r=>q.startsWith("#")?r.lines.some(n=>"#"+n===q):r.task.toLowerCase().includes(q);
+ const rows=cases.filter(r=>(!mode||workflow(r)===mode)&&(!move||transition(r)===move)&&(choice==="all"||r.pattern===choice)&&(!only||differs(r))&&matches(r));
  const max=Math.max(1,Math.ceil(rows.length/limit));page=Math.max(0,Math.min(page,max-1));
  for(const b of el("cells").querySelectorAll("button"))b.setAttribute("aria-pressed",String(choice===b.dataset.pattern));
  el("count").textContent=(choice==="all"?"All patterns":choice+" · "+labels[choice])+" · "+fmt(rows.length)+" matching "+runs(rows.length);
@@ -196,6 +209,11 @@ function jump(){
 }
 overview();patterns();el("reset").onclick=()=>{reset();refresh()};el("search").oninput=()=>refresh();el("different").onchange=()=>refresh();
 el("workflow").onchange=el("transition").onchange=()=>refresh();
-el("prev").onclick=()=>{refresh(page-1);el("heading").scrollIntoView()};el("next").onclick=()=>{refresh(page+1);el("heading").scrollIntoView()};
+function turn(next){
+ refresh(next);
+ const target=el("results").querySelector(".case>summary")||el("heading");
+ target.focus({preventScroll:true});el("heading").scrollIntoView();
+}
+el("prev").onclick=()=>turn(page-1);el("next").onclick=()=>turn(page+1);
 window.addEventListener("hashchange",jump);jump();
 """

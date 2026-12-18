@@ -141,6 +141,7 @@ def _run(root: Path, seed: int) -> None:
     code, out, err = _cli(str(source), "--json", "--html", str(target))
     assert code == 0 and not err and json.loads(out) == report
     body = target.read_text()
+    assert 'id="cautions"' in body and 'id="page" role="status"' in body and 'tabindex="-1"' in body
     assert "Content-Security-Policy" in body and str(root) not in body and "innerHTML" not in body
     assert _cli(str(source), "--html", str(target))[0] == 2 and target.read_text() == body
     assert _cli(str(source))[0] == 0

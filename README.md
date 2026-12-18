@@ -14,14 +14,15 @@ python3 -I /tmp/eval-reader.pyz --version
 python3 -I /tmp/eval-reader.pyz handoff-audit --demo
 ```
 
-Copy the `.pyz` file to another machine with Python and Git. The reader works offline without installing Eval Lab.
+Copy the `.pyz` file to another machine with Python 3.12 or newer and Git. The reader works offline without installing Eval Lab.
 The demo follows a completion claim through a later change. Inspect the file hashes even when the final code looks right.
-The builder reads committed files at HEAD. Use `python3 -I scripts/build_eval_reader.py --rev COMMIT --out NEW.pyz` to pin another revision.
+The builder reads the tools from committed files at HEAD. Use `python3 -I scripts/build_eval_reader.py --rev COMMIT --out NEW.pyz` to select another tool revision.
+The launcher comes from the local build script. For a reproducible build, use a clean checkout of the same commit.
 Check the file hash against a trusted build before running a downloaded reader.
 
 | You have | Command after `python3 -I /tmp/eval-reader.pyz` | What to look for |
 |---|---|---|
-| A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, missing logs. Warnings leave the saved reward intact. |
+| A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
 | Paired review grades | `review-report review-pairs.jsonl --html review.html` | Changed checks behind an unchanged score. |
@@ -144,10 +145,12 @@ python3 -I /tmp/eval-reader.pyz message-report messages.jsonl --html messages.ht
 ```
 
 For a scripted example, run `uv run python -m repo_suites message-impact --demo --image IMAGE --redact-text`.
-For one real team, replace `--demo` with its trial directory. Add `--json` to save a single receipt.
+For one real team, replace `--demo` with its trial directory. Add `--json` and redirect standard output to a new JSONL file for one receipt.
 The report excludes scripted demos. It counts matching event logs and Git bundles once and lists conflicting rows separately.
 
-The message test needs a closed team run with a recorded delivery. It grades the original record, removes receive events,
+The timeline batch needs a recorded review boundary. The message test needs a closed team run with a recorded delivery.
+The same directory can qualify for one test and remain unmeasured in the other.
+For eligible teams, the message test grades the original record, removes receive events,
 then removes all sends and receives. Each edit starts from the original. The final grade repeats the original as a stability check.
 With `--redact-text`, one additional edit replaces every sent body with `{"redacted":true}` and preserves the receive events.
 The three pattern digits stand for the original, sends only and no messages. A 1 means pass.

@@ -127,7 +127,7 @@ function eventRow(ul,e,i){
  const note=fmt(e.failure_count)+(e.failure_count===1?" failure":" failures")+(delta.length?" · "+delta.join(" · "):"");
  add(step,"p",note,delta.length?"notice":undefined);
  if(changes.length)add(step,"p",changes.join(" · "),"notice");
- else if(i===0||e.source==="recorded_close")add(step,"p",checks.join(" · ")||"No check details");
+ if(i===0||changes.length||e.source==="recorded_close")add(step,"p",checks.length?"Checks now · "+checks.join(" · "):"No check details");
 }
 function expand(card,r){
  const box=add(card,"div",undefined,"readout");

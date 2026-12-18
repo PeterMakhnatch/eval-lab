@@ -125,6 +125,68 @@ def _history(trial: Path) -> None:
     replay_checkpoint.write_rows(path, original)
 
 
+def _text_control(trial: Path, seed: int) -> None:
+    source = replay_checkpoint.load_run(trial)["source"]
+    observed: list[list[str]] = []
+    rows = replay._rows(trial)
+    original = [e["data"]["text"] for e in rows if e["kind"] == "send"]
+    marker = message_impact.REDACTED
+    assert len(original) == 1 and original != [marker]
+    changed = message_impact._redacted(rows, message_impact._state(rows))
+    for a, b in zip(rows, changed, strict=True):
+        assert [a[k] for k in ("seq", "ts", "kind", "seat")] == [b[k] for k in ("seq", "ts", "kind", "seat")]
+        if a["kind"] == "send":
+            assert b["data"] == {**a["data"], "text": marker}
+        else:
+            assert a["data"] == b["data"]
+
+    def grade(work: Path, image: str, timeout: int) -> Row:
+        assert image == IMAGE and timeout == 90
+        events = replay._rows(work / "trial")
+        texts = [e["data"]["text"] for e in events if e["kind"] == "send"]
+        observed.append(texts)
+        passed = bool(texts) and (texts != [marker] or seed % 2 == 0)
+        return dict(regrade_at._dst_grade(work, passed), stored_reward=1, checks={"ledgerskew": True, "unit": True})
+
+    with patch.object(regrade, "_image", return_value=IMAGE), patch.object(regrade, "_run", side_effect=grade):
+        result = message_impact.message_impact(trial, IMAGE, redact_text=True)
+    assert observed == [original, original, [], [marker], original], result
+    assert result["status"] == "compared" and result["schema"] == "repo_suites.message-impact.v2"
+    control = result["grades"]["redacted_text"]
+    assert control["grade_changed"] == bool(seed % 2) and control["removed_events"] == 0
+    assert control["event_head"] == changed[-1]["entry_hash"] and result["redaction_marker"] == marker
+    assert original[0] not in canon(result) and "Scripted demonstration" in message_impact._text(dict(result, synthetic_demo=True))
+    replay_checkpoint.write_rows(trial / "events.jsonl", changed)
+    with patch.object(regrade, "_image") as resolve:
+        refused = message_impact.message_impact(trial, IMAGE, redact_text=True)
+        assert refused["reason"] == "placeholder_already_present" and not resolve.called and "grades" not in refused
+    replay_checkpoint.write_rows(trial / "events.jsonl", rows)
+    assert replay_checkpoint.load_run(trial)["source"] == source
+
+
+def _post_checks(trial: Path) -> None:
+    before = message_impact._original(trial)
+    calls = 0
+
+    def grade(work: Path, image: str, timeout: int) -> Row:
+        nonlocal calls
+        calls += 1
+        return _result(work, "neither", calls)
+
+    with (patch.object(regrade, "_image", return_value=IMAGE), patch.object(regrade, "_run", side_effect=grade),
+          patch.object(message_impact, "_original", side_effect=[before, OSError()])):
+        report = message_impact.message_impact(trial, IMAGE)
+    assert calls == 4 and report["reason"] == "original_changed" and "failed_arm" not in report and "grades" not in report
+    assert "No grade comparison" in message_impact._text(report)
+    original = before[1]
+    kept = [e for e in original if e["kind"] in ("world_started", "send", "recv", "world_closed")]
+    end = kept[-1]
+    end["data"]["refs"] = {replay_checkpoint.MAIN: kept[0]["data"]["base"]}
+    minimal = replay_checkpoint.chain_rows([(e["seq"], e["ts"], e["kind"], e["seat"], e["data"]) for e in kept])
+    changed = message_impact._variant(minimal, message_impact._state(minimal), ("recv", "send"))
+    assert len(changed) == 2 and changed[-1]["data"] == end["data"]
+
+
 def simulate(root: Path) -> None:
     for seed in SEEDS:
         rng = random.Random(seed)
@@ -138,4 +200,6 @@ def simulate(root: Path) -> None:
         for kind in kinds:
             _measure(trial, kind, rng)
         _history(trial)
+        _text_control(trial, seed)
+        _post_checks(trial)
         assert replay_checkpoint.load_run(trial)["source"] == source

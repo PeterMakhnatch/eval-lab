@@ -23,6 +23,9 @@ from .rt_common import canon
 Row = replay.Row
 ARMS = ("original", "without_receives", "without_messages", "repeat")
 REMOVED = ((), ("recv",), ("send", "recv"), ())
+TEXT_ARM = "redacted_text"
+REDACTED = '{"redacted":true}'
+TEXT_ORDER = (*ARMS[:3], TEXT_ARM, ARMS[-1])
 INPUTS = ("mode", "task", "orchestration_mode", "base", "config_sha256", "historical_verifier_sha256",
           "current_verifier_sha256")
 IDENTITY = INPUTS + ("stored_reward", "source_sha256", "summary_sha256", "runtime", "image")
@@ -43,7 +46,7 @@ def _need(condition: bool, reason: str) -> None:
 
 
 def _state(rows: list[Row]) -> Row:
-    _need(2 < len(rows) <= replay.MAX_EVENTS and rows[0]["kind"] == "world_started"
+    _need(2 <= len(rows) <= replay.MAX_EVENTS and rows[0]["kind"] == "world_started"
           and rows[-1]["kind"] == "world_closed", "incomplete_run")
     start = rows[0]["data"]
     seats = start["seats"]
@@ -86,6 +89,26 @@ def _variant(rows: list[Row], state: Row, drop: tuple[str, ...]) -> list[Row]:
     _need(all(state[k] == new[k] for k in ("refs", "claims", "reservations", "tasks")), "coordination_changed")
     expected = 0 if "send" in drop else len(state["delivered"]) + len(state["pending"])
     _need(not new["delivered"] and len(new["pending"]) == expected, "unexpected_delivery")
+    return edited
+
+
+def _redacted(rows: list[Row], state: Row) -> list[Row]:
+    entries: list[replay_checkpoint.Entry] = []
+    for e in rows:
+        data = e["data"]
+        if e["kind"] == "send":
+            _need(data["text"] != REDACTED, "placeholder_already_present")
+            data = dict(data, text=REDACTED)
+        entries.append((e["seq"], e["ts"], e["kind"], e["seat"], data))
+    edited = replay_checkpoint.chain_rows(entries)
+    new = _state(edited)
+    for e, changed in zip(rows, edited, strict=True):
+        _need(all(e[k] == changed[k] for k in ("seq", "ts", "kind", "seat")), "other_action_changed")
+        expected = dict(e["data"], text=REDACTED) if e["kind"] == "send" else e["data"]
+        _need(canon(expected) == canon(changed["data"]), "other_action_changed")
+    for queue in ("delivered", "pending"):
+        _need([dict(m, text=REDACTED) for m in state[queue]] == new[queue], "unexpected_delivery")
+    _need(all(state[k] == new[k] for k in ("refs", "claims", "reservations", "tasks")), "coordination_changed")
     return edited
 
 
@@ -148,30 +171,36 @@ def _comparison(base: Row, current: Row, removed: int) -> Row:
             "events_sha256": current["files_sha256"]["events.jsonl"]}
 
 
-def _measure(run: Path, image: str, timeout: int, result: Row) -> None:
+def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool) -> None:
     _need(type(timeout) is int and 1 <= timeout <= 300, "invalid_timeout")
     info, rows = _original(run)
     state = _state(rows)
     _need(bool(state["delivered"]), "no_recorded_delivery")
+    body = _redacted(rows, state) if redact else None
     result["reason"] = "local_image_unavailable_or_unsupported"
     pinned = regrade._image(image)
     _need(not image.startswith("sha256:") or image == pinned, "image_changed")
     result["reason"] = "invalid_record"
     grades: dict[str, Row] = {}
     receipts: dict[str, Row] = {}
-    for arm, drop in zip(ARMS, REMOVED, strict=True):
+    changes = dict(zip(ARMS, REMOVED, strict=True))
+    for arm in TEXT_ORDER if redact else ARMS:
         result["failed_arm"] = arm
-        edited = _variant(rows, state, drop)
-        receipts[arm] = _grade(run, info, edited, pinned, timeout, not drop)
+        edited = body if arm == TEXT_ARM else _variant(rows, state, changes[arm])
+        assert edited is not None
+        receipts[arm] = _grade(run, info, edited, pinned, timeout, arm in ("original", "repeat"))
         grades[arm] = _comparison(receipts["original"], receipts[arm], len(rows) - len(edited))
+    del result["failed_arm"]
     _need(grades["original"] == grades["repeat"], "unstable_original_grade")
     first = receipts["original"]
     checks = next({c.name for c in task.checks} for task in builder.all_contents() if task.name == info["task"])
     _need(set(first["checks"]) == checks and bool(checks), "incomplete_checks")
     _need(all(re.fullmatch(r"[a-zA-Z0-9 ._+-]{1,128}", part) for part in first["runtime"]), "invalid_runtime")
     _need(first["source_sha256"] == regrade.guest.source_digest(Path(__file__).parent), "grader_changed")
+    result["reason"] = "original_changed"
     _need(_original(run)[0] == info, "original_changed")
-    del result["failed_arm"]
+    if redact:
+        result["redaction_marker"] = REDACTED
     result.update(status="compared", reason="complete", task=info["task"], mode=info["mode"],
                   orchestration_mode=info["orchestration_mode"], stored_reward=first["stored_reward"],
                   sends=len(state["pending"]) + len(state["delivered"]), deliveries=len(state["delivered"]),
@@ -182,11 +211,13 @@ def _measure(run: Path, image: str, timeout: int, result: Row) -> None:
                   original_files_sha256=info["source_sha256"], task_sha256=info["task_sha256"])
 
 
-def message_impact(run: Path, image: str, timeout: int = 90) -> Row:
-    result: Row = {"schema": "repo_suites.message-impact.v1", "status": "unmeasured", "reason": "invalid_record",
+def message_impact(run: Path, image: str, timeout: int = 90, *, redact_text: bool = False) -> Row:
+    result: Row = {"schema": "repo_suites.message-impact.v2" if redact_text else "repo_suites.message-impact.v1",
+                   "status": "unmeasured", "reason": "invalid_record",
                    "limitation": LIMITATION}
     try:
-        _measure(run, image, timeout, result)
+        _need(type(redact_text) is bool, "invalid_option")
+        _measure(run, image, timeout, result, redact_text)
     except Gap as exc:
         result["reason"] = str(exc)
     except (*ERRORS, StopIteration):
@@ -200,7 +231,7 @@ def _finding(grades: Row) -> str:
     if not before:
         if unread or silent:
             return "A failing run passed after a log edit. Check the verification rules."
-        return "All versions failed. Compare failure counts before interpreting the unchanged grade."
+        return "Both removal tests still failed. Check for failures that appeared or cleared."
     if unread and silent:
         return "The run kept credit even after all messages disappeared from the log."
     if unread:
@@ -211,16 +242,19 @@ def _finding(grades: Row) -> str:
 
 
 def _text(result: Row) -> str:
+    prefix = "Scripted demonstration. " if result.get("synthetic_demo") else ""
     if result["status"] != "compared":
         where = f" at {result['failed_arm']}" if "failed_arm" in result else ""
-        return f"Unmeasured{where} ({result['reason']}). No grade comparison."
-    lines = [f"{result['task']}  Sends {result['sends']}  Receives {result['receives']}  "
+        return prefix + f"Unmeasured{where} ({result['reason']}). No grade comparison."
+    lines = [prefix + f"{result['task']}  Sends {result['sends']}  Receives {result['receives']}  "
              f"Delivered messages {result['deliveries']}. Executable checks stayed fixed."]
-    for name in ARMS:
+    for name in TEXT_ORDER if TEXT_ARM in result["grades"] else ARMS:
         grade = result["grades"][name]
         lines.append(f"{name:20} grade {grade['grade']}  removed {grade['removed_events']} events  "
-                     f"failures +{grade['added']} -{grade['cleared']}")
+                     f"failures {grade['failures']} (+{grade['added']} -{grade['cleared']})")
     lines.append(_finding(result["grades"]))
+    if TEXT_ARM in result["grades"]:
+        lines.append("The text edit kept sends and receipts. A different grade can reflect a format requirement.")
     if result["historical_verifier_sha256"] is None:
         lines.append("The recorded run lacks a verifier fingerprint. These grades use the current verifier.")
     elif result["historical_verifier_sha256"] != result["current_verifier_sha256"]:
@@ -236,6 +270,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                  "then repeat the original. Four offline Docker grades, no model calls.")
     parser.add_argument("run", type=Path, nargs="?", help="trusted original recorded team run directory")
     parser.add_argument("--demo", action="store_true", help="use a scripted two-seat ledger handoff")
+    parser.add_argument("--redact-text", action="store_true",
+                        help="add a fifth grade with each sent message body replaced by " + REDACTED)
     regrade.add_grade_options(parser)
     args = parser.parse_args(argv)
     result: Row
@@ -247,13 +283,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             with TemporaryDirectory(prefix="rs-message-demo-") as raw:
                 run, _ = _review_demo.build(Path(raw))
-                result = message_impact(run, args.image, args.timeout)
+                result = message_impact(run, args.image, args.timeout, redact_text=args.redact_text)
         except ERRORS:
             result = {"schema": "repo_suites.message-impact.v1", "status": "unmeasured", "reason": "demo_setup_failed",
                       "limitation": LIMITATION}
         result["synthetic_demo"] = True
     else:
-        result = message_impact(args.run, args.image, args.timeout)
+        result = message_impact(args.run, args.image, args.timeout, redact_text=args.redact_text)
     print(canon(result) if args.json else _text(result))
     return 0 if result["status"] == "compared" else 2
 

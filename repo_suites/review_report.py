@@ -294,6 +294,28 @@ def _dst_duplicates(source: Path, seed: int, identity: str, rng: random.Random) 
     assert '"positions":[3,8]' in body and "private-directory-" not in body
 
 
+def _dst_history_copies(source: Path, seed: int, identity: str, rng: random.Random) -> None:
+    base = _dst_trial(2, seed, identity)
+    original = rng.randrange(2)
+    left = dict(base, original_reward=original, historical_verifier_sha256=sha256_text(f"history-{seed}"))
+    other = dict(left, original_reward=1 - original)
+    changed = dict(left, historical_verifier_sha256=sha256_text(f"history-{seed}-changed"))
+    absent = {k: v for k, v in left.items() if k != "original_reward"}
+    same = dict(left, original_reward=float(original))
+    for twin, differs in ((other, True), (changed, True), (absent, True), (same, False), (dict(left), False)):
+        for order in ((left, twin), (twin, left)):
+            rows = [dict(row, batch={"id": identity, "index": n, "size": 2}) for n, row in enumerate(order, 1)]
+            rng.shuffle(rows)
+            source.write_text("".join(canon(row) + "\n" for row in rows), encoding="utf-8")
+            stats, cases = summarize(source)
+            dup = stats["duplicate_evidence"]
+            conflicts = ["history"] if differs else []
+            assert dup["repeated"] == [{"positions": [1, 2], "compared": 2, "conflicts": conflicts}]
+            assert dup["conflicting"] == int(differs) and sum(dup["unique_outcomes"].values()) == int(not differs)
+            assert len(cases) == stats["compared"] == sum(stats["outcomes"].values()) == 2
+            assert ("1,2(history)" in review_duplicates.text(dup)) is differs
+
+
 def _dst_parity(source: Path, old_source: Path, rows: list[Row], seed: int, rng: random.Random) -> None:
     from contextlib import redirect_stdout
     from io import StringIO
@@ -419,6 +441,7 @@ def _dst_run(root: Path, seed: int) -> None:
     assert unique["unique_compared"] == 5 and unique["unmeasured_without_fingerprint"] == 1
     assert review_duplicates.text(unique) == ""
     _dst_duplicates(root / "copies.jsonl", seed, identity, random.Random(seed + 1))
+    _dst_history_copies(root / "histories.jsonl", seed, identity, random.Random(seed + 4))
     _dst_parity(root / "parity.jsonl", source, rows, seed, random.Random(seed + 2))
     _dst_workflows(root / "workflows.jsonl", rows, seed, random.Random(seed + 3))
     cases[0]["first"] = ["</script><title>test</title>"]

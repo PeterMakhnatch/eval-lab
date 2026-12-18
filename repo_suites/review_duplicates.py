@@ -8,7 +8,7 @@ from .rt_common import canon
 
 Row = dict[str, Any]
 Pair = tuple[str, str]
-FIELDS = ("boundary", "outcome", "task", "checks", "build")
+FIELDS = ("boundary", "outcome", "task", "checks", "build", "history")
 IDENTITY = "events.jsonl+repo.bundle sha256"
 MAX_ENTRIES = 10_000
 MAX_TEXT_GROUPS = 20
@@ -26,6 +26,7 @@ def signature(case: Row, build: str) -> Row:
     return {"boundary": [case["seq"], case["kind"], case["event"], case["later"], case["same"]],
             "outcome": [case["before"], case["final"]], "task": [case["task"], case["mode"]],
             "checks": [case["left"], case["right"], case["first"], case["last"]],
+            "history": [case["original_reward"], case["historical_verifier"]],
             "build": [case["verifier"], build], "transition": case["transition"]}
 
 

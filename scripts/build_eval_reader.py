@@ -41,7 +41,8 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   message-report IMPACT.jsonl           compare the grades after removing message records
   trace-report TRACES.jsonl              summarize saved review traces and grade reversals
   regrade-diff BEFORE AFTER              compare two files of regrade receipts
-  tidegauge audit|score|compare|rank      read Harbor job directories
+  tidegauge audit --demo                 compare a synthetic team with a cancelled reviewer to a clean control
+  tidegauge audit|score|compare|rank     read Harbor job directories
   --license                              print the bundled license and any notices
   --version                              print the source commit and archive sha256
 
@@ -50,6 +51,7 @@ The reader runs Git as your user. Only open trusted archives.
 """ % PROGRAM
 GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
 
+  audit --demo             audit 2 synthetic jobs with equal rewards (--strict exits 1)
   audit JOB [JOB ...]      check saved Harbor trials
   score JOB [JOB ...]      estimate scores and error bars
   compare BEFORE AFTER     compare two arms by task

@@ -111,10 +111,14 @@ def task_pattern(text: str | None) -> re.Pattern[str] | None:
     return pattern
 
 
-def add_arms(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
+def add_arms(parser: argparse.ArgumentParser, *, demo_help: str | None = None) -> None:
+    source = parser if demo_help is None else parser.add_mutually_exclusive_group(required=True)
+    if demo_help is not None:
+        source.add_argument("--demo", action="store_true", help=demo_help)
+    source.add_argument(
         "paths",
-        nargs="+",
+        nargs="+" if demo_help is None else "*",
+        default=None if demo_help is None else argparse.SUPPRESS,
         metavar="PATH",
         help="a Harbor job directory, or any directory that holds trials. Use NAME=PATH to name the arm",
     )

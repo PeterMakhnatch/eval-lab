@@ -138,6 +138,34 @@ def _text(paths: list[Path], options: tuple[str, ...]) -> tuple[int | None, str]
     return status, stdout.getvalue()
 
 
+def _check_demo(seed: int, root: Path, report_fn: Report, require: Require) -> None:
+    rng = Random(f"{seed}:harbor-demo")
+    options = ("--demo", "--stall-seconds", str(rng.randint(1, 86400)))
+    report = report_fn("cancel/demo", "audit", [], options=options)
+    strict = report_fn("cancel/demo-strict", "audit", [], options=(*options, "--strict"), codes=(1,))
+    _require(require, "demo", "strict-only-changes-exit", report is not None and report == strict)
+    if report is None:
+        return
+    _require(require, "demo", "marked-synthetic", report.get("synthetic") is True)
+    status, text = _text([], ("--demo", "--notes"))
+    _require(require, "demo", "explains-the-warning", status == 0 and all(
+        token in text for token in ("Synthetic Harbor", "reward", "reviewer (CancelledError)", "--strict")
+    ), text)
+    rows = [(a["name"], a["valid"], a["unmeasured"], a["reward"]) for a in report["arms"]]
+    expected = [("control", 1, 0, 1.0), ("interrupted", 1, 1, 1.0)]
+    _require(require, "demo", "both-pass-only-one-measures-team", rows == expected, rows)
+    serious = [(f["severity"], f["arm"], f["code"]) for f in report["findings"] if f["severity"] != "note"]
+    _require(require, "demo", "reviewer-cancelled-in-one-arm", serious == [("warn", "interrupted", "cancelled-seats")], serious)
+    for args in ([], ["--demo", str(root)], [str(root), "--demo"]):
+        with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            try:
+                tidegauge_main(["audit", *args])
+            except SystemExit as exc:
+                _require(require, "demo", "requires-one-source", exc.code == 2, args)
+            else:
+                _require(require, "demo", "rejects-ambiguous-or-missing-source", False, args)
+
+
 def _check_controls(root: Path, truth: dict[str, Any], report_fn: Report, require: Require) -> None:
     report = report_fn("cancel/controls", "audit", [root / "controls"], codes=(0,), options=("--strict", "--notes"))
     _require(require, "controls", "strict-report-produced", report is not None)
@@ -145,6 +173,7 @@ def _check_controls(root: Path, truth: dict[str, Any], report_fn: Report, requir
         return
     codes = {f["code"] for f in report["findings"]}
     row = report["arms"][0]
+    _require(require, "controls", "regular-jobs-keep-their-schema", "synthetic" not in report and "reward" not in row)
     clean = "cancelled-seats" not in codes and row["unmeasured"] == 0 and row["valid"] == row["trials"]
     _require(require, "controls", "similar-names-messages-and-absent-usage-stay-measured", clean, (codes, row))
     errors = [f["detail"]["by_seat"] for f in report["findings"] if f["code"] == "seat-errors"]
@@ -203,6 +232,7 @@ def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require) ->
     truth = _write_arms(seed, root)
     assert truth["victim"] in {f"p{i}" for i in range(1, _MAX_SEATS + 1)}
     assert truth["similar"] != CANCELLED
+    _check_demo(seed, root, report_fn, require_fn)
     _check_faults(root, truth, require_fn)
     _check_controls(root, truth, report_fn, require_fn)
     _check_cancelled(root, truth, report_fn, require_fn)

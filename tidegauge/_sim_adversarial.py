@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tidegauge._sim_cancel import run_checks as cancel_checks
+from tidegauge._sim_roster import run_checks as roster_checks
 from tidegauge.agent_system import read_system
 from tidegauge.cli import main as tidegauge_main
 from tidegauge.commands.score import arm_report
@@ -588,3 +589,4 @@ def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require) ->
     _ordering(paths, require_fn)
     _roster_evidence(seed, home / "roster", require_fn)
     cancel_checks(seed, home / "cancel", report_fn, require_fn)
+    roster_checks(seed, home / "roster-checks", report_fn, require_fn)

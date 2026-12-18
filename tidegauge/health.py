@@ -125,6 +125,6 @@ def trial_faults(trial: Trial, stall_seconds: float = STALL_SECONDS) -> list[Sea
 
 
 def unmeasured(trial: Trial, stall_seconds: float = STALL_SECONDS) -> bool:
-    if not trial.valid or trial.not_started is not None:
+    if not trial.valid or trial.not_started is not None or trial.roster_issues:
         return True
     return any(f.kind in UNMEASURED for f in trial_faults(trial, stall_seconds))

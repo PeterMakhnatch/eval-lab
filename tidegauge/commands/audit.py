@@ -20,8 +20,10 @@ DESCRIPTION = """``tidegauge audit``: can these numbers be trusted and compared?
 An unlisted-seat-logs warning means agent files exist for a seat outside the
 recorded roster. A cancelled-seats warning identifies an explicit CancelledError
 on a seat in a trial that kept a valid reward. Check the task's cancellation policy.
-This audit leaves
-the recorded reward unchanged. Use --strict to fail on warnings.
+A roster-mismatch warning means the participant list and seat_results do not
+establish a full team. Each named participant needs one result, including
+scripted seats. Without a roster the audit can only detect repeated seat names.
+These warnings leave the recorded reward unchanged. Use --strict to fail on warnings.
 
 Seat trials also get health checks: stalled seats (AgentTimeoutError and no agent
 step in the last --stall-seconds of the run), lost seats (a non-zero exit code that

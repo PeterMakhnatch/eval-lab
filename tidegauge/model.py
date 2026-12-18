@@ -88,6 +88,7 @@ class Trial:
     agent_started_at: datetime | None = None
     agent_finished_at: datetime | None = None
     not_started: str | None = None
+    roster_issues: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def metric(self, name: str) -> float | None:
         if name == "reward":

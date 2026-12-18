@@ -37,9 +37,44 @@ def _unlisted_logs(trial: Trial, arm: str, finding: Callable[..., Any]) -> list[
     )]
 
 
+_LABELS = {
+    "missing_seats": "Missing results",
+    "extra_seats": "Unexpected seats",
+    "duplicate_participants": "Duplicate participant names",
+    "duplicate_seat_results": "Duplicate seat results",
+    "conflicting_participants": "Participant lists disagree",
+    "malformed": "Invalid roster entries",
+}
+
+
+def _roster_finding(trial: Trial, arm: str, finding: Callable[..., Any]) -> Any:
+    assert trial.roster_issues and trial.roster_issues.keys() <= _LABELS.keys()
+    parts = []
+    for key, values in trial.roster_issues.items():
+        listed = ", ".join(values[:8]) + (", …" if len(values) > 8 else "")
+        parts.append(f"{_LABELS[key]} ({listed})")
+    return finding(
+        "roster-mismatch",
+        "warn",
+        f"Trial {trial.trial_name} has inconsistent seat evidence. {'. '.join(parts)}. "
+        "Treat the full team as unmeasured. The recorded reward is unchanged.",
+        arm,
+        {
+            "trial": trial.trial_name,
+            "path": str(trial.path),
+            "reward": trial.reward,
+            "valid": trial.valid,
+            "unmeasured": True,
+            **{k: list(v) for k, v in trial.roster_issues.items()},
+        },
+    )
+
+
 def check_arm(arm: Arm, finding: Callable[..., Any]) -> list[Any]:
     findings = []
     for trial in arm.trials:
+        if trial.roster_issues:
+            findings.append(_roster_finding(trial, arm.name, finding))
         system_dir = trial.path / "system"
         has_system = system_dir.is_dir() or system_dir.is_symlink()
         if (trial.path / "seats").is_dir():

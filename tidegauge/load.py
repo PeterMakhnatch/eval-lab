@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from tidegauge import roster
 from tidegauge._bespoke import (
     BespokeIO,
     BespokeTelemetry,
@@ -19,9 +20,9 @@ from tidegauge._bespoke import (
 )
 from tidegauge.atif import read_trajectory
 from tidegauge.model import PHASES, Arm, Job, Problem, Progress, Running, Seat, Trial
+from tidegauge.roster import MAX_SEATS, SEAT_NAME
 
 _KEY_JUNK = re.compile(r"[^a-z0-9_-]+")
-SEAT_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 PULL_LIMIT = re.compile(r"429 Too Many Requests|toomanyrequests|pull rate limit", re.IGNORECASE)
 BUILD_FAILED = re.compile(r"build failed|failed to build|failed to solve", re.IGNORECASE)
 
@@ -165,19 +166,6 @@ def _usage(result: Mapping[str, Any]) -> list[float | None]:
     return [_sum(row[index] for row in rows) for index in range(len(USAGE))]
 
 
-def _identity(info: Mapping[str, Any], config: Mapping[str, Any]) -> tuple[Any, str | None, Any]:
-    version = info.get("version")
-    return (
-        info.get("name") or config.get("name") or config.get("import_path"),
-        version if isinstance(version, str) else None,
-        config.get("model_name") or _get(info, "model_info.name"),
-    )
-
-
-def _participants(config: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    return [p for p in config.get("participants") or [] if isinstance(p, Mapping)]
-
-
 def _exit_code(seat_dir: Path) -> int | None:
     ec_path = _rfile(seat_dir, "agent", "exit-code.txt")
     if ec_path is None:
@@ -234,14 +222,14 @@ def _seat_run(path: Path, record: Mapping[str, Any], config: Mapping[str, Any], 
 
 def _team(path: Path, result: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
     records = result.get("seat_results")
-    records = records if isinstance(records, list) else []
-    records = [r for r in records if isinstance(r, Mapping) and isinstance(r.get("seat"), str)]
+    if not isinstance(records, list) or len(records) > MAX_SEATS:
+        return {}
+    records = [r for r in records if isinstance(r, Mapping) and roster.named_seat(r) is not None]
     if not records:
-        from tidegauge.agent_system import fields
-        return fields(path, result, config)
+        return {}
     names = tuple(r["seat"] for r in records)
-    configs = {p.get("seat"): p for p in _participants(config)}
-    who = [_identity(_mapping(r.get("agent_info")), _mapping(configs.get(r["seat"]))) for r in records]
+    configs = {p["seat"]: p for p in roster.participants(config)}
+    who = [roster.identity(_mapping(r.get("agent_info")), _mapping(configs.get(r["seat"]))) for r in records]
     usage = [_usage_of(r.get("agent_result")) for r in records]
     used = [w[2] is not None or any(v is not None for v in u) for w, u in zip(who, usage, strict=True)]
     totals: list[float | None] = []
@@ -253,13 +241,13 @@ def _team(path: Path, result: Mapping[str, Any], config: Mapping[str, Any]) -> d
         if total is not None and not complete:
             partial.append(key)
 
-    def roster(index: int) -> str:
+    def identity_column(index: int) -> str:
         return ",".join(f"{name}={item[index] or '-'}" for name, item in zip(names, who, strict=True))
     errors = {r["seat"]: str(e) for r in records if (e := _get(r, "exception_info.exception_type"))}
     return {
-        "agent": roster(0),
-        "agent_version": roster(1) if any(w[1] not in (None, "unknown") for w in who) else "unknown",
-        "model": roster(2),
+        "agent": identity_column(0),
+        "agent_version": identity_column(1) if any(w[1] not in (None, "unknown") for w in who) else "unknown",
+        "model": identity_column(2),
         **_usage_fields(totals),
         "seats": names,
         "model_seats": tuple(name for name, model in zip(names, used, strict=True) if model),
@@ -279,7 +267,7 @@ def _conditions(config: Mapping[str, Any]) -> dict[str, Any]:
         if value is not None and value != default:
             out[dotted] = value
     kwargs = _get(config, "agent.kwargs")
-    if seats := _participants(config):
+    if seats := roster.participants(config):
         kwargs = {str(p.get("seat")): p["kwargs"] for p in seats if p.get("kwargs")}
     if isinstance(kwargs, Mapping) and kwargs:
         out["agent.kwargs"] = json.dumps(kwargs, sort_keys=True, default=str)
@@ -379,23 +367,11 @@ def _file_rewards(path: Path) -> dict[str, float]:
     return {}
 
 
-def _merge_config(path: Path, result: Mapping[str, Any]) -> Mapping[str, Any]:
-    res_cfg = _mapping(result.get("config"))
-    file_cfg: Mapping[str, Any] = {}
+def _file_config(path: Path) -> Mapping[str, Any]:
     if (cfp := _rfile(path, "config.json")) is not None:
         with contextlib.suppress(OSError, ValueError, RecursionError):
-            file_cfg = _mapping(_read_json(cfp))
-    if not file_cfg:
-        return res_cfg
-    merged: dict[str, Any] = {**file_cfg, **res_cfg}
-    by_seat: dict[str, Mapping[str, Any]] = {}
-    for src in (file_cfg, res_cfg):
-        for p in _participants(src):
-            if isinstance(s := p.get("seat"), str) and s:
-                by_seat[s] = {**by_seat.get(s, {}), **p}
-    if by_seat:
-        merged["participants"] = list(by_seat.values())
-    return merged
+            return _mapping(_read_json(cfp))
+    return {}
 
 
 def bespoke_telemetry(path: Path, result: Mapping[str, Any] | None = None) -> BespokeTelemetry | None:
@@ -405,7 +381,7 @@ def bespoke_telemetry(path: Path, result: Mapping[str, Any] | None = None) -> Be
             if isinstance(loaded := _read_json(rjp), Mapping):
                 res = loaded
     res_map = res or {}
-    cfg = _merge_config(path, res_map)
+    cfg = roster.merge_config(_file_config(path), _mapping(res_map.get("config")))
     return read_bespoke_telemetry(path, res_map, cfg, _BESPOKE_IO) if is_bespoke_trial_dir(path, _BESPOKE_IO, res_map, cfg) else None
 
 
@@ -422,24 +398,40 @@ def _resolve_trial_rewards(
     return primary, _valid(result, eff), {**extra, **base}
 
 
+def _team_telemetry(
+    path: Path, result: Mapping[str, Any], config: Mapping[str, Any], sidecar: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, float]]:
+    team = _team(path, result, config)
+    if not team:
+        from tidegauge.agent_system import fields
+
+        if system := fields(path, result, config):
+            return system, {}
+        if is_bespoke_trial_dir(path, _BESPOKE_IO, result, config):
+            bespoke = read_bespoke_telemetry(path, result, config, _BESPOKE_IO)
+            return bespoke.fields, bespoke.extra_rewards
+        if result.get("system_result") or result.get("system_info") or result.get("step_results"):
+            return {}, {}
+    team["roster_issues"] = roster.discrepancies(
+        sidecar.get("participants"), _get(result, "config.participants"), result.get("seat_results")
+    )
+    return team, {}
+
+
 def parse_trial(
     path: Path, result: Mapping[str, Any], reward_key: str | None = None, harbor_version: str | None = None
 ) -> Trial:
-    config = _merge_config(path, result)
-    agent, version, model = _identity(_mapping(result.get("agent_info")), _mapping(config.get("agent")))
+    sidecar = _file_config(path)
+    config = roster.merge_config(sidecar, _mapping(result.get("config")))
+    agent, version, model = roster.identity(_mapping(result.get("agent_info")), _mapping(config.get("agent")))
     fields: dict[str, Any] = {
         "agent": agent,
         "agent_version": version,
         "model": model,
         **_usage_fields(_usage(result)),
     }
-    extra_rewards: dict[str, float] = {}
-    if team_fields := _team(path, result, config):
-        fields.update(team_fields)
-    elif is_bespoke_trial_dir(path, _BESPOKE_IO, result, config):
-        bespoke = read_bespoke_telemetry(path, result, config, _BESPOKE_IO)
-        fields.update(bespoke.fields)
-        extra_rewards = bespoke.extra_rewards
+    team_fields, extra_rewards = _team_telemetry(path, result, config, sidecar)
+    fields.update(team_fields)
     fb_task = path.name.split("__", 1)[0] if "__" in path.name else path.name
     task_name = str(result.get("task_name") or _get(config, "task.name") or _get(config, "task.path") or fb_task)
     primary, valid, rewards = _resolve_trial_rewards(path, result, reward_key, extra_rewards)
@@ -566,9 +558,6 @@ def split_arms(path: str | os.PathLike[str], reward_key: str | None = None) -> l
         raise FileNotFoundError(f"not a directory: {root}")
     kids = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
     return [arm for child in kids if (arm := load_arm(child, reward_key=reward_key)).trials]
-
-
-MAX_SEATS = 1024
 
 
 def _mtime(path: Path) -> datetime | None:

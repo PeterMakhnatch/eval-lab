@@ -124,6 +124,71 @@ def _text_edit(root: Path, source: Path, seed: int) -> None:
         _reject(root, source, _write(source, [bad]))
 
 
+def _tagged(base: Row, count: int, flip: bool) -> Row:
+    grades = dict(base["grades"])
+    if count:
+        old = grades["original"]["grade"]
+        new = int(not old) if flip else old
+        grades["retagged"] = dict(grades["original"], grade=new, grade_changed=flip, added=int(new < old),
+                                  cleared=int(new > old), failures=1 - new, event_head=sha256_text("new-tag"),
+                                  events_sha256=sha256_text("changed-log"))
+    status, reason = ("compared", "complete") if count else ("unmeasured", "no_contract_sends")
+    tag = {"from": "contract", "to": "ordinary", "count": count, "status": status, "reason": reason}
+    return dict(base, schema=message_report.V3, grades=grades, retag=tag)
+
+
+def _tag_faults(root: Path, source: Path, row: Row, rng: random.Random) -> None:
+    faults = [("count", -1), ("count", 4), ("count", True), ("count", 1.0), ("count", 0), ("status", "unmeasured"),
+              ("reason", "no_contract_sends"), ("from", "other"), ("to", "SECRET"), ("extra", True)]
+    rng.shuffle(faults)
+    for key, value in faults:
+        bad = dict(row, retag={**row["retag"], key: value})
+        _reject(root, source, _write(source, [bad]))
+    grades = row["grades"]
+    reduced = {k: v for k, v in grades.items() if k != "retagged"}
+    absent = _tagged(row, 0, False)
+    for bad in (absent, dict(row, grades=reduced), dict(row, schema=message_report.V2),
+                dict(row, grades=dict(grades, retagged=grades["original"])),
+                dict(row, grades=dict(grades, retagged=dict(grades["retagged"], removed_events=2)))):
+        _reject(root, source, _write(source, [bad]))
+    _reject(root, source, _write(source, [dict(missing(), failed_arm="retagged")]))
+
+
+def _tag_edit(root: Path, source: Path, seed: int, rng: random.Random) -> None:
+    base = receipt(f"tag-{seed}", "110")
+    tagged = _tagged(base, 2, True)
+    marker = dict(base["grades"]["original"], event_head=sha256_text("marker"), events_sha256=sha256_text("marked"))
+    text: Row = dict(base, schema=message_report.V2, grades=dict(base["grades"], redacted_text=marker),
+                     redaction_marker=message_report.REDACTED)
+    both = _tagged(text, 2, True)
+    missing_arm = dict(missing(), schema=message_report.V3, failed_arm="retagged")
+    empty = _tagged(receipt(str(seed + 1), "111"), 0, False)
+    gained = _tagged(receipt(str(seed + 2), "000"), 1, True)
+    for examples in ([tagged, text], [both, text, tagged], [both]):
+        mix = [base, empty, gained, missing_arm, *examples, *examples]
+        rng.shuffle(mix)
+        before = _write(source, mix)
+        summary, rows = message_report.summarize(source)
+        assert summary["tag_edits"] == 2 and summary["tag_unmeasured"] == summary["unmeasured"] == 1
+        assert summary["paired_patterns"]["110"] == summary["paired_edits"] == summary["text_transitions"]["11"] == 1
+        assert summary["tag_transitions"] == {"00": 0, "01": 1, "10": 1, "11": 0}
+        assert summary["unique"] == 3 and summary["overlapping_versions"] == summary["duplicate_copies"] == len(examples)
+        case = next(c for c in rows if c["pattern"] == "110")
+        for arm in ("retagged", "redacted_text"):
+            assert case["edit_lines"][arm] == [i for i, r in enumerate(mix, 1) if r in examples and arm in r["grades"]]
+        assert source.read_bytes() == before
+    target = root / "tag.html"
+    code, out, err = _cli(str(source), "--html", str(target))
+    assert code == 0 and "1 kept credit" in out and "No contract sends in 1" in out and not err
+    assert all(key in target.read_text() for key in ('id="tag-move"', 'data-pair="110"', '"paired_edits":1'))
+    _tag_faults(root, source, tagged, rng)
+    for other in (_tagged(text, 1, True), _tagged(text, 2, False), _tagged(text, 0, False),
+                  dict(text, grades=dict(text["grades"], redacted_text=tagged["grades"]["retagged"]))):
+        _write(source, [tagged, other, text if "retag" in other else base])
+        summary, rows = message_report.summarize(source)
+        assert not rows and summary["conflicting_line_count"] == 3 and summary["tag_edits"] == 0
+
+
 def _run(root: Path, seed: int) -> None:
     root.mkdir(parents=True)
     rng = random.Random(seed)
@@ -153,6 +218,7 @@ def _run(root: Path, seed: int) -> None:
     assert _cli(str(source))[0] == 0
     _faults(root, source, fixed[4], rng)
     _text_edit(root, source, seed)
+    _tag_edit(root, source, seed, rng)
     _write(source, [missing()])
     assert _cli(str(source), "--html", str(root / "empty.html"))[0] == 0
     assert "No distinct, measured runs to compare." in (root / "empty.html").read_text()

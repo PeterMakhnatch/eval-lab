@@ -35,12 +35,21 @@ BODY = """
 <p>Each pattern compares the full log with two ways of removing message events. Choose a pattern to inspect its runs.</p>
 <div class="band legend" aria-hidden="true"><span>Full log</span><span>Sends only</span><span>No messages</span><span>Pattern</span><span>Runs</span></div>
 <div id="groups" role="group" aria-label="Filter by grade pattern"></div></section>
+<section id="kind-edits" hidden aria-labelledby="edits-title">
+<h2 id="edits-title">Did the tag matter?</h2>
+<p id="tag-outcomes"></p>
+<div id="paired" hidden><p id="paired-outcome"></p><div class="pair-options" role="group" aria-label="Filter original passes tested with both edits">
+<button data-pair="110">Tag only<b></b></button><button data-pair="101">Text only<b></b></button>
+<button data-pair="100">Either edit<b></b></button><button data-pair="111">Neither edit<b></b></button>
+</div><p class="scope">Each edit started from the original log. The verifier saw the same code and delivery events in both tests.</p></div>
+</section>
 <div class="notes"><details id="guide"><summary>Controls and glossary</summary>
 <dl><dt>Full log and repeat</dt><dd>The current verifier grades the unedited log twice. The results must match.</dd>
 <dt>Sends only</dt><dd>Remove receive events. Sends remain in the log. A single receive can deliver several messages.</dd>
 <dt>No messages</dt><dd>Remove both send and receive events. Keep all other actions and code fixed.</dd>
-<dt>Pattern</dt><dd>Read left to right. 1 means pass and 0 means fail. The repeat and optional text replacement sit outside this pattern.</dd>
+<dt>Pattern</dt><dd>Read left to right. 1 means pass and 0 means fail. The repeat and optional text and tag edits sit outside this pattern.</dd>
 <dt>Text replaced</dt><dd>Replace the text of each send with one fixed marker. Keep send and receive events. This edit tests one replacement.</dd>
+<dt>Tags changed</dt><dd>Change every contract send to ordinary. Keep the text and all delivery events. A run without a contract send has no tag result.</dd>
 <dt>Stored grade</dt><dd>The reward saved with the run. A difference alone cannot identify which verifier was right.</dd></dl></details>
 <details id="omissions"><summary id="excluded"></summary><div id="reasons"></div><p id="scope"></p></details></div>
 <section aria-labelledby="heading">
@@ -51,7 +60,11 @@ BODY = """
 <label>Workflow<select id="workflow"><option value="">All workflows</option></select></label>
 <label id="replacement" hidden>Text replaced<select id="transition"><option value="">All runs</option>
 <option value="10">Pass → Fail</option><option value="11">Pass → Pass</option><option value="00">Fail → Fail</option>
-<option value="01">Fail → Pass</option><option value="none">No text test</option></select></label></div>
+<option value="01">Fail → Pass</option><option value="none">No text test</option></select></label>
+<label id="tags" hidden>Tags changed<select id="tag-move"><option value="">All runs</option>
+<option value="10">Pass → Fail</option><option value="11">Pass → Pass</option><option value="00">Fail → Fail</option>
+<option value="01">Fail → Pass</option><option value="absent">No contract sends</option>
+<option value="none">No tag test requested</option></select></label></div>
 <p id="count" role="status"></p><div id="results"></div>
 <div class="controls pages"><button id="prev">Previous</button><span id="page" role="status" aria-live="polite"></span><button id="next">Next</button></div>
 </section><footer>Lines start at 1 in the input JSONL file. A repeated run appears once.
@@ -61,6 +74,12 @@ The saved hashes identify the supplied evidence. They do not authenticate its so
 CSS = """
 .selectors{display:flex;gap:16px;flex-wrap:wrap;margin-top:14px}.selectors label{flex:1;min-width:min(100%,190px)}
 .selectors select{display:block;font:inherit;color:var(--ink);background:var(--tint);width:100%;padding:9px;border:1px solid var(--muted);border-radius:6px}
+#kind-edits{margin-top:28px}#kind-edits h2{margin-bottom:12px}
+.pair-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px;margin:18px 0 10px}
+.pair-options button{text-align:left;display:flex;gap:8px;align-items:center;justify-content:space-between;padding:14px}
+.pair-options b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.pair-options [aria-pressed=true]{background:var(--tint);color:var(--teal);box-shadow:inset 3px 0 var(--teal)}
+#kind-edits .scope{font-size:.88rem;color:var(--muted)}
 #text-outcomes{color:var(--ink);max-width:70ch}
 #answer{font-size:1.12rem;color:var(--teal);font-weight:650;margin-top:16px}
 #numbers .metric b{line-height:1.3}.metric.alert b,.alert{color:var(--warm)}
@@ -103,7 +122,8 @@ const arms=[["original","Full log"],["without_receives","Sends only"],["without_
 const labels={"100":"Both removals lose credit","110":"Passes with sends, fails without messages","101":"Only the log with sends alone fails",
  "111":"Both removals keep credit","000":"Full log and both removals fail","001":"Only the log without messages passes",
  "010":"Only the log with sends alone passes","011":"Both removals gain credit"};
-const trials=r=>r.grades.redacted_text?[...arms.slice(0,3),["redacted_text","Text replaced"],arms[3]]:arms;
+const extra=[["redacted_text","Text replaced"],["retagged","Tags changed"]];
+const trials=r=>[...arms.slice(0,3),...extra.filter(([key])=>r.grades[key]),arms[3]];
 const runs=n=>n===1?"run":"runs";
 const differs=r=>r.stored_reward!==r.grades.original.grade;
 let choice="all",page=0,pin=null;
@@ -111,8 +131,28 @@ function add(parent,tag,text,cls){
  const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;parent.append(n);return n;
 }
 const workflow=r=>r.orchestration_mode||"Unspecified";
-const transition=r=>r.grades.redacted_text?String(r.grades.original.grade)+String(r.grades.redacted_text.grade):"none";
+const transition=(r,key)=>r.grades[key]?String(r.grades.original.grade)+String(r.grades[key].grade):key==="retagged"&&r.retag?"absent":"none";
+function tagOverview(){
+ if(!s.tag_edits&&!s.tag_unmeasured)return;
+ el("tags").hidden=false;el("kind-edits").hidden=false;
+ const m=s.tag_transitions;
+ el("tag-outcomes").textContent="Changing contract tags to ordinary cost "+fmt(m["10"])+" of "+fmt(m["10"]+m["11"])+
+  " original passes. "+fmt(m["01"])+" of "+fmt(m["01"]+m["00"])+" failures gained credit. "+
+  fmt(s.tag_unmeasured)+" requested "+runs(s.tag_unmeasured)+" had no contract sends.";
+ const a=s.paired_patterns,n=a["100"]+a["101"]+a["110"]+a["111"];
+ if(!n)return;
+ el("paired").hidden=false;
+ el("paired-outcome").textContent="Which edit cost credit? Both tests ran separately on "+fmt(n)+
+  (n===1?" original pass.":" original passes.")+" Choose a result to inspect the runs.";
+ for(const b of document.querySelectorAll("[data-pair]")){
+  const k=b.dataset.pair;
+  b.querySelector("b").textContent=fmt(a[k]);b.disabled=!a[k];
+  b.onclick=()=>{reset();el("transition").value=k.slice(0,2);el("tag-move").value=k[0]+k[2];refresh();
+   el("heading").focus({preventScroll:true});el("heading").scrollIntoView()};
+ }
+}
 function overview(){
+ tagOverview();
  for(const k of [...new Set(cases.map(workflow))].sort())add(el("workflow"),"option",k).value=k;
  if(s.text_edits){
   el("replacement").hidden=false;
@@ -172,6 +212,7 @@ function source(box,r){
  field("Current verifier",r.current_verifier_sha256);field("Historical verifier",r.historical_verifier_sha256);
  field("Task",r.task_sha256);field("Configuration",r.config_sha256);
  for(const [k,v] of Object.entries(r.original_files_sha256))field("Original "+k,v);
+ for(const [k,name] of extra)if(r.edit_lines[k])field(name+" · input lines",r.edit_lines[k].join(", "));
  for(const [k,name] of trials(r)){field(name+" · event log",r.grades[k].events_sha256);field(name+" · event head",r.grades[k].event_head)}
 }
 function expand(card,r){
@@ -191,6 +232,9 @@ function expand(card,r){
   add(add(row,"td",fmt(g.failures)+" "),"small","(+"+fmt(g.added)+" / −"+fmt(g.cleared)+")");
  }
  if(r.grades.redacted_text)add(box,"p",'Text replaced uses {"redacted":true} for every send. Receipts and message types stay intact.');
+ if(r.retag)add(box,"p",r.retag.count?
+  "Changed "+fmt(r.retag.count)+(r.retag.count===1?" contract tag":" contract tags")+" to ordinary. Message text and delivery events stayed fixed.":
+  "No contract sends. The tag test was requested but could not run.");
  add(box,"p","Executable checks stayed fixed · "+Object.entries(r.executable_checks).map(([k,v])=>k+" "+grade(v)).join(" · "));
  if(r.lines.length>1)add(box,"p","Matching input lines · "+r.lines.join(", "));
  source(box,r);add(box,"a","Link to line "+r.line).href="#line-"+r.line;
@@ -205,9 +249,14 @@ function show(r){
 }
 function draw(){
  const q=el("search").value.trim().toLowerCase(),only=el("different").checked;
- const mode=el("workflow").value,move=el("transition").value;
+ const mode=el("workflow").value,move=el("transition").value,tag=el("tag-move").value;
+ for(const b of document.querySelectorAll("[data-pair]")){
+  const k=b.dataset.pair;
+  b.setAttribute("aria-pressed",String(move===k.slice(0,2)&&tag===k[0]+k[2]));
+ }
  const matches=r=>q.startsWith("#")?r.lines.some(n=>"#"+n===q):r.task.toLowerCase().includes(q);
- const rows=cases.filter(r=>(!mode||workflow(r)===mode)&&(!move||transition(r)===move)&&(choice==="all"||r.pattern===choice)&&(!only||differs(r))&&matches(r));
+ const rows=cases.filter(r=>(!mode||workflow(r)===mode)&&(!move||transition(r,"redacted_text")===move)&&
+  (!tag||transition(r,"retagged")===tag)&&(choice==="all"||r.pattern===choice)&&(!only||differs(r))&&matches(r));
  const max=Math.max(1,Math.ceil(rows.length/limit));page=Math.max(0,Math.min(page,max-1));
  for(const b of el("cells").querySelectorAll("button"))b.setAttribute("aria-pressed",String(choice===b.dataset.pattern));
  el("count").textContent=(choice==="all"?"All patterns":choice+" · "+labels[choice])+" · "+fmt(rows.length)+" matching "+runs(rows.length);
@@ -215,7 +264,7 @@ function draw(){
  if(!rows.length)add(el("results"),"p",cases.length?"No matching runs. Clear the filters to see all runs.":"No measured runs in this file.");
  el("page").textContent="Page "+(page+1)+" of "+max;el("prev").disabled=!page;el("next").disabled=page+1===max;
 }
-function reset(){choice="all";el("search").value="";el("different").checked=false;el("workflow").value="";el("transition").value=""}
+function reset(){choice="all";el("search").value="";el("different").checked=false;el("workflow").value="";el("transition").value="";el("tag-move").value=""}
 function refresh(next=0){
  pin=null;if(location.hash.startsWith("#line-"))history.replaceState(null,"",location.href.split("#")[0]);
  page=next;draw();
@@ -227,7 +276,7 @@ function jump(){
  const target=el("line-"+pin);target.firstElementChild.focus({preventScroll:true});target.scrollIntoView();
 }
 overview();patterns();el("reset").onclick=()=>{reset();refresh()};el("search").oninput=()=>refresh();el("different").onchange=()=>refresh();
-el("workflow").onchange=el("transition").onchange=()=>refresh();
+el("workflow").onchange=el("transition").onchange=el("tag-move").onchange=()=>refresh();
 function turn(next){
  refresh(next);
  const target=el("results").querySelector(".case>summary")||el("heading");

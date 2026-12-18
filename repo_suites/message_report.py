@@ -12,6 +12,7 @@ from .rt_common import canon
 
 Row = dict[str, Any]
 V1, V2 = "repo_suites.message-impact.v1", "repo_suites.message-impact.v2"
+V3 = "repo_suites.message-impact.v3"
 REDACTED = '{"redacted":true}'
 PATTERNS = tuple(f"{score:03b}" for score in range(8))
 FIELDS = frozenset(["schema", "status", "reason", "limitation", "task", "mode", "orchestration_mode", "stored_reward", "sends", "deliveries", "receives", "executable_checks", "grades", "image", "runtime", "grader_source_sha256", "current_verifier_sha256", "historical_verifier_sha256", "config_sha256", "original_files_sha256", "task_sha256"])
@@ -26,7 +27,7 @@ def _need(condition: bool, reason: str) -> None:
         raise ValueError(reason)
 
 
-def _point(point: Row, before: Row, removed: int, checks_pass: bool, *, text_edit: bool = False) -> None:
+def _point(point: Row, before: Row, removed: int, checks_pass: bool, *, edited: bool = False) -> None:
     _need(isinstance(point, dict) and set(point) == POINT, "invalid grade fields")
     _need(trace_report._int(point["removed_events"], removed, removed), "wrong number of removed events")
     for key in ("event_head", "events_sha256"):
@@ -37,26 +38,40 @@ def _point(point: Row, before: Row, removed: int, checks_pass: bool, *, text_edi
     _need(all(trace_report._int(n, 0, 23) for n in (added, cleared, count)), "invalid failure count")
     _need(added <= count and cleared <= before["failures"] and count == before["failures"] + added - cleared,
           "failure counts disagree")
-    _need(removed > 0 or text_edit or added == cleared == 0, "unmodified failure count changed")
+    _need(removed > 0 or edited or added == cleared == 0, "unmodified failure count changed")
     _need(bool(grade) == (checks_pass and count == 0), "grade disagrees with checks or failures")
     point["grade"] = grade
+
+
+def _tag_edit(row: Row) -> bool:
+    tag = row["retag"]
+    _need(isinstance(tag, dict) and set(tag) == {"from", "to", "count", "status", "reason"}, "invalid tag fields")
+    _need(tag["from"] == "contract" and tag["to"] == "ordinary", "invalid tag substitution")
+    count = tag["count"]
+    _need(trace_report._int(count, 0, row["sends"]), "invalid tag count")
+    status = ("compared", "complete") if count else ("unmeasured", "no_contract_sends")
+    _need((tag["status"], tag["reason"]) == status, "inconsistent tag coverage")
+    return count > 0
 
 
 def _grades(row: Row) -> None:
     grades = row["grades"]
     arms = message_impact.ARMS
-    extended = row["schema"] == V2
-    expected = set(arms) | ({"redacted_text"} if extended else set())
-    _need(isinstance(grades, dict) and set(grades) == expected, "expected both edits and two controls")
+    expected = set(arms)
+    if "redaction_marker" in row:
+        _need(row["redaction_marker"] == REDACTED, "incorrect redaction marker")
+        expected.add("redacted_text")
+    if "retag" in row and _tag_edit(row):
+        expected.add("retagged")
+    _need(isinstance(grades, dict) and set(grades) == expected, "grade arms disagree with requested edits")
     checks = trace_report._checks(row["executable_checks"])
     _need(bool(checks), "missing executable checks")
     first = grades["original"]
     removed = (0, row["receives"], row["receives"] + row["sends"], 0)
     for name, n in zip(arms, removed, strict=True):
         _point(grades[name], first, n, all(checks.values()))
-    if extended:
-        _need(row["redaction_marker"] == REDACTED, "incorrect redaction marker")
-        _point(grades["redacted_text"], first, 0, all(checks.values()), text_edit=True)
+    for name in sorted(expected.difference(arms)):
+        _point(grades[name], first, 0, all(checks.values()), edited=True)
     _need(first == grades["repeat"], "original and repeat disagree")
     _need(first["events_sha256"] == row["original_files_sha256"]["events.jsonl"], "wrong original evidence")
     for key in ("events_sha256", "event_head"):
@@ -64,7 +79,11 @@ def _grades(row: Row) -> None:
 
 
 def _compared(row: Row) -> None:
-    expected = FIELDS | ({"redaction_marker"} if row["schema"] == V2 else set())
+    expected = FIELDS
+    if row["schema"] == V3:
+        expected = expected | {"retag"}
+    if row["schema"] == V2 or row["schema"] == V3 and "redaction_marker" in row:
+        expected = expected | {"redaction_marker"}
     _need(set(row) == expected and row["reason"] == "complete", "unexpected compared fields")
     _need(row["mode"] == "team" and trace_report._match(trace_report.LABEL, row["task"]), "invalid task or mode")
     workflow = row["orchestration_mode"]
@@ -84,7 +103,7 @@ def _compared(row: Row) -> None:
 
 
 def _validate(row: Row) -> str | None:
-    _need(row.get("schema") in (V1, V2) and row.get("status") in ("compared", "unmeasured"),
+    _need(row.get("schema") in (V1, V2, V3) and row.get("status") in ("compared", "unmeasured"),
           "expected a message-impact receipt")
     _need(row.get("synthetic_demo", True) is True, "invalid demo flag")
     clean = {k: v for k, v in row.items() if k != "synthetic_demo"}
@@ -95,7 +114,11 @@ def _validate(row: Row) -> str | None:
         return None
     _need(BASE <= set(clean) <= BASE | {"failed_arm"} and clean["limitation"] == message_impact.LIMITATION,
           "invalid unmeasured fields")
-    allowed = message_impact.ARMS + (("redacted_text",) if clean["schema"] == V2 else ())
+    allowed = message_impact.ARMS
+    if clean["schema"] in (V2, V3):
+        allowed += ("redacted_text",)
+    if clean["schema"] == V3:
+        allowed += ("retagged",)
     _need("failed_arm" not in clean or clean["failed_arm"] in allowed, "invalid failed arm")
     reason = clean["reason"]
     _need(trace_report._match(trace_report.TOKEN, reason) and reason != "complete", "invalid unmeasured reason")
@@ -103,9 +126,38 @@ def _validate(row: Row) -> str | None:
 
 
 def _common(row: Row) -> str:
-    shared = {k: v for k, v in row.items() if k not in ("schema", "redaction_marker", "grades")}
+    shared = {k: v for k, v in row.items() if k not in ("schema", "redaction_marker", "retag", "grades")}
     shared["grades"] = {k: row["grades"][k] for k in message_impact.ARMS}
     return canon(shared)
+
+
+def _combine(members: list[tuple[int, Row]]) -> Row | None:
+    assert members
+    if len({_common(r) for _, r in members}) != 1:
+        return None
+    if len({canon(r["retag"]) for _, r in members if "retag" in r}) > 1:
+        return None
+    line, preferred = max(members, key=lambda pair: (pair[1]["schema"], "redaction_marker" in pair[1]))
+    row = dict(preferred, grades=dict(preferred["grades"]))
+    sources: dict[str, list[int]] = {}
+    for arm in ("redacted_text", "retagged"):
+        edits = [(n, r["grades"][arm]) for n, r in members if arm in r["grades"]]
+        if not edits:
+            continue
+        if len({canon(grade) for _, grade in edits}) != 1:
+            return None
+        sources[arm] = [n for n, _ in edits]
+        row["grades"][arm] = edits[0][1]
+    if "redacted_text" in sources:
+        row["redaction_marker"] = REDACTED
+    if "retag" in row:
+        sources["retag"] = [n for n, r in members if "retag" in r]
+        if all(k in sources for k in ("redacted_text", "retagged")):
+            for key in ("event_head", "events_sha256"):
+                if row["grades"]["redacted_text"][key] == row["grades"]["retagged"][key]:
+                    return None
+    pattern = "".join(str(row["grades"][k]["grade"]) for k in message_impact.ARMS[:3])
+    return dict(row, line=line, copies=len(members), lines=[n for n, _ in members], pattern=pattern, edit_lines=sources)
 
 
 def _distinct(measured: list[tuple[int, Row]]) -> tuple[list[Row], int, int, list[list[int]]]:
@@ -123,20 +175,35 @@ def _distinct(measured: list[tuple[int, Row]]) -> tuple[list[Row], int, int, lis
     cases, conflicts = [], []
     duplicates, overlap = 0, 0
     for members in groups.values():
-        versions_present = {r["schema"] for _, r in members}
-        distinct = {canon(r) for _, r in members}
-        if len(distinct) != len(versions_present) or len({_common(r) for _, r in members}) != 1:
+        case = _combine(members)
+        if case is None:
             conflicts.append([n for n, _ in members])
             continue
-        preferred = V2 if V2 in versions_present else V1
-        line, row = next((n, r) for n, r in members if r["schema"] == preferred)
+        distinct = {canon(r) for _, r in members}
         duplicates += len(members) - len(distinct)
         overlap += len(distinct) - 1
-        pattern = "".join(str(row["grades"][k]["grade"]) for k in message_impact.ARMS[:3])
-        sources = [n for n, _ in members]
-        cases.append(dict(row, line=line, copies=len(members), lines=sources, pattern=pattern))
+        cases.append(case)
     assert len(cases) + len(conflicts) == len(groups)
     return sorted(cases, key=lambda c: c["line"]), duplicates, overlap, conflicts
+
+
+def _optional_edits(cases: list[Row]) -> Row:
+    result: Row = {}
+    for arm, name in (("redacted_text", "text"), ("retagged", "tag")):
+        counts = Counter(str(c["grades"]["original"]["grade"]) + str(c["grades"][arm]["grade"])
+                         for c in cases if arm in c["grades"])
+        result[name + "_edits"] = counts.total()
+        result[name + "_transitions"] = {k: counts[k] for k in ("00", "01", "10", "11")}
+    joint = ("original", "redacted_text", "retagged")
+    paired = Counter("".join(str(c["grades"][k]["grade"]) for k in joint)
+                     for c in cases if all(k in c["grades"] for k in joint))
+    result["tag_unmeasured"] = sum("retag" in c and c["retag"]["count"] == 0 for c in cases)
+    result["paired_edits"] = paired.total()
+    result["paired_order"] = list(joint)
+    result["paired_patterns"] = {k: paired[k] for k in PATTERNS}
+    assert paired.total() <= min(result["text_edits"], result["tag_edits"])
+    assert result["tag_edits"] + result["tag_unmeasured"] <= len(cases)
+    return result
 
 
 def summarize(source: Path) -> tuple[Row, list[Row]]:
@@ -167,14 +234,12 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
     assert len(raw) == excluded + reasons.total() + len(measured)
     excluded_lines = sum(len(g) for g in conflicts)
     assert len(measured) == copies + overlap + len(cases) + excluded_lines
-    edits = [c for c in cases if c["schema"] == V2]
-    outcomes = Counter(str(c["grades"]["original"]["grade"]) + str(c["grades"]["redacted_text"]["grade"]) for c in edits)
     report = dict(schema="repo_suites.message-report.v1", lines=len(raw), compared=len(measured), unmeasured=reasons.total(),
                   synthetic_excluded=excluded, reasons=dict(sorted(reasons.items())), duplicate_copies=copies,
                   overlapping_versions=overlap, conflicting_line_count=excluded_lines,
                   conflicting=len(conflicts), conflicting_lines=conflicts, unique=len(cases), patterns=counts,
                   pattern_order=list(message_impact.ARMS[:3]), passed_original=sum(c["grades"]["original"]["grade"] for c in cases),
-                  text_edits=len(edits), text_transitions={k: outcomes[k] for k in ("00", "01", "10", "11")},
+                  **_optional_edits(cases),
                   recorded_mismatches=sum(c["stored_reward"] != c["grades"]["original"]["grade"] for c in cases),
                   changed_historical_verifier=sum(c["historical_verifier_sha256"] not in (None, c["current_verifier_sha256"])
                                                   for c in cases),
@@ -197,6 +262,16 @@ def _text(report: Row) -> str:
         moves = report["text_transitions"]
         lines.append(f"Text replaced in {report['text_edits']} runs. {moves['10']} of {moves['10'] + moves['11']} passes "
                      f"lost credit. {moves['01']} of {moves['00'] + moves['01']} failures gained credit.")
+    if report["tag_edits"] or report["tag_unmeasured"]:
+        moves = report["tag_transitions"]
+        lines.append(f"Tags changed in {report['tag_edits']} runs. {moves['10']} of {moves['10'] + moves['11']} passes "
+                     f"lost credit. {moves['01']} of {moves['00'] + moves['01']} failures gained credit. "
+                     f"No contract sends in {report['tag_unmeasured']} other requested runs.")
+    if report["paired_edits"]:
+        paired = report["paired_patterns"]
+        passes = sum(paired[k] for k in ("100", "101", "110", "111"))
+        lines.append(f"Both edits tested separately on {passes} original passes. "
+                     f"{paired['110']} kept credit after replacing the text but lost it after changing the tags.")
     lines.append(f"Stored grade differs in {report['recorded_mismatches']} runs. "
                  f"Historical verifier differs in {report['changed_historical_verifier']} runs "
                  f"and is unknown for {report['unknown_historical_verifier']} runs.")

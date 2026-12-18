@@ -141,13 +141,13 @@ Replace `IMAGE` with the image name or digest. These commands run the verifier i
 ```sh
 uv run python -m repo_suites review-trace --runs RUNS --max-runs 50 --max-events 64 \
     --image IMAGE --out traces.jsonl --json
-uv run python -m repo_suites message-impact --runs RUNS --max-runs 50 --redact-text \
+uv run python -m repo_suites message-impact --runs RUNS --max-runs 50 --redact-text --retag \
     --image IMAGE --out messages.jsonl --json
 python3 -I /tmp/eval-reader.pyz trace-report traces.jsonl --html timeline.html
 python3 -I /tmp/eval-reader.pyz message-report messages.jsonl --html messages.html
 ```
 
-For a scripted example, run `uv run python -m repo_suites message-impact --demo --image IMAGE --redact-text`.
+For a scripted example, run `uv run python -m repo_suites message-impact --demo --image IMAGE --redact-text --retag`.
 For one real team, replace `--demo` with its trial directory. Add `--json` and redirect standard output to a new JSONL file for one receipt.
 The report excludes scripted demos. It counts matching event logs and Git bundles once and lists conflicting rows separately.
 
@@ -156,9 +156,15 @@ The same directory can qualify for one test and remain unmeasured in the other.
 For eligible teams, the message test grades the original record, removes receive events,
 then removes all sends and receives. Each edit starts from the original. The final grade repeats the original as a stability check.
 With `--redact-text`, one additional edit replaces every sent body with `{"redacted":true}` and preserves the receive events.
+With `--retag`, another edit changes each `contract` send to `ordinary`. The message text and all receive events stay fixed.
+A run with no contract sends has no tag grade. Its other measurements still count.
+Request both edits to compare them separately on the same runs. The tag edit always starts with the original text.
+
 The three pattern digits stand for the original, sends only and no messages. A 1 means pass.
 For example, `110` means the verifier still passes the sends-only record and fails the record without messages.
-Check the separate text result to see whether this particular replacement changed the grade.
+Open **Did the tag matter?** in the report. Choose **Tag only** to find original passes that survived text replacement but failed after the tag changed.
+In the JSON summary, `paired_patterns` has its own order. Read the original grade, the text edit, then the tag edit.
+For example, `paired_patterns["110"]` counts those tag-only losses. The ordinary removal patterns use the order above.
 All edits keep the code and other recorded decisions fixed. They cannot predict how the agents would behave without communication.
 
 For any of the three batch commands, add `--resume-from PARTIAL.jsonl` and select a **new** output file.

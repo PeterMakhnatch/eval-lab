@@ -278,6 +278,28 @@ A mixed team never made the recorded agreement. Interpret its checks as compatib
 Two valid protocols can break when combined. A failed swap does not prove either team made a mistake.
 Exit 0 means the comparison finished. Exit 2 leaves the pair unmeasured. The runs stay unchanged.
 
+### Can the next teammate fix the handoff?
+
+Start with the scripted example. It builds 2 ledger teams from the bundled reference implementations and runs the real verifier in Docker.
+
+```sh
+uv run python -m repo_suites repair-check --demo --image IMAGE
+```
+
+Then use 2 saved passes of the same 2-role task. Keep the first role from A and the second from B.
+First score the crossed files unchanged. To test a repair, supply the second role's replacement Python file and its path in the task.
+
+```sh
+uv run python -m repo_suites repair-check RUN_A RUN_B --image IMAGE
+uv run python -m repo_suites repair-check RUN_A RUN_B --image IMAGE --target service/client.py --replacement candidate.py --json
+```
+
+Both originals must pass again. The reader checks the complete file tree and allows one existing second-role Python file to change.
+It reuses a check result for an unchanged tree. Use the same run twice to check whether a worker changes an intact pair.
+A failed check that turns green is a repair. A passing pair can stay untouched, pass after an edit or regress.
+The report separates executable checks from workflow failures. The historical messages and approvals can refer to an older implementation.
+Exit 0 means the comparison finished. Exit 2 leaves it unmeasured. Use only trusted inputs and a local Docker image with Python and Git.
+
 ### Keep the original verifier
 
 A saved reward can disagree with today's regrade. Check the verifier version before attributing that difference to a worker.

@@ -167,6 +167,25 @@ A later push can include unrelated work.
 Use `handoff-audit TRIAL` on the original run to check the file against Git. Neither check establishes use.
 The reader reports unknown for older exports without task links. The default export stays unchanged.
 
+### Did the recipient receive a message about that file?
+
+```sh
+python3 -I "$out/eval-reader.pyz" handoff-audit --demo --notices
+python3 -I "$out/eval-reader.pyz" handoff-audit TRIAL --notices --json
+```
+
+Use the original closed trial with its Git bundle. The reader checks each claimed cross-seat prerequisite.
+It compares the recipient's cited push with 3 receipts from the producer.
+The first can carry any message. The second requires the full file digest. The third also requires the full Git revision in the same message.
+The latter 2 must be sent after the producer's cited push. Hexadecimal tokens match in either case.
+The audit uses the first qualifying message in each category and verifies the inbox order. It omits message bodies.
+
+Look for `before_push`, `after_push`, `not_received`, `not_sent` or `unmeasured`.
+A missing or ambiguous recipient push leaves timing unmeasured. An unresolved source file also prevents a digest comparison.
+`file_at_push` checks whether the same path has the same bytes at the recipient's cited revision.
+A worker can get the file from Git without a message. Matching bytes alone cannot establish that the worker used it.
+With a cutoff, the audit selects producer completions through that event and follows later activity to close.
+
 ## Does the result change when one team retries more often?
 
 ```sh

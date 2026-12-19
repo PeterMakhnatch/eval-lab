@@ -133,7 +133,7 @@ def _scope(run: Path, trial: Path, rows: list[Row], through: int | None, review:
     return dict(scope, boundary_hash=rows[through - 1]["entry_hash"])
 
 
-def _inspect(trial: Path, rows: list[Row], report: Row) -> None:
+def _inspect(trial: Path, rows: list[Row], report: Row, *, notices: bool) -> None:
     base, seats = report["base"], rows[0]["data"]["seats"]
     pushes = [row for row in rows if row["kind"] == "push"]
     notes = [row for row in rows if row["kind"] == "task_done"]
@@ -156,6 +156,11 @@ def _inspect(trial: Path, rows: list[Row], report: Row) -> None:
     report["reason"] = "invalid_or_oversized_git_evidence"
     trees = _history(repo, pushes)
     records = [_receipt(n, pushes, trees, cutoff) for n in chosen]
+    if notices:
+        from . import _handoff_notices
+
+        report["reason"] = "invalid_notice_evidence"
+        report["notices"] = _handoff_notices.inspect(rows, trees, records)
     unresolved = sum(r["status"] == "unresolved" for r in records)
     status = "audited" if records else "no_completions"
     if unresolved:
@@ -165,7 +170,7 @@ def _inspect(trial: Path, rows: list[Row], report: Row) -> None:
                   later_pushes=sum(p["seq"] > cutoff for p in pushes) if cutoff is not None else None)
 
 
-def audit(run: Path, through: int | None = None, *, before_review: bool = False) -> Row:
+def audit(run: Path, through: int | None = None, *, before_review: bool = False, notices: bool = False) -> Row:
     assert through is None or not before_review
     report: Row = {"trial": run.name if run.name.isprintable() else "[invalid]", "status": "unmeasured",
                    "reason": "invalid_run_evidence", "receipts": []}
@@ -182,7 +187,7 @@ def audit(run: Path, through: int | None = None, *, before_review: bool = False)
                 return report
             report["reason"] = "invalid_review_boundary" if before_review else "invalid_event_boundary"
             report.update(_scope(run, trial, rows, through, before_review))
-            _inspect(trial, rows, report)
+            _inspect(trial, rows, report, notices=notices)
     except EvidenceGap as exc:
         report.update(status="unmeasured", reason=exc.code, receipts=[])
     except subprocess.TimeoutExpired:
@@ -249,6 +254,10 @@ def _text(report: Row) -> str:
             lines.append(f"The same worker pushed again for {report['owner_pushed']} records. {report['owner_pushed_all_match']} still matched after every later push.")
     else:
         lines.append("No completed handoff has a comparable later push.")
+    if "notices" in report:
+        from . import _handoff_notices
+
+        lines.extend(_handoff_notices.text(report))
     lines.append(LIMITATION)
     return "\n".join(lines)
 
@@ -263,7 +272,7 @@ def _batch(args: argparse.Namespace) -> Row:
     trials: list[Row] = []
     budget = regrade_diff.MAX_BYTES
     for path in paths:
-        trial = audit(path, args.through_event, before_review=args.before_review)
+        trial = audit(path, args.through_event, before_review=args.before_review, notices=args.notices)
         budget -= len(canon(trial).encode())
         if budget < 0:
             raise ValueError("report exceeds size limit, use smaller batches")
@@ -281,6 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     focus = parser.add_mutually_exclusive_group()
     focus.add_argument("--through-event", type=int, metavar="N", help="select completions through event N, then follow later pushes to close")
     focus.add_argument("--before-review", action="store_true", help="select completions before the recorded reviewer session starts")
+    parser.add_argument("--notices", action="store_true", help="compare message receipts and file bytes at each recipient's cited push")
     parser.add_argument("--json", action="store_true", help="include source hashes, Git commits, event hashes and per-file observations")
     args = parser.parse_args(argv)
     if sum((args.demo, args.runs is not None, bool(args.run))) != 1:
@@ -298,9 +308,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             with TemporaryDirectory(prefix="handoff-demo-") as tmp:
                 trial = _handoff_demo.build(Path(tmp))
-                report: Row = dict(summarize([audit(trial, args.through_event)]), synthetic_demo=True)
+                report: Row = dict(summarize([audit(trial, args.through_event, notices=args.notices)]), synthetic_demo=True)
         else:
             report = _batch(args)
+        if args.notices:
+            from . import _handoff_notices
+
+            report["notices"] = _handoff_notices.summary(report["trials"])
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
     print(canon(report) if args.json else _text(report))
@@ -308,9 +322,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_dst(root: Path) -> None:
-    from . import _handoff_demo
+    from . import _handoff_demo, _sim_handoff_notices
 
     _handoff_demo.simulate(root)
+    _sim_handoff_notices.simulate(root / "notices")
 
 
 if __name__ == "__main__":

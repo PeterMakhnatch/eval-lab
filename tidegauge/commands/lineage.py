@@ -33,6 +33,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="print counts and source hashes without messages or tool inputs")
     parser.add_argument("--timing", action="store_true", help="compare inbox receipts with each recipient's last push"
                         " in Eval Lab coordination exports only")
+    parser.add_argument("--pair-timing", action="store_true",
+                        help="include timing and separate each sender's receipts at the same recipient")
     parser.add_argument("--strict", action="store_true", help="exit 1 on inspection flags or unknown requested timing")
 
 
@@ -157,7 +159,7 @@ def _flags(row: Row) -> list[str]:
     return result
 
 
-def _trial(trial: Trial, *, timing: bool = False) -> Row:
+def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False) -> Row:
     projected = trial.source == receipt_timing.SCHEMA
     tracker = receipt_timing.Tracker(trial, timing=timing) if timing or projected else None
     seats, docs = {}, {}
@@ -200,11 +202,12 @@ def _trial(trial: Trial, *, timing: bool = False) -> Row:
         result["team_falsify"] = tracker.review
         result["inspect"] = flagged or bool(tracker.review["flags"])
     if tracker and timing:
-        result["timing"] = tracker.finish(docs, links)
+        result["timing"] = tracker.finish(docs, links, pairs=pairs)
     return result
 
 
-def inspect(path: Path, *, timing: bool = False) -> Row:
+def inspect(path: Path, *, timing: bool = False, pairs: bool = False) -> Row:
+    timing = timing or pairs
     if path.is_symlink() or ".." in path.parts:
         raise ValueError("use a real file or directory without traversal")
     if path.is_file():
@@ -216,7 +219,7 @@ def inspect(path: Path, *, timing: bool = False) -> Row:
         return single
     if not path.is_dir():
         raise ValueError("missing Harbor directory or trajectory file")
-    trials, problems, documents = [], 0, 0
+    trials, problems, documents, pair_count = [], 0, 0, 0
     for index, item in enumerate(load.walk(path)):
         if index >= MAX_TRIALS * 2:
             raise ValueError("job exceeds report limits")
@@ -226,7 +229,12 @@ def inspect(path: Path, *, timing: bool = False) -> Row:
             documents += max(1, len(item.seats))
             if len(trials) >= MAX_TRIALS or documents > MAX_DOCUMENTS:
                 raise ValueError("too many trials or seats")
-            trials.append(_trial(item, timing=timing))
+            trial = _trial(item, timing=timing, pairs=pairs)
+            if pairs:
+                pair_count += len(trial["timing"].get("pairs", []))
+                if pair_count > MAX_LINKS:
+                    raise ValueError("too many matched pairs for one timing report")
+            trials.append(trial)
     if not trials and not problems:
         raise ValueError("no Harbor trials found")
     flagged = sum(t["inspect"] for t in trials)
@@ -262,6 +270,27 @@ def _timing(row: Row) -> str:
             f"Sent to recipients with no observed push {counts['no_observed_push']}")
 
 
+def _pair_text(timing: Row) -> list[str]:
+    result = []
+    for row in timing.get("pairs", ()):
+        path = f"{ascii(row['sender'])} -> {ascii(row['reader'])}"
+        note = "   another sender arrived before the push" if row["timely_peer"] else ""
+        before = "no observed push" if row["last_push"] is None else f"{row['before_push']} before the last push"
+        result.append(f"  {path}   {row['matched']} receipts   {before}{note}")
+    return result
+
+
+def _pair_totals(groups: Row) -> list[str]:
+    lines = ["Matched sender and recipient pairs, counted once per trial"]
+    for name, counts in groups.items():
+        group = "All" if name == "all" else "Positive reward"
+        lines.append(f"  {group}   {counts['matched']} matched   {counts['timely']} received before the last push"
+                     f"   {counts['late_only']} only later   {counts['no_push']} no observed push")
+        lines.append(f"  {counts['late_with_timely_peer']} late pairs had another sender reach the same reader"
+                     " before its last push.")
+    return lines
+
+
 def _review_line(review: Row) -> str:
     if "falsifier" not in review:
         return "  Reviewer status unavailable   invalid_review_status"
@@ -284,6 +313,7 @@ def _text(report: Row) -> str:
             lines.append(_review_line(trial["team_falsify"]))
         if "timing" in trial:
             lines.append(_timing(trial["timing"]))
+            lines.extend(_pair_text(trial["timing"]))
     if "review_limitation" in report:
         lines.append(report["review_limitation"])
     if "timing" in report:
@@ -296,6 +326,8 @@ def _text(report: Row) -> str:
                 gap = aggregate["without_receipt_at_last_push"]
                 lines.append(f"No receipt by the last push   {gap['sends']} messages in {gap['trials']} trials"
                              f"   {gap['positive_sends']} in {gap['positive_trials']} trials with positive rewards")
+        if "pairs" in aggregate:
+            lines.extend(_pair_totals(aggregate["pairs"]))
         lines.append(receipt_timing.LIMIT)
     lines.append(f"Inspect {report['flagged']} trials, including {report['flagged_positive']} with positive rewards.")
     lines.append(f"Unreadable or unfinished trials {report['problems']}. Saved scores are unchanged.")
@@ -303,6 +335,7 @@ def _text(report: Row) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
+    pairs = args.pair_timing
     if bool(args.path) == args.demo:
         raise ValueError("choose a job, trial, trajectory file or --demo")
     if args.demo:
@@ -310,12 +343,12 @@ def run(args: argparse.Namespace) -> int:
 
         with TemporaryDirectory(prefix="lineage-") as raw:
             write(Path(raw))
-            report = inspect(Path(raw), timing=args.timing)
+            report = inspect(Path(raw), timing=args.timing, pairs=pairs)
             report["demo"] = True
             for trial in report["trials"]:
                 trial["example"] = "copied review" if trial["inspect"] else "fresh review"
     else:
-        report = inspect(args.path, timing=args.timing)
+        report = inspect(args.path, timing=args.timing, pairs=pairs)
     print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _text(report))
-    uncertain = args.timing and report["timing"]["status"] != "observed"
+    uncertain = (args.timing or pairs) and report["timing"]["status"] != "observed"
     return int(args.strict and (report["inspect"] or uncertain))

@@ -138,7 +138,47 @@ def _event(step: Row, messages: list[atif_v2.Message], actors: dict[str, str]) -
     return int(key[4:]), kind, tuple((token, actors[peer]) for token, peer in refs)
 
 
-def _replay(events: dict[int, Event], seats: tuple[str, ...], counts: Row) -> Row:
+def _pairs(events: dict[int, Event], sends: dict[str, tuple[str, int]], receipts: dict[str, int],
+           pushes: dict[str, int]) -> list[Row]:
+    rows: dict[tuple[str, str], Row] = {}
+    timely: set[str] = set()
+    for token, read in receipts.items():
+        peer, sent = sends[token]
+        sender = events[sent][0]
+        push = pushes.get(peer)
+        before = push is not None and read < push
+        if before:
+            timely.add(peer)
+        if (sender, peer) not in rows:
+            rows[sender, peer] = dict(sender=sender, reader=peer, matched=0, before_push=0,
+                                      first_send=sent, first_receipt=read, last_push=push)
+        row = rows[sender, peer]
+        assert row["first_send"] <= sent < read and row["first_receipt"] <= read
+        row["matched"] += 1
+        row["before_push"] += int(before)
+    for (_, peer), row in rows.items():
+        row["status"] = "no_push" if peer not in pushes else "timely" if row["before_push"] else "late_only"
+        row["timely_peer"] = row["status"] == "late_only" and peer in timely
+    assert sum(r["matched"] for r in rows.values()) == len(receipts)
+    return [rows[key] for key in sorted(rows)]
+
+
+def _pair_counts(trials: list[Row]) -> Row:
+    matched = timely = late = no_push = mixed = affected = 0
+    for trial in trials:
+        rows = trial["timing"]["pairs"]
+        matched += len(rows)
+        timely += sum(r["status"] == "timely" for r in rows)
+        late += sum(r["status"] == "late_only" for r in rows)
+        no_push += sum(r["status"] == "no_push" for r in rows)
+        mixed += sum(r["timely_peer"] for r in rows)
+        affected += any(r["timely_peer"] for r in rows)
+    assert matched == timely + late + no_push and affected <= mixed <= late
+    return dict(matched=matched, timely=timely, late_only=late, no_push=no_push,
+                late_with_timely_peer=mixed, trials_with_mixed_timing=affected)
+
+
+def _replay(events: dict[int, Event], seats: tuple[str, ...], counts: Row, *, pairs: bool) -> Row:
     inbox: dict[str, list[tuple[str, str]]] = {s: [] for s in seats}
     sends: dict[str, tuple[str, int]] = {}
     receipts: dict[str, int] = {}
@@ -158,7 +198,11 @@ def _replay(events: dict[int, Event], seats: tuple[str, ...], counts: Row) -> Ro
             inbox[seat].clear()
     _require(len(sends) == counts["messages_sent"] and len(receipts) == counts["messages_received"]
              and len(events) == counts["events_exported"], "count_mismatch")
-    return _classify(sends, receipts, pushes)
+    report = _classify(sends, receipts, pushes)
+    if pairs:
+        report["pairs"] = _pairs(events, sends, receipts, pushes)
+        assert sum(p["before_push"] for p in report["pairs"]) == report["counts"]["receipt_before_last_push"]
+    return report
 
 
 def _classify(sends: dict[str, tuple[str, int]], receipts: dict[str, int], pushes: dict[str, int]) -> Row:
@@ -247,7 +291,7 @@ class Tracker:
         self.previous[seat] = seq
         self.events[seq] = seat, action, refs
 
-    def finish(self, docs: dict[str, atif_v2.Document], links: Row) -> Row:
+    def finish(self, docs: dict[str, atif_v2.Document], links: Row, *, pairs: bool = False) -> Row:
         if self.reason:
             return unknown(self.reason)
         if set(docs) != set(self.trial.seats) or set(self.previous) != set(docs):
@@ -255,7 +299,12 @@ class Tracker:
         if links["matched"] != self.counters["messages_received"]:
             return unknown("reference_mismatch")
         try:
-            return _replay(self.events, self.trial.seats, self.counters)
+            result = _replay(self.events, self.trial.seats, self.counters, pairs=pairs)
+            if pairs:
+                expected = {(r["sender"], r["reader"]): r["count"] for r in links["seat_pairs"]}
+                linked = {(r["sender"], r["reader"]): r["matched"] for r in result["pairs"]}
+                _require(linked == expected, "reference_mismatch")
+            return result
         except Unknown as exc:
             return unknown(str(exc))
 
@@ -291,4 +340,7 @@ def aggregate(trials: list[Row], problems: int) -> Row:
         result["counts"] = {k: sum(t["timing"]["counts"][k] for t in measured) for k in KEYS}
         result["outstanding_after_last_push"] = sum(t["timing"]["outstanding_after_last_push"] for t in measured)
         result["without_receipt_at_last_push"] = _at_push(measured)
+        if "pairs" in measured[0]["timing"]:
+            positive = [t for t in measured if t["reward_valid"] and t["reward"] is not None and t["reward"] > 0]
+            result["pairs"] = dict(all=_pair_counts(measured), positive=_pair_counts(positive))
     return result

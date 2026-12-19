@@ -102,6 +102,22 @@ The hub records a push after Git completes. A receipt near the push may come too
 Other ATIF files can lack the required hub sequence. The reader reports unknown timing in that case.
 The optional `--strict` flag exits 1 on unknown timing or other inspection flags.
 
+### Which teammate reached the reader before the push?
+
+```sh
+python3 -I "$out/eval-reader.pyz" tidegauge lineage "$out/hub" --pair-timing --json
+```
+
+This includes `--timing`. Read `trials[].timing.pairs` for each sender and reader with a matched receipt.
+The same reader can collect messages from one sender before its last push and another sender only later.
+`timely_peer` marks that second pair. Do not give both senders credit from the reader’s total alone.
+
+The first send and receipt refer to the first matched message for the pair.
+All positions use the hub sequence. Do not compare local step numbers across agents.
+`timing.pairs` counts each directed pair once per trial. It separates all measured trials from those with a valid positive reward.
+A pair is timely if any receipt precedes the last push. A missing push has its own count.
+Pairs without any receipt stay outside these counts. Inspect outstanding messages with the timing report above.
+
 ## Does the result change when one team retries more often?
 
 ```sh

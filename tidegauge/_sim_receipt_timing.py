@@ -25,14 +25,16 @@ def _read(peer: str, *numbers: int) -> Row:
     return dict(type="message_read", message_read=item)
 
 
-def _script(actors: list[str], session: str, extra: bool, third: bool) -> list[tuple[str, str, Row | None]]:
+def _script(actors: list[str], session: str, extra: bool, third: bool, late_peer: bool) -> list[tuple[str, str, Row | None]]:
     a, b, c = actors
     first, second, last = (f"{session}:{s}" for s in actors)
     mixed = dict(type="multi", multi=dict(actions=[_read(first, 1), _read(last, 2), _read(first, 3)]))
+    if late_peer:
+        mixed = _read(first, 1, 2, 3)
     return [
-        (b, "push", None), (a, "send", _send(second, 1)), (c, "send", _send(second, 2)),
-        (a, "send", _send(second, 3)), (b, "recv", mixed), (a, "send", _send(second, 4)),
-        (b, "push", None), (b, "recv", _read(first, 4)), (a, "send", _send(second, 5)),
+        (b, "push", None), (a, "send", _send(second, 1)), (a if late_peer else c, "send", _send(second, 2)),
+        (a, "send", _send(second, 3)), (b, "recv", mixed), (c if late_peer else a, "send", _send(second, 4)),
+        (b, "push", None), (b, "recv", _read(last if late_peer else first, 4)), (a, "send", _send(second, 5)),
         (b, "send", _send(first, 6)), (a, "push", None), (a, "send", _send(last, 7)),
         (a, "send", _send(last, 8)), (c, "recv", _read(first, 7, 8)), (a, "send", _send(second, 9)),
         (b, "recv", _read(first, 5, 9)), (b, "push" if extra else "release", None),
@@ -40,7 +42,7 @@ def _script(actors: list[str], session: str, extra: bool, third: bool) -> list[t
     ]
 
 
-def _job(rng: random.Random, extra: bool, third: bool) -> tuple[Row, Traces, list[Row]]:
+def _job(rng: random.Random, extra: bool, third: bool, *, late_peer: bool = False) -> tuple[Row, Traces, list[Row]]:
     actors = rng.sample(["design", "review", "implement"], k=3)
     head = f"{rng.getrandbits(256):064x}"
     session = "shared-review__" + head[:24]
@@ -54,7 +56,7 @@ def _job(rng: random.Random, extra: bool, third: bool) -> tuple[Row, Traces, lis
                         session_id=session, trajectory_id=f"{session}:{name}")]
     clock = 1
     steps = []
-    for seat, kind, canonical in _script(actors, session, extra, third):
+    for seat, kind, canonical in _script(actors, session, extra, third, late_peer):
         clock += rng.randint(1, 75)
         key = f"wal-{clock}"
         action: Row = dict(type="internal", action_id=key, name=kind)
@@ -231,6 +233,39 @@ def _reviews(rng: random.Random, root: Path) -> None:
         _review_case(rng, root / name, name)
 
 
+def _pair_swap(rng: random.Random, root: Path) -> None:
+    seed = rng.getrandbits(64)
+    reports = []
+    for late in (False, True):
+        result, traces, _ = _job(random.Random(seed), False, False, late_peer=late)
+        a, b, c = traces
+        folder = root / str(int(late))
+        _write(folder, result, traces)
+        report = lineage.inspect(folder, pairs=True)
+        text = lineage._text(report)
+        assert PRIVATE not in text and PRIVATE not in json.dumps(report)
+        assert ("another sender arrived" in text) == late
+        assert report["timing"]["status"] == "observed"
+        expected = dict(matched=3, timely=2 - int(late), no_push=1, late_only=int(late),
+                        late_with_timely_peer=int(late), trials_with_mixed_timing=int(late))
+        assert report["timing"].pop("pairs") == dict(all=expected, positive=expected)
+        t, = report["trials"]
+        summary = t["timing"]
+        rows = {(p["sender"], p["reader"]): p for p in summary.pop("pairs")}
+        assert set(rows) == {(a, b), (c, b), (a, c)}
+        assert rows[a, c]["status"] == "no_push" and rows[a, c]["last_push"] is None
+        assert rows[a, b]["before_push"] == 2 + late and rows[a, b]["matched"] == 5
+        peer = rows[c, b]
+        assert peer["first_send"] < peer["last_push"] and peer["timely_peer"] is late
+        assert (peer["first_receipt"] > peer["last_push"]) == late
+        assert report == lineage.inspect(folder, timing=True)
+        reports.append((t["messages"], summary))
+    assert reports[0] == reports[1]
+    duplicate = lineage.inspect(root, pairs=True)
+    assert duplicate["timing"]["status"] == "unknown" and "pairs" not in duplicate["timing"]
+    assert all("pairs" not in t["timing"] for t in duplicate["trials"])
+
+
 def run_checks(rng: random.Random, root: Path) -> None:
     for variant in range(4):
         extra, third = bool(variant & 1), bool(variant & 2)
@@ -259,6 +294,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
     assert sample["without_receipt_at_last_push"] == dict(sends=4, trials=3, positive_sends=1, positive_trials=1)
     _faults(rng, root / "faults")
     _reviews(rng, root / "review-status")
+    _pair_swap(rng, root / "pair-timing")
 
 
 def _faults(rng: random.Random, root: Path) -> None:

@@ -13,6 +13,7 @@ out="$(mktemp -d)"
 make reader OUT="$out/eval-reader.pyz"
 python3 -I "$out/eval-reader.pyz" --version
 python3 -I "$out/eval-reader.pyz" tidegauge audit --demo
+python3 -I "$out/eval-reader.pyz" tidegauge lineage --demo
 python3 -I "$out/eval-reader.pyz" handoff-audit --demo
 ```
 
@@ -29,6 +30,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | You have | Command after `python3 -I "$out/eval-reader.pyz"` | What to look for |
 |---|---|---|
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
+| A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
 | A growing grade file | `batch-status FILE --json` | Completed positions, pending positions and reasons a grade is missing. |
@@ -40,6 +42,25 @@ Use `python3 -I "$out/eval-reader.pyz" --help` to see all offline commands.
 Trust the reader and its inputs. It can run Git as your user. It does not execute recorded agents or rerun a verifier.
 The three HTML views work offline. They can contain private task names and evidence hashes. Use a new output path each time.
 Harbor jobs and Repo Suites recordings have different formats. A Harbor job alone cannot supply a missing Repo Suites event log or Git bundle.
+
+### Which teammate actually acted?
+
+Run `python3 -I "$out/eval-reader.pyz" tidegauge lineage --demo` first.
+The two scripted trials have the same saved reward. The interrupted reviewer has only a copied read.
+The report finds one matched message in the fresh review and none in the interrupted review.
+
+Replace `--demo` with a Harbor job directory, trial directory or consolidated ATIF v2 file.
+Use `--json` for per-seat counts and hashes. Use `--strict` to exit 1 on evidence gaps.
+For multi-agent jobs, the reader follows `seats/<seat>/agent/` within each trial.
+It uses `trajectory.atif.jsonl` once when both versions are present. It reports converted files separately.
+A malformed v2 file stays unreadable. A lone `trajectory.atif-e.jsonl` needs consolidation first.
+A v1-only trace has no comparable v2 lineage. The job's recorded score stays unchanged.
+
+A root agent step excludes copied steps and named delegates. Branches and subagents stay inside their seat.
+The reader matches a unique directed send and read by message, channel, thread and trajectory IDs within one trial.
+Ambiguous, repeated, failed and unaddressed references stay unmatched. Missing references can reflect limited logging.
+A match does not prove that the reader used the message. This check does not validate every ATIF field.
+See the [ATIF v2 specification](https://github.com/harbor-framework/atif/blob/python-v2.0.0/spec/v2.0/SPEC.md).
 
 ## The 4 core commands
 

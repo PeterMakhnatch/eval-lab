@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+from tidegauge import atif_v2 as v2
+from tidegauge import load
+from tidegauge.atif import read_trajectory
+from tidegauge.model import Problem, Trial
+
+HELP = "audit Harbor seats, delegated work, copied steps and message references in ATIF v2"
+DESCRIPTION = """Which seats have their own recorded work?
+Inspect a Harbor job, a trial, or one consolidated ATIF v2 file.
+The reader keeps retries, branches and subagents separate from the Harbor roster.
+A matching send and read is evidence of a shared message reference only.
+Exit 1 with --strict when evidence is missing, ambiguous or interrupted.
+"""
+LIMIT = "Matching message IDs do not establish acceptance, execution or the cause of a reward."
+Row = dict[str, Any]
+MAX_TRIALS = 4096
+MAX_DOCUMENTS = 16384
+MAX_LINKS = 100000
+
+
+def configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("path", nargs="?", type=Path, help="Harbor job, trial or ATIF v2 trajectory file")
+    parser.add_argument("--demo", action="store_true", help="compare a fresh review with a copied review after cancellation")
+    parser.add_argument("--json", action="store_true", help="print counts and source hashes without messages or tool inputs")
+    parser.add_argument("--strict", action="store_true", help="exit 1 if any trial requires inspection")
+
+
+def _details(doc: v2.Document) -> Row:
+    nodes, roots = list(doc.nodes.values()), doc.roots
+    reasons = Counter(n.reason for n in nodes if n.parent)
+    return dict(version=doc.version, sha256=doc.sha256, converted_from=doc.converted_from, sessions=len(doc.sessions),
+                trajectories=len(nodes), roots=len(roots), steps=sum(n.count for n in nodes),
+                copied_steps=sum(n.copies for n in nodes), agent_steps=sum(n.agents for n in nodes),
+                root_agent_steps=sum(n.owned for n in roots), delegated_steps=sum(n.delegates for n in nodes),
+                metered_calls=len(doc.calls), unmetered_calls=doc.unmetered,
+                subagents=reasons["subagent"], retries=reasons["retry"], rewinds=reasons["rewind"],
+                candidates=reasons["candidate"], cancelled=sum(n.status == "cancelled" for n in nodes),
+                external_parents=sum(n.parent is not None and n.parent not in doc.nodes for n in nodes),
+                cancelled_roots=sum(n.status == "cancelled" for n in roots),
+                failed_roots=sum(n.status == "failed" for n in roots), unknown_records=doc.unknown)
+
+
+def _document(path: Path) -> tuple[Row, v2.Document | None]:
+    try:
+        doc = v2.read_document(path)
+    except v2.Invalid as error:
+        return {"problem": str(error)}, None
+    except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+        return {"problem": "unreadable trace"}, None
+    return _details(doc), doc
+
+
+def _seat(trial: Trial, seat: str | None) -> tuple[Row, v2.Document | None]:
+    if seat is not None and (not load.SEAT_NAME.fullmatch(seat) or seat in (".", "..")):
+        return {"problem": "invalid seat"}, None
+    parent = trial.path if seat is None else trial.path / "seats" / seat
+    if seat and not load._has_dir(trial.path / "seats"):
+        return {"problem": "no seat directory"}, None
+    if not load._has_dir(parent) or not load._has_dir(parent / "agent"):
+        return {"problem": "missing agent directory"}, None
+    folder = parent / "agent"
+    v1, native, events = (folder / name for name in (v2.V1, v2.NATIVE, v2.EVENTS))
+    if any(p.is_symlink() for p in (v1, native, events)):
+        return {"problem": "symlink in evidence"}, None
+    if native.is_file():
+        info, doc = _document(native)
+        info.update(v1_also_present=v1.is_file(), events_present=events.is_file())
+        return info, doc
+    legacy = read_trajectory(parent)
+    if legacy is None:
+        return {"problem": "missing trace"}, None
+    if legacy.problem:
+        return {"problem": legacy.problem}, None
+    return dict(version=legacy.schema_version, root_agent_steps=legacy.agent_steps, steps=legacy.n_steps,
+                subagents=legacy.subagents, events_present=events.is_file(), v1_only=True), None
+
+
+def _matches(a: v2.Message, b: v2.Message) -> bool:
+    if a.unusable or b.unusable or not a.message or a.origin == b.origin:
+        return False
+    if b.origin not in a.peers or (b.peers and a.origin not in b.peers):
+        return False
+    return bool(a.channel or a.thread or a.origin in b.peers)
+
+
+def _links(docs: dict[str, v2.Document]) -> Row:
+    locations = Counter(key for doc in docs.values() for key in doc.nodes)
+    single = {a for a, doc in docs.items() if len(doc.roots) == 1}
+    paired: Counter[tuple[str, str]] = Counter()
+    grouped: dict[tuple, list[tuple[str, v2.Message]]] = defaultdict(list)
+    total = ignored = 0
+    for actor, doc in docs.items():
+        one_root = actor in single
+        for m in doc.messages:
+            total += 1
+            if total > MAX_LINKS:
+                raise ValueError("too many message references in one trial")
+            if not m.message or locations[m.origin] != 1 or not one_root or doc.nodes[m.origin].parent:
+                ignored += 1
+            grouped[m.channel, m.thread, m.message].append((actor, m))
+    for entries in grouped.values():
+        sends = [(a, m) for a, m in entries if m.sending]
+        reads = [(a, m) for a, m in entries if not m.sending]
+        if len(sends) != 1 or len(reads) != 1:
+            continue
+        (first, sent), (second, received) = sends[0], reads[0]
+        if first == second or not _matches(sent, received):
+            continue
+        if all(locations[m.origin] == 1 and not docs[a].nodes[m.origin].parent and a in single
+               for a, m in entries):
+            paired[first, second] += 1
+    matched = sum(paired.values())
+    return dict(references=total, matched=matched, unmatched_references=total - 2 * matched,
+                unattributed_references=ignored, seat_pairs=[dict(sender=a, reader=b, count=n)
+                for (a, b), n in sorted(paired.items())])
+
+
+def _flags(row: Row) -> list[str]:
+    result = []
+    if row.get("problem"):
+        return ["unavailable"]
+    if row.get("v1_only"):
+        result.append("v1_only")
+    elif row.get("roots") != 1:
+        result.append("ambiguous_root")
+    if not row.get("root_agent_steps"):
+        result.append("no_root_activity")
+    if row.get("cancelled_roots") or row.get("failed_roots") or row.get("seat_exception"):
+        result.append("interrupted")
+    if row.get("duplicate_trace"):
+        result.append("duplicate_trace")
+    return result
+
+
+def _trial(trial: Trial) -> Row:
+    seats, docs = {}, {}
+    for name in trial.seats or (None,):
+        key = name or "single"
+        data, doc = _seat(trial, name)
+        if doc is not None:
+            docs[key] = doc
+        data["seat_exception"] = bool(name and name in trial.seat_exceptions)
+        seats[key] = data
+    hashes = Counter(doc.sha256 for doc in docs.values())
+    for data in seats.values():
+        data["duplicate_trace"] = hashes[data.get("sha256")] > 1
+        data["flags"] = _flags(data)
+    links = _links(docs)
+    flagged = bool(trial.roster_issues or any(row["flags"] for row in seats.values()))
+    return dict(trial=trial.trial_name, task=trial.task_name, reward=trial.reward, reward_valid=trial.valid,
+                seats=seats, has_roster_issue=bool(trial.roster_issues), messages=links, inspect=flagged)
+
+
+def inspect(path: Path) -> Row:
+    if path.is_symlink() or ".." in path.parts:
+        raise ValueError("use a real file or directory without traversal")
+    if path.is_file():
+        data, _ = _document(path)
+        data["flags"] = _flags(data)
+        return dict(schema="tidegauge.lineage.v1", document=data, inspect=bool(data["flags"]), limitation=LIMIT)
+    if not path.is_dir():
+        raise ValueError("missing Harbor directory or trajectory file")
+    trials, problems, documents = [], 0, 0
+    for index, item in enumerate(load.walk(path)):
+        if index >= MAX_TRIALS * 2:
+            raise ValueError("job exceeds report limits")
+        if isinstance(item, Problem):
+            problems += 1
+        elif isinstance(item, Trial):
+            documents += max(1, len(item.seats))
+            if len(trials) >= MAX_TRIALS or documents > MAX_DOCUMENTS:
+                raise ValueError("too many trials or seats")
+            trials.append(_trial(item))
+    if not trials and not problems:
+        raise ValueError("no Harbor trials found")
+    flagged = sum(t["inspect"] for t in trials)
+    positive = sum(t["inspect"] and t["reward_valid"] and t["reward"] is not None and t["reward"] > 0 for t in trials)
+    return dict(schema="tidegauge.lineage.v1", trials=trials, problems=problems, inspect=bool(flagged or problems),
+                flagged=flagged, flagged_positive=positive, limitation=LIMIT)
+
+
+def _line(data: Row) -> str:
+    if data.get("problem"):
+        return "unavailable " + ascii(data["problem"])
+    tags = ", ".join(data["flags"]) or "recorded"
+    return (f"{ascii(data['version'])}   root steps {data['root_agent_steps']}   subagents {data['subagents']}   "
+            f"retries {data.get('retries', '?')}   copied {data.get('copied_steps', '?')}   {tags}")
+
+
+def _text(report: Row) -> str:
+    if "document" in report:
+        return _line(report["document"]) + "\n" + LIMIT
+    lines = ["Scripted Harbor example" if report.get("demo") else "Harbor trajectory evidence"]
+    for trial in report["trials"]:
+        name = ascii(trial.get("example", trial["trial"]))
+        lines.append(f"{name}   saved reward {trial['reward']}   matched messages {trial['messages']['matched']}")
+        for seat, data in trial["seats"].items():
+            lines.append(f"  {ascii(seat)}   {_line(data)}")
+    lines.append(f"Inspect {report['flagged']} trials, including {report['flagged_positive']} with positive rewards.")
+    lines.append(f"Unreadable or unfinished trials {report['problems']}. Saved scores are unchanged.")
+    return "\n".join([*lines, LIMIT])
+
+
+def run(args: argparse.Namespace) -> int:
+    if bool(args.path) == args.demo:
+        raise ValueError("choose a job, trial, trajectory file or --demo")
+    if args.demo:
+        from tidegauge._lineage_demo import write
+
+        with TemporaryDirectory(prefix="lineage-") as raw:
+            write(Path(raw))
+            report = inspect(Path(raw))
+            report["demo"] = True
+            for trial in report["trials"]:
+                trial["example"] = "copied review" if trial["inspect"] else "fresh review"
+    else:
+        report = inspect(args.path)
+    print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _text(report))
+    return int(args.strict and report["inspect"])

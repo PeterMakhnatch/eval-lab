@@ -4,6 +4,7 @@ from tidegauge.commands import (
     context,
     decompose,
     gate,
+    lineage,
     live,
     plan,
     process,
@@ -22,6 +23,7 @@ COMMANDS = {
     "context": context,
     "decompose": decompose,
     "process": process,
+    "lineage": lineage,
     "live": live,
     "timeline": timeline,
 }

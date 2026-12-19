@@ -219,15 +219,25 @@ def _final_metrics(record: Row) -> None:
 def _parts(parts: list[Row], ids: set[str] | None) -> None:
     for part in parts:
         kind = part.get("type")
+        _require(kind is None or isinstance(kind, str), "invalid content type")
         expected = {"action": "action_id", "text": "text", "reasoning": "reasoning", "data": "data",
                     "image": "source", "video": "source", "audio": "source", "document": "source"}.get(kind)
         keys = set(part).intersection(("text", "reasoning", "action_id", "data", "source"))
         _require(len(keys) <= 1 and (not expected or expected in keys), "invalid content payload")
         if "action_id" in keys:
-            _require(ids is not None and part["action_id"] in ids, "unresolved action")
+            _require(ids is not None and _key(part["action_id"]) in ids, "unresolved action")
+
+
+def _blocked(data: Row, action: Row) -> bool:
+    if "approval" in action and _mapping_field(action, "approval").get("decision") != "approved":
+        return True
+    if any("error" in source or source.get("modified_fields") for source in (data, action)):
+        return True
+    return bool(action.get("errored") or data.get("stop_reason") in ("cancelled", "errored", "timed_out", "refused"))
 
 
 def _canonical(action: Row) -> Row:
+    _key(action.get("name"))
     _parts(_rows(action, "output"), None)
     if "canonical" not in action:
         return {}
@@ -269,8 +279,9 @@ def _message(doc: Document, node: Node, action: Row, delegated: bool) -> None:
     ids = [data.get("message_id")] if sending else data.get("message_ids", [])
     _require(isinstance(ids, list) and len(ids) <= 4096, "invalid message references")
     peers = _participants(data, "recipients" if sending else "senders")
-    own = _mapping(data.get("sender")).get("trajectory_id", node.identity) == node.identity
-    blocked = bool(not own or delegated or action.get("errored") or "error" in action or action.get("modified_fields"))
+    sender = _mapping_field(data, "sender") if "sender" in data else {}
+    own = sender.get("trajectory_id", node.identity) == node.identity and sender.get("name", node.agent) == node.agent
+    blocked = not own or delegated or "identifier" in sender and "trajectory_id" not in sender
     channel = _key(data["channel_id"]) if "channel_id" in data else None
     thread = _key(data["thread_id"]) if "thread_id" in data else None
     _require(len(doc.messages) + max(1, len(ids)) <= 65536, "too many message references")
@@ -291,7 +302,7 @@ def _activity(doc: Document, node: Node, number: int, data: Row, actions: list[R
         else:
             if stamp and (node.last_own is None or node.last_own < stamp):
                 node.last_own = stamp
-            node.complete = any(a.get("name") in COMPLETE_TOOLS and not a.get("errored") and not a.get("error")
+            node.complete = any(a.get("name") in COMPLETE_TOOLS and not _blocked(data, a)
                                 for a in actions)
     ext = _mapping(_mapping(data.get("extensions")).get("com.harborframework.v1"))
     count = _count(ext.get("llm_call_count"))
@@ -327,7 +338,8 @@ def _step(doc: Document, node: Node, data: Row) -> None:
         node.copies += 1
         return
     for action in actions:
-        _message(doc, node, action, data.get("agent_name", node.agent) != node.agent or data["source"] != "agent")
+        delegated = data.get("agent_name", node.agent) != node.agent or data["source"] != "agent"
+        _message(doc, node, action, delegated or _blocked(data, action))
     _activity(doc, node, number, data, actions, content)
 
 
@@ -354,7 +366,7 @@ def _record(doc: Document, row: Row) -> None:
         _node(doc, row, key, session)
         return
     node = doc.nodes.get(key)
-    if node is None or session != node.session:
+    if node is None or (session is not None and session != node.session):
         raise Invalid("unknown trajectory or inconsistent session")
     _step(doc, node, _mapping_field(row, "step"))
 

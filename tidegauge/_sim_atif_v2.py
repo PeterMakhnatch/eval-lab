@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import io
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+from tidegauge import _lineage_demo as demo
+from tidegauge import atif_v2 as v2
+from tidegauge.atif import read_trajectory
+from tidegauge.commands import lineage
+
+SEEDS = (26121901, 26121902, 26121903)
+Row = dict[str, Any]
+
+
+def _raw(rows: list[Row]) -> bytes:
+    return b"".join((json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n").encode() for r in rows)
+
+
+def _doc(rows: list[Row]) -> v2.Document:
+    return v2.read_stream(io.BytesIO(_raw(rows)))
+
+
+def _branches(rng: random.Random, root: Path) -> None:
+    original = demo.example("builder", False)
+    root_step = original[-1]
+    branches: list[Row] = []
+    steps: list[Row] = [root_step]
+    first = rng.randint(1, 2)
+    for i, kind in enumerate(("subagent", "retry", "rewind", "candidate", "continuation")):
+        key = f"child-{i}"
+        delta = kind in ("retry", "rewind", "candidate")
+        node = dict(agent={"name": key}, step_count=1, first_step_id=first if delta else 1,
+                    parent_reason=kind, parent_trajectory_id="builder", parent_steps_excluded=delta)
+        branches.append(dict(type="trajectory", trajectory_id=key, trajectory=node))
+        item = dict(step_id=str(node["first_step_id"]), source="agent", metrics={"input_tokens": str(i + 1)})
+        if kind == "continuation":
+            item.update(original_trajectory_id="builder", original_trajectory_reason=kind)
+        steps.append(dict(type="step", trajectory_id=key, step=item))
+    rng.shuffle(branches)
+    rng.shuffle(steps)
+    expected: list[Row] = [*original[:2], *branches, *steps]
+    doc = _doc(expected)
+    info = doc.summary(root)
+    assert info.subagents == 1 and info.agent_steps == 1 and info.n_steps == 6 and info.root_calls == 1
+    assert len(info.calls) == 5 and info.total_prompt_tokens == 160 and info.total_completion_tokens is None
+    assert len(doc.messages) == 1 and doc.nodes["child-4"].copies == 1
+    expected.insert(1, {"type": "future"})
+    expected[0]["meta"]["schema_version"] = "ATIF-v2.4"
+    assert _doc(expected).unknown == 1
+
+
+def _faults(rng: random.Random) -> None:
+    rows = demo.example("builder", False)
+    header, node, step = rows
+    data = step["step"]
+    tests = [
+        _raw(rows)[:-5], _raw(rows + [node]), _raw([header, step, node]),
+        _raw([header, node, node, step]), _raw([header, header, node, step]),
+        _raw([header, node, {**step, "step": {**data, "step_id": True}}]),
+        _raw([header, node, {**step, "step": {**data, "step_id": "3"}}]),
+        _raw([header, node, {**step, "step": {**data, "actions": []}}]),
+        _raw([header, node, {**step, "step": {**data, "metrics": {"input_tokens": -1}}}]),
+        _raw([header, node, {**step, "step": {**data, "actions": [{"action_id": "a1"}]}}]),
+        _raw([header, {**node, "trajectory": {**node["trajectory"], "parent_steps_excluded": True}}, step]),
+        _raw([header, {**node, "trajectory": {**node["trajectory"], "step_count": 2}}, step]),
+        _raw([header, {**node, "trajectory": {**node["trajectory"], "parent_trajectory_id": "builder"}}, step]),
+        _raw(rows).replace(b'"step_id":1', b'"step_id":2,"step_id":1'),
+        _raw(rows).replace(b'"trajectories"', b'"events"'),
+    ]
+    rng.shuffle(tests)
+    for raw in tests:
+        try:
+            v2.read_stream(io.BytesIO(raw))
+        except v2.Invalid:
+            continue
+        raise AssertionError("invalid v2 stream accepted")
+
+
+def _pair(rng: random.Random) -> None:
+    variants = ["good", "stale", "forward", "rejected", "duplicate", "delegate", "redacted", "wrong_id", "no_target"]
+    rng.shuffle(variants)
+    for fault in variants:
+        a, b = demo.example("builder", False), demo.example("reviewer", fault == "stale")
+        step = a[-1]["step"]
+        act = step["actions"][0]
+        msg = act["canonical"]["message_send"]
+        if fault == "forward":
+            msg["sender"] = {"name": "other"}
+        if fault == "rejected":
+            act["approval"] = {"decision": "rejected", "authority": "policy"}
+        if fault == "duplicate":
+            step["actions"].append({**act, "action_id": "a2"})
+        if fault == "delegate":
+            step["agent_name"] = "other"
+        if fault == "redacted":
+            step["modified_fields"] = {"actions": {"redacted": True}}
+        if fault == "wrong_id":
+            msg["message_id"] = "previous"
+        if fault == "no_target":
+            del msg["recipients"]
+        data = lineage._links({"a": _doc(a), "b": _doc(b)})
+        assert data["matched"] == int(fault == "good"), (fault, data)
+        assert data["references"] == data["unmatched_references"] + 2 * data["matched"]
+
+
+def _files(root: Path) -> None:
+    demo.write(root)
+    out = lineage.inspect(root)
+    assert len(out["trials"]) == 2 and out["flagged_positive"] == out["flagged"] == 1
+    assert sorted(r["messages"]["matched"] for r in out["trials"]) == [0, 1]
+    assert all(row["reward"] == 1.0 and len(row["seats"]) == 2 for row in out["trials"])
+    assert "change-12" not in json.dumps(out)
+    base = root / "control/patch-review__001/seats/builder"
+    agent = base / "agent"
+    (agent / v2.V1).write_text('{"schema_version":"ATIF-v1.8","steps":[]}', encoding="utf-8")
+    trace = read_trajectory(base)
+    assert trace and len(trace.calls) == 1 and trace.path.name == v2.NATIVE
+    rows = demo.example("builder", False)
+    rows[0]["meta"]["extensions"] = {"com.harborframework.harbor": {"converted_from": "ATIF-v1.8"}}
+    (agent / v2.NATIVE).write_bytes(_raw(rows))
+    assert lineage.inspect(agent / v2.NATIVE)["document"]["converted_from"] == "ATIF-v1.8"
+    (agent / v2.NATIVE).write_bytes(_raw(rows)[:-5])
+    trace = read_trajectory(base)
+    assert trace and trace.problem
+    (agent / v2.NATIVE).unlink()
+    trace = read_trajectory(base)
+    assert trace and trace.schema_version == "ATIF-v1.8"
+    (agent / v2.V1).unlink()
+    (agent / v2.EVENTS).write_text('{"type":"event"}\n', encoding="utf-8")
+    trace = read_trajectory(base)
+    assert trace and trace.problem and not trace.calls
+
+
+def run_checks(seed: int, root: Path) -> None:
+    rng = random.Random(seed)
+    _branches(rng, root)
+    _faults(rng)
+    _pair(rng)
+    _files(root / "v2")

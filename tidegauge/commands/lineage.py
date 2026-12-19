@@ -46,6 +46,7 @@ def _details(doc: v2.Document) -> Row:
                 candidates=reasons["candidate"], cancelled=sum(n.status == "cancelled" for n in nodes),
                 external_parents=sum(n.parent is not None and n.parent not in doc.nodes for n in nodes),
                 cancelled_roots=sum(n.status == "cancelled" for n in roots),
+                limited_roots=sum(n.status in v2.LIMITED for n in roots),
                 failed_roots=sum(n.status == "failed" for n in roots), unknown_records=doc.unknown)
 
 
@@ -138,7 +139,7 @@ def _flags(row: Row) -> list[str]:
         result.append("ambiguous_root")
     if not row.get("root_agent_steps"):
         result.append("no_root_activity")
-    if row.get("cancelled_roots") or row.get("failed_roots") or row.get("seat_exception"):
+    if any(row.get(k) for k in ("cancelled_roots", "failed_roots", "limited_roots", "seat_exception")):
         result.append("interrupted")
     if row.get("shared_identity"):
         result.append("shared_identity")

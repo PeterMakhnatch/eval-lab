@@ -21,6 +21,8 @@ MAX_BRANCHES = 4096
 MAX_CALLS = 200_000
 MAX_REF = 2048
 MAX_STEPS = 2**31 - 1
+LIMITED = ("context_limit", "max_steps")
+INTERRUPTED = ("cancelled", "failed", *LIMITED)
 NATIVE = "trajectory.atif.jsonl"
 EVENTS = "trajectory.atif-e.jsonl"
 V1 = "trajectory.json"
@@ -85,10 +87,11 @@ class Node:
     agent: str
     version: str | None
     model: str | None
-    status: str | None
+    declared_status: str | None
     expected: int | None
     first: int
     delta: bool
+    last_status: str = "running"
     count: int = 0
     copies: int = 0
     agents: int = 0
@@ -98,6 +101,10 @@ class Node:
     complete: bool = False
     last_own: datetime | None = None
     action_ids: set[str] = field(default_factory=set)
+
+    @property
+    def status(self) -> str:
+        return self.declared_status if self.declared_status is not None else self.last_status
 
     @property
     def owned(self) -> int:
@@ -155,7 +162,7 @@ class Document:
             continued=any(n.reason in ("continuation", "compaction") for n in nodes),
             subagents=sum(n.reason == "subagent" for n in nodes), agent_steps=sum(n.owned for n in roots),
             last_agent_at=max((n.last_own for n in roots if n.last_own), default=None), last_step_at=self.latest,
-            marked_complete=bool(root and root.complete and root.status not in ("cancelled", "failed")),
+            marked_complete=bool(root and root.complete and root.status not in INTERRUPTED),
             root_calls=root.own_calls if root else None, ambiguous_root=root is None,
             identities=self.identities(), incomplete_metrics=bool(self.unmetered),
             nested_ids=tuple(n.identity for n in nodes if n.parent is not None),
@@ -270,12 +277,21 @@ def _parts(parts: list[Row], ids: set[str] | None) -> None:
             _require(ids is not None and _key(part["action_id"]) in ids, "unresolved action")
 
 
+def _step_status(data: Row) -> str:
+    reason = _text(data.get("stop_reason")) if data["source"] == "agent" else None
+    if reason in ("completed", "cancelled", "context_limit"):
+        return reason
+    if reason in ("max_tokens", "errored", "timed_out", "refused"):
+        return "failed"
+    return "running"
+
+
 def _blocked(data: Row, action: Row) -> bool:
     if "approval" in action and _mapping_field(action, "approval").get("decision") != "approved":
         return True
     if any("error" in source or source.get("modified_fields") for source in (data, action)):
         return True
-    return bool(action.get("errored") or data.get("stop_reason") in ("cancelled", "errored", "timed_out", "refused"))
+    return bool(action.get("errored") or _step_status(data) in INTERRUPTED)
 
 
 def _canonical(action: Row) -> Row:
@@ -384,6 +400,7 @@ def _step(doc: Document, node: Node, data: Row) -> None:
         raise Invalid("noncontiguous step IDs")
     _require(data.get("source") in ("system", "user", "agent"), "invalid step source")
     node.count += 1
+    node.last_status = _step_status(data)
     actions, content = _rows(data, "actions"), _rows(data, "content")
     ids = {_key(a.get("action_id")) for a in actions}
     doc.actions += len(ids)

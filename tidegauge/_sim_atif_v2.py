@@ -376,6 +376,55 @@ def _sessions(rng: random.Random, root: Path) -> None:
         assert row["passed"] and context.trial_report(trial, runs[::-1])["trajectory"] == row["trajectory"]
 
 
+def _lifecycle(rng: random.Random, root: Path) -> None:
+    demo.write(root)
+    trial = root / "control/patch-review__001"
+    path = trial / "seats/reviewer/agent" / v2.NATIVE
+    cases = [
+        ("cancelled", None, "cancelled"), ("completed", None, "completed"), ("tools", None, "running"),
+        ("max_tokens", None, "failed"), ("timed_out", None, "failed"), ("refused", None, "failed"),
+        ("errored", None, "failed"), ("context_limit", None, "context_limit"), (None, None, "running"),
+        ("completed", "max_steps", "max_steps"), ("completed", "context_limit", "context_limit"),
+        ("completed", "failed", "failed"), ("completed", "cancelled", "cancelled"),
+        ("cancelled", "completed", "completed"), ("future", None, "running"), ("user", None, "running"),
+    ]
+    rng.shuffle(cases)
+    for stop, declared, expected in cases:
+        meta, node, turn = demo.example("reviewer", False)
+        trace = node["trajectory"]
+        trace.pop("status")
+        if declared is not None:
+            trace["status"] = declared
+        trace["step_count"] = 2
+        earlier = dict(type="step", trajectory_id="reviewer", step=dict(step_id=1, source="agent", stop_reason="cancelled"))
+        step = turn["step"]
+        step["step_id"] = 2
+        step["actions"].append(dict(action_id="close", name="mark_task_complete"))
+        if stop == "user":
+            turn["step"] = dict(step_id=2, source="user")
+        elif stop is not None:
+            step["stop_reason"] = stop
+        child = dict(agent=dict(name="helper"), parent_trajectory_id="reviewer", parent_reason="subagent")
+        rows = [meta, node, earlier, turn]
+        offset = rng.randint(2, 4)
+        rows[offset:offset] = [dict(type="trajectory", trajectory_id="helper", trajectory=child),
+                               dict(type="step", trajectory_id="helper", step=earlier["step"])]
+        path.write_bytes(_raw(rows))
+        doc = v2.read_document(path)
+        assert doc.nodes["reviewer"].status == expected and doc.nodes["helper"].status == "cancelled"
+        report = lineage.inspect(trial)
+        result = report["trials"][0]
+        seat = result["seats"]["reviewer"]
+        interrupted = expected in ("cancelled", "failed", "max_steps", "context_limit")
+        assert result["reward"] == 1.0 and report["flagged_positive"] == int(interrupted)
+        assert seat["flags"] == (["interrupted"] if interrupted else [])
+        assert seat["cancelled"] == 1 + int(expected == "cancelled")
+        assert seat["limited_roots"] == int(expected in ("max_steps", "context_limit"))
+        usable = stop in (None, "tools", "completed", "future")
+        assert result["messages"]["matched"] == int(usable)
+        assert doc.summary(path).marked_complete == (usable and not interrupted)
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = random.Random(seed)
     _branches(rng, root)
@@ -388,3 +437,4 @@ def run_checks(seed: int, root: Path) -> None:
     _accounting(rng, root / "accounting")
     _agent_system(rng, root / "aliases")
     _sessions(rng, root / "sessions")
+    _lifecycle(rng, root / "lifecycle")

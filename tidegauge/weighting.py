@@ -17,6 +17,9 @@ class _Cell:
     scored: int
     missing: int
 
+    def counts(self) -> dict[str, int]:
+        return {"scored": self.scored, "missing": self.missing}
+
     def mean(self) -> float:
         assert self.scored > 0
         return self.score / self.scored
@@ -72,16 +75,36 @@ def _bounds(left: list[_Cell], right: list[_Cell]) -> list[float]:
             for high in (False, True)]
 
 
-def sensitivity(baseline: Samples, candidate: Samples) -> Report:
-    a, b = _cells(baseline), _cells(candidate)
-    shared = a.keys() & b.keys()
-    names = sorted(t for t in shared if a[t].scored and b[t].scored)
+def _attempted(a: dict[str, _Cell], b: dict[str, _Cell], names: list[str]) -> Report:
     left, right = [a[t] for t in names], [b[t] for t in names]
     x, y = _pool(left), _pool(right)
     report: Report = dict(
-        matched=len(names), baseline=dict(scored=x.scored, missing=x.missing), candidate=dict(scored=y.scored, missing=y.missing),
+        tasks=len(names), baseline=x.counts(), candidate=y.counts(),
+        task_bounds=None, run_bounds=None, missing_as_zero=None,
+    )
+    if not names:
+        return report
+    task = math.fsum(q.limit(False) - p.limit(False) for p, q in zip(left, right, strict=True)) / len(names)
+    run = y.limit(False) - x.limit(False)
+    tasks, runs = _bounds(left, right), _bounds([x], [y])
+    assert tasks[0] - TIE <= task <= tasks[1] + TIE and runs[0] - TIE <= run <= runs[1] + TIE
+    report.update(task_bounds=tasks, run_bounds=runs, missing_as_zero=dict(task_delta=task, run_delta=run))
+    return report
+
+
+def sensitivity(baseline: Samples, candidate: Samples) -> Report:
+    a, b = _cells(baseline), _cells(candidate)
+    shared = sorted(a.keys() & b.keys())
+    names, missing = [], []
+    for key in shared:
+        target = names if a[key].scored and b[key].scored else missing
+        target.append(key)
+    left, right = [a[t] for t in names], [b[t] for t in names]
+    x, y = _pool(left), _pool(right)
+    report: Report = dict(
+        matched=len(names), baseline=x.counts(), candidate=y.counts(), attempted=_attempted(a, b, shared),
         baseline_only=sorted(a.keys() - b.keys()), candidate_only=sorted(b.keys() - a.keys()),
-        no_shared_score=sorted(shared.difference(names)), tie_tolerance=TIE, omissions={},
+        no_shared_score=missing, tie_tolerance=TIE, omissions={},
         task_delta=None, run_delta=None, common_delta=None, task_bounds=None, run_bounds=None, reversal=None,
     )
     if not names:
@@ -116,10 +139,35 @@ def _drivers(data: Report) -> list[str]:
     return lines
 
 
+def _attempted_summary(data: Report) -> list[str]:
+    row = data["attempted"]
+    a, b = row["baseline"], row["candidate"]
+    count = row["tasks"]
+    excluded = (f"Excluded tasks include {len(data['baseline_only'])} attempted only by the first arm "
+                f"and {len(data['candidate_only'])} only by the second.")
+    if not count:
+        return ["The two arms attempted no tasks in common.", excluded]
+    zero = row["missing_as_zero"]
+    low, high = map(_points, row["task_bounds"])
+    lo, hi = map(_points, row["run_bounds"])
+    return [
+        f"Both arms attempted {count} {'task' if count == 1 else 'tasks'} in common. "
+        f"At least one arm lacks a valid score on {len(data['no_shared_score'])} of {count}.",
+        excluded,
+        f"Missing scores across shared attempts, first {a['missing']} of {a['scored'] + a['missing']}, "
+        f"second {b['missing']} of {b['scored'] + b['missing']}.",
+        "Bounds across all shared attempts, second minus first in percentage points. Missing scores range from 0 to 1.",
+        f"Equal task weights {low} to {high}. Pooled trials {lo} to {hi}.",
+        f"Hypothetical scenario with all missing scores set to 0. Equal task weights {_points(zero['task_delta'])}. "
+        f"Pooled trials {_points(zero['run_delta'])}.",
+        "These ranges describe missing scores. They do not measure sampling uncertainty.",
+    ]
+
+
 def summary(data: Report) -> list[str]:
     count = data["matched"]
     if not count:
-        return ["Sensitivity is unavailable. No task has a score on both sides."]
+        return ["The measured difference is unavailable. No task has a score on both sides.", *_attempted_summary(data)]
     a, b = data["baseline"], data["candidate"]
     task, run, common = (_points(data[key]) for key in ("task_delta", "run_delta", "common_delta"))
     low, high = map(_points, data["task_bounds"])
@@ -131,8 +179,7 @@ def summary(data: Report) -> list[str]:
         f"second {b['missing']} of {b['scored'] + b['missing']}.",
         f"Allowing each missing score to range from 0 to 1 gives {low} to {high} with equal task weights "
         f"and {lo} to {hi} with pooled trials.",
-        "These ranges describe missing scores. They do not measure sampling uncertainty.",
     ]
     if data["reversal"]:
         lines[2:2] = _drivers(data)
-    return lines
+    return [*lines, *_attempted_summary(data)]

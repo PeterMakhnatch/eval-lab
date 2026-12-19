@@ -39,7 +39,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--sensitivity",
         action="store_true",
-        help="compare equal task weights with pooled trials and bound missing rewards. "
+        help="compare equal task weights with pooled trials and bound missing rewards on both scored and attempted tasks. "
         "Requires --metric reward, --trials valid, rewards in [0, 1] and distinct trial paths",
     )
     parser.add_argument("--tasks", action="store_true", help="list the tasks where the arms differ most")
@@ -156,6 +156,16 @@ def _notes(report: dict, diff: Callable[[float | None], str], unit: str) -> list
 
 
 def text(report: dict, *, show_tasks: bool = False) -> str:
+    if report["shared_tasks"]:
+        return _measured_text(report, show_tasks)
+    assert report["status"] == "unmeasured"
+    lines = [f"baseline:  {report['baseline']}", f"candidate: {report['candidate']}", "", *summary(report["sensitivity"])]
+    if "reliability" in report:
+        lines.append("No shared scores are available to compare reliability.")
+    return "\n".join(lines)
+
+
+def _measured_text(report: dict, show_tasks: bool) -> str:
     value, diff, unit = value_format(report["metric"])
 
     def interval(pair: list[float] | None) -> str:
@@ -276,7 +286,16 @@ def run(args: argparse.Namespace) -> int:
     passes = pass_rule(args)
     a, b = load(args)
     weights = _sensitivity(a, b) if args.sensitivity else None
-    report = build(a, b, args.metric, args.counting, args.level, args.alpha)
+    if weights is not None and not weights["matched"]:
+        if args.reward_key is not None and not any(t.reward is not None for arm in (a, b) for t in arm.trials):
+            raise ValueError("the arms share no task with a score for the requested --reward-key")
+        report = dict(
+            command="compare", metric=args.metric, trials=str(args.counting),
+            baseline=a.name, candidate=b.name, shared_tasks=0, status="unmeasured",
+            score_baseline=None, score_candidate=None, difference=None,
+        )
+    else:
+        report = build(a, b, args.metric, args.counting, args.level, args.alpha)
     if weights is not None:
         assert weights["matched"] == report["shared_tasks"]
         report["sensitivity"] = weights

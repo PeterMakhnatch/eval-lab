@@ -179,9 +179,16 @@ Equal task weights give each task one vote. Pooling trials gives frequent tasks 
 The common mix uses the average of the two shares of scored trials for each task. It applies those weights to both sides.
 A reversal means that equal task weights and pooled trials give opposite signs. Differences within 1e-12 of zero count as ties.
 
-The ranges assign every missing score on the matched tasks a value from 0 to 1.
+The first ranges assign every missing score on the matched tasks a value from 0 to 1.
 The lowest difference gives every missing trial in A a 1 and every missing trial in B a 0. The highest reverses those assignments.
 No extra trials are assumed. These limits describe the effect of missing results. They do not establish a model or team effect.
+
+Check `sensitivity.attempted` for a second range across every task that both sides attempted.
+This includes shared tasks with no measured reward on one or both sides. Tasks attempted on only one side stay outside both ranges.
+The `missing_as_zero` scenario asks what the difference would be if every missing reward were 0.
+It leaves the recorded scores and the measured comparison unchanged.
+With no scored pair you can still see the range for shared attempts. The measured difference stays unavailable.
+With no shared attempts both ranges are unavailable.
 
 For JSON, add `--json` to the Harbor command or omit `--markdown` from the database command.
 Inspect `sensitivity.omissions` for both estimates after leaving out each matched task. At least 2 matched tasks are needed.

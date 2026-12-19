@@ -200,8 +200,6 @@ def format_compare_md(report: Mapping[str, Any]) -> str:
             "A is first (baseline) and B is second (candidate). Only a reward of 1 counts as a pass.", "",
             *summary(data),
         ])
-        if data["no_shared_score"]:
-            lines.append(f'Of the tasks both modes ran, {len(data["no_shared_score"])} lacked a score in one or both modes.')
     return "\n".join(lines)
 
 
@@ -259,8 +257,12 @@ def _sensitivity_dst(db: Path, base: dict[str, Any]) -> None:
     assert data["baseline_only"] == ["only-a"] and data["candidate_only"] == []
     assert data["no_shared_score"] == ["only-b"] and data["task_bounds"] == [-0.375, -0.25]
     assert data["omissions"]["x"]["task_delta"] == -1 and data["omissions"]["y"]["run_delta"] == 0.5
+    attempted = data["attempted"]
+    assert attempted["tasks"] == 3 and attempted["task_bounds"][0] == -0.25
+    assert math.isclose(attempted["task_bounds"][1], 1 / 6)
     empty = compare_modes(db, "solo", "team", "only-b", sensitivity=True)["sensitivity"]
     assert empty["matched"] == 0 and empty["reversal"] is None and empty["no_shared_score"] == ["only-b"]
+    assert empty["attempted"]["task_bounds"] == [0, 1] and empty["attempted"]["missing_as_zero"]["task_delta"] == 1
     args = ["--db", str(db), "--a", "solo", "--b", "team", "--sensitivity"]
     with redirect_stdout(StringIO()) as out:
         assert main(args) == 0
@@ -268,6 +270,7 @@ def _sensitivity_dst(db: Path, base: dict[str, Any]) -> None:
     with redirect_stdout(StringIO()) as out:
         assert main([*args, "--markdown"]) == 0
     assert out.getvalue().startswith(format_compare_md(base) + "\n\n### Sensitivity")
+    assert out.getvalue().count("At least one arm lacks a valid score on 1 of 3.") == 1
     try:
         compare_modes(db, "team", "team", sensitivity=True)
     except ValueError as exc:

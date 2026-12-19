@@ -17,23 +17,27 @@ def _scores(arm: Samples, tasks: list[str], fill: list[int]) -> tuple[float, flo
     return sum(sum(v) / len(v) for v in rows) / len(rows), sum(map(sum, rows)) / sum(map(len, rows))
 
 
-def _extremes(a: Samples, b: Samples, tasks: list[str]) -> None:
+def _extremes(a: Samples, b: Samples, tasks: list[str], report: dict, *, attempted: bool) -> None:
     counts = [sum(arm[t].count(None) for t in tasks) for arm in (a, b)]
     n = sum(counts)
-    assert n <= 6
+    assert n <= 7
     task, pooled = [], []
     for bits in product((0, 1), repeat=n):
         x, y = _scores(a, tasks, list(bits[:counts[0]]))
         u, v = _scores(b, tasks, list(bits[counts[0]:]))
         task.append(u - x)
         pooled.append(v - y)
-    report = sensitivity(a, b)
-    assert report["matched"] == len(tasks)
+    assert report["tasks" if attempted else "matched"] == len(tasks)
+    for role, arm, missing in zip(("baseline", "candidate"), (a, b), counts, strict=True):
+        scored = sum(len(arm[t]) for t in tasks) - missing
+        assert report[role] == {"missing": missing, "scored": scored}
     for name, values in (("task", task), ("run", pooled)):
         lo, hi = report[name + "_bounds"]
         assert abs(lo - min(values)) < TIE and abs(hi - max(values)) < TIE
-        assert lo - TIE <= report[name + "_delta"] <= hi + TIE
-    assert report["baseline"]["missing"] == counts[0] and report["candidate"]["missing"] == counts[1]
+        if attempted:
+            assert abs(report["missing_as_zero"][name + "_delta"] - values[0]) < TIE
+        else:
+            assert lo - TIE <= report[name + "_delta"] <= hi + TIE
 
 
 def _walk(seed: int) -> None:
@@ -49,8 +53,9 @@ def _walk(seed: int) -> None:
         missed = remaining > 0 and tick % 3 == 0
         arm[rng.choice(tasks)].append(None if missed else rng.choice((0.0, 0.25, 1.0)))
         remaining -= int(missed)
-        _extremes(a, b, tasks)
         result = sensitivity(a, b)
+        _extremes(a, b, tasks, result, attempted=False)
+        _extremes(a, b, [*tasks, "missing"], result["attempted"], attempted=True)
         reverse = sensitivity(b, a)
         assert result["baseline_only"] == ["extra"] and result["candidate_only"] == ["other"]
         assert result["no_shared_score"] == ["missing"] and reverse["reversal"] == result["reversal"]
@@ -70,6 +75,15 @@ def exercise() -> None:
     absent = sensitivity({"a": [None]}, {"a": [1]})
     assert absent["task_delta"] is absent["run_delta"] is absent["reversal"] is None
     assert absent["task_bounds"] is None and "unavailable" in summary(absent)[0]
+    assert absent["attempted"]["task_bounds"] == [0, 1] and absent["attempted"]["missing_as_zero"]["task_delta"] == 1
+    shifted = sensitivity({"a": [0], "b": [None]}, {"a": [1], "b": [0]})
+    assert shifted["task_delta"] == 1 and shifted["attempted"]["task_bounds"] == [0, 0.5]
+    unpaired = sensitivity({"a": [0]}, {"b": [1]})["attempted"]
+    assert unpaired["tasks"] == 0
+    assert unpaired["task_bounds"] is unpaired["run_bounds"] is unpaired["missing_as_zero"] is None
+    both = sensitivity({"a": [None] * MAX_SLOTS}, {"a": [None] * MAX_SLOTS})
+    assert both["matched"] == 0 and both["attempted"]["task_bounds"] == both["attempted"]["run_bounds"] == [-1, 1]
+    assert both["attempted"]["missing_as_zero"] == {"task_delta": 0, "run_delta": 0}
     for cell in ([], [-1.0], [1.01], [math.nan], [math.inf], [0.0] * (MAX_SLOTS + 1)):
         try:
             sensitivity({"a": cell}, {"a": [1]})

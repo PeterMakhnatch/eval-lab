@@ -498,11 +498,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--html", type=Path, help="write a new offline report with filters and evidence")
     mode.add_argument("--delay-candidates", action="store_true", help="list receipt sequences and blocked moves in one run")
+    mode.add_argument("--control-split", action="store_true",
+                      help="separate edit outcomes by saved and replayed score, verifier history and task")
     args = parser.parse_args(argv)
     if args.delay_candidates:
         return _list_delays(args.source, args.json)
     try:
         report, cases = summarize(args.source)
+        if args.control_split:
+            from . import _message_controls
+
+            split = _message_controls.split(report, cases)
+            print(canon(split) if args.json else _message_controls.text(split))
+            return 0
         if args.html is not None:
             from . import _delay_html, _message_html
 

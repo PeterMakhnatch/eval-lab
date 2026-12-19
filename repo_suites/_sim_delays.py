@@ -53,6 +53,14 @@ def _coverage(root: Path, source: Path, seed: int, rng: random.Random) -> None:
         assert source.read_bytes() == data and report["schema"] == "repo_suites.delay-report.v1"
         assert report["limitation"] == message_report.DELAY_NOTE and report["lines"] == 9
         assert report["runs"] == 3 and report["edits"] == len(cases) == 4 and report["duplicate_copies"] == 2
+        code, out, err = sim._cli(str(source), "--control-split", "--json")
+        assert code == 0 and not err
+        controls = json.loads(out)
+        assert controls["runs"] == 3 and controls["recorded_mismatches"] == 1
+        task = controls["by_task"][stable["task"]]
+        flip, = (g for g in task["groups"] if g["stored"] != g["replayed"])
+        assert flip["runs"] == len(flip["control_lines"]) == 1
+        assert flip["edits"][ARM] == dict(measured=2, gained=0, lost=1, changed_lines=[order.index(partial[0]) + 1])
         assert report["conflicting_line_count"] == 0 and not report["conflicting_lines"]
         assert report["transitions"] == {"00": 1, "01": 1, "10": 1, "11": 1}
         assert report["unmeasured"] == 3 and report["reasons"] == {"inbox_would_change": 1, "timeout": 2}

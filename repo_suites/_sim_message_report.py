@@ -273,6 +273,50 @@ def _tag_edit(root: Path, source: Path, seed: int, rng: random.Random) -> None:
         assert not rows and summary["conflicting_line_count"] == 3 and summary["tag_edits"] == 0
 
 
+def _control_split(source: Path, seed: int, rng: random.Random) -> None:
+    base = dict(receipt(f"{seed}-up", "100"), stored_reward=0)
+    tagged = _tagged(base, 1, True)
+    marked = _marked(base)
+    same = dict(receipt(f"{seed}-pass", "111"), historical_verifier_sha256=base["current_verifier_sha256"])
+    down = [dict(receipt(f"{seed}-down-{i}", "010"), stored_reward=1, historical_verifier_sha256=sha256_text(str(i)))
+            for i in range(2)]
+    conflict = receipt(f"{seed}-conflict", "110")
+    other = dict(receipt(f"{seed}-fail", "000"), task="other-task")
+    mix = [base, tagged, marked, tagged, same, *down, other, conflict, dict(conflict, stored_reward=0),
+           dict(base, synthetic_demo=True), missing()]
+    rng.shuffle(mix)
+    for order in (mix, mix[::-1]):
+        raw = _write(source, order)
+        code, out, err = _cli(str(source), "--control-split", "--json")
+        assert code == 0 and not err and source.read_bytes() == raw
+        report = json.loads(out)
+        assert report["schema"] == "repo_suites.message-controls.v1" and report["runs"] == 5
+        assert report["recorded_mismatches"] == 3 and report["conflicting_line_count"] == 2
+        assert report["overlapping_versions"] == 2 and report["duplicate_copies"] == 1
+        assert report["unmeasured"] == report["synthetic_excluded"] == 1
+        groups = {(g["stored"], g["replayed"], g["verifier"]): g for g in report["groups"]}
+        assert len(groups) == 4 and groups[1, 1, "matched"]["runs"] == groups[0, 0, "unknown"]["runs"] == 1
+        assert groups[1, 0, "changed"]["edits"]["without_receives"] == dict(measured=2, lost=0, gained=2)
+        assert groups[0, 1, "unknown"]["edits"]["without_receives"] == dict(measured=1, lost=1, gained=0)
+        task = report["by_task"][base["task"]]
+        assert task["runs"] == 4 and len(task["groups"]) == 4 and task["recorded_mismatches"] == 3
+        assert report["by_task"]["other-task"]["recorded_mismatches"] == 0
+        for g in task["groups"]:
+            assert len(g["control_lines"]) == g["runs"] == 1
+            src = order[g["control_lines"][0] - 1]
+            assert g["historical_verifier_sha256"] == src["historical_verifier_sha256"]
+            if g["verifier"] == "unknown":
+                assert g["edits"]["redacted_text"]["changed_lines"] == []
+                assert g["edits"]["retagged"]["changed_lines"] == [order.index(tagged) + 1]
+        code, text, err = _cli(str(source), "--control-split")
+        assert code == 0 and not err and "3 of 5 runs" in text and "2 of 2 edits gained credit" in text
+    _write(source, [missing()])
+    empty = json.loads(_cli(str(source), "--control-split", "--json")[1])
+    assert empty["runs"] == 0 and empty["groups"] == [] and empty["by_task"] == {}
+    _write(source, [base, dict(same, current_verifier_sha256=sha256_text("other"))])
+    assert _cli(str(source), "--control-split")[0] == 2
+
+
 def _run(root: Path, seed: int) -> None:
     root.mkdir(parents=True)
     rng = random.Random(seed)
@@ -304,6 +348,7 @@ def _run(root: Path, seed: int) -> None:
     _text_edit(root, source, seed)
     _tag_edit(root, source, seed, rng)
     _links(root, source, seed, rng)
+    _control_split(source, seed, rng)
     _write(source, [missing()])
     assert _cli(str(source), "--html", str(root / "empty.html"))[0] == 0
     assert "No distinct, measured runs to compare." in (root / "empty.html").read_text()

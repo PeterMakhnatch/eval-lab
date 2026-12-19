@@ -528,6 +528,19 @@ In the JSON summary, `paired_patterns` has its own order. Read the original grad
 For example, `paired_patterns["110"]` counts those tag-only losses. The ordinary removal patterns use the order above.
 All edits keep the code and other recorded decisions fixed. They cannot predict how the agents would behave without communication.
 
+Before attributing a score change to a message edit, compare the saved score with the unedited replay.
+
+```sh
+python3 -I "$out/eval-reader.pyz" message-report messages.jsonl --control-split
+python3 -I "$out/eval-reader.pyz" message-report messages.jsonl --control-split --json
+```
+
+Read `Saved 0 -> replay 1` as a run that failed when recorded and passed on unedited replay.
+Each group counts edits against the replay score. A missing historical verifier hash appears as `unknown`.
+The JSON groups under `by_task` keep different historical hashes separate.
+`control_lines` gives one input line per distinct run. Each edit lists one `changed_lines` entry per gain or loss.
+Delay files can contain several edits of one run. A score difference alone cannot identify its cause.
+
 To test delivery time, first list the inbox reads in one scored team run. This uses Git and the saved evidence.
 It needs no Docker image or model. Seat numbers follow the original roster.
 

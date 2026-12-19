@@ -42,6 +42,7 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   partner-report FILE [FILE ...]         compare saved teammate swaps and common references
   review-report RECEIPTS.jsonl           summarize a complete review batch
   message-report IMPACT.jsonl           compare the grades after removing message records
+  message-report FILE --control-split   separate edit effects by saved grade, replay grade and verifier history
   message-report --delay-candidates RUN  list eligible receipt delays without regrading
   trace-report TRACES.jsonl              summarize saved review traces and grade reversals
   regrade-diff BEFORE AFTER              compare two files of regrade receipts

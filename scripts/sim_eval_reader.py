@@ -202,6 +202,7 @@ def _messages(app: Path, work: Path, seed: int) -> None:
     rows = [_sim_message_report.receipt(str(seed), "110"), _sim_message_report.missing()]
     original = _sim_message_report._write(source, rows)
     args = ["message-report", str(source)]
+    assert _same(app, work, [*args, "--control-split", "--json"]) == 0
     assert _same(app, work, args) == 0 and _same(app, work, [*args, "--json"]) == 0
     output = work / "messages.html"
     code, text, err = _reader(app, work, [*args, "--json", "--html", str(output)])

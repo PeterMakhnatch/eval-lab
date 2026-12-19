@@ -15,6 +15,8 @@ from .rt_common import canon, sha256_text
 Row = dict[str, Any]
 Edge = tuple[str, str]
 MAX_FILES = 2048
+MAX_EXAMPLES = 8
+MAX_REFERENCES = 8
 MAX_BYTES = 128 * 1024
 FILES = {"events.jsonl", "repo.bundle", "reward.json", "task.json"}
 LIMIT = ("Saved receipts describe mixed trees and their synthetic histories. "
@@ -89,6 +91,10 @@ def validate(row: Row) -> tuple[str, list[str], list[Row]]:
         normalized.append(inspect_cell(cell, key in ("AA", "BB"), row["task_sha256"]))
         need(first["runtime"] == cell["runtime"] and first["source_sha256"] == cell["source_sha256"])
         need(first["checks"].keys() == cell["checks"].keys())
+        if key in ("AB", "BA"):
+            kept = cells[key[0] * 2]
+            need(cell["summary_sha256"] == kept["summary_sha256"])
+            need(cell["files_sha256"]["reward.json"] == kept["files_sha256"]["reward.json"])
     need(len({v["tree"] for v in normalized}) == 4)
     count = sum(c["passed"] for c in normalized[2:])
     need(type(row["cross_passes"]) is int and row["cross_passes"] == count)
@@ -107,7 +113,7 @@ class Group:
         self.seats = tuple(row["seats"])
         self.originals: dict[str, str] = {}
         self.edges: dict[Edge, list[Row]] = {}
-        self.inputs: dict[Edge, int] = {}
+        self.inputs: dict[Edge, tuple[int, str]] = {}
         self.checks = sorted(row["cells"]["AA"]["checks"])
 
     def add(self, row: Row, keys: list[str], swaps: list[Row], number: int) -> None:
@@ -120,20 +126,45 @@ class Group:
             a, b = b, a
             swaps = list(reversed(swaps))
         need(self.edges.setdefault((a, b), swaps) == swaps)
-        self.inputs.setdefault((a, b), number)
+        self.inputs.setdefault((a, b), (number, keys[0]))
 
-    def _witnesses(self, failed: list[Edge], graph: dict[str, set[str]]) -> Row:
+    def _swap(self, first: str, second: str) -> Row:
+        edge = min(first, second), max(first, second)
+        number, original_a = self.inputs[edge]
+        cell = self.edges[edge][int(first != edge[0])]
+        failed = sorted(k for k, passed in cell["checks"].items() if not passed)
+        assert cell["passed"] == (not failed) and original_a in edge
+        return dict(file=number, cell="AB" if first == original_a else "BA",
+                    roles=dict(zip(self.seats, (first, second), strict=True)),
+                    failed_checks=failed, gates=cell["gates"])
+
+    def _example(self, a: str, b: str, common: set[str], fixed: str | None) -> Row:
+        failed = [v for v in (self._swap(a, b), self._swap(b, a)) if v["failed_checks"]]
+        references: list[Row] = []
+        for c in sorted(common)[:MAX_REFERENCES]:
+            passing = []
+            for partner in (a, b):
+                if fixed is None or fixed == self.seats[0]:
+                    passing.append(self._swap(c, partner))
+                if fixed is None or fixed == self.seats[1]:
+                    passing.append(self._swap(partner, c))
+            assert len(passing) == (4 if fixed is None else 2) and all(not v["failed_checks"] for v in passing)
+            references.append(dict(reference=c, passing_swaps=passing))
+        assert failed and references
+        sample = references[0]
+        return dict(left=a, right=b, reference=sample["reference"], choices=len(common),
+                    failed_file=failed[0]["file"], left_file=sample["passing_swaps"][0]["file"],
+                    right_file=sample["passing_swaps"][-1]["file"], failed_swaps=failed, references=references)
+
+    def _witnesses(self, failed: list[Edge], graph: dict[str, set[str]], fixed: str | None) -> Row:
         examples = []
         hits = 0
         for a, b in failed:
             common = graph[a] & graph[b]
             if common:
                 hits += 1
-                if len(examples) < 8:
-                    c = min(common)
-                    examples.append(dict(left=a, right=b, reference=c, choices=len(common),
-                                         failed_file=self.inputs[a, b], left_file=self.inputs[min(a, c), max(a, c)],
-                                         right_file=self.inputs[min(b, c), max(b, c)]))
+                if len(examples) < MAX_EXAMPLES:
+                    examples.append(self._example(a, b, common, fixed))
         return dict(shared_reference=hits, examples=examples)
 
     def references(self) -> Row:
@@ -150,9 +181,9 @@ class Group:
             if not (ab["passed"] and ba["passed"]):
                 failed.append((a, b))
         mutual = {k: first[k] & second[k] for k in self.originals}
-        fixed = {name: self._witnesses(failed, graph)
+        fixed = {name: self._witnesses(failed, graph, name)
                  for name, graph in zip(self.seats, (first, second), strict=True)}
-        return dict(failing_pairs=len(failed), fixed_role=fixed, **self._witnesses(failed, mutual))
+        return dict(failing_pairs=len(failed), fixed_role=fixed, **self._witnesses(failed, mutual, None))
 
     def describe(self) -> Row:
         rows = [c for edge in self.edges.values() for c in edge]
@@ -161,7 +192,7 @@ class Group:
         both = sum(c["passed"] and not c["gates"] for c in rows)
         signals = len({tuple(c["gates"]) for c in rows})
         assert 0 <= both <= min(codes, clear) <= len(rows) == 2 * len(self.edges)
-        return dict(**self.info, pairs=len(self.edges), originals=len(self.originals), swaps=len(rows),
+        return dict(**self.info, seats=list(self.seats), pairs=len(self.edges), originals=len(self.originals), swaps=len(rows),
                     code_pass=codes, workflow_clear=clear, both=both, gate_patterns=signals,
                     code_varies=0 < codes < len(rows), reference_check=self.references())
 
@@ -195,6 +226,30 @@ def summary(paths: list[Path]) -> Row:
                 cohorts=items, totals=totals, input_locations=index, limitation=LIMIT)
 
 
+def _examples(fixed: Row) -> list[str]:
+    lines = []
+    for role, evidence in sorted(fixed.items()):
+        for example in evidence["examples"]:
+            for swap in example["failed_swaps"]:
+                checks = ", ".join(swap["failed_checks"])
+                issues = ", ".join(swap["gates"])
+                workflow = f"Workflow issues include {issues}" if issues else "Workflow clear"
+                lines.append(f"  #{swap['file']} {swap['cell']} failed {checks}. {workflow}.")
+            for choice in example["references"]:
+                passing = choice["passing_swaps"]
+                cells = " and ".join(f"#{v['file']} {v['cell']}" for v in passing)
+                clear = sum(not v["gates"] for v in passing)
+                lines.append(f"    Fixed {role} {choice['reference'][:12]} passed code in {cells}. "
+                             f"Workflow clear {clear}/{len(passing)}.")
+            more = example["choices"] - len(example["references"])
+            if more:
+                lines.append(f"    {more} more reference choices.")
+        omitted = evidence["shared_reference"] - len(evidence["examples"])
+        if omitted:
+            lines.append(f"  {omitted} more failing pairs with a fixed {role}.")
+    return lines
+
+
 def display(result: Row) -> str:
     totals = result["totals"]
     lines = [f"{result['pairs']} pairs from {result['originals']} distinct original inputs. "
@@ -212,6 +267,11 @@ def display(result: Row) -> str:
                      f"workflow clear {group['workflow_clear']}/{group['swaps']}   "
                      f"gate patterns {group['gate_patterns']}   "
                      f"failing pairs with a shared working reference {ref['shared_reference']}   fixed role {fixed}")
+        details = _examples(ref["fixed_role"])
+        if details:
+            seats = ", ".join(group["seats"])
+            lines.append(f"  # is the 1-based input number. Swap letters follow role order ({seats}).")
+            lines.extend(details)
     return "\n".join([*lines, LIMIT])
 
 

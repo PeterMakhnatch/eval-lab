@@ -158,12 +158,13 @@ def _flags(row: Row) -> list[str]:
 
 
 def _trial(trial: Trial, *, timing: bool = False) -> Row:
-    tracker = receipt_timing.Tracker(trial) if timing else None
+    projected = trial.source == receipt_timing.SCHEMA
+    tracker = receipt_timing.Tracker(trial, timing=timing) if timing or projected else None
     seats, docs = {}, {}
     nodes = references = 0
     for name in trial.seats or (None,):
         key = name or "single"
-        observe = partial(tracker.record, key) if tracker and not tracker.reason else None
+        observe = partial(tracker.record, key) if tracker and projected else None
         data, doc = _seat(trial, name, observe=observe)
         if tracker and not tracker.reason and (data.get("v1_also_present") or data.get("events_present")):
             tracker.reason = "ambiguous_trace"
@@ -195,7 +196,10 @@ def _trial(trial: Trial, *, timing: bool = False) -> Row:
     flagged = bool(trial.roster_issues or any(row["flags"] for row in seats.values()))
     result = dict(trial=trial.trial_name, task=trial.task_name, reward=trial.reward, reward_valid=trial.valid,
                   seats=seats, has_roster_issue=bool(trial.roster_issues), messages=links, inspect=flagged)
-    if tracker:
+    if tracker and tracker.review is not None:
+        result["team_falsify"] = tracker.review
+        result["inspect"] = flagged or bool(tracker.review["flags"])
+    if tracker and timing:
         result["timing"] = tracker.finish(docs, links)
     return result
 
@@ -229,6 +233,8 @@ def inspect(path: Path, *, timing: bool = False) -> Row:
     positive = sum(t["inspect"] and t["reward_valid"] and t["reward"] is not None and t["reward"] > 0 for t in trials)
     report = dict(schema="tidegauge.lineage.v1", trials=trials, problems=problems, inspect=bool(flagged or problems),
                   flagged=flagged, flagged_positive=positive, limitation=LIMIT)
+    if any("team_falsify" in trial for trial in trials):
+        report["review_limitation"] = "A completed reviewer process does not establish that a useful check ran."
     if timing:
         report["timing"] = receipt_timing.aggregate(trials, problems)
     return report
@@ -256,6 +262,14 @@ def _timing(row: Row) -> str:
             f"Sent to recipients with no observed push {counts['no_observed_push']}")
 
 
+def _review_line(review: Row) -> str:
+    if "falsifier" not in review:
+        return "  Reviewer status unavailable   invalid_review_status"
+    flags = "   " + ", ".join(review["flags"]) if review["flags"] else ""
+    writers = ", ".join(f"{ascii(name)} {status}" for name, status in review["second_pass"].items())
+    return f"  Reviewer {review['falsifier']}   second pass {writers or 'none recorded'}{flags}"
+
+
 def _text(report: Row) -> str:
     if "document" in report:
         extra = "\n" + _timing(report["timing"]) if "timing" in report else ""
@@ -266,8 +280,12 @@ def _text(report: Row) -> str:
         lines.append(f"{name}   saved reward {trial['reward']}   matched read references {trial['messages']['matched']}")
         for seat, data in trial["seats"].items():
             lines.append(f"  {ascii(seat)}   {_line(data)}")
+        if "team_falsify" in trial:
+            lines.append(_review_line(trial["team_falsify"]))
         if "timing" in trial:
             lines.append(_timing(trial["timing"]))
+    if "review_limitation" in report:
+        lines.append(report["review_limitation"])
     if "timing" in report:
         aggregate = report["timing"]
         if len(report["trials"]) != 1 or report["problems"]:

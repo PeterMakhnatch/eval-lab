@@ -140,6 +140,97 @@ def _inspect(folder: Path, reward: int | None = 1) -> Row:
     return timing
 
 
+def _review_case(rng: random.Random, folder: Path, scenario: str) -> None:
+    result, traces, _ = _job(rng, False, True)
+    declared = "Team-falsify writers share one trajectory across passes."
+    if scenario not in ("legacy", "key_only", "header_only"):
+        result["projection"]["scope"] = declared
+    if scenario not in ("legacy", "key_only"):
+        for rows in traces.values():
+            rows[0]["meta"]["extensions"][NAMESPACE]["scope"] = declared
+    actors = rng.sample(list(traces), len(traces))
+    second = dict.fromkeys(actors, "completed")
+    review: Row = {"falsifier": "completed", "second_pass": second}
+    incomplete = ("timed_out", "failed", "unknown", "not_recorded")
+    if scenario in incomplete:
+        review.update(falsifier=scenario, second_pass={})
+    if scenario == "second_failed":
+        second[actors[-1]] = "failed"
+    if scenario == "second_unknown":
+        second[actors[0]] = "unknown"
+    if scenario == "second_timeout":
+        second[actors[0]] = "timed_out"
+    if scenario == "second_absent":
+        second[actors[-1]] = "not_recorded"
+    if scenario == "bad_map":
+        review["second_pass"] = [PRIVATE]
+    if scenario == "missing_reviewer":
+        del review["falsifier"]
+    if scenario == "truncated":
+        second.pop(actors[-1])
+    if scenario == "foreign_writer":
+        second[PRIVATE] = second.pop(actors[-1])
+    if scenario == "unknown_status":
+        second[actors[0]] = PRIVATE
+    if scenario == "bad_label":
+        review["falsifier"] = [PRIVATE]
+    if scenario == "surplus":
+        review[PRIVATE] = True
+    if scenario == "missing_second":
+        del review["second_pass"]
+    if scenario == "inconsistent":
+        review["falsifier"] = "timed_out"
+    if scenario == "single_pass":
+        review["second_pass"] = {}
+    if scenario not in ("legacy", "missing", "header_only"):
+        result["team_falsify"] = review
+    _write(folder, result, traces)
+    if scenario == "duplicate_key":
+        (folder / "result.json").write_text('{"team_falsify":null,' + json.dumps(result)[1:])
+    flags = ["invalid_review_status"]
+    if scenario in incomplete:
+        flags = ["reviewer_incomplete"]
+    if scenario in ("second_failed", "second_unknown", "second_timeout"):
+        flags = ["second_pass_incomplete"]
+    if scenario in ("complete", "key_only", "single_pass", "legacy"):
+        flags = []
+    _review_check(folder, scenario, review, flags)
+
+
+def _review_check(folder: Path, scenario: str, review: Row, flags: list[str]) -> None:
+    plain = lineage.inspect(folder)
+    timed = lineage.inspect(folder, timing=True)
+    trial, = timed["trials"]
+    assert trial.pop("timing")["status"] == ("unknown" if scenario in ("duplicate_key", "header_only") else "observed")
+    timed.pop("timing")
+    assert timed == plain and trial["reward"] == 1 and trial["reward_valid"]
+    assert trial["messages"]["matched"] == 8 and len(trial["seats"]) == 3
+    assert all(not row["flags"] for row in trial["seats"].values())
+    text = lineage._text(plain)
+    assert PRIVATE not in json.dumps(plain) and PRIVATE not in text
+    assert trial["inspect"] == bool(flags) and plain["flagged_positive"] == int(bool(flags)), scenario
+    if scenario == "legacy":
+        assert "team_falsify" not in trial and "review_limitation" not in plain
+        return
+    assert plain["review_limitation"] in text
+    if flags == ["invalid_review_status"]:
+        assert trial["team_falsify"] == {"flags": flags} and flags[0] in text
+    else:
+        assert trial["team_falsify"] == dict(review, flags=flags)
+        assert review["falsifier"] in text
+        assert all(status in text for status in review["second_pass"].values())
+        assert all(flag in text for flag in flags)
+
+
+def _reviews(rng: random.Random, root: Path) -> None:
+    cases = ["complete", "key_only", "single_pass", "legacy", "timed_out", "failed", "unknown", "not_recorded",
+             "second_failed", "second_unknown", "truncated", "foreign_writer", "unknown_status", "bad_label",
+             "missing", "header_only", "duplicate_key", "missing_second", "inconsistent", "surplus",
+             "bad_map", "missing_reviewer", "second_timeout", "second_absent"]
+    for name in rng.sample(cases, len(cases)):
+        _review_case(rng, root / name, name)
+
+
 def run_checks(rng: random.Random, root: Path) -> None:
     for variant in range(4):
         extra, third = bool(variant & 1), bool(variant & 2)
@@ -167,6 +258,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
     assert sample["reasons"] == {"duplicate_trial": 2} and sum(sample["counts"].values()) == 30
     assert sample["without_receipt_at_last_push"] == dict(sends=4, trials=3, positive_sends=1, positive_trials=1)
     _faults(rng, root / "faults")
+    _reviews(rng, root / "review-status")
 
 
 def _faults(rng: random.Random, root: Path) -> None:

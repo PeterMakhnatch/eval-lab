@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Mapping
 from itertools import groupby
 from typing import Any
 
@@ -37,13 +38,42 @@ def unknown(reason: str) -> Row:
     return dict(status="unknown", reason=reason)
 
 
-def _manifest(trial: Trial) -> tuple[Row, Row]:
-    _require(trial.source == SCHEMA, "not_coordination_projection")
+def _declares_review(meta: Any) -> bool:
+    scope = meta.get("scope") if isinstance(meta, dict) else None
+    return isinstance(scope, str) and "team-falsify" in scope[:2048].lower().replace("_", "-")
+
+
+def _invalid_review() -> Row:
+    return dict(flags=["invalid_review_status"])
+
+
+def _review(raw: Any, mode: str, seats: tuple[str, ...]) -> Row:
+    assert 1 <= len(seats) <= MAX_SEATS
+    if mode != "team" or "falsifier" in seats or {s + "_pass2" for s in seats}.intersection(seats):
+        return _invalid_review()
+    if not isinstance(raw, dict) or len(raw) != 2 or set(raw) != {"falsifier", "second_pass"}:
+        return _invalid_review()
+    reviewer, second = raw["falsifier"], raw["second_pass"]
+    states = ("completed", "failed", "timed_out", "unknown")
+    if reviewer not in (*states, "not_recorded") or not isinstance(second, dict):
+        return _invalid_review()
+    if second and (reviewer != "completed" or len(second) != len(seats) or set(second) != set(seats)):
+        return _invalid_review()
+    if any(status not in states for status in second.values()):
+        return _invalid_review()
+    flags = []
+    if reviewer != "completed":
+        flags.append("reviewer_incomplete")
+    if any(status != "completed" for status in second.values()):
+        flags.append("second_pass_incomplete")
+    return dict(falsifier=reviewer, second_pass={s: second[s] for s in seats if s in second}, flags=flags)
+
+
+def _manifest(trial: Trial, data: Mapping[str, Any]) -> tuple[Row, Row]:
     seats = trial.seats
     _require(1 <= len(seats) <= MAX_SEATS and not trial.roster_issues
              and len(set(seats)) == len(seats), "ambiguous_roster")
     _require(atif.unlisted_seat_logs(trial.path, seats) == (), "ambiguous_roster")
-    data = atif.coordination_result(trial.path)
     _require(data["source"] == SCHEMA and data["trial_name"] == trial.trial_name and
              data["task_name"] == trial.task_name, "trial_mismatch")
     results = data["seat_results"]
@@ -157,13 +187,23 @@ def _classify(sends: dict[str, tuple[str, int]], receipts: dict[str, int], pushe
 
 
 class Tracker:
-    def __init__(self, trial: Trial) -> None:
+    def __init__(self, trial: Trial, *, timing: bool = True) -> None:
         self.trial = trial
+        self.timing = timing
+        self.review: Row | None = None
         self.reason = ""
         self.previous: dict[str, int] = {}
         self.events: dict[int, Event] = {}
         try:
-            self.meta, self.counters = _manifest(self.trial)
+            _require(trial.source == SCHEMA, "not_coordination_projection")
+            data = atif.coordination_result(trial.path)
+            if "team_falsify" in data or _declares_review(data.get("projection")):
+                self.review = _invalid_review()
+            if not timing and self.review is None:
+                return
+            self.meta, self.counters = _manifest(trial, data)
+            if self.review is not None:
+                self.review = _review(data.get("team_falsify"), self.meta["mode"], trial.seats)
             self.actors = {f"{self.trial.trial_name}:{s}": s for s in self.trial.seats}
         except Unknown as exc:
             self.reason = str(exc)
@@ -171,7 +211,11 @@ class Tracker:
             self.reason = "invalid_manifest"
 
     def record(self, seat: str, row: Row, messages: list[atif_v2.Message]) -> None:
-        if self.reason:
+        if self.review is None and self.trial.source == SCHEMA and row["type"] == "meta":
+            extensions = row["meta"].get("extensions")
+            if isinstance(extensions, dict) and _declares_review(extensions.get(NAMESPACE)):
+                self.review = _invalid_review()
+        if self.reason or not self.timing:
             return
         try:
             self._capture(seat, row, messages)

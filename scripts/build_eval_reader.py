@@ -33,7 +33,7 @@ from pathlib import Path
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 LEGAL = ("LICENSE", "NOTICE")
 SHARED = ("batch-status", "handoff-audit", "message-report", "review-report", "trace-report", "regrade-diff")
-GAUGE = ("audit", "handoff-debt", "lineage", "score", "compare", "rank")
+GAUGE = ("audit", "context", "handoff-debt", "lineage", "score", "compare", "rank")
 PROGRAM = "python3 -I " + shlex.quote(sys.argv[0])
 USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
 
@@ -46,6 +46,7 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   tidegauge audit --demo                 compare a synthetic team with a cancelled reviewer to a clean control
   tidegauge handoff-debt RUNS.jsonl      compare views on the same takeover attempts
   tidegauge lineage --demo | JOB         separate root work from copied and delegated ATIF v2 steps
+  tidegauge context JOB --json           inspect prompt, cache and cost coverage across seats
   tidegauge audit|score|compare|rank     read Harbor job directories
   --license                              print the bundled license and any notices
   --version                              print the source commit and archive sha256
@@ -59,6 +60,7 @@ GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
   handoff-debt RUNS.jsonl   compare takeover views with repository only
   lineage --demo | JOB     inspect team activity and shared message references in ATIF v2
   audit JOB [JOB ...]      check saved Harbor trials
+  context JOB [JOB ...]    check usage and separate each trajectory before measuring prompt growth
   score JOB [JOB ...]      estimate scores and error bars
   compare BEFORE AFTER     compare two arms by task
   rank JOB [JOB ...]       rank arms and report uncertainty

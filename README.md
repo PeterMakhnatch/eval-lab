@@ -57,6 +57,11 @@ It uses `trajectory.atif.jsonl` once when both versions are present. It reports 
 A malformed v2 file stays unreadable. A lone `trajectory.atif-e.jsonl` needs consolidation first.
 A v1-only trace has no comparable v2 lineage. The job's recorded score stays unchanged.
 
+Use `tidegauge context JOB --json` to check cost and token coverage separately.
+The estimate of repeated prompt tokens stays within one trajectory and actor. It never compares parent and child prompts.
+A repeated session and trajectory ID across seats can indicate overlapping logs. The reader flags these trials and withholds their totals.
+It also omits per-call estimates for aggregate or incomplete usage. An unpriced trial makes cost per pass unknown.
+
 A root agent step excludes copied steps and named delegates. Branches and subagents stay inside their seat.
 The reader matches a unique directed send and read by message, channel, thread and trajectory IDs within one trial.
 Ambiguous, repeated, failed and unaddressed references stay unmatched. Missing references can reflect limited logging.

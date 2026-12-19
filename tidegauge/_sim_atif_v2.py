@@ -10,7 +10,7 @@ from tidegauge import _lineage_demo as demo
 from tidegauge import atif_v2 as v2
 from tidegauge import health, load
 from tidegauge.atif import read_trajectory
-from tidegauge.commands import lineage
+from tidegauge.commands import context, lineage
 
 SEEDS = (26121901, 26121902, 26121903)
 Row = dict[str, Any]
@@ -171,6 +171,52 @@ def _timeout(rng: random.Random, root: Path) -> None:
             assert not _doc(rows).summary(folder).marked_complete
 
 
+def _accounting(rng: random.Random, root: Path) -> None:
+    root.mkdir()
+    trial = load.parse_trial(root, {"trial_name": "meter", "task_name": "one", "verifier_result": {"reward": 1.0}})
+    rows = demo.example("builder", False)
+    rows[1].update(session_id="same")
+    rows[1]["trajectory"].update(step_count=2)
+    rows[-1]["step"]["metrics"].update(cost_usd=0.25, cache_read_tokens=0, output_tokens=50)
+    second = dict(source="agent", step_id=2, metrics=dict(cost_usd=0.50, output_tokens=50, input_tokens=2000))
+    rows.append(dict(type="step", trajectory_id="builder", step=second))
+    before = _doc(rows).summary(root / "first")
+    base = context.trial_report(trial, [before])
+    assert base["calls"] == 2 and base["cost_usd"] == 0.75 and base["cached_tokens"] is None
+    variants = ["incomplete", "aggregate", "overlap", "interleaved", "zero", "partial"]
+    rng.shuffle(variants)
+    for key in variants:
+        data = json.loads(json.dumps(rows))
+        step = data[-1]["step"]
+        if key == "incomplete":
+            del step["metrics"]["input_tokens"]
+        if key == "aggregate":
+            step["extensions"] = {"com.harborframework.v1": {"llm_call_count": 3}}
+        if key == "interleaved":
+            child = dict(agent={"name": "worker"}, parent_trajectory_id="builder", parent_reason="subagent")
+            data.insert(2, dict(type="trajectory", session_id="same", trajectory_id="worker", trajectory=child))
+            item = dict(step_id=1, source="agent", metrics=dict(input_tokens=150, cost_usd=0))
+            data.insert(-1, dict(type="step", trajectory_id="worker", step=item))
+        if key == "zero":
+            for record in data[2:]:
+                record["step"]["metrics"]["cost_usd"] = 0
+        if key == "partial":
+            del step["metrics"]["cost_usd"]
+        run = _doc(data).summary(root / "second")
+        row = context.trial_report(trial, [run] + ([before] if key == "overlap" else []))
+        if key == "overlap":
+            assert row["trajectory"] == "overlapping-trajectories" and "input_tokens" not in row
+        if key == "interleaved":
+            assert row["fresh_tokens"] == base["fresh_tokens"] + 150 and row["context_drops"] == 0
+        if key in ("incomplete", "aggregate"):
+            assert row["trajectory"] == key + "-call-metrics" and "peak_context" not in row
+            assert row["output_tokens"] == 100 and row["cost_usd"] == 0.75
+        if key == "zero":
+            assert row["cost_usd"] == context.arm_report("nocost", [row])["cost_per_pass"] == 0.0
+        if key == "partial":
+            assert context.arm_report("partial", [base, row])["cost_per_pass"] is None
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = random.Random(seed)
     _branches(rng, root)
@@ -178,3 +224,4 @@ def run_checks(seed: int, root: Path) -> None:
     _pair(rng)
     _files(root / "v2")
     _timeout(rng, root / "deadline")
+    _accounting(rng, root / "accounting")

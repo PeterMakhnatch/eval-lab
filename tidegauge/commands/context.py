@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import statistics
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
@@ -8,7 +9,7 @@ from dataclasses import replace
 from itertools import pairwise
 
 from tidegauge import render
-from tidegauge.atif import Trajectory, read_trajectory
+from tidegauge.atif import Call, Trajectory, read_trajectory
 from tidegauge.audit import SEVERITIES, Finding
 from tidegauge.commands._common import NAME_WIDTH, add_arms, add_task_key, findings_text, load
 from tidegauge.load import _read_regular_json
@@ -17,7 +18,7 @@ from tidegauge.model import Arm, Trial
 DESCRIPTION = """``tidegauge context``: where do the input tokens of an agent run go?
 
 An agent loop sends its whole context again with every model call. This command
-reads the ATIF trajectory of each trial (``agent/trajectory.json``) and splits
+reads the ATIF v1 or consolidated ATIF v2 trajectory of each trial and splits
 the prompt tokens of each call in 2 parts: new tokens (the growth over the call
 before, ``fresh_tokens`` in the JSON report) and re-sent tokens (the rest).
 Context management and prompt caching can reduce only the re-sent part.
@@ -35,16 +36,16 @@ USAGE_TOLERANCE = 0.01
 TWICE_SHARE = 0.9
 TWICE_TOLERANCE = 0.02
 
-HEADERS = "arm,trials,usable,calls,input,peak,re-sent,cached,drops,$/trial,$/pass,s/call"
+HEADERS = "arm,trials,usable,calls,input,peak,re-sent,cached,drops,USD/trial,USD/pass,s/call"
 LEGEND = (
-    "usable   trials whose trajectory gives the prompt tokens of its model calls. Only these are counted",
+    "usable   trials with distinct logs and per-call prompt counts. Price coverage can differ",
     "calls    model calls in the median trial",
     "input    prompt tokens of the median trial, added over its calls",
     "peak     largest prompt of 1 call, in the median trial",
     "re-sent  share of the input tokens that repeat the prompt of the call before. Only growth is new",
     "cached   share of the input tokens that the provider read from its cache",
     "drops    trials where a prompt is less than half of the prompt before: compaction, summary or reset",
-    "$/trial  cost of the median trial. $/pass: cost of all trials divided by the number of passed trials",
+    "USD/trial  median of priced trials. USD/pass requires prices on all trials",
     "s/call   median seconds from 1 call to the next",
     "Token counts are the numbers that the adapter of each agent reports. Adapters do not all count alike.",
 )
@@ -63,25 +64,28 @@ def configure(parser: argparse.ArgumentParser) -> None:
 
 def _sum_run_values(values: Sequence[int | float | None]) -> int | float | None:
     known = [value for value in values if value is not None]
-    return sum(known) if known else None
+    return sum(known) if known and len(known) == len(values) else None
 
 
 def _merge_system_runs(found: Sequence[Trajectory | None]) -> Trajectory | None:
     runs = [run for run in found if run is not None]
     if not runs:
         return None
-    if len(runs) == 1:
+    if len(runs) == 1 and len(found) == 1:
         return runs[0]
     first = runs[0]
     return replace(
         first,
         problem=next((run.problem for run in runs if run.problem), None),
         n_steps=sum(run.n_steps for run in runs),
-        calls=tuple(call for run in runs for call in run.calls),
+        calls=tuple(replace(call, stream=(f"{i}:{key[0]}", key[1])) for i, run in enumerate(runs)
+                    for call in run.calls for key in (call.stream or ("", ""),)),
+        identities=tuple(pair for run in runs for pair in run.identities),
+        incomplete_metrics=len(found) != len(runs) or any(run.incomplete_metrics for run in runs),
         total_prompt_tokens=_sum_run_values([run.total_prompt_tokens for run in runs]),
         total_completion_tokens=_sum_run_values([run.total_completion_tokens for run in runs]),
         total_cached_tokens=_sum_run_values([run.total_cached_tokens for run in runs]),
-        total_cost_usd=_sum_run_values([run.total_cost_usd for run in runs]),
+        total_cost_usd=_sum_run_values([run.total_cost_usd if run else None for run in found]),
         continued=any(run.continued for run in runs),
         subagents=sum(run.subagents for run in runs),
         agent_steps=sum(run.agent_steps for run in runs),
@@ -131,13 +135,27 @@ def state(trajectory: Trajectory | None) -> str:
         return "missing"
     if trajectory.problem:
         return "unreadable"
+    if trajectory.incomplete_metrics:
+        return "incomplete-call-metrics"
+    if any(c.stream is not None and c.llm_calls not in (None, 1) for c in trajectory.calls):
+        return "aggregate-call-metrics"
     return "usable" if trajectory.calls else "no-call-metrics"
 
 
 def trial_state(trial: Trial, found: Sequence[Trajectory | None]) -> str:
     states = [state(trajectory) for trajectory in found]
     needed = [s for seat, s in zip(trial.seats, states, strict=False) if seat in trial.model_seats] or states
-    return next((s for s in ("unreadable", "missing", "no-call-metrics") if s in needed), "usable")
+    for status in ("unreadable", "missing", "no-call-metrics"):
+        if status in needed:
+            return status
+    identifiers = Counter(pair for run in found if run for pair in run.identities)
+    paths = Counter(run.path for run in found if run)
+    if any(count > 1 for count in identifiers.values()) or any(count > 1 for count in paths.values()):
+        return "overlapping-trajectories"
+    for status in ("incomplete-call-metrics", "aggregate-call-metrics"):
+        if status in states:
+            return status
+    return "usable"
 
 
 def usable_runs(found: Sequence[Trajectory | None]) -> list[Trajectory]:
@@ -163,14 +181,28 @@ def p90(values: Sequence[float]) -> float | None:
 
 
 def _whole(parts: Sequence[float | None]) -> float | None:
-    if not all(parts):
+    if not parts or None in parts:
         return None
-    return sum(part for part in parts if part is not None)
+    total = sum(part for part in parts if part is not None)
+    return total if math.isfinite(total) else None
 
 
 def cost_of(trial: Trial, runs: Sequence[Trajectory]) -> float | None:
-    costs = [_whole([call.cost_usd for call in run.calls]) or run.total_cost_usd for run in runs]
-    return _whole(costs) or trial.cost_usd or None
+    costs = []
+    for run in runs:
+        cost = run.total_cost_usd
+        if cost is None and not run.incomplete_metrics:
+            cost = _whole([call.cost_usd for call in run.calls])
+        costs.append(cost)
+    total = _whole(costs)
+    return total if total is not None else trial.cost_usd
+
+
+def _streams(run: Trajectory) -> list[list[Call]]:
+    streams: dict[tuple[str, str] | None, list[Call]] = {}
+    for call in run.calls:
+        streams.setdefault(call.stream, []).append(call)
+    return list(streams.values())
 
 
 def trial_report(trial: Trial, found: Sequence[Trajectory | None]) -> dict:
@@ -182,23 +214,31 @@ def trial_report(trial: Trial, found: Sequence[Trajectory | None]) -> dict:
     }
     if trial.seats:
         row["seats"] = {seat: state(t) for seat, t in zip(trial.seats, found, strict=True)}
+    if row["trajectory"] in ("incomplete-call-metrics", "aggregate-call-metrics"):
+        totals = [run for run in found if run is not None]
+        row["cost_usd"] = _whole([run.total_cost_usd for run in totals])
+        row["output_tokens"] = _whole([run.total_completion_tokens for run in totals])
     if row["trajectory"] != "usable":
+        if trial.cost_usd is not None:
+            row["recorded_cost_usd"] = trial.cost_usd
         return row
     runs = usable_runs(found)
     calls = [call for run in runs for call in run.calls]
-    pairs = [pair for run in runs for pair in pairwise(run.calls)]
+    streams = [stream for run in runs for stream in _streams(run)]
+    pairs = [pair for stream in streams for pair in pairwise(stream)]
     total = sum(call.prompt_tokens for call in calls)
-    firsts = [run.calls[0].prompt_tokens for run in runs]
+    firsts = [stream[0].prompt_tokens for stream in streams]
     fresh = sum(firsts) + sum(max(0, b.prompt_tokens - a.prompt_tokens) for a, b in pairs)
     assert 0 <= fresh <= total
     reported = [call.cached_tokens for call in calls if call.cached_tokens is not None]
-    cached = sum(reported) if reported else None
-    output = [call.completion_tokens for call in calls if call.completion_tokens is not None]
+    cached = sum(reported) if len(reported) == len(calls) else None
+    output = [run.total_completion_tokens if run.root_calls is not None else
+              _whole([call.completion_tokens for call in run.calls]) for run in runs]
     gaps = [(b.timestamp - a.timestamp).total_seconds() for a, b in pairs if a.timestamp and b.timestamp]
     row.update(
         calls=len(calls),
         input_tokens=total,
-        output_tokens=sum(output) if output else None,
+        output_tokens=_whole(output),
         first_context=max(firsts),
         peak_context=max(call.prompt_tokens for call in calls),
         fresh_tokens=fresh,
@@ -217,7 +257,7 @@ def arm_report(name: str, rows: list[dict]) -> dict:
     total = sum(row["input_tokens"] for row in usable)
     resent = total - sum(row["fresh_tokens"] for row in usable)
     cached = [row["cached_tokens"] for row in usable if row["cached_tokens"] is not None]
-    priced = [row for row in usable if row["cost_usd"] is not None]
+    priced = [row for row in rows if row.get("cost_usd") is not None]
     passes = sum(1 for row in priced if row["passed"])
     seconds = [row["seconds_per_call"] for row in usable if row["seconds_per_call"] is not None]
     return {
@@ -230,11 +270,11 @@ def arm_report(name: str, rows: list[dict]) -> dict:
         "peak_context_median": _median([row["peak_context"] for row in usable]),
         "peak_context_p90": p90([row["peak_context"] for row in usable]),
         "resent_share": _ratio(resent, total),
-        "cached_share": _ratio(sum(cached) if cached else None, total),
+        "cached_share": _ratio(sum(cached) if cached and len(cached) == len(usable) else None, total),
         "trials_with_drop": sum(1 for row in usable if row["context_drops"]) if usable else None,
         "trials_with_cost": len(priced),
         "cost_median": _median([row["cost_usd"] for row in priced]),
-        "cost_per_pass": sum(row["cost_usd"] for row in priced) / passes if passes else None,
+        "cost_per_pass": sum(row["cost_usd"] for row in priced) / passes if passes and len(rows) == len(priced) else None,
         "seconds_per_call_median": _median(seconds),
         "per_trial": rows,
     }
@@ -259,7 +299,7 @@ def _coverage_findings(
         yield Finding(
             "trajectory-missing",
             "note",
-            f"{states['missing']} of {len(judged)} trials have no agent/trajectory.json"
+            f"{states['missing']} of {len(judged)} trials have no agent trajectory"
             f"{' for 1 or more seats' if seats else ''}. {NOT_COVERED}",
             name,
             {"count": states["missing"]},
@@ -280,6 +320,14 @@ def _coverage_findings(
                 "paths": [str(t.path) for t in broken[:10]],
             },
         )
+    for code, reason in (
+        ("overlapping-trajectories", "repeat a session and trajectory ID across logs, so calls may overlap"),
+        ("incomplete-call-metrics", "include a call without prompt tokens or an unavailable execution"),
+        ("aggregate-call-metrics", "include a usage entry that does not represent exactly one call"),
+    ):
+        if states[code]:
+            yield Finding(code, "warn", f"{states[code]} of {len(judged)} trials {reason}. {NOT_COVERED}",
+                          name, {"count": states[code]})
     if states["no-call-metrics"]:
         yield Finding(
             "no-call-metrics",
@@ -327,7 +375,7 @@ def _cache_findings(name: str, usable: Sequence[tuple[Trial, list[Trajectory]]])
     pairs = twice = 0
     for _, runs in usable:
         for run in runs:
-            for a, b in pairwise(run.calls):
+            for a, b in (pair for stream in _streams(run) for pair in pairwise(stream)):
                 before, after = a.cached_tokens, b.cached_tokens
                 if not before or not after:
                     continue
@@ -365,7 +413,11 @@ def build(arms: list[Arm]) -> dict:
     reports, findings = [], []
     for arm in arms:
         read = [(trial, read_trial(trial)) for trial in arm.trials]
-        reports.append(arm_report(arm.name, [trial_report(trial, found) for trial, found in read]))
+        report = arm_report(arm.name, [trial_report(trial, found) for trial, found in read])
+        reports.append(report)
+        if 0 < report["trials_with_cost"] < report["trials"]:
+            findings.append(Finding("partial-cost", "warn", "Some trials lack complete pricing. Cost per pass is unknown.",
+                                    arm.name, {"priced": report["trials_with_cost"], "trials": report["trials"]}))
         findings.extend(check_trajectories(arm.name, read))
     return {"command": "context", "arms": reports, "findings": [f.as_dict() for f in findings]}
 

@@ -113,6 +113,11 @@ class Document:
     latest: datetime | None = None
     unknown: int = 0
     unmetered: int = 0
+    extra_outputs: int = 0
+    missing_outputs: bool = False
+    unpriced: bool = False
+    priced: int = 0
+    cost: float = 0.0
     sha256: str = ""
     messages: list[Message] = field(default_factory=list)
     actions: int = 0
@@ -121,23 +126,32 @@ class Document:
     def roots(self) -> list[Node]:
         return [n for n in self.nodes.values() if n.parent is None]
 
+    def identities(self) -> tuple[tuple[str, str], ...]:
+        return tuple((n.session, n.identity) for n in self.nodes.values() if n.session is not None)
+
     def summary(self, path: Path) -> Trajectory:
         nodes, roots = list(self.nodes.values()), self.roots
         root = roots[0] if len(roots) == 1 else None
         measured = self.calls and not self.unmetered
+        output = _total(self.calls, "completion_tokens")
+        if output is not None and not self.missing_outputs and (self.calls or self.unmetered):
+            output += self.extra_outputs
+        else:
+            output = None
         return Trajectory(
             path=path, schema_version=self.version, agent=root.agent if root else None,
             agent_version=root.version if root else None, model=root.model if root else None,
             n_steps=sum(n.count for n in nodes), calls=tuple(self.calls),
             total_prompt_tokens=sum(c.prompt_tokens for c in self.calls) if measured else None,
-            total_completion_tokens=_total(self.calls, "completion_tokens") if measured else None,
+            total_completion_tokens=output,
             total_cached_tokens=_total(self.calls, "cached_tokens") if measured else None,
-            total_cost_usd=_total(self.calls, "cost_usd") if measured else None,
+            total_cost_usd=self.cost if self.priced and not self.unpriced else None,
             continued=any(n.reason in ("continuation", "compaction") for n in nodes),
             subagents=sum(n.reason == "subagent" for n in nodes), agent_steps=sum(n.owned for n in roots),
             last_agent_at=max((n.last_own for n in roots if n.last_own), default=None), last_step_at=self.latest,
             marked_complete=bool(root and root.complete and root.status not in ("cancelled", "failed")),
             root_calls=root.own_calls if root else None, ambiguous_root=root is None,
+            identities=self.identities(), incomplete_metrics=bool(self.unmetered),
         )
 
 
@@ -188,7 +202,8 @@ def _node(doc: Document, row: Row, key: str, session: str | None) -> None:
     )
 
 
-def _call(doc: Document, node: Node, number: int, stamp: datetime | None, metrics: Row, count: int) -> None:
+def _call(doc: Document, node: Node, number: int, stamp: datetime | None, metrics: Row,
+          count: int, stream: str) -> None:
     prompt, output = _count(metrics.get("input_tokens")), _count(metrics.get("output_tokens"))
     cache, write = _count(metrics.get("cache_read_tokens")), _count(metrics.get("cache_write_tokens"))
     reasoning = _count(metrics.get("reasoning_tokens"))
@@ -198,11 +213,19 @@ def _call(doc: Document, node: Node, number: int, stamp: datetime | None, metric
         _require(output is not None and reasoning <= output, "inconsistent output tokens")
     cost = metrics.get("cost_usd")
     _require(cost is None or _valid_cost(cost), "invalid cost")
+    if cost is not None:
+        doc.priced += 1
+        doc.cost += cost
+        _require(math.isfinite(doc.cost), "total cost overflow")
+    elif count or prompt is not None or output is not None:
+        doc.unpriced = True
     if prompt is None:
         doc.unmetered += count
+        doc.extra_outputs += output or 0
+        doc.missing_outputs |= bool(count and output is None)
         return
     _require(len(doc.calls) < MAX_CALLS, "too many calls")
-    doc.calls.append(Call(number, stamp, prompt, output, cache, cost, count))
+    doc.calls.append(Call(number, stamp, prompt, output, cache, cost, count, (node.identity, stream)))
     node.metered += 1
 
 
@@ -324,12 +347,15 @@ def _activity(doc: Document, node: Node, number: int, data: Row, actions: list[R
     if agent and data.get("agent_name", node.agent) == node.agent:
         node.own_calls += count
     if "metrics" in data:
-        _call(doc, node, number, stamp, _mapping_field(data, "metrics"), count)
+        _call(doc, node, number, stamp, _mapping_field(data, "metrics"), count,
+              "agent:" + _key(data.get("agent_name", node.agent)))
     else:
         doc.unmetered += count
+        if count:
+            doc.unpriced = doc.missing_outputs = True
     for action in actions:
         if "metrics" in action:
-            _call(doc, node, number, stamp, _mapping_field(action, "metrics"), 1)
+            _call(doc, node, number, stamp, _mapping_field(action, "metrics"), 1, "action:" + action["action_id"])
 
 
 def _step(doc: Document, node: Node, data: Row) -> None:

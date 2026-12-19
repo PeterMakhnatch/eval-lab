@@ -40,7 +40,8 @@ def _details(doc: v2.Document) -> Row:
                 trajectories=len(nodes), roots=len(roots), steps=sum(n.count for n in nodes),
                 copied_steps=sum(n.copies for n in nodes), agent_steps=sum(n.agents for n in nodes),
                 root_agent_steps=sum(n.owned for n in roots), delegated_steps=sum(n.delegates for n in nodes),
-                metered_calls=len(doc.calls), unmetered_calls=doc.unmetered,
+                metered_records=len(doc.calls), metered_calls=sum(c.llm_calls or 0 for c in doc.calls),
+                unmetered_calls=doc.unmetered,
                 subagents=reasons["subagent"], retries=reasons["retry"], rewinds=reasons["rewind"],
                 candidates=reasons["candidate"], cancelled=sum(n.status == "cancelled" for n in nodes),
                 external_parents=sum(n.parent is not None and n.parent not in doc.nodes for n in nodes),
@@ -135,6 +136,8 @@ def _flags(row: Row) -> list[str]:
         result.append("no_root_activity")
     if row.get("cancelled_roots") or row.get("failed_roots") or row.get("seat_exception"):
         result.append("interrupted")
+    if row.get("shared_identity"):
+        result.append("shared_identity")
     if row.get("duplicate_trace"):
         result.append("duplicate_trace")
     return result
@@ -150,7 +153,9 @@ def _trial(trial: Trial) -> Row:
         data["seat_exception"] = bool(name and name in trial.seat_exceptions)
         seats[key] = data
     hashes = Counter(doc.sha256 for doc in docs.values())
-    for data in seats.values():
+    identities = Counter(key for doc in docs.values() for key in doc.identities())
+    for name, data in seats.items():
+        data["shared_identity"] = name in docs and any(identities[key] > 1 for key in docs[name].identities())
         data["duplicate_trace"] = hashes[data.get("sha256")] > 1
         data["flags"] = _flags(data)
     links = _links(docs)

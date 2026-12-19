@@ -22,6 +22,7 @@ class Call:
     cached_tokens: int | None
     cost_usd: float | None
     llm_calls: int | None = None
+    stream: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,8 @@ class Trajectory:
     marked_complete: bool = False
     root_calls: int | None = None
     ambiguous_root: bool = False
+    identities: tuple[tuple[str, str], ...] = ()
+    incomplete_metrics: bool = False
 
     @property
     def activity_at(self) -> datetime | None:
@@ -129,6 +132,7 @@ def parse_trajectory(path: Path, data: Mapping[str, Any]) -> Trajectory:
     steps = [step for step in steps if isinstance(step, Mapping)] if isinstance(steps, list) else []
     agent, totals = _mapping(data.get("agent")), _mapping(data.get("final_metrics"))
     subagents = data.get("subagent_trajectories")
+    session, identity = _text(data.get("session_id")), _text(data.get("trajectory_id"))
     acted = [step for step in steps if step.get("source") == "agent" and step.get("is_copied_context") is not True]
     return Trajectory(
         path=path,
@@ -145,6 +149,7 @@ def parse_trajectory(path: Path, data: Mapping[str, Any]) -> Trajectory:
         continued=bool(data.get("continued_trajectory_ref")),
         subagents=len(subagents) if isinstance(subagents, list) else 0,
         agent_steps=len(acted),
+        identities=((session, identity),) if session and identity else (),
         last_agent_at=_latest(acted),
         last_step_at=_latest(steps),
         marked_complete=bool(acted) and _completes(acted[-1]),

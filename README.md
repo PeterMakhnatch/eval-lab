@@ -437,6 +437,12 @@ python3 -I "$out/eval-reader.pyz" tidegauge handoff-debt runs.jsonl --checkpoint
 The table pairs each view with repository only at the same checkpoint, successor and attempt.
 It counts gains and losses separately and requires a completed validation report for all four views.
 Use `--json` to inspect missing reports, available pairs and file hashes.
+For each attempt and subgroup, compare `vs_repo` with `available_pairs`.
+The latter needs a completed report for the repository and the named view only.
+An empty patch or a verifier error in a different view can exclude a usable pair from the main table.
+The reader highlights comparisons that switch direction or move into or out of a tie with extra measured pairs.
+It skips that warning when the four-view comparison has no measured groups.
+Each view can have a different set of available pairs. Use the common group to compare several views on the same inputs.
 The checkpoint grade distinguishes preservation from repair. The original worker's eventual outcome is only known in retrospect.
 Several rows can share a task. The counts describe these runs, without establishing what caused a change.
 

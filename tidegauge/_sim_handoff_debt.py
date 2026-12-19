@@ -192,6 +192,37 @@ def _continuity(rng: Random, path: Path, checks: Path) -> None:
     _reference_faults(rng, path, checks, starts[0])
 
 
+def _selection(rng: Random, path: Path, checks: Path) -> None:
+    a, b = _start("qwen", 4, False), _start("gemma", 5, True)
+    checks.write_bytes(_encode([a, b]))
+    base = [*_quartet(a, "qwen", "FFFP"), *_quartet(b, "qwen", "FPFF"),
+            *_quartet(a, "qwen", "PFFF", "r02"), _initial("qwen", "F")]
+    faults = list("BEMTN-")
+    rng.shuffle(faults)
+    for state in faults:
+        extra = [*_quartet(a, "gemma", f"P{state}PF"), *_quartet(a, "devstral", f"PP{state}F")]
+        rows = [*base, *extra]
+        rng.shuffle(rows)
+        path.write_bytes(_encode(rows))
+        r = json.loads(_cli(path, checks, True))["attempts"]
+        block = r["r01"]["strata"]["both_failed"]
+        main = block["vs_repo"]["structured_notes"]
+        pair = block["available_pairs"]["structured_notes"]
+        assert main["paired"] == main["fail_to_pass"] == pair["fail_to_pass"] == 1
+        assert main["pass_to_fail"] == 0 and pair["pass_to_fail"] == 2 and pair["paired"] == 3
+        assert block["available_pairs"]["raw_trace"]["paired"] == 2
+        assert block["available_pairs"]["summary_notes"]["paired"] == 2
+        assert r["r02"]["available_pairs"] == r["r02"]["vs_repo"]
+        assert r["r01"]["strata"]["checkpoint_pass"]["available_pairs"]["structured_notes"]["paired"] == 1
+        assert "1/2 of 3" in _cli(path, checks, False)
+        keep = [r for r in rows if r.get("successor") != "devstral"]
+        path.write_bytes(_encode(keep))
+        assert "1/1 of 2" in _cli(path, checks, False)
+        path.write_bytes(_encode([*base, *_quartet(a, "devstral", f"PPF{state}")]))
+        data = debt.build(path, checks)["attempts"]["r01"]["strata"]["both_failed"]
+        assert data["available_pairs"]["structured_notes"] == main
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = Random(seed)
     folder = root / f"handoff-debt-{seed}"
@@ -224,5 +255,6 @@ def run_checks(seed: int, root: Path) -> None:
     path.write_bytes(_encode(rows))
     assert result["attempts"] == debt.build(path, checks)["attempts"]
     assert "both_failed" not in debt.build(path)["attempts"]["r01"]["strata"]
+    _selection(Random(seed), path, checks)
     _faults(rng, path, checks, base)
     _continuity(rng, path, checks)

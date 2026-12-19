@@ -304,8 +304,10 @@ def _pairs(groups: list[dict[str, str]], view: str) -> Row:
 
 def _complete(groups: Groups) -> Row:
     full = [g for g in groups.values() if all(g.get(v) in MEASURED for v in VIEWS)]
+    available = list(groups.values())
     return {"groups": len(groups), "complete": len(full), "repo_passes": sum(g["repo_only"] == "pass" for g in full),
-            "vs_repo": {v: _pairs(full, v) for v in VIEWS[1:]}}
+            "vs_repo": {v: _pairs(full, v) for v in VIEWS[1:]},
+            "available_pairs": {v: _pairs(available, v) for v in VIEWS[1:]}}
 
 
 def _attempt(groups: Groups, originals: dict[str, str], checkpoints: dict[tuple[str, str], str]) -> Row:
@@ -323,7 +325,6 @@ def _attempt(groups: Groups, originals: dict[str, str], checkpoints: dict[tuple[
         states = [g[v] for g in groups.values() if v in g]
         views[v] = {**_counts(states), "missing_view": len(groups) - len(states)}
     return {**_complete(groups), "views": views,
-            "available_pairs": {v: _pairs(list(groups.values()), v) for v in VIEWS[1:]},
             "strata": {k: _complete(strata[k]) for k in sorted(strata)}}
 
 
@@ -356,6 +357,21 @@ def build(runs: Path, checkpoints: Path | None = None, *, continuity: bool = Fal
     return report
 
 
+def _balance(pair: Row) -> str:
+    return _direction(pair["fail_to_pass"], pair["pass_to_fail"])
+
+
+def _selection(attempt: str, label: str, data: Row) -> list[list[str]]:
+    rows = []
+    for view, shared in data["vs_repo"].items():
+        paired = data["available_pairs"][view]
+        assert data["complete"] == shared["paired"] <= paired["paired"] <= data["groups"]
+        if shared["paired"] and _balance(shared) != _balance(paired):
+            counts = [f"{c['fail_to_pass']}/{c['pass_to_fail']} of {c['paired']}" for c in (shared, paired)]
+            rows.append([attempt, label, view.replace("_", " "), *counts])
+    return rows
+
+
 def text(report: Row) -> str:
     total = report["takeovers"]
     lines = [f"{total['attempted']} takeovers, {total['completed']} completed, {total['unknown']} unknown."]
@@ -363,16 +379,22 @@ def text(report: Row) -> str:
         lines.append(f"{report['missing_views']} missing view records. Use --json for available pairs.")
     if total["reasons"]:
         lines.append("  ".join(f"{k.replace('_', ' ')} {v}" for k, v in total["reasons"].items()))
-    rows = []
+    rows, changes = [], []
     for attempt, block in report["attempts"].items():
         for name, data in [("all", block), *block["strata"].items()]:
+            changes.extend(_selection(attempt, name.replace("_", " "), data))
             cells = data["vs_repo"].values()
             moves = [f"{c['fail_to_pass']}/{c['pass_to_fail']}" for c in cells]
             rows.append([attempt, name.replace("_", " "), data["groups"], data["complete"], data["repo_passes"], *moves])
-    lines += ["", "Only groups with all four official reports completed enter the comparisons.",
+    lines += ["", "The main table requires a completed official report for each of the four views.",
               "View columns show repo fail → view pass / repo pass → view fail. Groups can overlap.",
               render.table(["Try", "Group", "Seen", "Complete", "Repo pass", "Trace", "Summary", "Structured"], rows,
                            right=(2, 3, 4, 5, 6, 7)), LIMIT]
+    if changes:
+        lines += ["", "Including all measured pairs changes which view leads or whether the views tie.",
+                  "Both columns show gains/losses and the number of measured groups.",
+                  "The last column requires only the repository and the named view. Other reports can be missing.",
+                  render.table(["Try", "Group", "View", "All four", "Available pairs"], changes, right=(3, 4))]
     if "continuity" in report:
         lines.extend(_continuity_text(report["continuity"]))
     return "\n".join(lines)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import random
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -239,6 +239,113 @@ def _tag_control(trial: Path, rng: random.Random) -> None:
     replay_checkpoint.write_rows(path, original)
 
 
+def _delay_history(original: list[Row], rng: random.Random) -> list[Row]:
+    a, b = original[0]["data"]["seats"]
+    entries: list[replay_checkpoint.Entry] = []
+    label = rng.choice(["note", "contract"])
+
+    def note(i: int, to: str) -> Row:
+        return {"id": f"m{i}", "kind": label, "text": PRIVATE, "to": to}
+
+    for r in original:
+        ts, kind, data = r["ts"], r["kind"], r["data"]
+        if kind == "send":
+            data = note(3, b)
+        if kind == "recv":
+            data = {"ids": ["m3"]}
+        entries.append((None, ts, kind, r["seat"], data))
+        if kind == "world_started":
+            entries.extend([(None, ts, "send", b, note(1, a)), (None, ts, "send", b, note(2, a)),
+                            (None, ts, "recv", a, {"ids": ["m1", "m2"]})])
+        if kind == "recv":
+            entries.extend([(None, ts, "send", b, note(4, a)), (None, ts, "recv", a, {"ids": ["m4"]}),
+                            (None, ts, "send", b, note(5, a)), (None, ts, "push_denied", a, {})])
+    return replay_checkpoint.chain_rows(entries)
+
+
+def _delay_grades(trial: Path, rows: list[Row], rng: random.Random) -> None:
+    source = replay_checkpoint.load_run(trial)["source"]
+    arms = message_impact.DELAY_ORDER
+    calls: list[list[Row]] = []
+
+    def grade(work: Path, image: str, timeout: int) -> Row:
+        assert timeout == 11 and image == IMAGE and len(calls) < 3
+        calls.append(replay._rows(work / "trial"))
+        if fault == "timeout" and len(calls) == 2:
+            raise TimeoutError
+        passed = not ((fault == "change" and len(calls) == 2) or (fault == "unstable" and len(calls) == 3))
+        return dict(regrade_at._dst_grade(work, passed), stored_reward=1, checks={"ledgerskew": True, "unit": True})
+
+    reads = [r for r in rows if r["kind"] == "recv"]
+    scenarios = [(reads[0], "stable"), (reads[1], "change"), (reads[0], "timeout"), (reads[1], "unstable")]
+    rng.shuffle(scenarios)
+    with patch.object(regrade, "_image", return_value=IMAGE), patch.object(regrade, "_run", side_effect=grade):
+        for read, fault in scenarios:
+            calls.clear()
+            seq, size = read["seq"], len(read["data"]["ids"])
+            cutoff = max(r["seq"] for r in rows if r["kind"] == "push" and r["seat"] == read["seat"])
+            code, result = _cli(trial, "--delay-receipt", str(seq))
+            assert result["schema"] == message_impact.V4 and replay_checkpoint.load_run(trial)["source"] == source
+            assert calls[0] == rows and len(calls) == (2 if fault == "timeout" else 3)
+            edited = calls[1]
+            expected = rows[:seq - 1] + rows[seq:cutoff] + [dict(read, ts=rows[cutoff - 1]["ts"])] + rows[cutoff:]
+            for seen, want in zip(edited, expected, strict=True):
+                assert all(seen[k] == want[k] for k in ("kind", "seat", "ts", "data"))
+            if fault in ("timeout", "unstable"):
+                assert code == 2 and result["reason"] == ("timeout" if fault == "timeout" else "unstable_original_grade")
+                assert "grades" not in result and "delay_receipt" not in result
+                continue
+            assert code == 0 and calls[-1] == rows and set(result["grades"]) == set(arms)
+            assert [result["grades"][k]["grade"] for k in arms] == [1, int(fault == "stable"), 1]
+            assert all(result["grades"][k]["removed_events"] == 0 for k in arms)
+            assert result["sends"] == 5 and result["deliveries"] == 4 and result["receives"] == 3
+            assert result["delay_receipt"] == {
+                "messages": size, "original": dict(receipt_seq=seq, recipient_last_push_seq=cutoff, timely_deliveries=3),
+                "delayed_receipt": dict(receipt_seq=cutoff, recipient_last_push_seq=cutoff - 1, timely_deliveries=3 - size)}
+            assert "recipient's last push" in message_impact._text(result) and message_impact.DELAY_LIMIT in result["limitation"]
+
+
+def _delay_rejections(trial: Path, rows: list[Row], rng: random.Random) -> None:
+    path = trial / "events.jsonl"
+    first, second, last = [r["seq"] for r in rows if r["kind"] == "recv"]
+    a, b = rows[0]["data"]["seats"]
+    pending = next(r for r in rows if r["kind"] == "send" and r["data"]["id"] == "m5")
+    push = next(r for r in rows if r["kind"] == "push")
+    wrong = dict(pending, seat=a, data=dict(pending["data"], to=b))
+    bad = dict(push, data=dict(push["data"], old=push["data"]["new"]))
+    faults: list[tuple[int, Row | None, str]] = [
+        (first - 1, None, "expected_receipt_event"), (last, None, "receipt_already_after_last_push"),
+        (second, wrong, "inbox_would_change"), (first, bad, "invalid_push_history"),
+        (first, dict(push, seat=b), "no_recipient_push"), (first, dict(push, ts=0.0), "invalid_event_time"),
+    ]
+    rng.shuffle(faults)
+    with patch.object(regrade, "_image") as image, patch.object(regrade, "_run") as run:
+        for seq, change, reason in faults:
+            altered = list(rows)
+            if change:
+                altered[change["seq"] - 1] = change
+            events = replay_checkpoint.chain_rows([(None, r["ts"], r["kind"], r["seat"], r["data"]) for r in altered])
+            replay_checkpoint.write_rows(path, events)
+            code, result = _cli(trial, "--delay-receipt", str(seq))
+            assert code == 2 and result["reason"] == reason and "grades" not in result, (reason, result)
+        broken = list(rows)
+        broken[first - 1] = dict(broken[first - 1], seq=first - 1)
+        replay_checkpoint.write_rows(path, broken)
+        code, refused = _cli(trial, "--delay-receipt", str(first))
+        assert code == 2 and refused["reason"] == "invalid_record"
+        replay_checkpoint.write_rows(path, rows)
+        assert message_impact.message_impact(trial, IMAGE, delay_receipt=True)["reason"] == "invalid_receipt_sequence"
+        for extra in (["--demo"], ["--runs", str(trial)], ["--redact-text"], ["--retag"], ["--delay-receipt", "2"]):
+            with redirect_stderr(StringIO()):
+                try:
+                    _cli(trial, "--delay-receipt", str(first), *extra)
+                except SystemExit as error:
+                    assert error.code == 2
+                else:
+                    raise AssertionError(extra)
+        assert not image.called and not run.called
+
+
 def _post_checks(trial: Path) -> None:
     before = message_impact._original(trial)
     calls = 0
@@ -278,4 +385,16 @@ def simulate(root: Path) -> None:
         _text_control(trial, seed)
         _tag_control(trial, rng)
         _post_checks(trial)
+        original = replay._rows(trial)
+        recipient = next(r["seat"] for r in original if r["kind"] == "recv")
+        twice = replay_checkpoint.chain_rows([
+            (None, e["ts"], e["kind"], recipient if e["kind"] == "push" else e["seat"], e["data"]) for e in original])
+        seq = next(e["seq"] for e in twice if e["kind"] == "recv")
+        _, delay = message_impact._delayed(twice, message_impact._state(twice), seq)
+        assert delay["original"]["recipient_last_push_seq"] == len(twice) - 2
+        rows = _delay_history(original, rng)
+        replay_checkpoint.write_rows(trial / "events.jsonl", rows)
+        _delay_grades(trial, rows, rng)
+        _delay_rejections(trial, rows, rng)
+        replay_checkpoint.write_rows(trial / "events.jsonl", original)
         assert replay_checkpoint.load_run(trial)["source"] == source

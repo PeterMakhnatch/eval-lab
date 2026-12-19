@@ -27,6 +27,11 @@ TEXT_ARM = "redacted_text"
 REDACTED = '{"redacted":true}'
 TAG_ARM, TAG_FROM, TAG_TO = "retagged", "contract", "ordinary"
 V3 = "repo_suites.message-impact.v3"
+V4 = "repo_suites.message-impact.v4"
+DELAY_ARM = "delayed_receipt"
+DELAY_ORDER = ("original", DELAY_ARM, "repeat")
+DELAY_LIMIT = ("This tests the verifier on fixed code and actions. "
+               "It cannot show how the agents would have responded to a later receipt.")
 ORDER = (*ARMS[:3], TEXT_ARM, TAG_ARM, ARMS[-1])
 INPUTS = ("mode", "task", "orchestration_mode", "base", "config_sha256", "historical_verifier_sha256",
           "current_verifier_sha256")
@@ -79,11 +84,15 @@ def _state(rows: list[Row]) -> Row:
     return state
 
 
-def _variant(rows: list[Row], state: Row, drop: tuple[str, ...]) -> list[Row]:
-    entries = [(e["seq"], e["ts"], e["kind"], e["seat"], e["data"]) for e in rows if e["kind"] not in drop]
+def _chain(entries: list[replay_checkpoint.Entry]) -> list[Row]:
     edited = replay_checkpoint.chain_rows(entries)
     _need(all(canon([r["ts"], r["kind"], r["seat"], r["data"]]) == canon(parts[1:])
               for r, parts in zip(edited, entries, strict=True)), "other_action_changed")
+    return edited
+
+
+def _variant(rows: list[Row], state: Row, drop: tuple[str, ...]) -> list[Row]:
+    edited = _chain([(e["seq"], e["ts"], e["kind"], e["seat"], e["data"]) for e in rows if e["kind"] not in drop])
     if not drop:
         _need(canon(edited) == canon(rows), "noncanonical_log")
         return edited
@@ -133,6 +142,47 @@ def _tag_summary(rows: list[Row]) -> Row:
 
 def _retagged(rows: list[Row], state: Row) -> list[Row]:
     return _rewrite(rows, state, field="kind", before=TAG_FROM, after=TAG_TO)
+
+
+def _timing(rows: list[Row], state: Row, seq: int) -> Row:
+    _need(1 <= seq <= len(rows) and rows[seq - 1]["kind"] == "recv", "expected_receipt_event")
+    target = rows[seq - 1]["seat"]
+    start = rows[0]["data"]
+    tip = start["base"]
+    last: dict[str, int] = {}
+    for row in rows:
+        if row["kind"] == "push":
+            ref, old, new = replay_checkpoint._push_fields(row)
+            _need(row["seat"] in start["seats"] and ref == replay_checkpoint.MAIN and old == tip
+                  and new not in (old, replay_checkpoint.ZERO_SHA, start["base"]), "invalid_push_history")
+            tip = new
+            last[row["seat"]] = row["seq"]
+    _need(target in last, "no_recipient_push")
+    timely = sum(m["read_seq"] < last.get(m["to"], 0) for m in state["delivered"])
+    return {"receipt_seq": seq, "recipient_last_push_seq": last[target], "timely_deliveries": timely}
+
+
+def _delayed(rows: list[Row], state: Row, seq: int) -> tuple[list[Row], Row]:
+    before = _timing(rows, state, seq)
+    cutoff = before["recipient_last_push_seq"]
+    _need(seq < cutoff, "receipt_already_after_last_push")
+    entries: list[replay_checkpoint.Entry] = [(r["seq"], r["ts"], r["kind"], r["seat"], r["data"]) for r in rows]
+    original, _, kind, seat, data = entries.pop(seq - 1)
+    _need(not any(r["kind"] == "send" and r["data"]["to"] == seat for r in rows[seq:cutoff]), "inbox_would_change")
+    entries.insert(cutoff - 1, (original, rows[cutoff - 1]["ts"], kind, seat, data))
+    edited = _chain(entries)
+    changed = _state(edited)
+    positions = {entry[0]: i for i, entry in enumerate(entries, 1)}
+    expected = dict(state)
+    for queue in ("delivered", "pending"):
+        expected[queue] = [{k: positions[v] if k in ("seq", "read_seq") else v for k, v in msg.items()}
+                           for msg in state[queue]]
+    _need(changed == expected and edited[-1]["entry_hash"] != rows[-1]["entry_hash"], "unexpected_delivery")
+    after = _timing(edited, changed, cutoff)
+    size = len(data["ids"])
+    _need(after["recipient_last_push_seq"] == cutoff - 1
+          and before["timely_deliveries"] - after["timely_deliveries"] == size > 0, "unexpected_delivery")
+    return edited, {"messages": size, "original": before, DELAY_ARM: after}
 
 
 def _events_sha256(rows: list[Row]) -> str:
@@ -198,12 +248,16 @@ def _comparison(base: Row, current: Row, removed: int) -> Row:
             "events_sha256": current["files_sha256"]["events.jsonl"]}
 
 
-def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool, retag: bool) -> None:
+def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool, retag: bool,
+             delay_receipt: int | None) -> None:
     _need(type(timeout) is int and 1 <= timeout <= 300, "invalid_timeout")
     info, rows = _original(run)
     state = _state(rows)
     _need(bool(state["delivered"]), "no_recorded_delivery")
     edits: dict[str, list[Row]] = {}
+    delay = None
+    if delay_receipt is not None:
+        edits[DELAY_ARM], delay = _delayed(rows, state, delay_receipt)
     if redact:
         edits[TEXT_ARM] = _redacted(rows, state)
     tags = _tag_summary(rows) if retag else None
@@ -216,7 +270,8 @@ def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool, ret
     grades: dict[str, Row] = {}
     receipts: dict[str, Row] = {}
     changes = dict(zip(ARMS, REMOVED, strict=True))
-    for arm in (*ARMS[:3], *edits, ARMS[-1]):
+    arms = DELAY_ORDER if delay is not None else (*ARMS[:3], *edits, ARMS[-1])
+    for arm in arms:
         result["failed_arm"] = arm
         edited = edits[arm] if arm in edits else _variant(rows, state, changes[arm])
         receipts[arm] = _grade(run, info, edited, pinned, timeout, arm in ("original", "repeat"))
@@ -234,6 +289,8 @@ def _measure(run: Path, image: str, timeout: int, result: Row, redact: bool, ret
         result["redaction_marker"] = REDACTED
     if tags is not None:
         result["retag"] = tags
+    if delay is not None:
+        result["delay_receipt"] = delay
     result.update(status="compared", reason="complete", task=info["task"], mode=info["mode"],
                   orchestration_mode=info["orchestration_mode"], stored_reward=first["stored_reward"],
                   sends=len(state["pending"]) + len(state["delivered"]), deliveries=len(state["delivered"]),
@@ -250,13 +307,18 @@ def _schema(redact_text: bool, retag: bool) -> str:
     return "repo_suites.message-impact.v2" if redact_text else "repo_suites.message-impact.v1"
 
 
-def message_impact(run: Path, image: str, timeout: int = 90, *, redact_text: bool = False, retag: bool = False) -> Row:
-    result: Row = {"schema": _schema(redact_text, retag),
+def message_impact(run: Path, image: str, timeout: int = 90, *, redact_text: bool = False, retag: bool = False,
+                   delay_receipt: int | None = None) -> Row:
+    delayed = delay_receipt is not None
+    result: Row = {"schema": V4 if delayed else _schema(redact_text, retag),
                    "status": "unmeasured", "reason": "invalid_record",
-                   "limitation": LIMITATION}
+                   "limitation": DELAY_LIMIT if delayed else LIMITATION}
     try:
         _need(type(redact_text) is type(retag) is bool, "invalid_option")
-        _measure(run, image, timeout, result, redact_text, retag)
+        if delay_receipt is not None:
+            _need(type(delay_receipt) is int and 1 <= delay_receipt <= replay.MAX_EVENTS, "invalid_receipt_sequence")
+            _need(not redact_text and not retag, "incompatible_edits")
+        _measure(run, image, timeout, result, redact_text, retag, delay_receipt)
     except Gap as exc:
         result["reason"] = str(exc)
     except (*ERRORS, StopIteration):
@@ -287,13 +349,23 @@ def _text(result: Row) -> str:
         return prefix + f"Unmeasured{where} ({result['reason']}). No grade comparison."
     lines = [prefix + f"{result['task']}  Sends {result['sends']}  Receives {result['receives']}  "
              f"Delivered messages {result['deliveries']}. Executable checks stayed fixed."]
-    for name in ORDER:
+    delay = result.get("delay_receipt")
+    for name in DELAY_ORDER if delay else ORDER:
         if name not in result["grades"]:
             continue
         grade = result["grades"][name]
         lines.append(f"{name:20} grade {grade['grade']}  removed {grade['removed_events']} events  "
                      f"failures {grade['failures']} (+{grade['added']} -{grade['cleared']})")
-    lines.append(_finding(result["grades"]))
+    if delay:
+        a, b = delay["original"], delay[DELAY_ARM]
+        lines.append(f"Moved the inbox drain from event {a['receipt_seq']} to {b['receipt_seq']}. "
+                     f"Messages in the drain {delay['messages']}.")
+        lines.append(f"The recipient's last push was event {a['recipient_last_push_seq']} and is now event "
+                     f"{b['recipient_last_push_seq']}. The drain follows it at the same timestamp.")
+        lines.append(f"Messages received before their recipient's last push changed from "
+                     f"{a['timely_deliveries']} to {b['timely_deliveries']}.")
+    else:
+        lines.append(_finding(result["grades"]))
     if TEXT_ARM in result["grades"]:
         lines.append("The text edit kept sends and receipts. A different grade can reflect a format requirement.")
     if "retag" in result:
@@ -306,13 +378,14 @@ def _text(result: Row) -> str:
         lines.append("The current verifier differs from the recorded verifier.")
     if result["stored_reward"] != result["grades"]["original"]["grade"]:
         lines.append(f"Stored reward {result['stored_reward']:g} differs from the replayed original.")
-    return "\n".join([*lines, LIMITATION])
+    return "\n".join([*lines, result["limitation"]])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites message-impact",
-                                     description="Regrade a closed team run, remove receives, remove all messages, "
-                                                 "then repeat the original. Four baseline Docker grades, no model calls.")
+                                     description="Regrade a closed team run in Docker without model calls. "
+                                                 "By default, remove receives, remove all messages, then repeat "
+                                                 "the original for four grades. A receipt delay uses three grades.")
     parser.add_argument("run", type=Path, nargs="?", help="trusted original recorded team run directory")
     parser.add_argument("--demo", action="store_true", help="use a scripted two-seat ledger handoff")
     parser.add_argument("--redact-text", action="store_true",
@@ -320,12 +393,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--retag", action="store_true",
                         help="separately change only exact contract send tags to ordinary, keeping text and receives. "
                              "Skip this grade if no send qualifies.")
+    parser.add_argument("--delay-receipt", action="append", type=int, metavar="SEQ",
+                        help="for one recorded run, grade the original, move the entire recv at hub sequence SEQ "
+                             "just after its recipient's last push, grade the edit, then repeat the original")
     parser.add_argument("--runs", type=Path, help="batch immediate trials, including unmeasured rows for ineligible runs")
     parser.add_argument("--max-runs", type=int, help="refuse a larger batch before grading")
     parser.add_argument("--out", type=Path, help="new JSONL outside --runs for message-report")
     parser.add_argument("--resume-from", type=Path, help="reuse matching comparisons from a trusted prior batch")
     regrade.add_grade_options(parser)
     args = parser.parse_args(argv)
+    delay = None
+    if args.delay_receipt:
+        if len(args.delay_receipt) != 1 or not 1 <= args.delay_receipt[0] <= replay.MAX_EVENTS:
+            parser.error("--delay-receipt requires one positive hub sequence within the event limit")
+        if args.runs or args.demo or not args.run or args.redact_text or args.retag:
+            parser.error("--delay-receipt requires one recorded run without other edits")
+        delay = args.delay_receipt[0]
     if args.runs is not None:
         from . import message_impact_batch
 
@@ -350,7 +433,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                       "limitation": LIMITATION}
         result["synthetic_demo"] = True
     else:
-        result = message_impact(args.run, args.image, args.timeout, redact_text=args.redact_text, retag=args.retag)
+        result = message_impact(args.run, args.image, args.timeout, redact_text=args.redact_text, retag=args.retag,
+                                delay_receipt=delay)
     print(canon(result) if args.json else _text(result))
     return 0 if result["status"] == "compared" else 2
 

@@ -31,6 +31,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
+| A growing grade file | `batch-status FILE --json` | Completed positions, pending positions and reasons a grade is missing. |
 | Paired review grades | `review-report review-pairs.jsonl --html review.html` | Changed checks behind an unchanged score. |
 | Event-by-event grades | `trace-report traces.jsonl --html timeline.html` | The first passing checkpoint, a reversal or a later broken check. |
 | Message experiments | `message-report messages.jsonl --html messages.html` | Which teams still earn credit when the verifier loses specific message records. |
@@ -170,6 +171,10 @@ Open **Did the tag matter?** in the report. Choose **Tag only** to find original
 In the JSON summary, `paired_patterns` has its own order. Read the original grade, the text edit, then the tag edit.
 For example, `paired_patterns["110"]` counts those tag-only losses. The ordinary removal patterns use the order above.
 All edits keep the code and other recorded decisions fixed. They cannot predict how the agents would behave without communication.
+
+Run `python3 -m repo_suites batch-status PARTIAL.jsonl` while grading a stamped batch.
+Only lines ending in a newline count. Exit 0 includes empty and partial files. Exit 2 means invalid or unreadable input.
+A complete file accounts for every declared position. It cannot confirm a final score or tell you whether a worker is running.
 
 For any of the three batch commands, add `--resume-from PARTIAL.jsonl` and select a **new** output file.
 Use only trusted prior results. Keep the run list, order and options fixed to reuse completed work.

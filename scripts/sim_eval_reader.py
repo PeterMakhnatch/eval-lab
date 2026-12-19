@@ -114,7 +114,7 @@ def _license(app: Path, work: Path, commit: str) -> None:
 def _help(app: Path, work: Path) -> None:
     code, out, _ = _reader(app, work, ["--help"])
     assert code == 0 and "Only open trusted archives" in out and "handoff-audit" in out
-    assert "trace-report" in out and "--license" in out and "review-trace" not in out
+    assert "partner-report" in out and "trace-report" in out and "--license" in out and "review-trace" not in out
     code, gauge, err = _reader(app, work, ["tidegauge", "--help"])
     assert code == 0 and not err and "reader.pyz tidegauge" in gauge
     assert all(command in gauge for command in ("audit", "score", "compare", "rank"))
@@ -122,7 +122,7 @@ def _help(app: Path, work: Path) -> None:
     assert _reader(app, work, ["help", "tidegauge"]) == (code, gauge, err)
     code, out, err = _reader(app, work, ["trace-report"])
     assert code == 2 and not out and "reader.pyz trace-report" in err and "python -m repo_suites" not in err
-    for name in ("message-report", "trace-report", "handoff-audit", "review-report", "regrade-diff", "tidegauge compare"):
+    for name in ("partner-report", "message-report", "trace-report", "handoff-audit", "review-report", "regrade-diff", "tidegauge compare"):
         args = name.split()
         code, text, err = _reader(app, work, [*args, "--help"])
         assert code == 0 and not err and f"reader.pyz {name}" in text, name

@@ -29,6 +29,7 @@ MODULES = {
     "regrade-at": "regrade_at",
     "handoff-audit": "handoff_audit",
     "partner-check": "partner_check",
+    "partner-report": "partner_report",
     "repair-check": "repair_check",
     "repair-view": "repair_view",
     "message-impact": "message_impact",
@@ -88,6 +89,7 @@ SUPPORT = (
     "regrade-at",
     "handoff-audit",
     "partner-check",
+    "partner-report",
     "repair-check",
     "repair-view",
     "message-impact",
@@ -107,7 +109,7 @@ SUPPORT = (
 )
 
 
-OFFLINE = ("repair-view", "batch-status", "handoff-audit", "message-report", "review-report", "trace-report", "verifier-archive", "regrade-diff", "replay-checkpoint", "replay-prepare")
+OFFLINE = ("partner-report", "repair-view", "batch-status", "handoff-audit", "message-report", "review-report", "trace-report", "verifier-archive", "regrade-diff", "replay-checkpoint", "replay-prepare")
 CONTAINER = ("partner-check", "repair-check", "message-impact", "review-impact", "review-trace", "regrade", "regrade-at", "regrade-batch", "docker-smoke")
 SUPPORT_GROUPS = (
     ("Inspect saved evidence offline", OFFLINE),

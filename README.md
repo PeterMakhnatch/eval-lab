@@ -278,6 +278,29 @@ A mixed team never made the recorded agreement. Interpret its checks as compatib
 Two valid protocols can break when combined. A failed swap does not prove either team made a mistake.
 Exit 0 means the comparison finished. Exit 2 leaves the pair unmeasured. The runs stay unchanged.
 
+### Does a shared reference predict compatibility?
+
+Save the JSON output from several `partner-check` runs. Use one receipt per file.
+The report reads them offline. You can pass the same comparison twice, even with the teams reversed.
+
+```sh
+uv run python -m repo_suites partner-report pairs/*.json
+uv run python -m repo_suites partner-report pairs/*.json --json
+```
+
+The report groups matching tasks, workflows, environments and grader versions. Each group counts distinct pairs and both swap directions.
+A single gate pattern means every swap in that group reported the same workflow issues, including an empty list.
+Look for groups where the code outcomes differ and the gate pattern stays constant.
+
+A shared working reference is a third original team that passes both code swaps with each member of a failing pair.
+The separate `fixed_role` counts ask a narrower question. For example, do 2 backends both pass with one reference client?
+A pair can count for both roles. A shared reference never guarantees compatibility between the original teams.
+Use `reference_check.examples` and `input_locations` to trace the originals to a 1-based input number and its AA or BB cell.
+The fields `failed_file`, `left_file` and `right_file` identify the 3 comparisons by input number.
+Examples show at most 8 failing pairs per group. A missing comparison provides no evidence about compatibility.
+An unmeasured file produces exit 2 and stays out of the pair counts. Invalid or conflicting files stop the report without counts.
+The report cannot authenticate a receipt. Use the original runs to reproduce a result.
+
 ### Can the next teammate fix the handoff?
 
 Start with the scripted example. It builds 2 ledger teams from the bundled reference implementations and runs the real verifier in Docker.

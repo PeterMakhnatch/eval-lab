@@ -8,6 +8,7 @@ from typing import Any
 
 from tidegauge import _lineage_demo as demo
 from tidegauge import atif_v2 as v2
+from tidegauge import health, load
 from tidegauge.atif import read_trajectory
 from tidegauge.commands import lineage
 
@@ -134,9 +135,46 @@ def _files(root: Path) -> None:
     assert trace and trace.problem and not trace.calls
 
 
+def _timeout(rng: random.Random, root: Path) -> None:
+    bounds = dict(started_at="2026-12-18T00:00:00Z", finished_at="2026-12-18T00:10:00Z")
+    request = dict(n_input_tokens=10, metadata=dict(api_request_times_msec=[1]))
+    result = dict(config={"participants": [{"seat": "lead"}, {"seat": "peer"}]},
+                  seat_results=[dict(seat="lead", agent_execution=bounds, agent_result=request,
+                                     exception_info={"exception_type": "AgentTimeoutError"}),
+                                dict(seat="peer", agent_execution=bounds, agent_result=request)],
+                  verifier_result={"reward": 1.0}, agent_execution=bounds)
+    folder = root / "seats/lead/agent"
+    folder.mkdir(parents=True)
+    (root / "seats/peer/agent").mkdir(parents=True)
+    variants = ["own", "child", "delegate", "missing", "rejected", "copied"]
+    rng.shuffle(variants)
+    for actor in variants:
+        rows = demo.example("reviewer", actor == "copied")
+        late = dict(step_id=1, source="agent", end_time="2026-12-18T00:09:59Z", metrics=dict(input_tokens=34))
+        if actor == "child":
+            child = dict(parent_trajectory_id="reviewer", parent_reason="subagent", agent=dict(name="child"))
+            rows += [dict(type="trajectory", trajectory_id="child", trajectory=child),
+                     dict(type="step", trajectory_id="child", step=late)]
+        if actor == "own":
+            rows[2]["step"].update(late)
+        if actor == "delegate":
+            rows[2]["step"].update(late, agent_name="helper")
+        if actor == "rejected":
+            rows[2]["step"]["actions"][0].update(approval={"decision": "rejected", "authority": "policy"})
+        (folder / v2.NATIVE).write_bytes(_raw(rows))
+        trial = load.parse_trial(root, result)
+        seat = trial.seat_runs[0]
+        assert seat.calls == 1 and trial.reward == 1.0 and trial.valid
+        assert health.silence(seat, trial) == (1 if actor == "own" else 600)
+        assert health.unmeasured(trial) == (actor != "own")
+        if actor == "rejected":
+            assert not _doc(rows).summary(folder).marked_complete
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = random.Random(seed)
     _branches(rng, root)
     _faults(rng)
     _pair(rng)
     _files(root / "v2")
+    _timeout(rng, root / "deadline")

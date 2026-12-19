@@ -44,6 +44,7 @@ class Trajectory:
     last_agent_at: datetime | None = None
     last_step_at: datetime | None = None
     marked_complete: bool = False
+    root_calls: int | None = None
 
 
 def _amount(value: Any) -> float | None:
@@ -187,6 +188,19 @@ def read_trajectory(
         current = current / part
         if current.is_symlink():
             return Trajectory(path, problem="unreadable: symlink")
+    from tidegauge import atif_v2
+
+    candidate = path if system_path is not None else path.with_name(atif_v2.NATIVE)
+    try:
+        if system_path is None or candidate.name.endswith((".atif.jsonl", ".atif-e.jsonl")):
+            return atif_v2.read_document(candidate).summary(candidate)
+    except FileNotFoundError:
+        if system_path is not None:
+            return None
+    except atif_v2.Invalid as error:
+        return Trajectory(candidate, problem=f"unreadable: {error}")
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        return Trajectory(candidate, problem="unreadable: invalid v2 trajectory")
     try:
         with open(path, encoding="utf-8") as handle:
             if handle.read(len(LFS_HEAD)) == LFS_HEAD:
@@ -194,6 +208,9 @@ def read_trajectory(
             handle.seek(0)
             data = json.load(handle)
     except (FileNotFoundError, NotADirectoryError):
+        events = path.with_name(atif_v2.EVENTS)
+        if system_path is None and (events.is_symlink() or events.is_file()):
+            return Trajectory(events, problem="event stream needs consolidation")
         return None
     except (OSError, ValueError, RecursionError) as error:
         return Trajectory(path, problem=f"unreadable: {type(error).__name__}")

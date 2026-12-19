@@ -205,13 +205,13 @@ def _seat_run(path: Path, record: Mapping[str, Any], config: Mapping[str, Any], 
     seat = replace(seat, exit_code=_exit_code(seat_dir))
     if seat.exception != "AgentTimeoutError" and not (model and calls in (None, 0)):
         return seat
-    if _rfile(seat_dir, "agent", "trajectory.json") is None:
+    if not any(_rfile(seat_dir, "agent", name) for name in ("trajectory.json", "trajectory.atif.jsonl")):
         return seat
     trajectory = read_trajectory(seat_dir)
     if trajectory is None or trajectory.problem:
         return seat
-    if model and calls == 0 and trajectory.calls:
-        calls = len(trajectory.calls)
+    if model and (trajectory.root_calls is not None or calls == 0 and trajectory.calls):
+        calls = trajectory.root_calls if trajectory.root_calls is not None else len(trajectory.calls)
     return replace(
         seat,
         calls=calls if calls is not None else trajectory.agent_steps,

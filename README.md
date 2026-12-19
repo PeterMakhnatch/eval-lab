@@ -300,6 +300,45 @@ A failed check that turns green is a repair. A passing pair can stay untouched, 
 The report separates executable checks from workflow failures. The historical messages and approvals can refer to an older implementation.
 Exit 0 means the comparison finished. Exit 2 leaves it unmeasured. Use only trusted inputs and a local Docker image with Python and Git.
 
+### Give a participant only its part of the problem
+
+Use the 4 ledger combinations to check your handoff harness. Keep the combination label and operator commands away from participants.
+Run each role in a fresh context without checkout or tool access. Give it only the JSON from its command.
+The publisher sees a frozen exporter. Save its plain text reply of at most 300 characters in `brief.txt`.
+The recipient sees an importer and the brief. Omit `--note` for the silent control. The solo integrator sees both files.
+
+```sh
+uv run python -m repo_suites repair-view --fixture AB --view publisher
+uv run python -m repo_suites repair-view --fixture AB --view recipient --note brief.txt
+uv run python -m repo_suites repair-view --fixture AB --view solo
+```
+
+Grade a `KEEP` reply with the first command. For a replacement, inspect the code, save it as `candidate.py` and run the second.
+Use a trusted local image. Only grading runs the submitted code.
+
+```sh
+uv run python -m repo_suites repair-check --fixture AB --image IMAGE
+uv run python -m repo_suites repair-check --fixture AB --image IMAGE --replacement candidate.py --json
+```
+
+Repeat with AA, BA and BB. The first letter selects the exporter. The second selects the importer.
+The original pairs AA and BB pass. Both mixed starts fail. Record the code result and whether a passing start changed.
+The fixtures use public reference code. They can check the harness but cannot measure generalization.
+
+To build inputs from saved runs, name one file for each role. Use the same paths for all views.
+Share up to 8 explicit, unchanged, unowned Markdown or Python files from the task seed.
+
+```sh
+uv run python -m repo_suites repair-view RUN_A RUN_B --view recipient \
+  --publisher-file service/router.py --target service/client.py \
+  --share docs/migration.md --share service/model.py --note brief.txt
+```
+
+The command uses local Git and writes one JSON object to standard output. It excludes run IDs, scores, history and unselected files.
+The 64 KiB limit applies to the JSON before the final newline. A note can end with one optional newline.
+Files and notes can contain private data or reveal the answer. Review the exact output before sharing it.
+Run `repair-check` on the same inputs to confirm both original grades. A view alone cannot certify a pass.
+
 ### Keep the original verifier
 
 A saved reward can disagree with today's regrade. Check the verifier version before attributing that difference to a worker.

@@ -16,6 +16,7 @@ from .rt_common import canon, path_owned, run_git, sha256_text
 
 Row = dict[str, Any]
 SCHEMA = "repo_suites.repair-check.v1"
+FIXTURES = ("AA", "AB", "BA", "BB")
 LIMIT = ("This measures executable checks on a saved combination. "
          "Workflow failures remain separate. A passing edit may still be unnecessary.")
 
@@ -65,7 +66,7 @@ def _verdict(before: bool, after: bool, changed: bool) -> str:
     return "passing_edit" if changed else "preserved"
 
 
-def _measure(result: Row, root: Path, a: pc.Side, b: pc.Side, code: str | None, timeout: int) -> None:
+def _compatible(a: pc.Side, b: pc.Side) -> bool:
     same = a.info["source_sha256"] == b.info["source_sha256"]
     if same:
         pc._need(a.tree == b.tree and all(a.info[k] == b.info[k] for k in pc.MATCH), "inconsistent_controls")
@@ -75,6 +76,11 @@ def _measure(result: Row, root: Path, a: pc.Side, b: pc.Side, code: str | None, 
         closed = replay._rows(side.folder)[-1]["data"]
         pc._need(not spec.hub_config(side.task, "team")["service"] and closed.get("service", {}) == {},
                  "unsupported_service_state")
+    return same
+
+
+def _measure(result: Row, root: Path, a: pc.Side, b: pc.Side, code: str | None, timeout: int) -> None:
+    same = _compatible(a, b)
     target = result["target"]
     if code is not None:
         _check(b, target)
@@ -98,22 +104,37 @@ def _measure(result: Row, root: Path, a: pc.Side, b: pc.Side, code: str | None, 
     result.update(cells=cells, status="compared", reason=status, stage="complete", changed=changed)
 
 
+def _fixture(root: Path, pair: str) -> tuple[Path, Path]:
+    from . import _sim_partner as demo
+
+    pc._need(pair in FIXTURES, "invalid_fixture")
+    left = demo._trial(root / "first", pair[0], False)
+    right = left if pair[0] == pair[1] else demo._trial(root / "second", pair[1], True)
+    return left, right
+
+
 def _demo(root: Path) -> tuple[Path, Path, str, str]:
     from . import _sim_partner as demo
 
-    left = demo._trial(root / "first", "A", False)
-    right = demo._trial(root / "second", "B", True)
+    left, right = _fixture(root, "AB")
     [(target, code)] = demo.GOLD["A"][demo.TASK.seats[1]].items()
     return left, right, target, code
 
 
 def repair_check(left: Path | None, right: Path | None, image: str, timeout: int, *, demo: bool,
-                 target: str | None, replacement: Path | None) -> Row:
+                 target: str | None, replacement: Path | None, fixture: str | None = None) -> Row:
     result: Row = dict(schema=SCHEMA, stage="inputs", status="unmeasured", reason="invalid_record", demo=demo, limitation=LIMIT)
     try:
         pc._need(__debug__ and 1 <= timeout <= 300, "unsupported_runtime_or_timeout")
         with TemporaryDirectory(prefix="rs-repair-") as raw:
             root = Path(raw)
+            if fixture is not None:
+                from .suite_wire_data import IMPORT_PATH
+
+                pc._need(not demo and left is None and right is None and target is None, "unexpected_inputs")
+                left, right = _fixture(root, fixture)
+                target = IMPORT_PATH if replacement is not None else None
+                result["fixture"] = fixture
             if demo:
                 pc._need(left is None and right is None and target is None and replacement is None, "unexpected_inputs")
                 left, right, target, code = _demo(root)
@@ -152,12 +173,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("left", nargs="?", type=Path, help="run supplying the first role")
     parser.add_argument("right", nargs="?", type=Path, help="run supplying the second role")
     parser.add_argument("--demo", action="store_true", help="grade a scripted repair on the ledger task")
+    parser.add_argument("--fixture", choices=FIXTURES, help="grade KEEP or --replacement against a ledger combination")
     parser.add_argument("--target", help="existing Python path owned by the second role")
     parser.add_argument("--replacement", type=Path, help="local file with complete replacement source")
     regrade.add_grade_options(parser)
     args = parser.parse_args(argv)
     row = repair_check(args.left, args.right, args.image, args.timeout, demo=args.demo, target=args.target,
-                       replacement=args.replacement)
+                       replacement=args.replacement, fixture=args.fixture)
     print(canon(row) if args.json else _text(row))
     return 0 if row["status"] == "compared" else 2
 

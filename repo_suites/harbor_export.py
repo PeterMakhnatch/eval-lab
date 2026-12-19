@@ -17,6 +17,7 @@ MAX_DEPTH = 16
 MAX_REPORT_BYTES = 16 << 20
 TOKEN_KEYS = ("tokens_in", "tokens_out")
 REPORT_NAMES = ("summary.json", "report.json")
+DEFAULT_EVENT_LIMIT = 20_000
 
 
 def _report_path(directory: Path) -> Path | None:
@@ -208,10 +209,22 @@ def _write_trial(trial: Path, result: Mapping[str, Any], trajectory: Mapping[str
                 handle.write(text)
 
 
-def export_run(run_dir: Path, out_dir: Path, max_events: int = 20000) -> dict[str, Any]:
+def _native_report(run_dir: Path) -> dict[str, Any]:
+    report_path = _report_path(run_dir)
+    if report_path is None:
+        raise ValueError("missing native report")
+    return _read_report(report_path)
+
+
+def export_run(run_dir: Path, out_dir: Path, max_events: int = DEFAULT_EVENT_LIMIT, *, atif_v2: bool = False) -> dict[str, Any]:
     assert isinstance(run_dir, Path) and isinstance(out_dir, Path)
     assert 0 < max_events <= rt_common.MAX_ROWS, max_events
     run_dir = run_dir.resolve()
+    if atif_v2:
+        from . import harbor_v2
+
+        summary = harbor_v2.export([run_dir], out_dir, _native_report, max_events, MAX_SEATS, skip_roster_mismatch=False)
+        return summary["trials"][0]
     report_path = _report_path(run_dir)
     assert report_path is not None, run_dir
     report = _read_report(report_path)
@@ -264,12 +277,22 @@ def _discover(target: Path, limit: int, out_dir: Path) -> list[Path]:
     return sorted(found)
 
 
-def export_target(target: Path, out_dir: Path, limit: int = 200) -> dict[str, Any]:
+def export_target(target: Path, out_dir: Path, limit: int = 200, *, atif_v2: bool = False,
+                  skip_roster_mismatch: bool = False) -> dict[str, Any]:
     assert isinstance(target, Path) and isinstance(out_dir, Path)
     assert 0 < limit <= MAX_RUNS, limit
+    if skip_roster_mismatch and not atif_v2:
+        raise ValueError("--skip-roster-mismatch requires --atif-v2")
+    if atif_v2 and (out_dir.is_symlink() or out_dir.resolve().is_relative_to(target.resolve())):
+        raise ValueError("use a separate export directory")
     target, out_dir = target.resolve(), out_dir.resolve()
     assert target != out_dir, target
     runs = _discover(target, limit, out_dir)
+    if atif_v2:
+        from . import harbor_v2
+
+        return harbor_v2.export(runs, out_dir, _native_report, DEFAULT_EVENT_LIMIT, MAX_SEATS,
+                                skip_roster_mismatch=skip_roster_mismatch)
     if len({run.name for run in runs}) != len(runs):
         raise ValueError("native run directory names must be unique within an export")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -280,6 +303,11 @@ def export_target(target: Path, out_dir: Path, limit: int = 200) -> dict[str, An
 def format_export_md(summary: Mapping[str, Any]) -> str:
     trials = summary["trials"]
     assert isinstance(trials, list) and len(trials) == summary["trial_count"] <= MAX_RUNS
+    if summary.get("schema") != 1:
+        from . import harbor_v2
+
+        assert summary["schema"] == harbor_v2.SCHEMA
+        return harbor_v2.format_summary(trials, summary["selected"], summary["skipped"])
     lines = ["# Harbor export", "", f"Trials: {summary['trial_count']}", "",
              "| Trial | Task | Reward | Seats | Tokens in | Tokens out | Events |",
              "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
@@ -290,22 +318,48 @@ def format_export_md(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _write_summary(path: Path, markdown: str, *, atif_v2: bool) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not atif_v2:
+        path.write_text(markdown, encoding="utf-8")
+        return
+    data = markdown.encode()
+    if path.is_symlink() or path.exists():
+        if not path.is_symlink() and path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+            return
+        raise FileExistsError("different or unsafe summary already exists")
+    with path.open("xb") as handle:
+        handle.write(data)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites store harbor-export")
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=200)
+    parser.add_argument("--atif-v2", action="store_true",
+                        help="export accepted hub events per seat, without text, tools, model calls or timing")
+    parser.add_argument("--skip-roster-mismatch", action="store_true",
+                        help="with --atif-v2, skip incompatible rosters and report their counts")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--out-md", type=Path)
     args = parser.parse_args(argv)
     try:
-        summary = export_target(args.target, args.out, args.limit)
+        if args.atif_v2 and args.out_md is not None and args.out_md.resolve().is_relative_to(args.target.resolve()):
+            raise ValueError("write summaries outside the native evidence")
+        summary = export_target(args.target, args.out, args.limit, atif_v2=args.atif_v2,
+                                skip_roster_mismatch=args.skip_roster_mismatch)
         markdown = format_export_md(summary)
         if args.out_md is not None:
-            args.out_md.parent.mkdir(parents=True, exist_ok=True)
-            args.out_md.write_text(markdown, encoding="utf-8")
+            _write_summary(args.out_md, markdown, atif_v2=args.atif_v2)
     except (AssertionError, OSError, ValueError) as exc:
+        if args.atif_v2 and isinstance(exc, (AssertionError, OSError)):
+            parser.error("missing, unsafe or conflicting input or output")
         parser.error(str(exc))
+    except (RecursionError, OverflowError, TypeError):
+        if not args.atif_v2:
+            raise
+        parser.error("invalid native record")
     print(rt_common.canon(summary) if args.json else markdown, end="\n" if args.json else "")
     return 0
 
@@ -336,7 +390,7 @@ def _dst_native(root: Path, name: str, seats: Sequence[str], reward: float, repo
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
-    from . import audit, harbor_import
+    from . import _sim_harbor_v2, audit, harbor_import
 
     native, out = root / "native", root / "harbor"
     cases = (("multi", ("main", "seat-b", "seat-c"), 1.0),
@@ -368,6 +422,7 @@ def run_dst(root: Path) -> None:
     assert limited["events_truncated"] and limited["events_exported"] == 1 and limited["tokens_in"] == 60
     assert export_target(native, root / "one", limit=1)["trial_count"] == 1
     assert "| multi |" in format_export_md(summary)
+    _sim_harbor_v2.run_checks(root / "coordination")
 
 
 if __name__ == "__main__":

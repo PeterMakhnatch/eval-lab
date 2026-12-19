@@ -187,6 +187,21 @@ Only loaded trials count. Check the audit for unreadable or absent records.
 The database uses the existing pass rule. A reward of 1 passes, any other measured reward fails, and a missing reward stays unknown.
 Use distinct modes. The option reads at most 100,000 trials per Harbor arm or 100,000 database rows in total.
 
+## Did a reviewer find a real failure?
+
+```sh
+uv run python -m repo_suites verify probe-calibration RUNS --image IMAGE --json
+```
+
+Use a trusted local Python image. This command runs saved reviewer scripts in Docker against the built-in reference and seed.
+A failed candidate check counts as a catch only if the reference passes.
+Timeouts and execution errors with exit codes 124–127, 137, 142, -9 or -14 give no evidence either way.
+A candidate with one of those codes skips reference execution for that check. Older results without a code use the recorded pass flag.
+A reviewer timeout or an empty list leaves the run unmeasured.
+A nonzero exit still counts toward the raw request for a fix. A confirmed catch resolves the request even if another check timed out.
+If an unmeasured failure could change whether the reviewer misled the writer, `misled` is null.
+The rate excludes these unresolved requests. The original reward stays unchanged.
+
 ## Will the reviewer accept a different valid design?
 
 An integration check should accept both valid designs. It should fail when one role uses the first design and its peers use the other.

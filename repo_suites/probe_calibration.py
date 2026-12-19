@@ -3,16 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import random
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
-from io import StringIO
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -51,6 +48,7 @@ class Group:
     runs: int = 0
     pass2: int = 0
     misled: int = 0
+    unresolved: int = 0
     labels: dict[str, int] = field(default_factory=lambda: dict.fromkeys(LABELS, 0))
     fix: dict[str, int] = field(default_factory=lambda: dict.fromkeys(FIX_EFFECTS, 0))
     rewards: dict[str, list[float]] = field(default_factory=lambda: {"misled": [], "confirmed": [], "no_pass2": []})
@@ -322,26 +320,34 @@ def _aligned_probes(run_dir: Path, findings: dict[str, Any]) -> list[tuple[dict[
     probes = falsify_loop.parse_probes(_falsifier_text(run_dir / "falsifier.stdout.log"))
     rows = findings.get("probes")
     total, failed = findings.get("probes_total"), findings.get("probes_failed")
+    if type(total) is not int or type(failed) is not int:
+        raise ValueError("invalid probe counts")
     if not isinstance(rows, list) or total != len(rows) or len(rows) != len(probes):
         raise ValueError(f"recorded findings list {total} probes but the falsifier log parses to {len(probes)}")
     pairs: list[tuple[dict[str, str], bool]] = []
     for probe, row in zip(probes, rows, strict=True):
         if not isinstance(row, dict) or row.get("name") != probe["name"] or not isinstance(row.get("passed"), bool):
             raise ValueError(f"recorded probe {probe['name']!r} does not match the falsifier log")
+        if "rc" in row and (type(row["rc"]) is not int or row["passed"] != (row["rc"] == 0)):
+            raise ValueError("candidate exit disagrees with the recorded probe result")
         pairs.append((probe, row["passed"]))
     if failed != sum(not passed for _, passed in pairs):
         raise ValueError("probes_failed disagrees with the recorded probe rows")
     return pairs
 
 
-def _probe_row(probe: dict[str, str], passed: bool, reference: Reference, execute: Executor) -> dict[str, Any]:
+def _probe_row(probe: dict[str, str], passed: bool, reference: Reference, execute: Executor,
+               candidate_rc: int | None) -> dict[str, Any]:
+    if candidate_rc in UNMEASURED_CODES:
+        return {"name": probe["name"], "candidate_passed": passed, "candidate_rc": candidate_rc,
+                "gold_rc": None, "seed_rc": None, "label": "unmeasured", "reason": "candidate_execution_unmeasured"}
     gold_rc, gold_out = execute(reference.gold, probe["code"])
     seed_rc: int | None = None
     if gold_rc == 0 and passed:
         seed_rc, _ = execute(reference.seed, probe["code"])
     label = classify(passed, gold_rc, seed_rc)
     row: dict[str, Any] = {"name": probe["name"], "candidate_passed": passed, "gold_rc": gold_rc, "seed_rc": seed_rc,
-                           "label": label}
+                           "label": label, "candidate_rc": candidate_rc}
     if label in ("false_alarm", "gold_fails", "unmeasured"):
         row["gold_output"] = gold_out[-MAX_EVIDENCE_CHARS:]
     return row
@@ -365,22 +371,40 @@ def _run_header(run_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     return summary, record
 
 
+def _check_reviewer(summary: dict[str, Any], findings: dict[str, Any]) -> None:
+    seats = summary.get("seats", {})
+    seat = seats.get("falsifier", {}) if isinstance(seats, dict) else None
+    if not isinstance(seat, dict):
+        raise ValueError("invalid falsifier seat")
+    flags = (seat.get("timed_out", False), findings.get("falsifier_timed_out", False))
+    if any(type(flag) is not bool for flag in flags):
+        raise ValueError("invalid reviewer timeout flag")
+    if any(flags):
+        raise ValueError("falsifier timed out")
+    if not findings.get("probes"):
+        raise ValueError("no candidate probes")
+
+
 def calibrate_run(run_dir: Path, resolve: Resolver, execute: Executor, check_fn: CheckFn | None = None) -> dict[str, Any]:
     record: dict[str, Any] = {"run_dir": str(run_dir), "task": None, "orchestration_mode": None}
     try:
         summary, record = _run_header(run_dir)
         orchestration = summary.get("orchestration_mode")
-        if orchestration not in FALSIFY_MODES:
+        if not isinstance(orchestration, str) or orchestration not in FALSIFY_MODES:
             return {**record, "status": "skipped", "reason": "not a falsifier run"}
         findings = _json_object(run_dir / "falsifier_findings.json")
+        _check_reviewer(summary, findings)
         pairs = _aligned_probes(run_dir, findings)
         reference = resolve(str(summary.get("task")), FALSIFY_MODES[str(orchestration)])
     except (OSError, ValueError, UnicodeError) as exc:
         return {**record, "status": "unmeasured", "reason": " ".join(str(exc).split())[:300]}
-    rows = [_probe_row(probe, passed, reference, execute) for probe, passed in pairs]
-    labels = [row["label"] for row in rows]
-    pass2 = any(not passed for _, passed in pairs)
-    misled = pass2 and "confirmed_catch" not in labels and "false_alarm" in labels
+    rows = [_probe_row(probe, passed, reference, execute, raw.get("rc"))
+            for (probe, passed), raw in zip(pairs, findings["probes"], strict=True)]
+    failures = [row["label"] for row in rows if not row["candidate_passed"]]
+    pass2 = bool(failures)
+    misled: bool | None = pass2 and "confirmed_catch" not in failures
+    if misled and "unmeasured" in failures:
+        misled = None
     fix = _fix_effect(run_dir, findings, reference.tests, check_fn) if pass2 and check_fn else {}
     return {**record, "status": "measured", "reference_digest": reference.digest, "pass2": pass2,
             "misled": misled, "probes": rows, **fix}
@@ -397,12 +421,13 @@ def _mean(values: list[float]) -> float | None:
 def _add(group: Group, run: dict[str, Any]) -> None:
     group.runs += 1
     group.pass2 += int(run["pass2"])
-    group.misled += int(run["misled"])
+    group.misled += int(run["misled"] is True)
+    group.unresolved += int(run["misled"] is None)
     for row in run["probes"]:
         group.labels[row["label"]] += 1
     if "fix_effect" in run:
         group.fix[run["fix_effect"]] += 1
-    if run["reward"] is None:
+    if run["reward"] is None or run["misled"] is None:
         return
     bucket = "no_pass2" if not run["pass2"] else "misled" if run["misled"] else "confirmed"
     if bucket == "confirmed" and not any(row["label"] == "confirmed_catch" for row in run["probes"]):
@@ -418,7 +443,8 @@ def _metrics(group: Group) -> dict[str, Any]:
         "runs": group.runs, "pass2_runs": group.pass2, "misled_pass2_runs": group.misled, "labels": dict(counts),
         "precision": _rate(counts["confirmed_catch"], accused),
         "vacuous_rate": _rate(counts["vacuous"], passed),
-        "misled_rate": _rate(group.misled, group.pass2),
+        "unresolved_pass2_runs": group.unresolved,
+        "misled_rate": _rate(group.misled, group.pass2 - group.unresolved),
         "fix_effect": dict(group.fix),
         "mean_reward": {key: _mean(values) for key, values in group.rewards.items()},
     }
@@ -448,21 +474,23 @@ def _cell(value: float | None) -> str:
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    lines = ["| Task | Mode | Falsifier | Runs | Catches | False alarms | Precision | Vacuous | Misled fix passes | "
+    lines = ["| Task | Mode | Falsifier | Runs | Catches | False alarms | Precision | Vacuous | Misled / resolved fix passes | "
              "Fix helped/same/hurt |", "|---|---|---|---|---|---|---|---|---|---|"]
     total: dict[str, Any] = {"task": "all", "orchestration_mode": "", "falsifier_model": "", **report["total"]}
     rows: list[dict[str, Any]] = [*report["groups"], total]
     for row in rows:
         labels, fix = row["labels"], row["fix_effect"]
+        resolved = row["pass2_runs"] - row["unresolved_pass2_runs"]
         lines.append(
             f"| `{row['task']}` | {row['orchestration_mode']} | {row['falsifier_model']} | {row['runs']} | "
             f"{labels['confirmed_catch']} | {labels['false_alarm']} | {_cell(row['precision'])} | "
-            f"{_cell(row['vacuous_rate'])} | {row['misled_pass2_runs']}/{row['pass2_runs']} | "
+            f"{_cell(row['vacuous_rate'])} | {row['misled_pass2_runs']}/{resolved} | "
             f"{fix['helped']}/{fix['same']}/{fix['hurt']} |"
         )
     statuses = report["statuses"]
     lines.append("")
     lines.append(f"{statuses['measured']} measured, {statuses['unmeasured']} unmeasured, {statuses['skipped']} skipped runs.")
+    lines.append(f"{total['labels']['unmeasured']} unmeasured probes, {total['unresolved_pass2_runs']} unresolved fix passes.")
     for run in report["runs"]:
         if run["status"] == "unmeasured":
             lines.append(f"- unmeasured `{run['run_dir']}`: {run['reason']}")
@@ -534,67 +562,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _dst_forbidden(*args: object) -> Any:
-    raise AssertionError(f"skipped run reached a reference or probe: {args!r}")
-
-
-def _dst_newest(mtimes: dict[str, int], names: Sequence[str], limit: int) -> set[str]:
-    newer = {name: sum(mtimes[other] > mtimes[name] or (mtimes[other] == mtimes[name] and other > name)
-                       for other in names) for name in names}
-    return {name for name in names if newer[name] < limit}
-
-
-def _dst_select(runs: Path, mtimes: dict[str, int]) -> None:
-    names = sorted(mtimes)
-    found = discover([runs])
-    assert [run_dir.name for run_dir in found] == names and select_runs(found) == found
-    assert [run_dir.name for run_dir in select_runs(found, "cal-b-")] == ["cal-b-00", "cal-b-01", "cal-b-02", "cal-b-03"]
-    assert select_runs(found, "zzz") == [] and select_runs(found, "zzz", 3) == []
-    for prefix in (None, "cal-a-"):
-        pool = [name for name in names if prefix is None or name.startswith(prefix)]
-        for limit in range(1, len(pool) + 2):
-            chosen = select_runs(found, prefix, limit)
-            assert chosen == sorted(chosen) and len(chosen) == min(limit, len(pool))
-            assert {run_dir.name for run_dir in chosen} == _dst_newest(mtimes, pool, limit)
-    assert select_runs([runs / "cal-a-04", runs / "cal-a-05"], None, 1) == [runs / "cal-a-05"]
-    full = calibrate([runs], _dst_forbidden, _dst_forbidden)
-    assert full["statuses"] == {"measured": 0, "unmeasured": 0, "skipped": len(names)}
-    part = calibrate([runs], _dst_forbidden, _dst_forbidden, None, "cal-a-", 3)
-    assert part["statuses"] == {"measured": 0, "unmeasured": 0, "skipped": 3}
-    prefixed = [name for name in names if name.startswith("cal-a-")]
-    assert {Path(run["run_dir"]).name for run in part["runs"]} == _dst_newest(mtimes, prefixed, 3)
-
-
-def _dst_cli(runs: Path, mtimes: dict[str, int]) -> None:
-    with redirect_stdout(StringIO()) as out:
-        assert main([str(runs), "--sandbox", "host", "--json", "--label-prefix", "cal-b-", "--limit", "2"]) == 0
-    report = json.loads(out.getvalue())
-    expected = _dst_newest(mtimes, [name for name in mtimes if name.startswith("cal-b-")], 2)
-    assert {Path(run["run_dir"]).name for run in report["runs"]} == expected and len(expected) == 2
-    assert report["statuses"]["skipped"] == 2
-    for argv in (["--limit", "0"], ["--limit", "-3"], ["--limit", "x"], ["--label-prefix", ""]):
-        with redirect_stderr(StringIO()) as err:
-            try:
-                main([str(runs), "--sandbox", "host", *argv])
-            except (SystemExit, ValueError) as exc:
-                assert argv[0] in err.getvalue() + str(exc), argv
-                continue
-        raise AssertionError(f"accepted {argv}")
-    defaults = build_parser().parse_args([str(runs)])
-    assert defaults.label_prefix is None and defaults.limit is None
-
-
 def run_dst(root: Path) -> None:
-    rng = random.Random(20261211)
-    names = [f"cal-a-{i:02d}" for i in range(6)] + [f"cal-b-{i:02d}" for i in range(4)] + ["other-00"]
-    ticks = list(range(len(names)))
-    rng.shuffle(ticks)
-    mtimes = {name: (1_700_000_000 + tick) * 10**9 for name, tick in zip(names, ticks, strict=True)}
-    mtimes["cal-a-05"] = mtimes["cal-a-04"]
-    runs = root / "runs"
-    for name in names:
-        (runs / name).mkdir(parents=True)
-        (runs / name / "summary.json").write_text(json.dumps({"task": "t", "orchestration_mode": "solo"}), "utf-8")
-        os.utime(runs / name, ns=(mtimes[name], mtimes[name]))
-    _dst_select(runs, mtimes)
-    _dst_cli(runs, mtimes)
+    from . import _sim_probe_calibration
+
+    _sim_probe_calibration.run_dst(root)

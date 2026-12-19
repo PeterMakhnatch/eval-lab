@@ -31,6 +31,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 |---|---|---|
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
+| Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
 | A growing grade file | `batch-status FILE --json` | Completed positions, pending positions and reasons a grade is missing. |
@@ -125,6 +126,36 @@ uv run python -m repo_suites regrade-at "$TRIAL" --through-event "$SEQ" --image 
 
 `review-impact` exits 0 for a measured comparison, even if a grade falls. Exit 2 means the comparison is unavailable or the arguments are invalid.
 For example, choosing event 13 in the scripted run returns `before_missing_seat_push` because only 1 worker has submitted.
+
+### Does a handoff preserve working code or repair it?
+
+Use the [Handoff Debt release](https://huggingface.co/datasets/kc-academy/handoff-debt/tree/79244eedc9d58349da0fcf1a2e05916e0ac5af00).
+Only the runs and checkpoints tables are needed. Export these columns to UTF-8 JSON Lines.
+For example, run this SQL in DuckDB from the dataset root if you already use it.
+
+```sql
+COPY (
+  SELECT run_id, role, instance_id, predecessor, successor, initial_run_id,
+         checkpoint_id, checkpoint_kind, handoff_view, attempt, validation_passed,
+         has_validation, has_run_error, validation_json, summary_json
+  FROM read_parquet('data/runs/*.parquet') ORDER BY run_id
+) TO 'runs.jsonl' (FORMAT JSON);
+COPY (
+  SELECT initial_run_id, instance_id, predecessor, checkpoint_id, checkpoint_kind,
+         step, validation_passed
+  FROM read_parquet('data/checkpoints/*.parquet') ORDER BY initial_run_id, checkpoint_id
+) TO 'checkpoints.jsonl' (FORMAT JSON);
+```
+
+```sh
+python3 -I "$out/eval-reader.pyz" tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl
+```
+
+The table pairs each view with repository only at the same checkpoint, successor and attempt.
+It counts gains and losses separately and requires a completed validation report for all four views.
+Use `--json` to inspect missing reports, available pairs and file hashes.
+The checkpoint grade distinguishes preservation from repair. The original worker's eventual outcome is only known in retrospect.
+Several rows can share a task. The counts describe these runs, without establishing what caused a change.
 
 ### Compare a directory of saved runs
 

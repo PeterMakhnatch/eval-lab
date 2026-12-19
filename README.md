@@ -306,6 +306,19 @@ In the JSON summary, `paired_patterns` has its own order. Read the original grad
 For example, `paired_patterns["110"]` counts those tag-only losses. The ordinary removal patterns use the order above.
 All edits keep the code and other recorded decisions fixed. They cannot predict how the agents would behave without communication.
 
+To test delivery time, choose one `recv` event by its hub sequence number in a recorded team run.
+For example, if event 8 records a read before the recipient's last push, run
+
+```sh
+uv run python -m repo_suites message-impact RUN --delay-receipt 8 --image IMAGE --json
+```
+
+The verifier grades the unchanged run, the delayed read and the unchanged run again.
+The edit moves the entire inbox read to just after the recipient's last push, at the same timestamp.
+`delay_receipt` shows how many messages moved and the total delivered before recipients made their last pushes.
+The command declines to compare if another send would change the inbox contents.
+This single-run option excludes redaction, tag edits and batch grading.
+
 Run `python3 -m repo_suites batch-status PARTIAL.jsonl` while grading a stamped batch.
 Only lines ending in a newline count. Exit 0 includes empty and partial files. Exit 2 means invalid or unreadable input.
 A complete file accounts for every declared position. It cannot confirm a final score or tell you whether a worker is running.

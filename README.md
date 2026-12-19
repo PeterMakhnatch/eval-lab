@@ -32,6 +32,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
+| DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
 | Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
@@ -200,6 +201,30 @@ An identical pair of patches and a clean merge with two applied patches have sep
 Missing feature verdicts stay unmeasured. Contradictory evidence is reported separately.
 With two runs, read the transitions on common ordered feature pairs with measured outcomes in both runs.
 Use `--json` for the case IDs, input hashes and changes in merge strategy.
+
+### Did a successful DeLM apply write any files?
+
+Use one or more run folders from the [DeLM trajectory release](https://huggingface.co/datasets/yuzhenm/delm-720-trajectories/tree/15d5133454d5ecd702fa957be414c479f8afcdd0).
+The reader uses only `run.json` and `context-events.json` in each folder. For example, extract those files from `archives/opus55-ds-n2.zip`.
+Run this from the parent of the extracted setting folder.
+
+```sh
+run=opus55-ds-n2/scriggo-method-declarations/R1
+python3 -I "$out/eval-reader.pyz" tidegauge delm "$run"
+python3 -I "$out/eval-reader.pyz" tidegauge delm "$run" --strict --json
+```
+
+Check events 133 and 172 in `runs[0].applies`. Both operations use publication 92.
+The first reports 7 files written. The second succeeds with all 7 unchanged.
+The reader requires a prior publication from another worker and an accepted request.
+A later result must match the actor, entry ID and exact paths approved for writing.
+`direct` uses the publication ID. `item` requires a unique completion linking the item, publication, author and attached paths.
+The reader counts self-applications and unknown sources separately. It never opens the named files.
+
+One run shows the grade and transfer directions for each worker. File totals count writes, including repeats.
+A worker's grade does not say which files made it pass. The reader pairs records by folder and cannot authenticate the pair.
+Use up to 128 run folders, 8 MiB per file, 192 MiB total and 32,768 events per run.
+Strict mode exits 1 on an unknown source, missing result or mismatched write list. Invalid inputs exit 3.
 
 ### Does a handoff preserve working code or repair it?
 

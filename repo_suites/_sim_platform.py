@@ -270,6 +270,12 @@ def _check_harbor_import(root: Path) -> None:
     assert "ok a" not in quiet and "FAIL b findings=1" in quiet and "1/2 tasks clean, 4 hidden keys" in quiet, quiet
 
 
+def _check_probe_agreement(root: Path) -> None:
+    from . import probe_agreement
+
+    probe_agreement.run_dst(root)
+
+
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
@@ -306,6 +312,7 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("flaky", flaky.run_dst),
     ("wal_verify", wal_verify.run_dst),
     ("sla_report", sla_report.run_dst),
+    ("probe_agreement", _check_probe_agreement),
     ("prompt_budget", prompt_budget.run_dst),
     ("cost_forecast", cost_forecast.run_dst),
     ("seed_audit", seed_audit.run_dst),

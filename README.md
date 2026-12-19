@@ -100,6 +100,25 @@ The hub records a push after Git completes. A receipt near the push may come too
 Other ATIF files can lack the required hub sequence. The reader reports unknown timing in that case.
 The optional `--strict` flag exits 1 on unknown timing or other inspection flags.
 
+## Will the reviewer accept a different valid design?
+
+An integration check should accept both valid designs. It should fail when one role uses the first design and its peers use the other.
+The lock demo asks whether the writer and compactor can both take the same lock. It leaves the lock representation open.
+
+```sh
+uv run python -m repo_suites verify probe-agreement --demo --image IMAGE
+uv run python -m repo_suites verify probe-agreement --task shared-log-lock --probe check.py --image IMAGE --json
+uv run python -m repo_suites verify probe-agreement --run SAVED_TEAM_FALSIFY_RUN --image IMAGE --json
+```
+
+Use a trusted local Linux image with `/usr/local/bin/python3` (3.12), `/bin/sh` and `cp`.
+Each check runs in a new Docker container with no network. It sees a scratch copy of the public files and the selected implementation.
+The archive command runs the saved probe code against the current built-in references. It leaves the original grade unchanged.
+Pass up to 5 scripts by repeating `--probe`. Only fully measured scripts that accept both designs contribute to mix coverage.
+Exit 0 means every script accepted both designs and together they failed on every mix.
+Exit 1 means a valid design failed or some mix escaped. Exit 2 means the comparison was incomplete or the inputs were invalid.
+Inspect nonzero exits before attributing a failure to a coordination error.
+
 ## The 4 core commands
 
 Run them as `uv run python -m repo_suites <command>`.

@@ -60,6 +60,7 @@ REPORTS = {
     "health": "health",
     "matrix": "matrix",
     "outliers": "outliers",
+    "probe-agreement": "probe_agreement",
     "probe-calibration": "probe_calibration",
     "prompt-budget": "prompt_budget",
     "regressions": "regressions",

@@ -313,5 +313,8 @@ def _run(root: Path, seed: int) -> None:
 
 
 def simulate(root: Path) -> None:
+    from . import _sim_delays
+
     for seed in SEEDS:
         _run(root / str(seed), seed)
+    _sim_delays.simulate(root / "delays")

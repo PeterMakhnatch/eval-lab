@@ -356,6 +356,18 @@ The edit moves the entire inbox read to just after the recipient's last push, at
 The command declines to compare if another send would change the inbox contents.
 This single-run option excludes redaction, tag edits and batch grading.
 
+Collect the JSON results from receipt delays in their own JSONL file, one result per line.
+Keep other edits, builds and guest images in separate files. Use the reader to compare delays offline.
+
+```sh
+python3 -I "$out/eval-reader.pyz" message-report delays.jsonl --html delays.html --json
+```
+
+Read the first digit of a transition as the grade on the unchanged log. The second digit is the grade after the delay.
+For example, `10` lost credit and `11` kept it. Both use the replay verifier. The original saved score appears separately.
+Several reads from one run can produce distinct edits. The report counts each input run once when comparing stored scores.
+Exact duplicate receipts count once. Conflicting measurements exclude the entire run. Unmeasured attempts stay separate.
+
 Run `python3 -m repo_suites batch-status PARTIAL.jsonl` while grading a stamped batch.
 Only lines ending in a newline count. Exit 0 includes empty and partial files. Exit 2 means invalid or unreadable input.
 A complete file accounts for every declared position. It cannot confirm a final score or tell you whether a worker is running.

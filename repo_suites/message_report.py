@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import _regrade_html, message_impact, replay_prepare, trace_report
+from . import _regrade_html, message_impact, replay, replay_prepare, trace_report
 from .rt_common import canon
 
 Row = dict[str, Any]
@@ -56,7 +56,8 @@ def _tag_edit(row: Row) -> bool:
 
 def _grades(row: Row) -> None:
     grades = row["grades"]
-    arms = message_impact.ARMS
+    delayed = row["schema"] == message_impact.V4
+    arms = message_impact.DELAY_ORDER if delayed else message_impact.ARMS
     expected = set(arms)
     if "redaction_marker" in row:
         _need(row["redaction_marker"] == REDACTED, "incorrect redaction marker")
@@ -67,9 +68,9 @@ def _grades(row: Row) -> None:
     checks = trace_report._checks(row["executable_checks"])
     _need(bool(checks), "missing executable checks")
     first = grades["original"]
-    removed = (0, row["receives"], row["receives"] + row["sends"], 0)
+    removed = (0, 0, 0) if delayed else (0, row["receives"], row["receives"] + row["sends"], 0)
     for name, n in zip(arms, removed, strict=True):
-        _point(grades[name], first, n, all(checks.values()))
+        _point(grades[name], first, n, all(checks.values()), edited=name == message_impact.DELAY_ARM)
     for name in sorted(expected.difference(arms)):
         _point(grades[name], first, 0, all(checks.values()), edited=True)
     _need(first == grades["repeat"], "original and repeat disagree")
@@ -79,7 +80,7 @@ def _grades(row: Row) -> None:
 
 
 def _compared(row: Row) -> None:
-    expected = FIELDS
+    expected = FIELDS | {"delay_receipt"} if row["schema"] == message_impact.V4 else FIELDS
     if row["schema"] == V3:
         expected = expected | {"retag"}
     if row["schema"] == V2 or row["schema"] == V3 and "redaction_marker" in row:
@@ -206,8 +207,147 @@ def _optional_edits(cases: list[Row]) -> Row:
     return result
 
 
+DELAY_SCHEMA = "repo_suites.delay-report.v1"
+DELAY_NOTE = ("Each edit moves a single inbox read on fixed evidence. One run can have several edits. "
+              "The original and repeat use the replay verifier. The saved score can differ. "
+              "A grade change does not predict the agents' response to a delay.")
+
+
+def _delay_info(row: Row) -> None:
+    data = row["delay_receipt"]
+    _need(isinstance(data, dict) and set(data) == {"messages", "original", "delayed_receipt"}, "invalid delay data")
+    size = data["messages"]
+    _need(trace_report._int(size, 1, row["deliveries"] - row["receives"] + 1), "invalid inbox size")
+    old, new = data["original"], data["delayed_receipt"]
+    for point in (old, new):
+        _need(isinstance(point, dict) and set(point) == {"receipt_seq", "recipient_last_push_seq", "timely_deliveries"},
+              "invalid timing fields")
+        for k in ("receipt_seq", "recipient_last_push_seq"):
+            _need(trace_report._int(point[k], 2, replay.MAX_EVENTS - 1), "invalid event sequence")
+        _need(trace_report._int(point["timely_deliveries"], 0, row["deliveries"]), "invalid timely delivery count")
+    push = old["recipient_last_push_seq"]
+    _need(size + 1 < old["receipt_seq"] < push == new["receipt_seq"] == new["recipient_last_push_seq"] + 1,
+          "invalid delay order")
+    _need(old["timely_deliveries"] == new["timely_deliveries"] + size, "wrong delay effect")
+
+
+def _delay_control(row: Row) -> str:
+    data = {k: v for k, v in row.items() if k not in ("grades", "delay_receipt")}
+    data["control"] = row["grades"]["original"]
+    data["timely"] = row["delay_receipt"]["original"]["timely_deliveries"]
+    return canon(data)
+
+
+def _delay_group(members: list[tuple[int, Row]]) -> list[Row]:
+    assert members
+    if len({_delay_control(r) for _, r in members}) != 1:
+        return []
+    by_seq: dict[int, Row] = {}
+    effects: set[str] = set()
+    heads: set[str] = set()
+    for line, row in members:
+        seq = row["delay_receipt"]["original"]["receipt_seq"]
+        if seq in by_seq:
+            prior = by_seq[seq]
+            if prior["grades"] != row["grades"] or prior["delay_receipt"] != row["delay_receipt"]:
+                return []
+            prior["lines"].append(line)
+            continue
+        point = row["grades"]["delayed_receipt"]
+        if point["events_sha256"] in effects or point["event_head"] in heads:
+            return []
+        heads.add(point["event_head"])
+        effects.add(point["events_sha256"])
+        by_seq[seq] = dict(row, line=line, lines=[line])
+    source = members[0][1]
+    pushes = {v["delay_receipt"]["original"]["recipient_last_push_seq"] for v in by_seq.values()}
+    count = sum(v["delay_receipt"]["messages"] for v in by_seq.values())
+    timely = source["delay_receipt"]["original"]["timely_deliveries"]
+    if not len(pushes) == len(by_seq) <= source["receives"] or pushes.intersection(by_seq):
+        return []
+    if count > timely or count + source["receives"] - len(by_seq) > source["deliveries"]:
+        return []
+    return list(by_seq.values())
+
+
+def _delay_measurements(raw: list[tuple[int, Row]]) -> tuple[dict[tuple[str, str], list[tuple[int, Row]]], Counter[str]]:
+    groups: dict[tuple[str, str], list[tuple[int, Row]]] = {}
+    reasons: Counter[str] = Counter()
+    builds = set()
+    versions: dict[str, tuple[str, str]] = {}
+    for line, row in raw:
+        try:
+            _need(row.get("schema") == message_impact.V4, "keep delay and removal measurements in separate files")
+            _need(row["limitation"] == message_impact.DELAY_LIMIT, "invalid delay limitation")
+            if row["status"] == "unmeasured":
+                reason = row["reason"]
+                _need(BASE <= set(row) <= BASE | {"failed_arm"}, "invalid unmeasured fields")
+                _need(trace_report._match(trace_report.TOKEN, reason) and reason != "complete", "invalid unmeasured reason")
+                _need("failed_arm" not in row or row["failed_arm"] in message_impact.DELAY_ORDER, "invalid failed arm")
+                reasons[reason] += 1
+                continue
+            _need(row["status"] == "compared", "invalid delay status")
+            _compared(row)
+            _delay_info(row)
+            version = (row["current_verifier_sha256"], row["task_sha256"])
+            _need(versions.setdefault(row["task"], version) == version, "mixed task or verifier versions")
+            builds.add(canon([row["image"], row["runtime"], row["grader_source_sha256"]]))
+            _need(len(builds) == 1, "separate different grader builds, images or runtimes")
+            files = row["original_files_sha256"]
+            groups.setdefault((files["events.jsonl"], files["repo.bundle"]), []).append((line, row))
+        except (KeyError, TypeError, AttributeError):
+            raise ValueError(f"line {line}: invalid delay receipt shape") from None
+        except ValueError as exc:
+            raise ValueError(f"line {line}: {exc}") from None
+    return groups, reasons
+
+
+def _delay_summary(raw: list[tuple[int, Row]]) -> tuple[Row, list[Row]]:
+    groups, reasons = _delay_measurements(raw)
+    cases: list[Row] = []
+    controls: list[Row] = []
+    conflicts: list[list[int]] = []
+    for members in groups.values():
+        edits = _delay_group(members)
+        if not edits:
+            conflicts.append([n for n, _ in members])
+            continue
+        controls.append(edits[0])
+        cases.extend(edits)
+    cases.sort(key=lambda r: r["line"])
+    counts = Counter(str(c["grades"]["original"]["grade"]) + str(c["grades"]["delayed_receipt"]["grade"]) for c in cases)
+    transitions = {k: counts[k] for k in ("00", "01", "10", "11")}
+    duplicates = sum(len(c["lines"]) - 1 for c in cases)
+    removed = sum(map(len, conflicts))
+    assert sum(transitions.values()) == len(cases)
+    assert len(cases) + duplicates + removed + reasons.total() == len(raw)
+    report = dict(schema=DELAY_SCHEMA, lines=len(raw), runs=len(controls), edits=len(cases), transitions=transitions,
+                  duplicate_copies=duplicates, conflicting_line_count=removed, conflicting_lines=conflicts,
+                  unmeasured=reasons.total(), reasons=dict(sorted(reasons.items())), limitation=DELAY_NOTE,
+                  recorded_mismatches=sum(c["stored_reward"] != c["grades"]["original"]["grade"] for c in controls),
+                  changed_historical_verifier=sum(c["historical_verifier_sha256"] not in (None, c["current_verifier_sha256"])
+                                                  for c in controls),
+                  unknown_historical_verifier=sum(c["historical_verifier_sha256"] is None for c in controls))
+    return report, cases
+
+
+def _delay_text(report: Row) -> str:
+    t = report["transitions"]
+    return "\n".join([
+        f"Receipt delays   Runs {report['runs']}   Distinct edits {report['edits']}   Unmeasured {report['unmeasured']}",
+        f"Lost credit {t['10']}   Kept credit {t['11']}   Gained credit {t['01']}   Still failed {t['00']}",
+        f"Duplicate copies {report['duplicate_copies']}   Excluded conflicting lines {report['conflicting_line_count']}",
+        f"Stored grade differs in {report['recorded_mismatches']} runs. "
+        f"Historical verifier differs in {report['changed_historical_verifier']} runs "
+        f"and is unknown for {report['unknown_historical_verifier']} runs.",
+        DELAY_NOTE,
+    ])
+
+
 def summarize(source: Path) -> tuple[Row, list[Row]]:
     raw = trace_report._read(source, label="message-impact")
+    if any(row.get("schema") == message_impact.V4 for _, row in raw):
+        return _delay_summary(raw)
     measured = []
     reasons: Counter[str] = Counter()
     excluded = 0
@@ -251,6 +391,8 @@ def summarize(source: Path) -> tuple[Row, list[Row]]:
 
 
 def _text(report: Row) -> str:
+    if report["schema"] == DELAY_SCHEMA:
+        return _delay_text(report)
     lines = [f"{report['lines']} lines, {report['compared']} compared, {report['unmeasured']} unmeasured, "
              f"{report['synthetic_excluded']} demos excluded.",
              f"{report['unique']} distinct runs, {report['duplicate_copies']} extra copies, "
@@ -362,9 +504,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         report, cases = summarize(args.source)
         if args.html is not None:
-            from . import _message_html
+            from . import _delay_html, _message_html
 
-            _regrade_html.write_new(args.html, _message_html.render(report, cases))
+            renderer = _delay_html if report["schema"] == DELAY_SCHEMA else _message_html
+            _regrade_html.write_new(args.html, renderer.render(report, cases))
     except FileExistsError:
         print("message-report: output exists. Select a new file.", file=sys.stderr)
         return 2

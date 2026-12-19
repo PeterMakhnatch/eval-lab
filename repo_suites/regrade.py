@@ -123,6 +123,8 @@ def _accept(report: dict[str, Any], result: dict[str, Any]) -> None:
         report["reason"] = "invalid_sandbox_reward"
         return
     report.update({key: result[key] for key in ("runtime", "checks", "failures")})
+    if "gates" in report:
+        report["gates"] = result.get("gates")
     report.update(replayed_reward=reward, status="graded", reason="graded")
 
 

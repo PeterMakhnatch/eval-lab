@@ -181,6 +181,22 @@ Use only trusted prior results. Keep the run list, order and options fixed to re
 An unmeasured row gets another attempt. A partial final line can be retried. Keep the original file for comparison.
 Exit 2 may mean the command finished with unmeasured trials. Inspect the summary and row count before opening a report.
 
+### Can two passing teams exchange partners?
+
+Choose two different passing runs of the same two-role task and workflow.
+Both roles need different Python implementations. Use a trusted local Docker image with Python and Git.
+
+```sh
+uv run python -m repo_suites partner-check RUN_A RUN_B --image IMAGE --json
+```
+
+The command regrades both originals and swaps the second role's final files in both directions.
+The letters show which run supplied each role. For example, AB uses A's first role and B's second role.
+Each cell reports the executable checks. The separate `gates` list records workflow failures.
+A mixed team never made the recorded agreement. Interpret its checks as compatibility evidence only.
+Two valid protocols can break when combined. A failed swap does not prove either team made a mistake.
+Exit 0 means the comparison finished. Exit 2 leaves the pair unmeasured. The runs stay unchanged.
+
 ### Keep the original verifier
 
 A saved reward can disagree with today's regrade. Check the verifier version before attributing that difference to a worker.

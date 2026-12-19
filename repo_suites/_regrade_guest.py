@@ -44,6 +44,9 @@ def verify(record: dict[str, Any], reward: replay.Reward, details: dict[str, Any
     failures, checks = details["failures"], details["checks"]
     record["failures"] = [item[:100] for item in failures[:24] if isinstance(item, str)]
     record["checks"] = {key[:64]: result for key, result in list(checks.items())[:32] if type(result) is bool}
+    gates = details.get("gates")
+    if isinstance(gates, list) and len(gates) < 24 and all(isinstance(f, str) and len(f) < 100 for f in gates):
+        record["gates"] = gates
     if problem := replay._grade_issue(details):
         return problem
     if reward is None or replay._reward_value(details.get("reward")) != reward:

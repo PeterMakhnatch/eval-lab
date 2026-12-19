@@ -74,6 +74,28 @@ The reader limits each trial to 16,384 trajectories and 100,000 message referenc
 A match does not prove that the reader used the message. This check does not validate every ATIF field.
 See the [ATIF v2 specification](https://github.com/harbor-framework/atif/blob/python-v2.0.0/spec/v2.0/SPEC.md).
 
+### Did a message arrive before the last push?
+
+For Repo Suites, export the recorded hub actions to a new directory outside the native runs.
+Each input needs `events.jsonl` and either `summary.json` or `report.json`.
+
+```sh
+uv run python -m repo_suites store harbor-export --target RUNS --out "$out/hub" --atif-v2 --json
+python3 -I "$out/eval-reader.pyz" tidegauge lineage "$out/hub" --timing --json
+```
+
+The export omits message text, tool output, model calls and wall-clock timing. It preserves the order of accepted hub actions.
+The default input limit is 200 runs. Use `--limit N` to change it.
+If the reported seats disagree with the hub, inspect the rosters first.
+Add `--skip-roster-mismatch` to exclude those trials and check the exclusion counts.
+
+`timing.without_receipt_at_last_push` counts earlier sends that still had no receipt when the recipient made its last recorded push.
+Later receipts, sends after that push and sends to recipients with no observed push have separate counts.
+A hub receipt cannot show whether the model used a message.
+The hub records a push after Git completes. A receipt near the push may come too late for the worker to act.
+Other ATIF files can lack the required hub sequence. The reader reports unknown timing in that case.
+The optional `--strict` flag exits 1 on unknown timing or other inspection flags.
+
 ## The 4 core commands
 
 Run them as `uv run python -m repo_suites <command>`.
@@ -186,6 +208,14 @@ Use `--json` to inspect missing reports, available pairs and file hashes.
 The checkpoint grade distinguishes preservation from repair. The original worker's eventual outcome is only known in retrospect.
 Several rows can share a task. The counts describe these runs, without establishing what caused a change.
 
+Add `--continuity` with `--checkpoints` to inspect failed takeovers of already failing work.
+The reader looks for a different successor whose final diff matched the checkpoint.
+It compares counts only when the references agree and both test families cover the same totals.
+The matrix rows show the change in passes on tests meant to turn green. Columns show the change on tests meant to stay green.
+A failure can gain passes in the first family and lose passes in the second.
+Check reference coverage before interpreting the table. Matching diffs are a proxy for the starting state.
+The counts cannot identify individual tests.
+
 ### Compare a directory of saved runs
 
 ```sh
@@ -297,6 +327,8 @@ The separate `fixed_role` counts ask a narrower question. For example, do 2 back
 A pair can count for both roles. A shared reference never guarantees compatibility between the original teams.
 Use `reference_check.examples` and `input_locations` to trace the originals to a 1-based input number and its AA or BB cell.
 The fields `failed_file`, `left_file` and `right_file` identify the 3 comparisons by input number.
+For a fixed role, inspect `failed_swaps` and each reference's `passing_swaps` in the example.
+Each swap points to the input file and its original AB or BA cell. A code pass can still have workflow issues.
 Examples show at most 8 failing pairs per group. A missing comparison provides no evidence about compatibility.
 An unmeasured file produces exit 2 and stays out of the pair counts. Invalid or conflicting files stop the report without counts.
 The report cannot authenticate a receipt. Use the original runs to reproduce a result.
@@ -370,9 +402,26 @@ It contains hidden grading inputs. Never distribute it with a public task or a r
 Check a saved archive with `uv run python -m repo_suites verifier-archive --store PRIVATE_DIR --summary TRIAL/summary.json --json`.
 The check verifies the saved files against the trusted summary. It cannot recover inputs that were never archived.
 
+### Did a timed-out team leave a complete submission?
+
+```sh
+uv run python -m repo_suites regrade TRIAL --image IMAGE --inspect-timeout --json
+```
+
+Use a trusted local image with Git and Python at `/usr/local/bin/python3`. Docker runs the current verifier.
+The diagnostic requires a closed run with a recorded timeout, no saved reward and submissions from all writers.
+Check `reason` before reading `snapshot`. A successful inspection reports `snapshot_checked`.
+The original run stays unmeasured and ineligible for ranking. Exit 2 is expected even when every check passes.
+
 ## A real run
 
 `run` needs Docker and a model the seat harness can call. Spend only with an approved budget (see `AGENTS.md`).
+
+Add `--seat-clock` to tell writers their time limit. Bridge commands show estimated time left in the second half of each call.
+The runner keeps the deadline fixed and leaves submission to the writer.
+If Docker runs out of automatic subnets, reserve an unused private IPv4 /24 for each concurrent trial.
+Pass it with `--trial-subnet CIDR`. The runner gives each seat a separate internal /28.
+Check host routes and Docker networks first. The option does not reserve addresses against other processes.
 
 ```sh
 uv run python -m repo_suites run --task sqlite-ledger-migration --mode solo --label demo-1 \

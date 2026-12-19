@@ -133,11 +133,16 @@ def read_trial(trial: Trial) -> list[Trajectory | None]:
     ]
 
 
-def state(trajectory: Trajectory | None) -> str:
+def state(trajectory: Trajectory | None, export_status: str | None = None) -> str:
     if trajectory is None:
         return "missing"
     if trajectory.problem:
         return "unreadable"
+    if trajectory.path.name == atif_v2.NATIVE:
+        if export_status == "written_partial":
+            return "partial-atif-export"
+        if export_status == "invalid":
+            return "invalid-atif-status"
     if trajectory.incomplete_metrics:
         return "incomplete-call-metrics"
     if any(c.stream is not None and c.llm_calls not in (None, 1) for c in trajectory.calls):
@@ -145,8 +150,14 @@ def state(trajectory: Trajectory | None) -> str:
     return "usable" if trajectory.calls else "no-call-metrics"
 
 
+def _states(trial: Trial, found: Sequence[Trajectory | None]) -> list[str]:
+    if not trial.native_atif_v2:
+        return [state(run) for run in found]
+    return [state(run, trial.native_atif_v2.get(seat)) for seat, run in zip(trial.seats, found, strict=True)]
+
+
 def trial_state(trial: Trial, found: Sequence[Trajectory | None]) -> str:
-    states = [state(trajectory) for trajectory in found]
+    states = _states(trial, found)
     needed = [s for seat, s in zip(trial.seats, states, strict=False) if seat in trial.model_seats] or states
     for status in ("unreadable", "missing", "no-call-metrics"):
         if status in needed:
@@ -160,7 +171,7 @@ def trial_state(trial: Trial, found: Sequence[Trajectory | None]) -> str:
     digests = Counter(digest for run in found if run for digest in run.document_digests)
     if any(n > 1 for n in digests.values()) or atif_v2.ambiguous_ids(identifiers, nested):
         return "ambiguous-trajectories"
-    for status in ("incomplete-call-metrics", "aggregate-call-metrics"):
+    for status in ("partial-atif-export", "invalid-atif-status", "incomplete-call-metrics", "aggregate-call-metrics"):
         if status in states:
             return status
     return "usable"
@@ -221,7 +232,9 @@ def trial_report(trial: Trial, found: Sequence[Trajectory | None]) -> dict:
         "trajectory": trial_state(trial, found),
     }
     if trial.seats:
-        row["seats"] = {seat: state(t) for seat, t in zip(trial.seats, found, strict=True)}
+        row["seats"] = dict(zip(trial.seats, _states(trial, found), strict=True))
+    if trial.native_atif_v2:
+        row["native_atif_v2"] = dict(trial.native_atif_v2)
     if row["trajectory"] in ("incomplete-call-metrics", "aggregate-call-metrics"):
         totals = [run for run in found if run is not None]
         row["cost_usd"] = _whole([run.total_cost_usd for run in totals])
@@ -331,6 +344,8 @@ def _coverage_findings(
     for code, reason in (
         ("ambiguous-trajectories", "repeat a document or share a nested trajectory ID without enough session IDs to separate calls"),
         ("overlapping-trajectories", "repeat a session and trajectory ID across logs, so calls may overlap"),
+        ("partial-atif-export", "contain a partial ATIF v2 export. Child calls may be missing"),
+        ("invalid-atif-status", "have an unrecognized ATIF v2 export status"),
         ("incomplete-call-metrics", "include a call without prompt tokens or an unavailable execution"),
         ("aggregate-call-metrics", "include a usage entry that does not represent exactly one call"),
     ):

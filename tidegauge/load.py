@@ -250,6 +250,7 @@ def _team(path: Path, result: Mapping[str, Any], config: Mapping[str, Any]) -> d
         "seats": names,
         "model_seats": tuple(name for name, model in zip(names, used, strict=True) if model),
         "seat_exceptions": errors,
+        "native_atif_v2": roster.native_trace_statuses(records),
         "partial_usage": tuple(partial),
         "seat_runs": tuple(
             _seat_run(path, r, _mapping(configs.get(r["seat"])), model)

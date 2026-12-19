@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 MAX_SEATS = 1024
+TRACE_STATUSES = frozenset((
+    "written", "written_partial", "already_present", "filtered", "unsupported", "missing",
+    "ambiguous", "adapter_missing", "download_failed", "conversion_failed",
+))
 SEAT_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 
@@ -14,6 +18,19 @@ def named_seat(row: Any) -> str | None:
     if not isinstance(name, str) or name in (".", "..") or not SEAT_NAME.fullmatch(name):
         return None
     return name
+
+
+def native_trace_statuses(records: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    assert len(records) <= MAX_SEATS
+    statuses: dict[str, str] = {}
+    for record in records:
+        status = record.get("native_atif_v2")
+        if status is None:
+            continue
+        name = record["seat"]
+        known = isinstance(status, str) and status in TRACE_STATUSES and name not in statuses
+        statuses[name] = status if known else "invalid"
+    return statuses
 
 
 def identity(info: Mapping[str, Any], config: Mapping[str, Any]) -> tuple[Any, str | None, Any]:

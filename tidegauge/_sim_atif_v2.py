@@ -346,6 +346,69 @@ def _agent_system(rng: random.Random, root: Path) -> None:
             assert row["trajectory"] == "usable" and row["input_tokens"] == 6000 and row["cost_usd"] == 1.5
 
 
+def _native_exports(rng: random.Random, root: Path) -> None:
+    demo.write(root)
+    path = root / "control/patch-review__001"
+    file = path / "result.json"
+    original = file.read_bytes()
+    log = path / "seats/reviewer/agent" / v2.NATIVE
+    rows = demo.example("reviewer", False)
+    child = dict(agent={"name": "helper"}, parent_trajectory_id="reviewer", parent_reason="subagent")
+    step = dict(step_id=1, source="agent", metrics={"input_tokens": 50, "output_tokens": 5})
+    rows.extend([dict(type="trajectory", trajectory_id="helper", trajectory=child),
+                 dict(type="step", trajectory_id="helper", step=step)])
+    legacy = dict(source="agent", metrics=dict(prompt_tokens=250, completion_tokens=28))
+    log.with_name(v2.V1).write_bytes(_raw([dict(schema_version="ATIF-v1.8", steps=[legacy])]))
+    cases = ["partial", "complete", "legacy", "null", "filtered", "overlap", "unknown", "malformed"]
+    rng.shuffle(cases)
+    control = path / "seats/builder/agent" / v2.NATIVE
+    statuses: Row = dict(partial="written_partial", complete="written", filtered="filtered", null=None,
+                         overlap="written_partial", unknown="private-status", malformed=["private-status"])
+    for kind in cases:
+        result = json.loads(original)
+        reviewer = result["seat_results"][1]
+        result["config"]["participants"][1]["native_atif_v2"] = True
+        if kind in statuses:
+            reviewer["native_atif_v2"] = statuses[kind]
+        rng.shuffle(result["seat_results"])
+        file.write_bytes(_raw([result]))
+        log.write_bytes(control.read_bytes() if kind == "overlap" else _raw(rows))
+        if kind == "filtered":
+            log.unlink()
+        report = lineage.inspect(path)
+        view = report["trials"][0]
+        seat = view["seats"]["reviewer"]
+        trial = load.parse_trial(path, result)
+        found = context.read_trial(trial)
+        row = context.trial_report(trial, found)
+        assert view["reward_valid"] and view["reward"] == 1 and row["passed"]
+        assert ("duplicate_trace" in view["seats"]["builder"]["flags"]) == (kind == "overlap")
+        assert trial.tokens_in == 300
+        assert "private-status" not in json.dumps([report, row])
+        assert ("ATIF v2 filtered" in lineage._line(seat)) == (kind == "filtered")
+        assert ("child calls may be missing" in lineage._line(seat)) == (kind in ("partial", "overlap"))
+        if kind in ("legacy", "null"):
+            assert "native_atif_v2" not in row and "native_atif_v2" not in seat
+        if kind in ("legacy", "null", "complete", "filtered"):
+            assert seat["flags"] == (["v1_only"] if kind == "filtered" else [])
+            assert seat.get("native_atif_v2") == statuses.get(kind)
+            assert row["trajectory"] == "usable" and row["input_tokens"] == (400 if kind == "filtered" else 350)
+            continue
+        partial = kind in ("partial", "overlap")
+        flag = "partial_export" if partial else "invalid_export_status"
+        state = "partial-atif-export" if partial else "invalid-atif-status"
+        assert flag in seat["flags"] and report["flagged_positive"] == 1
+        assert seat["native_atif_v2"] == ("written_partial" if partial else "invalid")
+        assert row["seats"]["reviewer"] == state and row["seats"]["builder"] == "usable"
+        assert row["trajectory"] == ("ambiguous-trajectories" if kind == "overlap" else state)
+        assert not {"input_tokens", "output_tokens", "cost_usd", "calls"}.intersection(row)
+        assert row["recorded_cost_usd"] == 0 and context.arm_report("one", [row])["usable"] == 0
+        assert any(f.code == row["trajectory"] for f in context.check_trajectories("one", [(trial, found)]))
+        if kind == "partial":
+            assert seat["subagents"] == 1 and seat["metered_records"] == 2
+            assert view["messages"]["matched"] == 1 and not lineage.inspect(log)["inspect"]
+
+
 def _sessions(rng: random.Random, root: Path) -> None:
     root.mkdir()
     trial = load.parse_trial(root, {"trial_name": "workers", "task_name": "same", "verifier_result": {"reward": 1.0}})
@@ -439,3 +502,4 @@ def run_checks(seed: int, root: Path) -> None:
     _sessions(rng, root / "sessions")
     _lifecycle(rng, root / "lifecycle")
     _sim_receipt_timing.run_checks(rng, root / "receipt-timing")
+    _native_exports(rng, root / "native-exports")

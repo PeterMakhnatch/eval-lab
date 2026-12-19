@@ -134,8 +134,12 @@ def _links(docs: dict[str, v2.Document]) -> Row:
 
 def _flags(row: Row) -> list[str]:
     result = []
+    if row.get("native_atif_v2") == "written_partial":
+        result.append("partial_export")
+    if row.get("native_atif_v2") == "invalid":
+        result.append("invalid_export_status")
     if row.get("problem"):
-        return ["unavailable"]
+        return [*result, "unavailable"]
     if row.get("v1_only"):
         result.append("v1_only")
     elif row.get("roots") != 1:
@@ -173,6 +177,8 @@ def _trial(trial: Trial, *, timing: bool = False) -> Row:
             for node in doc.nodes.values():
                 node.action_ids.clear()
             docs[key] = doc
+        if name is not None and name in trial.native_atif_v2:
+            data["native_atif_v2"] = trial.native_atif_v2[name]
         data["seat_exception"] = bool(name and name in trial.seat_exceptions)
         seats[key] = data
     hashes = Counter(doc.sha256 for doc in docs.values())
@@ -229,9 +235,12 @@ def inspect(path: Path, *, timing: bool = False) -> Row:
 
 
 def _line(data: Row) -> str:
+    filtered = " (ATIF v2 filtered)" if data.get("native_atif_v2") == "filtered" else ""
     if data.get("problem"):
-        return "unavailable " + ascii(data["problem"])
-    tags = ", ".join(data["flags"]) or "recorded"
+        return "unavailable " + ascii(data["problem"]) + filtered
+    tags = (", ".join(data["flags"]) or "recorded") + filtered
+    if "partial_export" in data["flags"]:
+        tags += " (child calls may be missing)"
     return (f"{ascii(data['version'])}   root steps {data['root_agent_steps']}   subagents {data['subagents']}   "
             f"retries {data.get('retries', '?')}   copied {data.get('copied_steps', '?')}   {tags}")
 

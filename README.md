@@ -102,6 +102,24 @@ The hub records a push after Git completes. A receipt near the push may come too
 Other ATIF files can lack the required hub sequence. The reader reports unknown timing in that case.
 The optional `--strict` flag exits 1 on unknown timing or other inspection flags.
 
+### Can you export the same trials again after the run folder grows?
+
+```sh
+uv run python -m repo_suites store harbor-export --target RUNS --out "$out/first" --atif-v2 --limit 200 --record-inputs "$out/inputs.json"
+uv run python -m repo_suites store harbor-export --target RUNS --out "$out/replay" --atif-v2 --replay-inputs "$out/inputs.json"
+```
+
+A limit selects the first runs found in directory order. New arrivals can displace earlier runs without changing the counts.
+The private receipt records the SHA-256 of every selected event log and report, including skipped rosters.
+It also records the projection options and the included event heads. Keep the original receipt with its `inputs_sha256` from the JSON summary.
+
+Both commands require a new output directory. Use a new receipt path outside the input and output directories.
+Repeat the same roster and task link flags for replay. It selects the full receipt unless you specify a smaller limit, which fails.
+A renamed run still matches. A missing, changed or ambiguous pair stops the export.
+Check the exit status. A conflict during the final rename can leave a valid receipt without a new export.
+The scan reads up to 2 GiB. It stages up to 512 MiB of selected inputs in a private temporary directory.
+Keep the actual runs and code revision separately. A receipt cannot restore files or authenticate the original grade.
+
 ### Which teammate reached the reader before the push?
 
 ```sh

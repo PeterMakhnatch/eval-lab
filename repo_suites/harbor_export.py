@@ -277,10 +277,13 @@ def _discover(target: Path, limit: int, out_dir: Path) -> list[Path]:
     return sorted(found)
 
 
-def export_target(target: Path, out_dir: Path, limit: int = 200, *, atif_v2: bool = False,
+def export_target(target: Path, out_dir: Path, limit: int | None = None, *, atif_v2: bool = False,
                   skip_roster_mismatch: bool = False, include_team_falsify: bool = False,
-                  task_links: bool = False) -> dict[str, Any]:
+                  task_links: bool = False, record_inputs: Path | None = None,
+                  replay_inputs: Path | None = None) -> dict[str, Any]:
     assert isinstance(target, Path) and isinstance(out_dir, Path)
+    if limit is None:
+        limit = MAX_RUNS if replay_inputs is not None else 200
     assert 0 < limit <= MAX_RUNS, limit
     if task_links and not atif_v2:
         raise ValueError("--task-links requires --atif-v2")
@@ -292,6 +295,15 @@ def export_target(target: Path, out_dir: Path, limit: int = 200, *, atif_v2: boo
         raise ValueError("use a separate export directory")
     target, out_dir = target.resolve(), out_dir.resolve()
     assert target != out_dir, target
+    if record_inputs is not None or replay_inputs is not None:
+        from . import harbor_inputs
+
+        if not atif_v2 or record_inputs is not None and replay_inputs is not None:
+            raise ValueError("choose one input receipt option with --atif-v2")
+        receipt = record_inputs if record_inputs is not None else replay_inputs
+        assert receipt is not None
+        options = dict(skip_roster_mismatch=skip_roster_mismatch, include_team_falsify=include_team_falsify, task_links=task_links)
+        return harbor_inputs.export(target, out_dir, limit, receipt, replay=replay_inputs is not None, options=options)
     runs = _discover(target, limit, out_dir)
     if atif_v2:
         from . import harbor_v2
@@ -338,11 +350,27 @@ def _write_summary(path: Path, markdown: str, *, atif_v2: bool) -> None:
         handle.write(data)
 
 
+def _check_summary(path: Path, receipt: Path, out: Path) -> None:
+    file = path.resolve()
+    for other in (receipt.resolve(), out.resolve()):
+        if file.is_relative_to(other) or other.is_relative_to(file):
+            raise ValueError("keep the summary separate from the input receipt and output")
+    if path.is_symlink() or path.exists():
+        raise ValueError("use a new summary path for a pinned export")
+    if any(parent.exists() and not parent.is_dir() for parent in file.parents):
+        raise ValueError("invalid summary directory")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites store harbor-export")
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--limit", type=int, default=200)
+    parser.add_argument("--limit", type=int, help="maximum selected runs, 200 by default or the whole input receipt")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--record-inputs", type=Path, metavar="FILE",
+                       help="with --atif-v2, save a private receipt for every selected log and report, including skips")
+    group.add_argument("--replay-inputs", type=Path, metavar="FILE",
+                       help="with --atif-v2, find the same input pairs and check the included trials in a new directory")
     parser.add_argument("--atif-v2", action="store_true",
                         help="export accepted hub events per seat, without text, tools, model calls or timing")
     parser.add_argument("--task-links", action="store_true",
@@ -357,9 +385,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.atif_v2 and args.out_md is not None and args.out_md.resolve().is_relative_to(args.target.resolve()):
             raise ValueError("write summaries outside the native evidence")
+        receipt = args.record_inputs or args.replay_inputs
+        if receipt and not args.atif_v2:
+            raise ValueError("input receipts require --atif-v2")
+        if receipt and args.out_md is not None:
+            _check_summary(args.out_md, receipt, args.out)
         summary = export_target(args.target, args.out, args.limit, atif_v2=args.atif_v2,
                                 skip_roster_mismatch=args.skip_roster_mismatch, include_team_falsify=args.include_team_falsify,
-                                task_links=args.task_links)
+                                task_links=args.task_links, record_inputs=args.record_inputs, replay_inputs=args.replay_inputs)
         markdown = format_export_md(summary)
         if args.out_md is not None:
             _write_summary(args.out_md, markdown, atif_v2=args.atif_v2)

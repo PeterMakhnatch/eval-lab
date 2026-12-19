@@ -282,6 +282,157 @@ def _board(root: Path, rng: Random) -> None:
         assert info["task_links_sha256"] == rt_common.sha256_text(rt_common.canon(board))
 
 
+def _archive(folder: Path) -> dict[str, bytes]:
+    paths = sorted(folder.rglob("*"))
+    assert 0 < len(paths) < 100
+    return {str(p.relative_to(folder)): p.read_bytes() for p in paths if p.is_file()}
+
+
+def _input_fault(base: Path, plan: Path, fault: str) -> None:
+    from . import harbor_inputs
+
+    output = base.parent / ("out-" + fault)
+    old = plan.read_bytes()
+    body = json.loads(old)["body"]
+    receipt = plan
+    victim = base / "skip/summary.json" if fault == "skip" else base / "renamed/events.jsonl"
+    original = victim.read_bytes()
+    if fault in ("skip", "bytes"):
+        victim.write_bytes(original + b" ")
+    if fault in ("malformed", "duplicate", "schema", "changed", "digest"):
+        receipt = plan.with_name(fault + ".json")
+        if fault == "duplicate":
+            body["pairs"].append(body["pairs"][0])
+        if fault == "schema":
+            body["schema"] = "unrecognized"
+        if fault == "changed":
+            body["included"] = ["c" * 64]
+        if fault == "digest":
+            body["pairs"][0][1] = 7
+        receipt.write_bytes(old[:-8] if fault == "malformed" else harbor_inputs._encode(body))
+    if fault == "symlink":
+        receipt = plan.with_name("pointer")
+        receipt.symlink_to(plan)
+    if fault == "stale":
+        output.mkdir()
+        (output / "prior").write_bytes(original)
+    if fault == "copy":
+        (base / "copy").mkdir()
+        for name in ("events.jsonl", "summary.json"):
+            (base / "copy" / name).write_bytes((base / "renamed" / name).read_bytes())
+    try:
+        harbor_export.export_target(base, output, 1 if fault == "limit" else 2, atif_v2=True, skip_roster_mismatch=True,
+                                    replay_inputs=receipt, task_links=fault == "option")
+    except ValueError:
+        assert plan.read_bytes() == old
+        if fault == "stale":
+            assert _archive(output) == {"prior": original}
+        else:
+            assert not output.exists()
+    else:
+        raise AssertionError(f"accepted {fault}")
+    if fault in ("skip", "bytes"):
+        victim.write_bytes(original)
+    if fault == "copy":
+        (base / "copy").rename(base.parent / "duplicate-copy")
+
+
+def _summary_faults(root: Path, rng: Random) -> None:
+    from contextlib import redirect_stderr
+    from io import StringIO
+
+    run, out, plan = root / "native", root / "job" / "export", root / "pins" / "receipt"
+    _write(run, *_hub(rng))
+    existing = root / "prior"
+    existing.write_bytes(b"prior\n")
+    paths = [out.parent, out / "file", plan.parent, plan, plan / "summary", existing]
+    rng.shuffle(paths)
+    for path in paths:
+        with redirect_stderr(StringIO()):
+            try:
+                harbor_export.main(["--target", str(run), "--out", str(out), "--record-inputs", str(plan),
+                                    "--out-md", str(path), "--atif-v2"])
+            except SystemExit as error:
+                assert error.code == 2 and not out.exists() and not plan.exists()
+                assert existing.read_bytes() == b"prior\n"
+            else:
+                raise AssertionError("accepted conflicting summary path")
+
+
+def _capture_race(root: Path, rng: Random) -> None:
+    cases = ["directory", "priority", "report", "events"]
+    rng.shuffle(cases)
+    for change in cases:
+        _interrupt_capture(root / change, rng, change)
+
+
+def _interrupt_capture(base: Path, rng: Random, change: str) -> None:
+    from unittest.mock import patch
+
+    from . import harbor_inputs
+
+    first, second, out, plan = (base / k for k in ("first", "second", "export", "plan"))
+    for run in (first, second):
+        rows, report = _hub(rng)
+        _write(run, rows, report)
+        info = run / "summary.json"
+        record = json.loads(info.read_bytes())
+        del record["wal_head"]
+        record.update(reward=int(run == second))
+        info.write_text(rt_common.canon(record))
+    if change == "priority":
+        (first / "summary.json").rename(first / "report.json")
+    read = harbor_inputs._read
+
+    def race(path: Path, limit: int, expected: tuple[int, ...] | None = None) -> bytes:
+        data = read(path, limit, expected)
+        if path == first / "events.jsonl":
+            if change == "directory":
+                first.rename(base / "old")
+                second.rename(first)
+            else:
+                name = "events.jsonl" if change == "events" else "summary.json"
+                (second / name).replace(first / name)
+        return data
+
+    with patch.object(harbor_inputs, "_read", race):
+        try:
+            harbor_export.export_target(first, out, atif_v2=True, record_inputs=plan)
+        except ValueError as error:
+            assert "changed" in str(error) and not plan.exists() and not out.exists()
+        else:
+            raise AssertionError("mixed two native runs during capture")
+
+
+def _selection(root: Path, rng: Random) -> None:
+    base, record, replay, plan = (root / k for k in ("live", "record", "replay", "receipt"))
+    _write(base / "first", *_hub(rng))
+    _write(base / "skip", *_team_report(rng, "one"))
+    original = harbor_export.export_target(base, record, 2, atif_v2=True, skip_roster_mismatch=True, record_inputs=plan)
+    assert original["selected"] == 2 and original["trial_count"] == 1 and plan.stat().st_mode & 0o777 == 0o600
+    assert PRIVATE not in plan.read_text() and str(root) not in plan.read_text()
+    (base / "first").rename(base / "renamed")
+    _write(base / "addition", *_hub(rng))
+    for label, size in (("empty", 0), ("large", (64 << 20) + 1)):
+        incomplete = base / label
+        incomplete.mkdir()
+        (incomplete / "summary.json").write_text("{}")
+        with (incomplete / "events.jsonl").open("xb") as f:
+            f.truncate(size)
+    later = harbor_export.export_target(base, replay, 2, atif_v2=True, skip_roster_mismatch=True, replay_inputs=plan)
+    assert later == original and _archive(record) == _archive(replay)
+    for label in ("empty", "large"):
+        (base / label).rename(root / label)
+    other = harbor_export.export_target(base, root / "prefix", 2, atif_v2=True, skip_roster_mismatch=True)
+    assert other["trial_count"] == 2
+    faults = ["skip", "bytes", "malformed", "duplicate", "schema", "changed", "digest", "symlink",
+              "stale", "copy", "limit", "option"]
+    rng.shuffle(faults)
+    for fault in faults:
+        _input_fault(base, plan, fault)
+        assert _archive(record) == _archive(replay)
+
+
 def run_checks(root: Path) -> None:
     for seed in SEEDS:
         home = root / str(seed)
@@ -294,6 +445,9 @@ def run_checks(root: Path) -> None:
         _faults(home, Random(seed))
         _reward_domain(home / "rewards", Random(seed))
         _board(home / "board", Random(seed))
+        _selection(home / "selection", Random(seed))
+        _capture_race(home / "capture", Random(seed))
+        _summary_faults(home / "overlap", Random(seed))
         _review_cases(home / "review", Random(seed))
         _review_faults(home / "invalid", Random(seed))
         (trial / "extra").symlink_to(run / "summary.json")

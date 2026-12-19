@@ -441,6 +441,46 @@ def _citations(rng: random.Random, root: Path) -> None:
                 after_claim=later - 1, no_completion=1, no_citation=0)
 
 
+def _coverage(rng: random.Random, root: Path) -> None:
+    cases = [(33, [26, 31, 32]), (2, []), (50_000, [2, 49_999]), (8, [5]), (20, []), (5, [2, 3, 4])]
+    cases.append((rng.randint(22, 90), sorted(rng.sample(range(2, 21), rng.randint(1, 3)))))
+    expected = []
+    for index, (total, ids) in enumerate(cases):
+        result, traces, _ = _job(rng, False, False)
+        result["projection"].update(events_total=total, events_exported=len(ids), events_omitted=total - len(ids),
+                                    messages_sent=0, messages_received=0)
+        for i, rows in enumerate(traces.values()):
+            rows[1]["trajectory"]["step_count"] = int(i < len(ids))
+            del rows[3 if i < len(ids) else 2:]
+            if i < len(ids):
+                step = rows[2]["step"]
+                step["actions"] = [dict(name="push", type="internal")]
+                _key(step, f"wal-{ids[i]}")
+        folder = root / str(index)
+        _write(folder, result, traces)
+        report = lineage.inspect(folder, timing=True)
+        trial, = report["trials"]
+        gaps = [k for k in range(2, total) if k not in ids]
+        item = dict(total=total, included=len(ids), boundaries=2, other_omitted=len(gaps),
+                    before_first_push=sum(k < ids[0] for k in gaps) if ids else 0,
+                    between_pushes=sum(ids[0] < k < ids[-1] for k in gaps) if ids else 0,
+                    after_last_push=sum(k > ids[-1] for k in gaps) if ids else 0, no_push=0 if ids else len(gaps))
+        assert trial["timing"]["hub_events"] == item and trial["reward"] == 1
+        text = lineage._text(report)
+        assert f"included {len(ids)} of {total}" in text and ("Other omissions" in text) == bool(gaps)
+        assert "hub_events" not in json.dumps(lineage.inspect(folder))
+        expected.append(item)
+    broken, traces, _ = _job(rng, False, False)
+    broken["projection"]["events_omitted"] -= 1
+    _write(root / "invalid", broken, traces)
+    report = lineage.inspect(root, pairs=True)
+    assert report["timing"]["status"] == "partial" and report["timing"]["reasons"] == {"invalid_counts": 1}
+    counts = report["timing"]["hub_events"]
+    assert counts["trials_with_other_omissions"] == sum(bool(r["other_omitted"]) for r in expected)
+    assert all(counts[k] == sum(r[k] for r in expected) for k in expected[0])
+    assert sum("hub_events" in r["timing"] for r in report["trials"]) == len(cases)
+
+
 def run_checks(rng: random.Random, root: Path) -> None:
     for variant in range(4):
         extra, third = bool(variant & 1), bool(variant & 2)
@@ -465,6 +505,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
             _write(root / "jobs" / "copy", result, traces)
     sample = lineage.inspect(root / "jobs", timing=True)["timing"]
     assert sample["status"] == "partial" and sample["observed_trials"] == 3
+    assert sample["hub_events"]["boundaries"] == 6
     assert sample["reasons"] == {"duplicate_trial": 2} and sum(sample["counts"].values()) == 30
     assert sample["without_receipt_at_last_push"] == dict(sends=4, trials=3, positive_sends=1, positive_trials=1)
     _faults(rng, root / "faults")
@@ -473,6 +514,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
     _flags(rng, root / "reward-flags")
     _dependencies(rng, root / "task-links")
     _citations(rng, root / "citations")
+    _coverage(rng, root / "coverage")
 
 
 def _faults(rng: random.Random, root: Path) -> None:

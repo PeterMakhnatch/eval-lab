@@ -108,6 +108,13 @@ Each writer has one hub trajectory across both passes. Either pass can mark the 
 The falsifier has no hub seat. Check `team_falsify` in each result for its process outcome and any second pass.
 A completed process alone cannot establish that it ran a useful check.
 
+The reader reports how much of the hub log the export contains in `timing.hub_events`.
+It separates the two run boundaries from other omitted events.
+For each trial it counts omitted positions before the first recorded push, between pushes and after the last push.
+Trials without a push contribute to `no_push` instead. Only trials with verified timing enter the totals.
+These positions cannot tell you which actions occurred, who initiated them or why the hub omitted them.
+Check the original log before concluding that a seat did nothing.
+
 `timing.without_receipt_at_last_push` counts earlier sends that still had no receipt when the recipient made its last recorded push.
 Later receipts, sends after that push and sends to recipients with no observed push have separate counts.
 A hub receipt cannot show whether the model used a message.

@@ -181,6 +181,33 @@ def _pair_counts(trials: list[Row]) -> Row:
                 late_with_timely_peer=mixed, trials_with_mixed_timing=affected)
 
 
+def _coverage(events: dict[int, Event], counts: Row) -> Row:
+    total = counts["events_total"]
+    omitted = counts["events_omitted"] - 2
+    assert 2 <= total <= MAX_EVENTS and total == len(events) + omitted + 2
+    pushes = [seq for seq, (_, kind, _) in events.items() if kind == "push"]
+    before = after = between = no_push = 0
+    if pushes:
+        first, last = min(pushes), max(pushes)
+        before = first - 2 - sum(seq < first for seq in events)
+        after = total - 1 - last - sum(seq > last for seq in events)
+        between = omitted - before - after
+        assert first != last or between == 0
+    else:
+        no_push = omitted
+    assert min(before, between, after, no_push) >= 0 and before + between + after + no_push == omitted
+    return dict(total=total, included=len(events), boundaries=2, other_omitted=omitted,
+                before_first_push=before, between_pushes=between, after_last_push=after, no_push=no_push)
+
+
+def _all_coverage(measured: list[Row]) -> Row:
+    assert measured
+    rows = [trial["timing"]["hub_events"] for trial in measured]
+    totals = {key: sum(r[key] for r in rows) for key in rows[0]}
+    assert totals["total"] == totals["included"] + totals["boundaries"] + totals["other_omitted"]
+    return dict(**totals, trials_with_other_omissions=sum(r["other_omitted"] > 0 for r in rows))
+
+
 def _replay(events: dict[int, Event], seats: tuple[str, ...], counts: Row, *, pairs: bool) -> Row:
     inbox: dict[str, list[tuple[str, str]]] = {s: [] for s in seats}
     sends: dict[str, tuple[str, int]] = {}
@@ -202,6 +229,7 @@ def _replay(events: dict[int, Event], seats: tuple[str, ...], counts: Row, *, pa
     _require(len(sends) == counts["messages_sent"] and len(receipts) == counts["messages_received"]
              and len(events) == counts["events_exported"], "count_mismatch")
     report = _classify(sends, receipts, pushes)
+    report["hub_events"] = _coverage(events, counts)
     if pairs:
         report["pairs"] = _pairs(events, sends, receipts, pushes)
         assert sum(p["before_push"] for p in report["pairs"]) == report["counts"]["receipt_before_last_push"]
@@ -347,6 +375,7 @@ def aggregate(trials: list[Row], problems: int) -> Row:
         result["counts"] = {k: sum(t["timing"]["counts"][k] for t in measured) for k in KEYS}
         result["outstanding_after_last_push"] = sum(t["timing"]["outstanding_after_last_push"] for t in measured)
         result["without_receipt_at_last_push"] = _at_push(measured)
+        result["hub_events"] = _all_coverage(measured)
         if "pairs" in measured[0]["timing"]:
             positive = [t for t in measured if t["reward_valid"] and t["reward"] is not None and t["reward"] > 0]
             result["pairs"] = dict(all=_pair_counts(measured), positive=_pair_counts(positive))

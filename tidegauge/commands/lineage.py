@@ -31,7 +31,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", nargs="?", type=Path, help="Harbor job, trial or ATIF v2 trajectory file")
     parser.add_argument("--demo", action="store_true", help="compare reviews after cancellation of a reviewer or a branch (--subagents)")
     parser.add_argument("--json", action="store_true", help="print counts and source hashes without messages or tool inputs")
-    parser.add_argument("--timing", action="store_true", help="compare inbox receipts with each recipient's last push"
+    parser.add_argument("--timing", action="store_true", help="compare receipts with final pushes and count omitted hub events"
                         " in Eval Lab coordination exports only")
     parser.add_argument("--pair-timing", action="store_true",
                         help="include timing and separate each sender's receipts at the same recipient")
@@ -297,11 +297,24 @@ def _line(data: Row) -> str:
             f"retries {data.get('retries', '?')}   copied {data.get('copied_steps', '?')}   {tags}")
 
 
+def _coverage(row: Row) -> str:
+    summary = (f"Hub events   included {row['included']} of {row['total']}   "
+               f"run boundaries omitted {row['boundaries']}   other events omitted {row['other_omitted']}")
+    if not row["other_omitted"]:
+        return summary
+    if "trials_with_other_omissions" in row:
+        summary += f"   trials with other omissions {row['trials_with_other_omissions']}"
+    return (f"{summary}\nOther omissions   before first push {row['before_first_push']}   "
+            f"between pushes {row['between_pushes']}   after last push {row['after_last_push']}   "
+            f"no recorded push {row['no_push']}\nThese counts cannot identify the omitted events.")
+
+
 def _timing(row: Row) -> str:
     if "counts" not in row:
         return "Receipt timing unknown (" + row.get("reason", "no verified trials") + ")"
     counts = row["counts"]
-    return (f"Sent before recipient's last push   received before {counts['receipt_before_last_push']}   "
+    return (f"{_coverage(row['hub_events'])}\n"
+            f"Sent before recipient's last push   received before {counts['receipt_before_last_push']}   "
             f"received later {counts['receipt_after_last_push']}   no receipt {counts['missing_receipt']}\n"
             f"Sent after recipient's last push {counts['send_after_last_push']}   "
             f"of these without a receipt {row['outstanding_after_last_push']}\n"

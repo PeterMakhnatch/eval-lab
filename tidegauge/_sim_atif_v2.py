@@ -346,6 +346,36 @@ def _agent_system(rng: random.Random, root: Path) -> None:
             assert row["trajectory"] == "usable" and row["input_tokens"] == 6000 and row["cost_usd"] == 1.5
 
 
+def _sessions(rng: random.Random, root: Path) -> None:
+    root.mkdir()
+    trial = load.parse_trial(root, {"trial_name": "workers", "task_name": "same", "verifier_result": {"reward": 1.0}})
+    cases = ["same", "embedded", "separate", "unscoped", "different", "independent", "duplicate"]
+    rng.shuffle(cases)
+    for case in cases:
+        parent, worker = demo.example("builder", False), demo.example("reviewer", False)
+        parent[1]["session_id"] = "one"
+        child = json.loads(json.dumps(worker[1:]))
+        if case not in ("embedded", "unscoped"):
+            child[0]["session_id"] = "one"
+        if case not in ("separate", "unscoped"):
+            worker[1]["session_id"] = "two" if case == "different" else "one"
+        if case != "independent":
+            child[0]["trajectory"].update(parent_trajectory_id="builder", parent_reason="subagent")
+            parent.extend(child)
+        if case == "duplicate":
+            parent = worker = demo.example("reviewer", False)
+        docs = [_doc(parent), _doc(worker)]
+        runs = [doc.summary(root / str(i)) for i, doc in enumerate(docs)]
+        rng.shuffle(runs)
+        row = context.trial_report(trial, runs)
+        if case in ("independent", "different"):
+            assert row["trajectory"] == "usable" and row["input_tokens"] == (300 if case == "independent" else 450)
+        else:
+            status = "overlapping-trajectories" if case == "same" else "ambiguous-trajectories"
+            assert row["trajectory"] == status and "input_tokens" not in row and "cost_usd" not in row
+        assert row["passed"] and context.trial_report(trial, runs[::-1])["trajectory"] == row["trajectory"]
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = random.Random(seed)
     _branches(rng, root)
@@ -357,3 +387,4 @@ def run_checks(seed: int, root: Path) -> None:
     _timeout(rng, root / "deadline")
     _accounting(rng, root / "accounting")
     _agent_system(rng, root / "aliases")
+    _sessions(rng, root / "sessions")

@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from itertools import pairwise
 
-from tidegauge import render
+from tidegauge import atif_v2, render
 from tidegauge.atif import Call, Trajectory, read_trajectory
 from tidegauge.audit import SEVERITIES, Finding
 from tidegauge.commands._common import NAME_WIDTH, add_arms, add_task_key, findings_text, load
@@ -81,6 +81,8 @@ def _merge_system_runs(found: Sequence[Trajectory | None]) -> Trajectory | None:
         calls=tuple(replace(call, stream=(f"{i}:{key[0]}", key[1])) for i, run in enumerate(runs)
                     for call in run.calls for key in (call.stream or ("", ""),)),
         identities=tuple(pair for run in runs for pair in run.identities),
+        nested_ids=tuple(name for run in runs for name in run.nested_ids),
+        document_digests=tuple(item for run in runs for item in run.document_digests),
         component_paths=tuple(path for run in runs for path in run.component_paths or (run.path,)),
         incomplete_metrics=len(found) != len(runs) or any(run.incomplete_metrics for run in runs),
         total_prompt_tokens=_sum_run_values([run.total_prompt_tokens for run in runs]),
@@ -151,8 +153,13 @@ def trial_state(trial: Trial, found: Sequence[Trajectory | None]) -> str:
             return status
     identifiers = Counter(pair for run in found if run for pair in run.identities)
     paths = Counter(path for run in found if run for path in run.component_paths or (run.path,))
-    if any(count > 1 for count in identifiers.values()) or any(count > 1 for count in paths.values()):
+    overlap = any(session is not None and n > 1 for (session, _), n in identifiers.items())
+    if overlap or any(count > 1 for count in paths.values()):
         return "overlapping-trajectories"
+    nested = {name for run in found if run for name in run.nested_ids}
+    digests = Counter(digest for run in found if run for digest in run.document_digests)
+    if any(n > 1 for n in digests.values()) or atif_v2.ambiguous_ids(identifiers, nested):
+        return "ambiguous-trajectories"
     for status in ("incomplete-call-metrics", "aggregate-call-metrics"):
         if status in states:
             return status
@@ -322,6 +329,7 @@ def _coverage_findings(
             },
         )
     for code, reason in (
+        ("ambiguous-trajectories", "repeat a document or share a nested trajectory ID without enough session IDs to separate calls"),
         ("overlapping-trajectories", "repeat a session and trajectory ID across logs, so calls may overlap"),
         ("incomplete-call-metrics", "include a call without prompt tokens or an unavailable execution"),
         ("aggregate-call-metrics", "include a usage entry that does not represent exactly one call"),

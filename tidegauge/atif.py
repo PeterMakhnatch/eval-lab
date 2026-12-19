@@ -47,9 +47,11 @@ class Trajectory:
     marked_complete: bool = False
     root_calls: int | None = None
     ambiguous_root: bool = False
-    identities: tuple[tuple[str, str], ...] = ()
+    identities: tuple[tuple[str | None, str], ...] = ()
     incomplete_metrics: bool = False
     component_paths: tuple[Path, ...] = ()
+    nested_ids: tuple[str, ...] = ()
+    document_digests: tuple[str, ...] = ()
 
     @property
     def activity_at(self) -> datetime | None:

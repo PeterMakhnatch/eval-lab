@@ -142,6 +142,8 @@ def _flags(row: Row) -> list[str]:
         result.append("interrupted")
     if row.get("shared_identity"):
         result.append("shared_identity")
+    if row.get("ambiguous_identity"):
+        result.append("ambiguous_identity")
     if row.get("duplicate_trace"):
         result.append("duplicate_trace")
     return result
@@ -167,8 +169,12 @@ def _trial(trial: Trial) -> Row:
         seats[key] = data
     hashes = Counter(doc.sha256 for doc in docs.values())
     identities = Counter(key for doc in docs.values() for key in doc.identities())
+    nested = {n.identity for doc in docs.values() for n in doc.nodes.values() if n.parent is not None}
+    ambiguous = v2.ambiguous_ids(identities, nested)
     for name, data in seats.items():
-        data["shared_identity"] = name in docs and any(identities[key] > 1 for key in docs[name].identities())
+        keys = docs[name].identities() if name in docs else ()
+        data["shared_identity"] = any(key[0] is not None and identities[key] > 1 for key in keys)
+        data["ambiguous_identity"] = any(name_id in ambiguous for _, name_id in keys)
         data["duplicate_trace"] = hashes[data.get("sha256")] > 1
         data["flags"] = _flags(data)
     links = _links(docs)

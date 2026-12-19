@@ -6,6 +6,7 @@ import math
 import os
 import re
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -103,6 +104,11 @@ class Node:
         return self.agents - self.delegates
 
 
+def ambiguous_ids(counts: Mapping[tuple[str | None, str], int], nested: set[str]) -> set[str]:
+    missing = {name for session, name in counts if session is None and name in nested}
+    return {name for (session, name), n in counts.items() if name in missing and (session is not None or n > 1)}
+
+
 @dataclass(slots=True)
 class Document:
     version: str
@@ -126,8 +132,8 @@ class Document:
     def roots(self) -> list[Node]:
         return [n for n in self.nodes.values() if n.parent is None]
 
-    def identities(self) -> tuple[tuple[str, str], ...]:
-        return tuple((n.session, n.identity) for n in self.nodes.values() if n.session is not None)
+    def identities(self) -> tuple[tuple[str | None, str], ...]:
+        return tuple((n.session, n.identity) for n in self.nodes.values())
 
     def summary(self, path: Path) -> Trajectory:
         nodes, roots = list(self.nodes.values()), self.roots
@@ -152,6 +158,8 @@ class Document:
             marked_complete=bool(root and root.complete and root.status not in ("cancelled", "failed")),
             root_calls=root.own_calls if root else None, ambiguous_root=root is None,
             identities=self.identities(), incomplete_metrics=bool(self.unmetered),
+            nested_ids=tuple(n.identity for n in nodes if n.parent is not None),
+            document_digests=(self.sha256,) if self.sha256 else (),
         )
 
 

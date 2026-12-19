@@ -261,6 +261,43 @@ def _accounting(rng: random.Random, root: Path) -> None:
             assert context.arm_report("partial", [base, row])["cost_per_pass"] is None
 
 
+def _alias_trial(root: Path, shared: str) -> Row:
+    seats = ("lead", "worker")
+    agents: Row = {}
+    info = {seat: dict(name=seat, version="1.0", model_info={"name": "m"}) for seat in seats}
+    for index, label in enumerate(("first", "second", "third")):
+        subject = shared if shared and index == 2 else label
+        relative = f"agent/{subject}/trajectory.atif.jsonl"
+        seat = seats[int(index == 2)]
+        if subject == label:
+            rows = demo.example("builder", False)
+            rows[-1]["step"]["metrics"].update(cost_usd=0.25 * (index + 1), input_tokens=(index + 1) * 1000)
+            file = root / relative
+            file.parent.mkdir(parents=True)
+            file.write_bytes(_raw(rows))
+        agents[label] = dict(agent_id=seat, trajectory_path=relative, status="finished", mode="agent", info=info[seat])
+    result = dict(trial_name="one", task_name="alias", verifier_result={"rewards": {"reward": 1.0}},
+                  system_result=dict(agents=agents, ended_by="lead"),
+                  system_info=dict(name="team", entry="lead", version="1.0", agents=info))
+    (root / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    trial = load.parse_trial(root, result)
+    assert trial.seats == seats and trial.valid
+    return context.trial_report(trial, context.read_trial(trial))
+
+
+def _agent_system(rng: random.Random, root: Path) -> None:
+    aliases = ["", "first", "second"]
+    rng.shuffle(aliases)
+    for label in aliases:
+        row = _alias_trial(root / (label or "distinct"), label)
+        assert row["passed"]
+        if label:
+            assert row["trajectory"] == "overlapping-trajectories"
+            assert "input_tokens" not in row and "cost_usd" not in row
+        else:
+            assert row["trajectory"] == "usable" and row["input_tokens"] == 6000 and row["cost_usd"] == 1.5
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = random.Random(seed)
     _branches(rng, root)
@@ -270,3 +307,4 @@ def run_checks(seed: int, root: Path) -> None:
     _files(root / "v2")
     _timeout(rng, root / "deadline")
     _accounting(rng, root / "accounting")
+    _agent_system(rng, root / "aliases")

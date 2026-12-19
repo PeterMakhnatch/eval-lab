@@ -49,6 +49,7 @@ class Trajectory:
     ambiguous_root: bool = False
     identities: tuple[tuple[str, str], ...] = ()
     incomplete_metrics: bool = False
+    component_paths: tuple[Path, ...] = ()
 
     @property
     def activity_at(self) -> datetime | None:

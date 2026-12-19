@@ -60,7 +60,8 @@ A v1-only trace has no comparable v2 lineage. The job's recorded score stays unc
 
 Use `tidegauge context JOB --json` to check cost and token coverage separately.
 The estimate of repeated prompt tokens stays within one trajectory and actor. It never compares parent and child prompts.
-A repeated session and trajectory ID across seats can indicate overlapping logs. The reader flags these trials and withholds their totals.
+The reader flags repeated session and trajectory IDs across seats and withholds overlapping totals.
+For Harbor agent systems it also checks all execution paths for shared files, even without session IDs.
 It also omits per-call estimates for aggregate or incomplete usage. An unpriced trial makes cost per pass unknown.
 
 A root agent step excludes copied steps and named delegates. Branches and subagents stay inside their seat.

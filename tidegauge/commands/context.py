@@ -81,6 +81,7 @@ def _merge_system_runs(found: Sequence[Trajectory | None]) -> Trajectory | None:
         calls=tuple(replace(call, stream=(f"{i}:{key[0]}", key[1])) for i, run in enumerate(runs)
                     for call in run.calls for key in (call.stream or ("", ""),)),
         identities=tuple(pair for run in runs for pair in run.identities),
+        component_paths=tuple(path for run in runs for path in run.component_paths or (run.path,)),
         incomplete_metrics=len(found) != len(runs) or any(run.incomplete_metrics for run in runs),
         total_prompt_tokens=_sum_run_values([run.total_prompt_tokens for run in runs]),
         total_completion_tokens=_sum_run_values([run.total_completion_tokens for run in runs]),
@@ -149,7 +150,7 @@ def trial_state(trial: Trial, found: Sequence[Trajectory | None]) -> str:
         if status in needed:
             return status
     identifiers = Counter(pair for run in found if run for pair in run.identities)
-    paths = Counter(run.path for run in found if run)
+    paths = Counter(path for run in found if run for path in run.component_paths or (run.path,))
     if any(count > 1 for count in identifiers.values()) or any(count > 1 for count in paths.values()):
         return "overlapping-trajectories"
     for status in ("incomplete-call-metrics", "aggregate-call-metrics"):

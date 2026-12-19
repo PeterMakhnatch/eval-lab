@@ -6,6 +6,8 @@ import html
 import math
 from typing import Any
 
+from . import probe_coverage
+
 MODES = ("falsify-loop", "team-falsify", "review-loop", "solo", "team", "silent")
 RULES = ("rubber_stamp", "falsifier_catch", "visible_only_overfit", "split_tampering")
 RULE_SIGNALS = {
@@ -329,6 +331,7 @@ def render_html(report: dict[str, Any]) -> str:
 <section aria-labelledby="scoreboard"><h2 id="scoreboard">Matched-Mode Scoreboard</h2>
 <p>Each common task occurs in every represented mode, with at least two modes. Within each task, standardization takes the same number per represented mode, first by label then run key, before observing reward. It does not pair seeds or models.</p>
 {_metric_table("Balanced matched observations", report.get("scoreboard", {}), None)}</section>
+{probe_coverage.html(report.get("by_task", {}).get("overall", {}))}
 {_diagnostics_section(report.get("diagnostics", {}), statuses)}
 <section aria-labelledby="breakdown"><h2 id="breakdown">Per-Task Breakdown</h2>
 <p>These descriptive statistics use all scoped observations without balancing. Overall covers every scoped task and all six modes.</p>

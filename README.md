@@ -358,6 +358,14 @@ uv run python -m repo_suites verify --format html --out verify.html
 uv run python -m repo_suites view runs/demo-1 --html view.html
 ```
 
+For `team-falsify` and `falsify-loop`, read **Falsifier coverage** next to the task scores.
+A task can pass after its critic times out without running a probe. The table separates recorded probes, timeouts with an explicit zero, other zeros and unknown evidence.
+Missing totals or contradictory records stay unknown. Pass counts use the stored reward threshold before integrity checks.
+The JSON includes `probe_coverage` per task and mode. The existing catch rate still uses its own probe denominator.
+Use `uv run python -m repo_suites verify --require-probes` to check the whole selection, including tasks outside the matched scoreboard.
+It writes the report and exits 1 if no falsifier workflow is selected or any such run lacks a confirmed positive probe count.
+The JSON field `probe_coverage_complete` records the same check. This option is independent of `--strict`.
+
 `run` adds each finished run to `runs/repo_suites.db`, which `verify` reads by default; with no warehouse yet, `verify` builds it from the run directories under `--runs-root`.
 
 Each seat picks its harness by a model prefix, so one run can put two harnesses side by side: `omp` (default), `agy:`, `swarm:` ([mini-swarm](https://pypi.org/project/mini-swarm/); `--agents N` runs a team on one queue), `claude:` (Claude Code) and `codex:` (Codex CLI). `run --preflight` checks that each seat's CLI still accepts the flags the runner passes. `run` refuses up front a `claude:` writer seat as root (Claude Code won't skip permission prompts there) and a `codex:` seat with no `codex login` or `OPENAI_API_KEY` (Codex would otherwise wait for a login until the seat times out). Every command a seat sends into its container goes through a recorder outside the harness, so `flight.jsonl` in the run directory lists each command with its exit code, output tail and seconds, plus the swarm's agent starts and queue claims, whatever the harness reports about itself.

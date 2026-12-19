@@ -29,7 +29,7 @@ MAX_LINKS = 100000
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", nargs="?", type=Path, help="Harbor job, trial or ATIF v2 trajectory file")
-    parser.add_argument("--demo", action="store_true", help="compare a fresh review with a copied review after cancellation")
+    parser.add_argument("--demo", action="store_true", help="compare reviews after cancellation of a reviewer or a branch (--subagents)")
     parser.add_argument("--json", action="store_true", help="print counts and source hashes without messages or tool inputs")
     parser.add_argument("--timing", action="store_true", help="compare inbox receipts with each recipient's last push"
                         " in Eval Lab coordination exports only")
@@ -37,6 +37,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         help="include timing and separate each sender's receipts at the same recipient")
     parser.add_argument("--task-links", action="store_true",
                         help="compare dependent claims with prerequisite completions, receipts and final pushes")
+    parser.add_argument("--subagents", action="store_true",
+                        help="flag interrupted or unresolved subagent trajectories separately from the parent")
     parser.add_argument("--strict", action="store_true", help="exit 1 on inspection flags or unknown requested timing")
 
 
@@ -55,6 +57,15 @@ def _details(doc: v2.Document) -> Row:
                 cancelled_roots=sum(n.status == "cancelled" for n in roots),
                 limited_roots=sum(n.status in v2.LIMITED for n in roots),
                 failed_roots=sum(n.status == "failed" for n in roots), unknown_records=doc.unknown)
+
+
+def _subagent_status(doc: v2.Document) -> dict[str, int]:
+    states = Counter(n.status for n in doc.nodes.values() if n.parent and n.reason == "subagent")
+    counts = dict(completed=states["completed"], cancelled=states["cancelled"], failed=states["failed"],
+                  limited=sum(states[k] for k in v2.LIMITED))
+    counts["unresolved"] = sum(states.values()) - sum(counts.values())
+    assert counts["unresolved"] >= 0 and sum(counts.values()) <= len(doc.nodes)
+    return counts
 
 
 def _document(path: Path, *, observe: v2.Observer | None = None) -> tuple[Row, v2.Document | None]:
@@ -152,6 +163,11 @@ def _flags(row: Row) -> list[str]:
         result.append("no_root_activity")
     if any(row.get(k) for k in ("cancelled_roots", "failed_roots", "limited_roots", "seat_exception")):
         result.append("interrupted")
+    outcomes = row.get("subagent_status", {})
+    if any(outcomes.get(k) for k in ("cancelled", "failed", "limited")):
+        result.append("interrupted_subagent")
+    if outcomes.get("unresolved"):
+        result.append("unresolved_subagent")
     if row.get("shared_identity"):
         result.append("shared_identity")
     if row.get("ambiguous_identity"):
@@ -161,7 +177,8 @@ def _flags(row: Row) -> list[str]:
     return result
 
 
-def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bool = False) -> Row:
+def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bool = False,
+           subagents: bool = False) -> Row:
     projected = trial.source == receipt_timing.SCHEMA
     tracker = receipt_timing.Tracker(trial, timing=timing) if timing or projected else None
     seats, docs = {}, {}
@@ -173,6 +190,8 @@ def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bo
         if tracker and not tracker.reason and (data.get("v1_also_present") or data.get("events_present")):
             tracker.reason = "ambiguous_trace"
         if doc is not None:
+            if subagents:
+                data["subagent_status"] = _subagent_status(doc)
             nodes += len(doc.nodes)
             references += len(doc.messages)
             if references > MAX_LINKS or nodes > MAX_DOCUMENTS:
@@ -212,13 +231,16 @@ def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bo
     return result
 
 
-def inspect(path: Path, *, timing: bool = False, pairs: bool = False, tasks: bool = False) -> Row:
+def inspect(path: Path, *, timing: bool = False, pairs: bool = False, tasks: bool = False,
+            subagents: bool = False) -> Row:
     pairs = pairs or tasks
     timing = timing or pairs
     if path.is_symlink() or ".." in path.parts:
         raise ValueError("use a real file or directory without traversal")
     if path.is_file():
-        data, _ = _document(path)
+        data, doc = _document(path)
+        if subagents and doc is not None:
+            data["subagent_status"] = _subagent_status(doc)
         data["flags"] = _flags(data)
         single = dict(schema="tidegauge.lineage.v1", document=data, inspect=bool(data["flags"]), limitation=LIMIT)
         if timing:
@@ -238,7 +260,7 @@ def inspect(path: Path, *, timing: bool = False, pairs: bool = False, tasks: boo
             documents += max(1, len(item.seats))
             if len(trials) >= MAX_TRIALS or documents > MAX_DOCUMENTS:
                 raise ValueError("too many trials or seats")
-            trial = _trial(item, timing=timing, pairs=pairs, tasks=tasks)
+            trial = _trial(item, timing=timing, pairs=pairs, tasks=tasks, subagents=subagents)
             if pairs:
                 pair_count += len(trial["timing"].get("pairs", []))
                 if tasks:
@@ -266,6 +288,9 @@ def _line(data: Row) -> str:
     if data.get("problem"):
         return "unavailable " + ascii(data["problem"]) + filtered
     tags = (", ".join(data["flags"]) or "recorded") + filtered
+    if "subagent_status" in data and data["subagents"]:
+        counts = data["subagent_status"]
+        tags += "   subagent records   " + "   ".join(f"{key} {n}" for key, n in counts.items() if n)
     if "partial_export" in data["flags"]:
         tags += " (child calls may be missing)"
     return (f"{ascii(data['version'])}   root steps {data['root_agent_steps']}   subagents {data['subagents']}   "
@@ -361,13 +386,18 @@ def run(args: argparse.Namespace) -> int:
         from tidegauge._lineage_demo import write
 
         with TemporaryDirectory(prefix="lineage-") as raw:
-            write(Path(raw))
-            report = inspect(Path(raw), timing=args.timing, pairs=pairs, tasks=args.task_links)
+            write(Path(raw), subagents=args.subagents)
+            report = inspect(Path(raw), timing=args.timing, pairs=pairs, tasks=args.task_links, subagents=args.subagents)
             report["demo"] = True
             for trial in report["trials"]:
-                trial["example"] = "copied review" if trial["inspect"] else "fresh review"
+                reviewer = trial["seats"]["reviewer"]
+                if args.subagents:
+                    cancelled = reviewer["subagent_status"]["cancelled"]
+                    trial["example"] = "cancelled helper" if cancelled else "cancelled candidate"
+                else:
+                    trial["example"] = "copied review" if reviewer["copied_steps"] else "fresh review"
     else:
-        report = inspect(args.path, timing=args.timing, pairs=pairs, tasks=args.task_links)
+        report = inspect(args.path, timing=args.timing, pairs=pairs, tasks=args.task_links, subagents=args.subagents)
     print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _text(report))
     uncertain = (args.timing or pairs) and report["timing"]["status"] != "observed"
     if args.task_links and report["task_links"]["status"] != "observed":

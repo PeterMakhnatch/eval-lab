@@ -27,13 +27,23 @@ def example(name: str, copied: bool) -> list[dict]:
     ]
 
 
-def write(root: Path) -> None:
-    _audit_demo.write_pair(root)
+def _branch(parent: str, name: str, reason: str, status: str) -> dict:
+    trace = dict(parent_trajectory_id=parent, parent_reason=reason, agent={"name": name}, status=status, step_count=0)
+    return dict(type="trajectory", trajectory_id=name, trajectory=trace)
+
+
+def write(root: Path, *, subagents: bool = False) -> None:
+    _audit_demo.write_pair(root, cancel_reviewer=not subagents)
     for arm in ("control", "interrupted"):
         for name in ("builder", "reviewer"):
             folder = root / arm / "patch-review__001" / "seats" / name / "agent"
             folder.mkdir(parents=True)
-            rows = example(name, arm == "interrupted" and name == "reviewer")
+            rows = example(name, not subagents and arm == "interrupted" and name == "reviewer")
+            if subagents and name == "reviewer":
+                rows.append(_branch(name, "alternate", "fork", "completed"))
+                first, second = ("completed", "cancelled") if arm == "control" else ("cancelled", "completed")
+                rows.append(_branch("alternate", "option", "candidate", second))
+                rows.append(_branch("alternate", "helper", "subagent", first))
             with (folder / NATIVE).open("x", encoding="utf-8") as f:
                 for row in rows:
                     print(json.dumps(row, sort_keys=True), file=f)

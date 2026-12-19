@@ -195,6 +195,8 @@ def _node(doc: Document, row: Row, key: str, session: str | None) -> None:
     data = _mapping_field(row, "trajectory")
     agent = _mapping_field(data, "agent")
     _final_metrics(data)
+    if "status" in data:
+        _require(isinstance(data["status"], str) and bool(data["status"]), "invalid trajectory status")
     environments = _rows(data, "environments")
     if len(environments) > 1:
         _require(all(_key(env.get("name")) for env in environments), "unnamed environment")

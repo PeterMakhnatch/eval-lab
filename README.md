@@ -76,6 +76,19 @@ The reader limits each trial to 16,384 trajectories and 100,000 message referenc
 A match does not prove that the reader used the message. This check does not validate every ATIF field.
 See the [ATIF v2 specification](https://github.com/harbor-framework/atif/blob/python-v2.0.0/spec/v2.0/SPEC.md).
 
+### Did the reviewer finish its delegated work?
+
+Run `tidegauge lineage --demo --subagents`. Both teams earn 1. Both reviewers finish and each records 1 cancellation.
+In the first case the reviewer drops a candidate. In the second case a delegated helper under a fork gets cancelled.
+Only the second case reports `interrupted_subagent`.
+
+Replace `--demo` with a job, trial or v2 file. Use `--json` for `subagent_status` in each v2 document.
+The reader counts each trajectory with `parent_reason=subagent` at any depth. It skips retries, candidates and other branches.
+A failed, cancelled or limited subagent triggers `interrupted_subagent`. A running or unknown status triggers `unresolved_subagent`.
+When the status is absent, the reader uses the last step's stop reason. With `--strict`, either flag causes exit 1.
+Counts are local to a document. Copies across seats can repeat the same helper.
+A cancellation can be deliberate. Neither flag changes the parent's status, the seat roster or the saved reward.
+
 ### Did a message arrive before the last push?
 
 For Repo Suites, export the recorded hub actions to a new directory outside the native runs.

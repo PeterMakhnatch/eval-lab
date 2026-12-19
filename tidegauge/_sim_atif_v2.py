@@ -71,6 +71,8 @@ def _faults(rng: random.Random) -> None:
         _raw(rows).replace(b'"step_id":1', b'"step_id":2,"step_id":1'),
         _raw(rows).replace(b'"trajectories"', b'"events"'),
     ]
+    for status in (None, "", False, 1, {}, []):
+        tests.append(_raw([header, {**node, "trajectory": {**node["trajectory"], "status": status}}, step]))
     rng.shuffle(tests)
     for raw in tests:
         try:
@@ -488,6 +490,59 @@ def _lifecycle(rng: random.Random, root: Path) -> None:
         assert doc.summary(path).marked_complete == (usable and not interrupted)
 
 
+def _delegation(rng: random.Random, root: Path) -> None:
+    demo.write(root, subagents=True)
+    pair = lineage.inspect(root)
+    focused = lineage.inspect(root, subagents=True)
+    assert len(pair["trials"]) == 2 and pair["flagged"] == 0 and focused["flagged_positive"] == 1
+    left, right = (dict(item["seats"]["reviewer"]) for item in pair["trials"])
+    assert left.pop("sha256") != right.pop("sha256") and left == right and left["cancelled"] == 1
+    assert all(item["messages"]["matched"] == 1 for item in focused["trials"])
+    trial = root / "control/patch-review__001"
+    path = trial / "seats/reviewer/agent" / v2.NATIVE
+    source = [json.loads(line) for line in path.read_text().splitlines()]
+    cases = [("subagent", state, group) for state, group in (
+        ("cancelled", "cancelled"), ("completed", "completed"), ("failed", "failed"),
+        ("max_steps", "limited"), ("context_limit", "limited"), ("running", "unresolved"),
+        ("future", "unresolved"), (None, "failed"),
+    )]
+    cases.extend((kind, "cancelled", "") for kind in ("retry", "candidate", "rewind", "fork"))
+    rng.shuffle(cases)
+    for reason, status, group in cases:
+        rows = source[:-1] + [demo._branch("alternate", "helper", reason, status or "running")]
+        if status is None:
+            child = rows[-1]["trajectory"]
+            child.pop("status")
+            child["step_count"] = 1
+            detail = dict(step_id=1, source="agent", stop_reason="timed_out")
+            rows.append(dict(type="step", trajectory_id="helper", step=detail))
+        if rng.getrandbits(1):
+            rows.append(demo._branch("helper", "nested", "retry", "cancelled"))
+        path.write_bytes(_raw(rows))
+        plain = lineage.inspect(trial)
+        assert not plain["inspect"] and "subagent_status" not in plain["trials"][0]["seats"]["reviewer"]
+        report = lineage.inspect(trial, subagents=True)
+        saved = report["trials"][0]
+        assert saved["messages"] == plain["trials"][0]["messages"] and saved["reward"] == 1.0
+        seat = saved["seats"]["reviewer"]
+        direct = lineage.inspect(path, subagents=True)["document"]
+        counts = seat["subagent_status"]
+        assert counts == direct["subagent_status"] and sum(counts.values()) == int(bool(group))
+        assert not group or counts[group] == 1
+        flag = "unresolved_subagent" if group == "unresolved" else "interrupted_subagent"
+        expected = [] if group in ("", "completed") else [flag]
+        assert seat["flags"] == direct["flags"] == expected
+        assert report["flagged_positive"] == int(bool(expected))
+        assert not expected or flag in lineage._text(report)
+    child = demo._branch("alternate", "helper", "subagent", "completed")
+    child["trajectory"].update(status=False, step_count=1)
+    complete = dict(type="step", trajectory_id="helper", step=dict(step_id=1, source="agent", stop_reason="completed"))
+    path.write_bytes(_raw([*source[:-1], child, complete]))
+    bad = lineage.inspect(trial, subagents=True)["trials"][0]
+    assert bad["reward"] == 1 and bad["seats"]["reviewer"]["flags"] == ["unavailable"]
+    assert bad["seats"]["reviewer"]["problem"] == "invalid trajectory status"
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = random.Random(seed)
     _branches(rng, root)
@@ -501,5 +556,6 @@ def run_checks(seed: int, root: Path) -> None:
     _agent_system(rng, root / "aliases")
     _sessions(rng, root / "sessions")
     _lifecycle(rng, root / "lifecycle")
+    _delegation(random.Random(seed), root / "delegation")
     _sim_receipt_timing.run_checks(rng, root / "receipt-timing")
     _native_exports(rng, root / "native-exports")

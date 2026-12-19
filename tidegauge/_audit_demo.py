@@ -24,7 +24,7 @@ def _seat(name: str, cancelled: bool) -> dict:
     }
 
 
-def write_pair(root: Path) -> None:
+def write_pair(root: Path, *, cancel_reviewer: bool = True) -> None:
     participants = [{"seat": seat, "name": "synthetic-agent", "model_name": "demo/model"} for seat in _SEATS]
     for arm in ("control", "interrupted"):
         job = root / arm
@@ -35,7 +35,7 @@ def write_pair(root: Path) -> None:
             "trial_name": trial.name, "task_name": _TASK, "source": "synthetic",
             "started_at": _BEGIN, "finished_at": _END,
             "config": {"task": {"path": _TASK}, "participants": participants, "environment": {"type": "docker"}},
-            "seat_results": [_seat(name, arm == "interrupted" and name == "reviewer") for name in _SEATS],
+            "seat_results": [_seat(name, cancel_reviewer and arm == "interrupted" and name == "reviewer") for name in _SEATS],
             "verifier_result": {"rewards": {"reward": 1.0}},
             "reward_valid": True,
         }

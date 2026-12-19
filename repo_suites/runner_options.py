@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import builder, harness, replay_prepare, spec, verifier_archive
+from . import builder, flight, harness, replay_prepare, spec, verifier_archive
 from .rt_common import canon, sha256_text
 
 MAX_INPUT_BYTES = 4 << 20
@@ -54,11 +54,15 @@ def prepare(args: argparse.Namespace, content: spec.TaskContent, base: str, seat
         archive = verifier_archive.prepare(args.verifier_archive, task_dir / "tests", expected,
                                            (root, Path(args.out_root), *inputs))
         expected["verifier_archive_sha256"] = archive.anchor.verifier_archive_sha256
+    if args.seat_clock:
+        expected["seat_clock"] = flight.CLOCK_VERSION
     request: dict[str, Any] = {
         **expected, "schema": 1, "task_tree": builder.tree_digest(task_dir), "assignments": models,
         "extra_prompt": sha256_text(args.extra_prompt), "timeout": args.timeout, "scrub_env": not args.no_scrub_env,
     }
     modules = ["runner.py", "harness.py"]
+    if args.seat_clock:
+        modules.append("flight.py")
     if args.mode in ("falsify-loop", "team-falsify"):
         modules.append("falsify_loop.py")
     request["protocol"] = {name: sha256_text(Path(__file__).with_name(name).read_text(encoding="utf-8")) for name in modules}
@@ -108,6 +112,8 @@ def _matches(saved: Any, options: Options, label: str) -> bool:
     if saved.get("verifier_error") is not False or type(reward) not in (float, int) or reward not in (0, 1):
         return False
     if any(saved.get(key) != value for key, value in options.expected.items()):
+        return False
+    if "seat_clock" in saved and "seat_clock" not in options.expected:
         return False
     roster = saved.get("seat_models")
     if not isinstance(roster, dict) or roster.keys() != options.models.keys():

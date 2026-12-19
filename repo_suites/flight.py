@@ -21,6 +21,42 @@ MAX_CMD_CHARS = 4000
 MAX_TAIL_CHARS = 1500
 MAX_BASE_ARGS = 64
 MAX_IMPORT_LINES = 20_000
+CLOCK_VERSION = "writer-halfway-v1"
+CLOCK_ENV = "RS_WRITER_CLOCK_NS"
+SECOND = 1_000_000_000
+
+
+def writer_prompt(prompt: str, seconds: float | None) -> str:
+    if seconds is None:
+        return prompt
+    assert 0 < seconds <= 86400
+    return (f"This writer call has a {seconds:g} s time limit. Reserve the last {seconds / 4:g} s "
+            "for checks, required pushes and your final response. In the second half, the host reports "
+            "estimated time left on stderr after seat-sh commands.\n\n" + prompt)
+
+
+def harness_env(source: dict[str, str], harness: str, stem: str, seconds: float | None) -> dict[str, str]:
+    env: dict[str, str] = {**source, "RS_HARNESS": harness, "RS_STEM": stem}
+    env.pop(CLOCK_ENV, None)
+    if seconds is not None:
+        assert 0 < seconds <= 86400
+        env[CLOCK_ENV] = f"{time.monotonic_ns()}:{max(1, int(seconds * SECOND))}"
+    return env
+
+
+def _clock_notice(value: str) -> str:
+    if not value or len(value) > 48:
+        return ""
+    start, _, allowance = value.partition(":")
+    if not (value.isascii() and start.isdigit() and allowance.isdigit()):
+        return ""
+    budget = int(allowance)
+    elapsed = time.monotonic_ns() - int(start)
+    if not 0 < budget <= 86400 * SECOND or elapsed * 2 < budget:
+        return ""
+    seconds = max(0, budget - elapsed) // SECOND
+    left = f"about {seconds} s" if seconds else "less than 1 s"
+    return f"Writer clock estimates {left} left for this call."
 
 
 def append(log: Path, record: dict[str, Any]) -> None:
@@ -52,8 +88,10 @@ def record(log: Path, seat: str, base: Sequence[str], user: Sequence[str]) -> in
             "harness": os.environ.get("RS_HARNESS", "")}
     append(log, {**head, "ev": "cmd_start", "t": round(started, 3), "via": "stdin" if script is not None else "args",
                  "cmd": text[:MAX_CMD_CHARS], "cmd_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+    env = os.environ.copy() if CLOCK_ENV in os.environ else None
+    clock = env.pop(CLOCK_ENV) if env is not None else ""
     done = subprocess.run(child, input=script, stdin=None if script is not None else sys.stdin,
-                          capture_output=True, check=False)
+                          capture_output=True, check=False, env=env)
     sys.stdout.buffer.write(done.stdout)
     sys.stdout.flush()
     sys.stderr.buffer.write(done.stderr)
@@ -62,6 +100,10 @@ def record(log: Path, seat: str, base: Sequence[str], user: Sequence[str]) -> in
     append(log, {**head, "ev": "cmd_end", "t": round(ended, 3), "rc": done.returncode,
                  "seconds": round(ended - started, 3), "out_bytes": len(done.stdout), "err_bytes": len(done.stderr),
                  "tail": _tail(done.stdout + done.stderr)})
+    if notice := _clock_notice(clock):
+        with contextlib.suppress(OSError):
+            prefix = "\n" if done.stderr and not done.stderr.endswith(b"\n") else ""
+            print(prefix + notice, file=sys.stderr, flush=True)
     return done.returncode
 
 

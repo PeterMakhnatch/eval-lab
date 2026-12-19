@@ -103,6 +103,7 @@ class _Run:
     cancelled: bool = False
     started: float = 0.0
     archive: ArchivePlan | None = None
+    seat_clock: bool = False
 
 
 def _scrubbed_env() -> dict[str, str]:
@@ -203,7 +204,8 @@ def _last_words(logs: Sequence[Path]) -> str:
 def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str, timeout_sec: float, read_only: bool = False) -> dict[str, Any]:
     assert stem and model_spec and timeout_sec > 0
     run.trial.require_active()
-    name, call = _seat_call(run, stem, model_spec, seat_dir, prompt, timeout_sec, read_only)
+    clock = timeout_sec if run.seat_clock and not read_only else None
+    name, call = _seat_call(run, stem, model_spec, seat_dir, flight.writer_prompt(prompt, clock), timeout_sec, read_only)
     record: dict[str, Any] = {"seat": stem, "model": model_spec, "harness": name, "exit_code": None, "timed_out": False,
                               "seconds": 0.0, "tokens_in": 0, "tokens_out": 0, "cost_usd": None}
     run.results[stem], run.stem_seats[stem] = record, seat_dir.name
@@ -211,7 +213,7 @@ def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str
     logs = (harness.stdout_log(call), run.out_dir / f"{stem}.stderr.log")
     try:
         seat_dir.mkdir(parents=True, exist_ok=True)
-        env = {**run.env, "RS_HARNESS": name, "RS_STEM": stem}
+        env = flight.harness_env(run.env, name, stem, clock)
         rc, timed_out = _spawn(run, harness.argv(name, call), seat_dir, *logs, timeout_sec, env)
         record.update(exit_code=rc, timed_out=timed_out)
         run.trial.require_active()
@@ -223,10 +225,6 @@ def _run_seat(run: _Run, stem: str, model_spec: str, seat_dir: Path, prompt: str
     finally:
         record["seconds"] = round(time.monotonic() - started, 2)
         record["tokens_in"], record["tokens_out"], record["cost_usd"] = harness.usage(name, call)
-
-
-def _extract_assistant_text(log_path: Path) -> str:
-    return harness.final_text(log_path)
 
 
 def _parse_review_json(text: str) -> dict[str, Any]:
@@ -310,7 +308,7 @@ def _run_orchestrated(run: _Run) -> dict[str, Any]:
     wrapper = _write_seat_wrapper(run.trial, "solo", seat_dir)
     instr = (run.trial.task_dir / "instructions" / "solo.md").read_text(encoding="utf-8")
     if run.orch_mode == "falsify-loop":
-        return falsify_loop.run_falsify_loop(run, wrapper, seat_dir, instr, _run_seat, _build_prompt, _extract_assistant_text)
+        return falsify_loop.run_falsify_loop(run, wrapper, seat_dir, instr, _run_seat, _build_prompt, harness.final_text)
     if run.orch_mode == "sequential":
         for stem, directive in (("pass1", PASS1_DIRECTIVE), ("pass2", PASS2_DIRECTIVE)):
             model = run.seat_models[stem]
@@ -324,7 +322,7 @@ def _run_orchestrated(run: _Run) -> dict[str, Any]:
         review_prompt = f"{REVIEW_HEADER}=== PUBLIC SPECIFICATION ===\n{instr}\n\n{diff.read(60000)}"
     reviewer_dir, reviewer_timeout = run.root / "seat-cwds" / "reviewer", min(REVIEWER_TIMEOUT_CAP, run.timeout)
     _run_seat(run, "reviewer", run.seat_models["reviewer"], reviewer_dir, review_prompt, reviewer_timeout, read_only=True)
-    findings = _parse_review_json(_extract_assistant_text(run.out_dir / "reviewer.stdout.log"))
+    findings = _parse_review_json(harness.final_text(run.out_dir / "reviewer.stdout.log"))
     text = json.dumps(findings, indent=2, sort_keys=True)
     (run.out_dir / "review_findings.json").write_text(text, encoding="utf-8")
     if findings["approve"] and not findings["issues"]:
@@ -417,7 +415,7 @@ def _execute(run: _Run) -> dict[str, Any]:
                 started = True
                 with _sealed(run.trial.task_dir):
                     if not interrupted and run.orch_mode == "team-falsify":
-                        falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, _extract_assistant_text)
+                        falsify_loop.run_team_falsify(run, _run_parallel, _run_seat, _write_seat_wrapper, _build_prompt, harness.final_text)
                     elif not interrupted:
                         (_run_orchestrated if run.orch_mode in ORCHESTRATED else _run_parallel)(run)
             if started:
@@ -479,6 +477,7 @@ def _summary(args: argparse.Namespace, run: _Run, outcome: dict[str, Any], secon
         "label": args.label, "run_id": run.trial.project, "task": args.task, "mode": run.base_mode,
         "orchestration_mode": run.orch_mode, "seat_models": run.seat_models, "total_seconds": seconds,
         **{key: outcome[key] for key in keys},
+        **({"seat_clock": flight.CLOCK_VERSION} if run.seat_clock else {}),
         **{key: outcome[key] for key in ("verifier_archive_sha256", "verifier_image_sha256") if key in outcome},
         "verifier_sha256": outcome.get("verifier_sha256"), "verifier_error": details.get("error") is not None,
         **{key: details.get(key) for key in ("failures", "checks", "chain_ok", "gates")},
@@ -505,6 +504,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-existing", action="store_true", help="reuse only a completed run with matching settings. Give changed or unverifiable runs a new --label")
     parser.add_argument("--seat-model", action="append", default=[], help="seat=model or a bare default model; a swarm:, claude:, codex: or agy: prefix picks the harness (default omp)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="seconds per seat before it counts as hung")
+    parser.add_argument("--seat-clock", action="store_true", help="tell writers their time budget and show time left after bridge commands in the second half")
     parser.add_argument("--extra-prompt", default="", help="text appended to every seat's prompt")
     parser.add_argument("--omp-overlay", default=DEFAULT_OVERLAY, help="omp config overlay passed to omp seats, if the file exists")
     parser.add_argument("--db", default=None, help="SQLite warehouse the finished run is ingested into for verify (default: OUT_ROOT/repo_suites.db)")
@@ -596,5 +596,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         trial = _make_trial(root, content, base_mode, f"rs-pilot-{secrets.token_hex(8)}")
         options = runner_options.prepare(args, content, base_mode, seat_models, root, trial.task_dir)
         run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, {},
-                   options.overlay, args.agents, args.compact, started=started, archive=options.archive)
+                   options.overlay, args.agents, args.compact, started=started, archive=options.archive, seat_clock=args.seat_clock)
         return _dispatch(args, run, options, content)

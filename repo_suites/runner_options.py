@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import builder, flight, harness, replay_prepare, spec, verifier_archive
+from . import builder, docker_smoke, flight, harness, replay_prepare, spec, verifier_archive
 from .rt_common import canon, sha256_text
 
 MAX_INPUT_BYTES = 4 << 20
@@ -21,6 +21,15 @@ class Options:
     overlay: Path | None
     scripted: str | None
     archive: verifier_archive.Plan | None = None
+
+
+def add_protocol_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--verifier-archive", type=Path, help="save exact grader inputs in a dedicated private directory outside the repository and runs")
+    parser.add_argument("--skip-existing", action="store_true", help="reuse only a completed run with matching settings. Give changed or unverifiable runs a new --label")
+    parser.add_argument("--trial-subnet", type=docker_smoke.trial_subnet, metavar="PRIVATE_IPV4/24",
+                        help="reserve a separate unused RFC 1918 /24 per concurrent trial and split it into internal /28 seat networks")
+    parser.add_argument("--seat-clock", action="store_true", help="tell writers their time budget and show time left after bridge commands in the second half")
+    parser.add_argument("--extra-prompt", default="", help="text appended to every seat's prompt")
 
 
 def _snapshot(path: Path, target: Path, option: str) -> str:
@@ -56,11 +65,15 @@ def prepare(args: argparse.Namespace, content: spec.TaskContent, base: str, seat
         expected["verifier_archive_sha256"] = archive.anchor.verifier_archive_sha256
     if args.seat_clock:
         expected["seat_clock"] = flight.CLOCK_VERSION
+    if args.trial_subnet:
+        expected["trial_subnet"] = args.trial_subnet
     request: dict[str, Any] = {
         **expected, "schema": 1, "task_tree": builder.tree_digest(task_dir), "assignments": models,
         "extra_prompt": sha256_text(args.extra_prompt), "timeout": args.timeout, "scrub_env": not args.no_scrub_env,
     }
     modules = ["runner.py", "harness.py"]
+    if args.trial_subnet:
+        modules.append("docker_smoke.py")
     if args.seat_clock:
         modules.append("flight.py")
     if args.mode in ("falsify-loop", "team-falsify"):
@@ -113,7 +126,7 @@ def _matches(saved: Any, options: Options, label: str) -> bool:
         return False
     if any(saved.get(key) != value for key, value in options.expected.items()):
         return False
-    if "seat_clock" in saved and "seat_clock" not in options.expected:
+    if any(name in saved and name not in options.expected for name in ("seat_clock", "trial_subnet")):
         return False
     roster = saved.get("seat_models")
     if not isinstance(roster, dict) or roster.keys() != options.models.keys():

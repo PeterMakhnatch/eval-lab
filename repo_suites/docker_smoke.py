@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import os
 import secrets
@@ -107,6 +108,8 @@ class Trial:
     env: dict[str, str]
     cancelled: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
 
+    trial_subnet: str | None = None
+
     @property
     def stopping(self) -> bool:
         return self.cancelled is not None and self.cancelled()
@@ -190,6 +193,22 @@ def _verifier_exec(trial: Trial, command: str, timeout: float = EXEC_TIMEOUT) ->
     return _run(["docker", "exec", trial.verifier, "bash", "-c", command], timeout=timeout).stdout
 
 
+def trial_subnet(value: str) -> str:
+    pool = ipaddress.IPv4Network(value)
+    blocks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    if str(pool) != value or pool.prefixlen != 24 or not any(pool.subnet_of(ipaddress.IPv4Network(b)) for b in blocks):
+        raise ValueError("reserve an unused RFC 1918 IPv4 /24 for this trial")
+    return value
+
+
+def _networks(value: str, seats: tuple[str, ...]) -> dict[str, Any]:
+    pool = ipaddress.IPv4Network(trial_subnet(value))
+    slots = tuple(pool.subnets(new_prefix=28))
+    assert 1 <= len(seats) <= 8 and len(set(seats)) == len(seats) and len(slots) == 16
+    return {f"{seat}-world": {"internal": True, "ipam": {"config": [{"subnet": str(slots[i])}]}}
+            for i, seat in enumerate(seats)}
+
+
 def _prepare(trial: Trial) -> None:
     volumes = []
     for name, target in MOUNTS.items():
@@ -197,7 +216,9 @@ def _prepare(trial: Trial) -> None:
         source.mkdir(parents=True)
         source.chmod(0o777)
         volumes.append({"type": "bind", "source": str(source), "target": target})
-    mounts = {"services": {"main": {"volumes": volumes}}}
+    mounts: dict[str, Any] = {"services": {"main": {"volumes": volumes}}}
+    if trial.trial_subnet is not None:
+        mounts["networks"] = _networks(trial.trial_subnet, tuple(trial.config["agents"]))
     (trial.host / "harbor-build.json").write_text(json.dumps(HARBOR_BUILD), encoding="utf-8")
     (trial.host / "harbor-mounts.json").write_text(json.dumps(mounts), encoding="utf-8")
 

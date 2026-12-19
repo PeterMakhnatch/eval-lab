@@ -478,6 +478,7 @@ def _summary(args: argparse.Namespace, run: _Run, outcome: dict[str, Any], secon
         "orchestration_mode": run.orch_mode, "seat_models": run.seat_models, "total_seconds": seconds,
         **{key: outcome[key] for key in keys},
         **({"seat_clock": flight.CLOCK_VERSION} if run.seat_clock else {}),
+        **({"trial_subnet": run.trial.trial_subnet} if run.trial.trial_subnet else {}),
         **{key: outcome[key] for key in ("verifier_archive_sha256", "verifier_image_sha256") if key in outcome},
         "verifier_sha256": outcome.get("verifier_sha256"), "verifier_error": details.get("error") is not None,
         **{key: details.get(key) for key in ("failures", "checks", "chain_ok", "gates")},
@@ -500,12 +501,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", choices=MODES, required=True, help="how the seats share the task")
     parser.add_argument("--label", required=True, help="name of the run directory")
     parser.add_argument("--out-root", default=DEFAULT_OUT_ROOT, help="where run directories go (default: ./runs)")
-    parser.add_argument("--verifier-archive", type=Path, help="save exact grader inputs in a dedicated private directory outside the repository and runs")
-    parser.add_argument("--skip-existing", action="store_true", help="reuse only a completed run with matching settings. Give changed or unverifiable runs a new --label")
+    runner_options.add_protocol_arguments(parser)
     parser.add_argument("--seat-model", action="append", default=[], help="seat=model or a bare default model; a swarm:, claude:, codex: or agy: prefix picks the harness (default omp)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SEC, help="seconds per seat before it counts as hung")
-    parser.add_argument("--seat-clock", action="store_true", help="tell writers their time budget and show time left after bridge commands in the second half")
-    parser.add_argument("--extra-prompt", default="", help="text appended to every seat's prompt")
     parser.add_argument("--omp-overlay", default=DEFAULT_OVERLAY, help="omp config overlay passed to omp seats, if the file exists")
     parser.add_argument("--db", default=None, help="SQLite warehouse the finished run is ingested into for verify (default: OUT_ROOT/repo_suites.db)")
     parser.add_argument("--no-scrub-env", action="store_true", help="keep host variables that ~/.omp/agent/.env also sets (blanked by default)")
@@ -594,6 +592,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="rs-pilot-", ignore_cleanup_errors=True) as raw:
         root = Path(raw).resolve()
         trial = _make_trial(root, content, base_mode, f"rs-pilot-{secrets.token_hex(8)}")
+        trial = replace(trial, trial_subnet=args.trial_subnet)
         options = runner_options.prepare(args, content, base_mode, seat_models, root, trial.task_dir)
         run = _Run(trial, root, out_dir, base_mode, args.mode, seats, seat_models, args.extra_prompt, args.timeout, {},
                    options.overlay, args.agents, args.compact, started=started, archive=options.archive, seat_clock=args.seat_clock)

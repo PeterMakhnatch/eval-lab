@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import ipaddress
 import json
 import os
 import random
@@ -20,6 +21,17 @@ if TYPE_CHECKING:
 def _outcome(run: runner._Run) -> dict[str, Any]:
     from . import runner
 
+    runner.docker_smoke._prepare(run.trial)
+    overlay = json.loads((run.trial.host / "harbor-mounts.json").read_bytes())
+    if run.trial.trial_subnet:
+        networks = overlay["networks"]
+        assert networks.keys() == {f"{seat}-world" for seat in run.seats}
+        assert all(n["internal"] is True for n in networks.values())
+        blocks = {ipaddress.IPv4Network(n["ipam"]["config"][0]["subnet"]) for n in networks.values()}
+        pool = ipaddress.IPv4Network(run.trial.trial_subnet)
+        assert len(blocks) == len(run.seats) and all(b.prefixlen == 28 and b.subnet_of(pool) for b in blocks)
+    else:
+        assert "networks" not in overlay
     if run.seat_clock:
         _exercise_writers(run)
     seats = {stem: {"seat": stem, "model": model, "harness": harness.split_spec(model)[0], "exit_code": 0}
@@ -96,6 +108,31 @@ def _scenario(root: Path, seed: int) -> None:
             assert _invoke([*wrapped, "--skip-existing"]) == original
         assert launch.call_count == credentials.call_count == ingest.call_count == 6
         _clock_options(args, saved)
+        _subnets(args, saved, rng)
+
+
+def _subnets(args: list[str], saved: str, rng: random.Random) -> None:
+    from . import docker_smoke
+
+    assert "trial_subnet" not in json.loads(saved)
+    pools = ["192.168.255.0/24", "10.0.0.0/24", "172.31.0.0/24"]
+    rng.shuffle(pools)
+    for mode, pool in zip(("team", "silent", "solo"), pools, strict=True):
+        case = [*args, "--label", f"net-{mode}", "--mode", mode, "--skip-existing"]
+        enabled = [*case, "--trial-subnet", pool]
+        receipt = _invoke(enabled)
+        assert json.loads(receipt)["trial_subnet"] == pool and receipt == _invoke(enabled)
+        _invoke(case, refuse=True)
+        other = pools[(pools.index(pool) + 1) % 3]
+        _invoke([*case, "--trial-subnet", other], refuse=True)
+    invalid = ["0.0.0.0/24", "fd00::/24", "10.0.0.0/23", "172.32.0.0/24", "10.0.0.1/24", "10.0.0.0", "127.0.0.0/24"]
+    rng.shuffle(invalid)
+    for text in invalid:
+        try:
+            docker_smoke.trial_subnet(text)
+        except ValueError:
+            continue
+        raise AssertionError(text)
 
 
 def _arrivals(path: Path, saved: str, skip: list[str]) -> None:
@@ -135,7 +172,7 @@ def _history(path: Path, saved: str, skip: list[str]) -> None:
     other = {**record["seats"]["solo"], "harness": "codex"}
     for text in ("{", json.dumps(legacy), json.dumps(record | {"error": "timeout"}),
                  json.dumps(record | {"seats": {"solo": other}}), json.dumps(record | {"seats": {}}),
-                 json.dumps(record | {"seat_clock": flight.CLOCK_VERSION}),
+                 json.dumps(record | {"seat_clock": flight.CLOCK_VERSION}), json.dumps(record | {"trial_subnet": "10.0.0.0/24"}),
                  json.dumps(record | {"seat_models": {"solo": "another"}}), json.dumps(record | {"verifier_sha256": None})):
         path.write_text(text, encoding="utf-8")
         _invoke(skip, refuse=True)

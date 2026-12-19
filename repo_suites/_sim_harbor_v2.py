@@ -211,6 +211,29 @@ def _review_faults(root: Path, rng: Random) -> None:
             raise AssertionError(fault)
 
 
+def _reward_domain(root: Path, rng: Random) -> None:
+    values = [-1, -rng.random(), -(1 << 52), 0, 0.0, rng.random(), 1, 1.0, None]
+    rng.shuffle(values)
+    for i, value in enumerate(values):
+        rows, report = _hub(rng)
+        report["reward"] = value
+        run, out = root / str(i) / "run", root / str(i) / "out"
+        _write(run, rows, report)
+        original = (run / "summary.json").read_bytes()
+        try:
+            info = harbor_export.export_target(run, out, atif_v2=True, skip_roster_mismatch=True)
+        except ValueError as error:
+            assert value is not None and value < 0 and str(error) == "invalid saved reward"
+            assert not any(out.iterdir())
+        else:
+            assert value is None or value >= 0
+            trial, = info["trials"]
+            result = json.loads((out / trial["trial_name"] / "result.json").read_bytes())
+            assert result["verifier_result"]["rewards"]["reward"] == trial["reward"] == value
+            assert result["reward_valid"] is trial["reward_valid"] is (value is not None)
+        assert (run / "summary.json").read_bytes() == original
+
+
 def run_checks(root: Path) -> None:
     for seed in SEEDS:
         home = root / str(seed)
@@ -221,6 +244,7 @@ def run_checks(root: Path) -> None:
         trial = out / info["trial_name"]
         _check_trial(trial, info)
         _faults(home, Random(seed))
+        _reward_domain(home / "rewards", Random(seed))
         _review_cases(home / "review", Random(seed))
         _review_faults(home / "invalid", Random(seed))
         (trial / "extra").symlink_to(run / "summary.json")

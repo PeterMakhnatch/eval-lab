@@ -180,8 +180,8 @@ def _files(rows: list[Row], report: Row, max_seats: int, *, include_team_falsify
     steps, sent, received = _project(rows, ids)
     count = sum(map(len, steps.values()))
     reward = report.get("reward")
-    _require(reward is None or type(reward) is int and reward.bit_length() <= 53
-             or type(reward) is float and math.isfinite(reward), "invalid saved reward")
+    _require(reward is None or type(reward) is int and 0 <= reward < 1 << 53
+             or type(reward) is float and reward >= 0 and math.isfinite(reward), "invalid saved reward")
     valid = reward is not None and not report.get("error") and report.get("reward_valid", True) is True
     models = report.get("seat_models", {})
     _require(isinstance(models, dict) and len(models) <= max_seats, "invalid model roster")

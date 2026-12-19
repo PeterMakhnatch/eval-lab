@@ -21,6 +21,7 @@ from tidegauge.commands._common import (
 )
 from tidegauge.model import Arm, Counting
 from tidegauge.reliability import compare_reliability
+from tidegauge.weighting import sensitivity, summary
 
 DESCRIPTION = """``tidegauge compare``: is the difference between 2 arms real?"""
 HELP = "compare a candidate arm with a baseline arm, task by task"
@@ -34,6 +35,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
     add_reliability(parser)
     parser.add_argument(
         "--alpha", type=float, default=0.05, help="significance level of the verdicts (default: 0.05)"
+    )
+    parser.add_argument(
+        "--sensitivity",
+        action="store_true",
+        help="compare equal task weights with pooled trials and bound missing rewards. "
+        "Requires --metric reward, --trials valid, rewards in [0, 1] and distinct trial paths",
     )
     parser.add_argument("--tasks", action="store_true", help="list the tasks where the arms differ most")
 
@@ -214,6 +221,8 @@ def text(report: dict, *, show_tasks: bool = False) -> str:
         out += ["", "audit:", listing]
     if "reliability" in report:
         out += ["", *_reliability_text(report["reliability"])]
+    if "sensitivity" in report:
+        out += ["", *summary(report["sensitivity"])]
     return "\n".join(out)
 
 
@@ -245,10 +254,32 @@ def _reliability_text(reliability: dict) -> list[str]:
     return out
 
 
+def _sensitivity(a: Arm, b: Arm) -> dict:
+    def samples(arm: Arm) -> dict[str, list[float | None]]:
+        return {
+            task: [t.reward if t.valid else None for t in trials]
+            for task, trials in arm.by_task().items()
+        }
+
+    try:
+        paths = {t.path.resolve(strict=True) for arm in (a, b) for t in arm.trials}
+    except (OSError, RuntimeError) as error:
+        raise ValueError("--sensitivity could not resolve the trial paths") from error
+    if len(paths) != len(a.trials) + len(b.trials):
+        raise ValueError("--sensitivity requires distinct trial paths across both arms")
+    return sensitivity(samples(a), samples(b))
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.sensitivity and (args.metric != "reward" or args.counting is not Counting.VALID):
+        raise ValueError("--sensitivity requires --metric reward and --trials valid")
     passes = pass_rule(args)
     a, b = load(args)
+    weights = _sensitivity(a, b) if args.sensitivity else None
     report = build(a, b, args.metric, args.counting, args.level, args.alpha)
+    if weights is not None:
+        assert weights["matched"] == report["shared_tasks"]
+        report["sensitivity"] = weights
     if passes is not None:
         ks, threshold = passes
         report["reliability"] = compare_reliability(a, b, ks, args.counting, threshold)

@@ -34,7 +34,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
 | DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
 | Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
-| Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
+| Two Harbor jobs | `tidegauge compare JOB_A JOB_B --sensitivity` | Whether task mix or missing scores could change the direction of the comparison. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
 | A growing grade file | `batch-status FILE --json` | Completed positions, pending positions and reasons a grade is missing. |
 | Paired review grades | `review-report review-pairs.jsonl --html review.html` | Changed checks behind an unchanged score. |
@@ -100,6 +100,32 @@ A hub receipt cannot show whether the model used a message.
 The hub records a push after Git completes. A receipt near the push may come too late for the worker to act.
 Other ATIF files can lack the required hub sequence. The reader reports unknown timing in that case.
 The optional `--strict` flag exits 1 on unknown timing or other inspection flags.
+
+## Does the result change when one team retries more often?
+
+```sh
+python3 -I "$out/eval-reader.pyz" tidegauge compare JOB_A JOB_B --sensitivity
+uv run python -m repo_suites verify compare --db runs/repo_suites.db --a solo --b team --sensitivity --markdown
+```
+
+Both commands subtract the first score from the second. They use tasks with a score on both sides.
+Equal task weights give each task one vote. Pooling trials gives frequent tasks more influence, possibly at different rates on each side.
+The common mix uses the average of the two shares of scored trials for each task. It applies those weights to both sides.
+A reversal means that equal task weights and pooled trials give opposite signs. Differences within 1e-12 of zero count as ties.
+
+The ranges assign every missing score on the matched tasks a value from 0 to 1.
+The lowest difference gives every missing trial in A a 1 and every missing trial in B a 0. The highest reverses those assignments.
+No extra trials are assumed. These limits describe the effect of missing results. They do not establish a model or team effect.
+
+For JSON, add `--json` to the Harbor command or omit `--markdown` from the database command.
+Inspect `sensitivity.omissions` for both estimates after leaving out each matched task. At least 2 matched tasks are needed.
+`no_shared_score` lists tasks seen on both sides that lack a measured result on at least one side.
+`baseline_only` and `candidate_only` indicate absent tasks, including those whose only trials lack scores.
+
+Harbor uses the selected reward with `--trials valid`. Use distinct trial paths and rewards in [0, 1].
+Only loaded trials count. Check the audit for unreadable or absent records.
+The database uses the existing pass rule. A reward of 1 passes, any other measured reward fails, and a missing reward stays unknown.
+Use distinct modes. The option reads at most 100,000 trials per Harbor arm or 100,000 database rows in total.
 
 ## Will the reviewer accept a different valid design?
 

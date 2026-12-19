@@ -8,7 +8,7 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
-from tidegauge import render
+from tidegauge import _sim_weights, render
 from tidegauge.model import Arm, Counting, Trial
 from tidegauge.reliability import (
     MAX_K,
@@ -539,3 +539,4 @@ def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require, ca
     _score(paths, clean, seats, fault, report_fn, require_fn, capture_fn)
     _compare(paths, report_fn, require_fn, capture_fn)
     _usage(rng, paths, require_fn, capture_fn)
+    _sim_weights.run_checks(seed, root, report_fn, require_fn, capture_fn)

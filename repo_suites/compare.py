@@ -17,6 +17,7 @@ from .rt_common import GENESIS, canon, make_row
 
 MAX_COMPARE_RUNS = 100_000
 Run = tuple[float, float, int]
+PassSamples = dict[str, dict[str, list[float | None]]]
 
 
 def fisher_two_sided(a_pass: int, a_fail: int, b_pass: int, b_fail: int) -> float:
@@ -41,7 +42,7 @@ def fisher_two_sided(a_pass: int, a_fail: int, b_pass: int, b_fail: int) -> floa
 
 
 def _load_runs(
-    db_path: Path, a: str, b: str, task_filter: str | None,
+    db_path: Path, a: str, b: str, task_filter: str | None, *, samples: PassSamples | None = None,
 ) -> tuple[dict[str, dict[str, list[Run]]], dict[str, int]]:
     grouped: dict[str, dict[str, list[Run]]] = {a: {}, b: {}}
     unmeasured = {a: 0, b: 0}
@@ -54,6 +55,10 @@ def _load_runs(
         for index, (task, mode, reward, wall, tokens) in enumerate(rows):
             if index >= MAX_COMPARE_RUNS:
                 raise ValueError(f"comparison exceeds {MAX_COMPARE_RUNS} runs; restrict --task")
+            if samples is not None:
+                if not isinstance(task, str):
+                    raise ValueError("sensitivity requires a task name for each run")
+                samples[mode].setdefault(task, []).append(None if reward is None else float(reward == 1.0))
             if reward is None:
                 unmeasured[mode] += 1
                 continue
@@ -99,9 +104,14 @@ def _comparison(left: Sequence[Run], right: Sequence[Run]) -> dict[str, Any]:
     }
 
 
-def compare_modes(db_path: Path, a: str, b: str, task_filter: str | None = None) -> dict[str, Any]:
+def compare_modes(
+    db_path: Path, a: str, b: str, task_filter: str | None = None, *, sensitivity: bool = False,
+) -> dict[str, Any]:
     assert a and b
-    grouped, unmeasured = _load_runs(db_path, a, b, task_filter)
+    if sensitivity and a == b:
+        raise ValueError("--sensitivity requires distinct modes for --a and --b")
+    samples: PassSamples | None = {a: {}, b: {}} if sensitivity else None
+    grouped, unmeasured = _load_runs(db_path, a, b, task_filter, samples=samples)
     left, right = grouped[a], grouped[b]
     matched = sorted(left.keys() & right.keys())
     per_task = {task: _comparison(left[task], right[task]) for task in matched}
@@ -117,7 +127,7 @@ def compare_modes(db_path: Path, a: str, b: str, task_filter: str | None = None)
     overall["pass_rate_delta"] = (
         statistics.mean(row["pass_rate_delta"] for row in per_task.values()) if matched else None
     )
-    return {
+    report: dict[str, Any] = {
         "a": a,
         "b": b,
         "task_filter": task_filter,
@@ -127,6 +137,12 @@ def compare_modes(db_path: Path, a: str, b: str, task_filter: str | None = None)
         "per_task": per_task,
         "overall": overall,
     }
+    if samples is not None:
+        from tidegauge.weighting import sensitivity as measure_sensitivity
+
+        report["sensitivity"] = measure_sensitivity(samples[a], samples[b])
+        assert report["sensitivity"]["matched"] == len(matched)
+    return report
 
 
 def _cell(text: str) -> str:
@@ -175,6 +191,17 @@ def format_compare_md(report: Mapping[str, Any]) -> str:
         f'B-only tasks: {", ".join(map(_cell, report["unmatched_tasks"]["b_only"])) or "none"}',
         f'Excluded unmeasured runs: A={report["unmeasured_runs"]["a"]}, B={report["unmeasured_runs"]["b"]}',
     ])
+    if "sensitivity" in report:
+        from tidegauge.weighting import summary
+
+        data = report["sensitivity"]
+        lines.extend([
+            "", "### Sensitivity to task weights and missing rewards", "",
+            "A is first (baseline) and B is second (candidate). Only a reward of 1 counts as a pass.", "",
+            *summary(data),
+        ])
+        if data["no_shared_score"]:
+            lines.append(f'Of the tasks both modes ran, {len(data["no_shared_score"])} lacked a score in one or both modes.')
     return "\n".join(lines)
 
 
@@ -185,6 +212,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--b", required=True)
     parser.add_argument("--task")
     parser.add_argument("--markdown", action="store_true")
+    parser.add_argument(
+        "--sensitivity", action="store_true",
+        help="Compare B minus A with equal task weights and pooled runs, including bounds for missing rewards.",
+    )
     return parser
 
 
@@ -194,14 +225,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.a or not args.b:
         parser.error("mode names must not be empty")
     try:
-        report = compare_modes(args.db, args.a, args.b, args.task)
+        report = compare_modes(args.db, args.a, args.b, args.task, sensitivity=args.sensitivity)
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.error(str(exc))
     print(format_compare_md(report) if args.markdown else canon(report))
     return 0
 
 
-def _synth_run(path: Path, task: str, mode: str, reward: int | None, rng: random.Random) -> None:
+def _synth_run(path: Path, task: str, mode: str, reward: float | None, rng: random.Random) -> None:
     path.mkdir(parents=True)
     scale = 1 if mode == "solo" else 2
     seats = [f"seat{i}" for i in range(scale)]
@@ -217,16 +248,44 @@ def _synth_run(path: Path, task: str, mode: str, reward: int | None, rng: random
         (path / f"{seat}.stdout.log").write_text(canon(event) + "\n", encoding="utf-8")
 
 
+def _sensitivity_dst(db: Path, base: dict[str, Any]) -> None:
+    report = compare_modes(db, "solo", "team", sensitivity=True)
+    data = report["sensitivity"]
+    assert "sensitivity" not in base and report == {**base, "sensitivity": data}
+    assert data["matched"] == 2 and data["task_delta"] == -0.25
+    assert math.isclose(data["run_delta"], -0.15) and data["reversal"] is False
+    assert data["baseline"] == {"scored": 4, "missing": 0}
+    assert data["candidate"] == {"scored": 5, "missing": 1}
+    assert data["baseline_only"] == ["only-a"] and data["candidate_only"] == []
+    assert data["no_shared_score"] == ["only-b"] and data["task_bounds"] == [-0.375, -0.25]
+    assert data["omissions"]["x"]["task_delta"] == -1 and data["omissions"]["y"]["run_delta"] == 0.5
+    empty = compare_modes(db, "solo", "team", "only-b", sensitivity=True)["sensitivity"]
+    assert empty["matched"] == 0 and empty["reversal"] is None and empty["no_shared_score"] == ["only-b"]
+    args = ["--db", str(db), "--a", "solo", "--b", "team", "--sensitivity"]
+    with redirect_stdout(StringIO()) as out:
+        assert main(args) == 0
+    assert out.getvalue() == canon(report) + "\n"
+    with redirect_stdout(StringIO()) as out:
+        assert main([*args, "--markdown"]) == 0
+    assert out.getvalue().startswith(format_compare_md(base) + "\n\n### Sensitivity")
+    try:
+        compare_modes(db, "team", "team", sensitivity=True)
+    except ValueError as exc:
+        assert "distinct modes" in str(exc)
+    else:
+        raise AssertionError("expected distinct modes")
+
+
 def run_dst(root: Path) -> None:
     assert fisher_two_sided(5, 0, 0, 5) < 0.05
     assert math.isclose(fisher_two_sided(5, 0, 0, 5), 2 / math.comb(10, 5))
     assert fisher_two_sided(3, 3, 3, 3) == fisher_two_sided(0, 0, 0, 0) == 1.0
     assert fisher_two_sided(2, 3, 5, 1) == fisher_two_sided(5, 1, 2, 3)
     rng = random.Random(20261206)
-    cases: list[tuple[str, str, int | None]] = [
-        ("x", "solo", 1), ("x", "solo", 0), ("x", "team", 1), ("x", "team", 1), ("x", "team", 1),
+    cases: list[tuple[str, str, float | None]] = [
+        ("x", "solo", 1), ("x", "solo", 0.25), ("x", "team", 1), ("x", "team", 1), ("x", "team", 1),
         ("y", "solo", 1), ("y", "solo", 1), ("y", "team", 0), ("y", "team", 0),
-        ("only-a", "solo", 0), ("only-b", "team", 1), ("x", "team", None),
+        ("only-a", "solo", 0), ("only-b", "solo", None), ("only-b", "team", 1), ("x", "team", None),
     ]
     rng.shuffle(cases)
     for i, (task, mode, reward) in enumerate(cases):
@@ -237,7 +296,7 @@ def run_dst(root: Path) -> None:
     overall = result["overall"]
     assert result["matched_tasks"] == ["x", "y"]
     assert result["unmatched_tasks"] == {"a_only": ["only-a"], "b_only": ["only-b"]}
-    assert result["unmeasured_runs"] == {"a": 0, "b": 1}
+    assert result["unmeasured_runs"] == {"a": 1, "b": 1}
     assert result["per_task"]["x"]["pass_rate_delta"] == 0.5
     assert result["per_task"]["y"]["pass_rate_delta"] == -1
     assert result["per_task"]["y"]["token_ratio"] is None
@@ -262,6 +321,7 @@ def run_dst(root: Path) -> None:
     with redirect_stdout(StringIO()) as out:
         assert main(["--db", str(db), "--a", "solo", "--b", "team", "--task", "x"]) == 0
     assert out.getvalue() == canon(compare_modes(db, "solo", "team", "x")) + "\n"
+    _sensitivity_dst(db, result)
 
 
 if __name__ == "__main__":

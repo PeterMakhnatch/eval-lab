@@ -137,6 +137,7 @@ def _classify(row: Row, checks: set[str]) -> bool:
     _need(len(failures) < 24 and all(len(f) < 100 for f in failures), "possibly_truncated")
     _need(isinstance(gates, list) and len(gates) < 24 and all(isinstance(f, str) and f in failures
           and not f.startswith(("tamper:", "check_failed:")) for f in gates), "invalid_gate_list")
+    assert isinstance(gates, list)
     failed = {f"check_failed:{k}" for k, ok in row["checks"].items() if not ok}
     _need(set(failures) == failed | set(gates), "non_check_failure")
     return not failed

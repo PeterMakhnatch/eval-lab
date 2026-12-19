@@ -201,6 +201,8 @@ def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False) -> Row:
     if tracker and tracker.review is not None:
         result["team_falsify"] = tracker.review
         result["inspect"] = flagged or bool(tracker.review["flags"])
+    if tracker and tracker.invalid_reward_flag:
+        result.update(invalid_reward_flag=True, inspect=True)
     if tracker and timing:
         result["timing"] = tracker.finish(docs, links, pairs=pairs)
     return result
@@ -309,6 +311,8 @@ def _text(report: Row) -> str:
         lines.append(f"{name}   saved reward {trial['reward']}   matched read references {trial['messages']['matched']}")
         for seat, data in trial["seats"].items():
             lines.append(f"  {ascii(seat)}   {_line(data)}")
+        if trial.get("invalid_reward_flag"):
+            lines.append("  Invalid reward_valid flag. The saved reward is excluded from positive totals.")
         if "team_falsify" in trial:
             lines.append(_review_line(trial["team_falsify"]))
         if "timing" in trial:

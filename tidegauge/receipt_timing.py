@@ -7,10 +7,10 @@ from itertools import groupby
 from typing import Any
 
 from tidegauge import atif, atif_v2
-from tidegauge.model import Trial
+from tidegauge.model import COORDINATION, Trial, malformed_reward_flag
 
 Row = dict[str, Any]
-SCHEMA = "repo-suites.coordination.v1"
+SCHEMA = COORDINATION
 NAMESPACE = "org.evallab.repo-suites"
 LIMIT = ("Timing requires the shared order in an Eval Lab export. The reader cannot verify the original log. "
          "The hub records pushes after Git returns. Receipts do not establish model use or an opportunity to act.")
@@ -235,12 +235,14 @@ class Tracker:
         self.trial = trial
         self.timing = timing
         self.review: Row | None = None
+        self.invalid_reward_flag = False
         self.reason = ""
         self.previous: dict[str, int] = {}
         self.events: dict[int, Event] = {}
         try:
             _require(trial.source == SCHEMA, "not_coordination_projection")
             data = atif.coordination_result(trial.path)
+            self.invalid_reward_flag = malformed_reward_flag(data)
             if "team_falsify" in data or _declares_review(data.get("projection")):
                 self.review = _invalid_review()
             if not timing and self.review is None:

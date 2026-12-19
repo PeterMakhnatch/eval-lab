@@ -266,6 +266,31 @@ def _pair_swap(rng: random.Random, root: Path) -> None:
     assert all("pairs" not in t["timing"] for t in duplicate["trials"])
 
 
+def _flags(rng: random.Random, root: Path) -> None:
+    absent = object()
+    invalid: list[Any] = [None, 0, 1, 0.0, "true", "false", [], [True], {"value": True}]
+    cases = [absent, False, True, *invalid]
+    for index, value in enumerate(rng.sample(cases, len(cases))):
+        result, traces, _ = _job(rng, False, True, late_peer=True)
+        if value is not absent:
+            result["reward_valid"] = value
+        folder = root / str(index)
+        _write(folder, result, traces)
+        report = lineage.inspect(folder, pairs=True)
+        row, = report["trials"]
+        counts = report["timing"]["pairs"]
+        malformed = value is not absent and type(value) is not bool
+        positive = value is absent or value is True
+        assert row["reward"] == 1 and row["reward_valid"] is positive
+        assert report["inspect"] is row["inspect"] is malformed
+        assert row.get("invalid_reward_flag", False) is malformed
+        assert ("Invalid reward_valid" in lineage._text(report)) is malformed
+        assert report["timing"]["status"] == "observed" and counts["all"]["matched"] == 3
+        assert counts["positive"]["matched"] == 3 * positive
+        assert report["timing"]["without_receipt_at_last_push"]["positive_trials"] == int(positive)
+        assert lineage.inspect(folder)["inspect"] is malformed
+
+
 def run_checks(rng: random.Random, root: Path) -> None:
     for variant in range(4):
         extra, third = bool(variant & 1), bool(variant & 2)
@@ -295,6 +320,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
     _faults(rng, root / "faults")
     _reviews(rng, root / "review-status")
     _pair_swap(rng, root / "pair-timing")
+    _flags(rng, root / "reward-flags")
 
 
 def _faults(rng: random.Random, root: Path) -> None:

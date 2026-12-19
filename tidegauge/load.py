@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tidegauge import roster
+from tidegauge import model, roster
 from tidegauge._bespoke import (
     BespokeIO,
     BespokeTelemetry,
@@ -121,7 +121,7 @@ def _exceptions(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _valid(result: Mapping[str, Any], rewards: Mapping[str, float]) -> bool:
-    if not rewards:
+    if not rewards or model.malformed_reward_flag(result):
         return False
     stored = result.get("reward_valid")
     if isinstance(stored, bool):

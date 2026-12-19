@@ -7,7 +7,13 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+COORDINATION = "repo-suites.coordination.v1"
 PHASES = ("environment_setup", "agent_setup", "agent_execution", "verifier")
+
+
+def malformed_reward_flag(result: Mapping[str, Any]) -> bool:
+    return (result.get("source") == COORDINATION and "reward_valid" in result
+            and type(result["reward_valid"]) is not bool)
 
 
 class Counting(StrEnum):

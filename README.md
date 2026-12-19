@@ -117,6 +117,9 @@ All positions use the hub sequence. Do not compare local step numbers across age
 `timing.pairs` counts each directed pair once per trial. It separates all measured trials from those with a valid positive reward.
 A pair is timely if any receipt precedes the last push. A missing push has its own count.
 Pairs without any receipt stay outside these counts. Inspect outstanding messages with the timing report above.
+In a coordination export, an explicit `reward_valid` must be a JSON boolean.
+If the value is malformed, the reader preserves the recorded reward and timing, flags the trial and excludes it from positive totals.
+Older records without the field keep the usual exception checks.
 
 ## Does the result change when one team retries more often?
 

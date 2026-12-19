@@ -31,6 +31,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 |---|---|---|
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
+| CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
 | Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B` | Tasks both jobs measured. Check missing trials before comparing scores. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
@@ -131,6 +132,24 @@ uv run python -m repo_suites regrade-at "$TRIAL" --through-event "$SEQ" --image 
 
 `review-impact` exits 0 for a measured comparison, even if a grade falls. Exit 2 means the comparison is unavailable or the arguments are invalid.
 For example, choosing event 13 in the scripted run returns `before_missing_seat_push` because only 1 worker has submitted.
+
+### Which patch passed the CooperBench verifier?
+
+Use a run directory containing `coop/REPO/TASK_ID/fA_fB/eval.json` or pass its `coop` directory directly.
+For example, from the [Team to Coop release](https://huggingface.co/datasets/CooperBench/team-coop/tree/7348f4baa12d53c2c2d537943e7846ff8587e411), download the two run directories with the evaluation files.
+The reader needs no conversations, patches, trajectories or repository checkout.
+
+```sh
+python3 -I "$out/eval-reader.pyz" tidegauge cooperbench cmp-full-team cmp-full-team-noproto
+```
+
+Look at saved passes, then split them by the artifact tested.
+`solo-agent1` means the lead's patch passed both feature checks on its own.
+A teammate may still have helped. The result alone cannot establish authorship or causal credit.
+An identical pair of patches and a clean merge with two applied patches have separate counts.
+Missing feature verdicts stay unmeasured. Contradictory evidence is reported separately.
+With two runs, read the transitions on common ordered feature pairs with measured outcomes in both runs.
+Use `--json` for the case IDs, input hashes and changes in merge strategy.
 
 ### Does a handoff preserve working code or repair it?
 

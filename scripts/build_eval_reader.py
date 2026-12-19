@@ -33,7 +33,7 @@ from pathlib import Path
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 LEGAL = ("LICENSE", "NOTICE")
 SHARED = ("partner-report", "batch-status", "handoff-audit", "message-report", "review-report", "trace-report", "regrade-diff")
-GAUGE = ("audit", "context", "cooperbench", "delm", "handoff-debt", "lineage", "score", "compare", "rank")
+GAUGE = ("audit", "context", "cooperbench", "delm", "pluribus", "handoff-debt", "lineage", "score", "compare", "rank")
 PROGRAM = "python3 -I " + shlex.quote(sys.argv[0])
 USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
 
@@ -47,6 +47,7 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   regrade-diff BEFORE AFTER              compare two files of regrade receipts
   tidegauge audit --demo                 compare a synthetic team with a cancelled reviewer to a clean control
   tidegauge cooperbench RUN [OTHER]     show the patches the verifier tested in saved runs
+  tidegauge pluribus DATASET            recount PluribusBench votes and test omissions
   tidegauge delm RUN [RUN ...]          check peer file writes in DeLM contexts
   tidegauge handoff-debt RUNS.jsonl      compare views on the same takeover attempts
   tidegauge lineage --demo | JOB         separate root work from copied and delegated ATIF v2 steps
@@ -62,6 +63,7 @@ GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
 
   audit --demo             audit 2 synthetic jobs with equal rewards (--strict exits 1)
   cooperbench RUN [OTHER]  compare merge strategies and matched feature pairs
+  pluribus DATASET          recount votes for each negotiation round
   delm RUN [RUN ...]        distinguish peer file writes from empty applies
   handoff-debt RUNS.jsonl   compare takeover views with repository only
   lineage --demo | JOB     inspect team activity and shared message references in ATIF v2

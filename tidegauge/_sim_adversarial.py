@@ -13,7 +13,7 @@ from random import Random
 from typing import Any
 from unittest.mock import patch
 
-from tidegauge import _sim_atif_v2, _sim_cooperbench, _sim_delm, _sim_handoff_debt
+from tidegauge import _sim_atif_v2, _sim_cooperbench, _sim_delm, _sim_handoff_debt, _sim_pluribus
 from tidegauge._sim_cancel import run_checks as cancel_checks
 from tidegauge._sim_roster import run_checks as roster_checks
 from tidegauge.agent_system import read_system
@@ -591,6 +591,7 @@ def run_checks(seed: int, root: Path, report_fn: Report, require_fn: Require) ->
     _roster_evidence(seed, home / "roster", require_fn)
     _sim_cooperbench.run_checks(seed, home)
     _sim_delm.run_checks(seed, home)
+    _sim_pluribus.run_checks(seed, home)
     _sim_handoff_debt.run_checks(seed, home)
     for n in _sim_atif_v2.SEEDS:
         _sim_atif_v2.run_checks(n, home / f"v2-{n}")

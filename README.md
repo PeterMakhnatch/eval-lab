@@ -32,6 +32,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
+| PluribusBench votes | `tidegauge pluribus DATASET` | Do the reported agreements follow from the recorded ballots and the voting rules? |
 | DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
 | Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B --sensitivity` | Whether task mix or missing scores could change the direction of the comparison. |
@@ -227,6 +228,26 @@ An identical pair of patches and a clean merge with two applied patches have sep
 Missing feature verdicts stay unmeasured. Contradictory evidence is reported separately.
 With two runs, read the transitions on common ordered feature pairs with measured outcomes in both runs.
 Use `--json` for the case IDs, input hashes and changes in merge strategy.
+
+### Could a missing vote change the result?
+
+Download the [PluribusBench game logs](https://huggingface.co/datasets/aczhu/pluribus_bench/tree/5bd1f23df938d1ab59fb22582a34056f7366b98f).
+Keep `games.jsonl` and its `games/` tree together. Use regular files for both.
+
+```sh
+python3 -I "$out/eval-reader.pyz" tidegauge pluribus ./pluribus_bench
+python3 -I "$out/eval-reader.pyz" tidegauge pluribus ./pluribus_bench --strict --json
+```
+
+The reader recounts every round from the individual casts. It checks the [voting rule](https://github.com/az1326/pluribus_bench/blob/7ec393bbeb31043404aa3c9d94cbf903fa1d5db4/pluribus_bench/modes/voting.py), summaries, final event, outcome and index.
+It excludes scripted voters. It ignores case for codes and gifts. The flattened index stores integer winners as strings.
+`--strict` exits 1 for conflicting results. Missing casts, duplicate actors, invalid phases and unsafe paths stop the read with exit 3.
+
+Each alternative uses the final round. Literal unanimity requires identical raw votes from all seats.
+The JSON also changes each rule separately, so the counts can overlap.
+Omissions remove one eligible voter at a time and recompute the threshold. The table counts a game once if any removal changes the decision.
+The JSON separates cases with at least 2 voters left. Index rows start at 1. No messages, names or votes appear in the report.
+The reader cannot tell how the remaining voters would have acted. It checks neither the reward formula nor the authenticity of the records.
 
 ### Did a successful DeLM apply write any files?
 

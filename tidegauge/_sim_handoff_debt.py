@@ -58,10 +58,12 @@ def _encode(rows: list[Row]) -> bytes:
     return b"".join(json.dumps(row, sort_keys=True).encode() + b"\n" for row in rows)
 
 
-def _cli(path: Path, checkpoints: Path, as_json: bool) -> str:
+def _cli(path: Path, checkpoints: Path, as_json: bool, *, continuity: bool = False) -> str:
     parser = argparse.ArgumentParser()
     debt.configure(parser)
     flags = [str(path), "--checkpoints", str(checkpoints)] + (["--json"] if as_json else [])
+    if continuity:
+        flags.append("--continuity")
     out = StringIO()
     with redirect_stdout(out):
         assert debt.run(parser.parse_args(flags)) == 0
@@ -99,6 +101,97 @@ def _faults(rng: Random, path: Path, checks: Path, base: Row) -> None:
         raise AssertionError("accepted duplicate checkpoints")
 
 
+def _scored(row: Row, same: bool, ftp: int, ptp: int, **changes: object) -> Row:
+    summary = json.loads(row["summary_json"])
+    summary.update(role="takeover", handoff_view=row["handoff_view"], official_resolved=row["validation_passed"],
+                   final_diff_matches_checkpoint=same, fail_to_pass_success=ftp, fail_to_pass_total=7,
+                   pass_to_pass_success=ptp, pass_to_pass_total=13)
+    summary.update(changes)
+    return dict(row, summary_json=json.dumps(summary))
+
+
+def _broken_evidence(rng: Random, path: Path, checks: Path, start: Row, base: Row) -> None:
+    bad = [{"fail_to_pass_success": True}, {"pass_to_pass_success": -1}, {"pass_to_pass_total": 1},
+           {"final_diff_matches_checkpoint": 1}, {"official_resolved": True}, {"handoff_view": SECRET},
+           {"fail_to_pass_total": None}, {"role": "predecessor"}]
+    rng.shuffle(bad)
+    cases = [_scored(base, False, 3, 4, **change) for change in bad]
+    cases.extend([base, _scored(_quartet(start, "qwen", "P---")[0], False, 1, 2)])
+    valid = _scored(base, False, 2, 3)
+    checks.write_bytes(_encode([start]))
+    for row, source in [*((r, checks) for r in cases), (valid, None), (valid, checks)]:
+        path.write_bytes(_encode([row]))
+        if row == valid:
+            checks.write_bytes(_encode([_start(start["predecessor"], start["step"] + 1, False)]))
+        try:
+            debt.build(path, source, continuity=True)
+        except ValueError as error:
+            assert SECRET not in str(error) and str(path) not in str(error)
+        else:
+            raise AssertionError("accepted missing or contradictory continuity evidence")
+
+
+def _reference_faults(rng: Random, path: Path, checks: Path, start: Row) -> None:
+    checks.write_bytes(_encode([start]))
+    quartet = _quartet(start, "qwen", "FFFF")
+    targets = [_scored(row, False, 3, 4) for row in quartet]
+    peer = _quartet(start, "gemma", "F---")[0]
+    other = _quartet(start, "devstral", "-F--")[0]
+    passing = _quartet(start, "devstral", "-P--")[0]
+    options = [(_scored(other, True, 3, 5), "conflicting_reference_counts"),
+               (_scored(other, True, 3, 4, fail_to_pass_total=9), "different_test_totals"),
+               (_scored(other, True, 3, 0, pass_to_pass_total=0), "unusable_reference"),
+               (_scored(passing, True, 7, 13), "reference_disagrees_with_start")]
+    rng.shuffle(options)
+    for ref, reason in options:
+        rows = [*targets, _scored(peer, True, 3, 4), ref]
+        rng.shuffle(rows)
+        path.write_bytes(_encode(rows))
+        data = debt.build(path, checks, continuity=True)["continuity"]
+        assert data["excluded"] == {"other_view_missing": 2}
+        assert data["changed_diff"]["unmeasured"] == {reason: 4} and data["changed_diff"]["compared"] == 0
+    path.write_bytes(_encode([*targets, _scored(peer, True, 2, 5)]))
+    measured = debt.build(path, checks, continuity=True)["continuity"]["changed_diff"]
+    assert measured["matrix"]["more"]["fewer"] == measured["compared"] == 4
+    path.write_bytes(_encode([*targets[1:], _scored(quartet[0], True, 3, 4), *_quartet(start, "devstral", "FFFF", "r02")]))
+    unmeasured = debt.build(path, checks, continuity=True)["continuity"]
+    assert unmeasured["changed_diff"]["unmeasured"] == {"no_reference": 3}
+    assert unmeasured["matching_diff"]["unmeasured"] == {"no_reference": 1}
+    assert unmeasured["excluded"] == {"repeat": 4}
+    _broken_evidence(rng, path, checks, start, quartet[0])
+
+
+def _continuity(rng: Random, path: Path, checks: Path) -> None:
+    rows, starts = [], []
+    offset = rng.randint(1, 1000)
+    for ftp_delta in range(-1, 2):
+        for ptp_delta in range(-1, 2):
+            start = _start("qwen", offset + len(starts), False)
+            starts.append(start)
+            ftp, ptp = rng.randint(1, 5), rng.randint(2, 11)
+            target, *peers = rng.sample(debt.MODELS, 3)
+            for model in peers:
+                rows.extend(_scored(r, True, ftp, ptp) for r in _quartet(start, model, "FFFF"))
+            rows.extend(_scored(r, False, ftp + ftp_delta, ptp + ptp_delta) for r in _quartet(start, target, "FFFF"))
+    checks.write_bytes(_encode(starts))
+    path.write_bytes(_encode(rows))
+    report = json.loads(_cli(path, checks, True, continuity=True))
+    assert "Matching diff control" in _cli(path, checks, False, continuity=True)
+    data = report.pop("continuity")
+    assert report == debt.build(path, checks)
+    assert data["rows"] == "fail_to_pass_success" and data["columns"] == "pass_to_pass_success"
+    changed, matching = data["changed_diff"], data["matching_diff"]
+    assert changed["compared"] == changed["multiple_references"] == 36 and changed["counts_differ"] == 32
+    assert changed["matrix"] == {i: dict.fromkeys(debt.DIRECTIONS, 4) for i in debt.DIRECTIONS}
+    assert matching["compared"] == matching["matrix"]["same"]["same"] == 72 and matching["counts_differ"] == 0
+    rng.shuffle(rows)
+    rng.shuffle(starts)
+    checks.write_bytes(_encode(starts))
+    path.write_bytes(_encode(rows))
+    assert data == debt.build(path, checks, continuity=True)["continuity"]
+    _reference_faults(rng, path, checks, starts[0])
+
+
 def run_checks(seed: int, root: Path) -> None:
     rng = Random(seed)
     folder = root / f"handoff-debt-{seed}"
@@ -132,3 +225,4 @@ def run_checks(seed: int, root: Path) -> None:
     assert result["attempts"] == debt.build(path, checks)["attempts"]
     assert "both_failed" not in debt.build(path)["attempts"]["r01"]["strata"]
     _faults(rng, path, checks, base)
+    _continuity(rng, path, checks)

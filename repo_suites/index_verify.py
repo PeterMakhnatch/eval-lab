@@ -12,7 +12,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
-from . import store
+from . import rt_common, store
 from .rt_common import canon
 
 MAX_DIRECTORY_ENTRIES = 100_000
@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", required=True, type=Path)
     parser.add_argument("--runs-dir", required=True, type=Path)
     parser.add_argument("--limit", type=int, default=5000, help="maximum DB rows or discovered runs; fail if exceeded")
+    parser.add_argument("--unindexed-grades", action="store_true",
+                        help="check saved native grades without rerunning tests or updating the DB; --out requires a new file")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--out", type=Path)
@@ -75,12 +77,13 @@ def _discover_runs(root: Path, limit: int) -> set[Path]:
     return found
 
 
-def _load_rows(db_path: Path, limit: int) -> list[dict[str, Any]]:
+def _load_rows(db_path: Path, limit: int, *, identities: bool = False) -> list[dict[str, Any]]:
     with closing(store._readonly(db_path)) as conn:
         conn.execute("PRAGMA query_only=ON")
         conn.row_factory = sqlite3.Row
+        columns = "run_key,label,task,mode,reward,path" + (",run_id,wal_head" if identities else "")
         rows = conn.execute(
-            "SELECT run_key,label,task,mode,reward,path FROM runs ORDER BY run_key LIMIT ?",
+            f"SELECT {columns} FROM runs ORDER BY run_key LIMIT ?",
             (limit + 1,),
         ).fetchall()
     if len(rows) > limit:
@@ -164,7 +167,7 @@ def _cross_check(
     return findings
 
 
-def verify_index(db_path: Path, runs_dir: Path, limit: int = 5000) -> dict[str, Any]:
+def verify_index(db_path: Path, runs_dir: Path, limit: int = 5000, *, unindexed_grades: bool = False) -> dict[str, Any]:
     assert isinstance(db_path, Path) and isinstance(runs_dir, Path)
     if type(limit) is not int or not 0 < limit <= MAX_DIRECTORY_ENTRIES:
         raise ValueError(f"limit must be between 1 and {MAX_DIRECTORY_ENTRIES}")
@@ -173,18 +176,25 @@ def verify_index(db_path: Path, runs_dir: Path, limit: int = 5000) -> dict[str, 
         raise ValueError(f"database not found: {db_path}")
     if not runs_dir.is_dir():
         raise ValueError(f"runs directory not found: {runs_dir}")
-    rows = _load_rows(db_path, limit)
+    rows = _load_rows(db_path, limit, identities=unindexed_grades)
     discovered = _discover_runs(runs_dir, limit)
-    findings = _cross_check(rows, discovered)
+    indexed = rows
+    if unindexed_grades:
+        indexed = [{k: v for k, v in r.items() if k not in ("run_id", "wal_head")} for r in rows]
+    findings = _cross_check(indexed, discovered)
     counts = dict.fromkeys(_FINDING_NAMES, 0)
     for finding in findings:
         counts[finding["code"]] += 1
     assert sum(counts.values()) == len(findings)
-    return {
+    report: dict[str, Any] = {
         "db": str(db_path), "runs_dir": str(runs_dir), "run_count": len(rows),
         "disk_count": len(discovered), **counts, "findings_total": len(findings),
         "healthy": not findings, "findings": findings,
     }
+    if unindexed_grades:
+        from . import _index_grades
+        report["unindexed_grades"] = _index_grades.classify(rows, findings)
+    return report
 
 
 def _format_human(report: Mapping[str, Any]) -> str:
@@ -194,6 +204,9 @@ def _format_human(report: Mapping[str, Any]) -> str:
         f"Findings: {report['findings_total']}",
     ]
     lines.extend(f"{name}: {report[name]}" for name in _FINDING_NAMES)
+    if grades := report.get("unindexed_grades"):
+        lines.append("Unindexed native grades (saved evidence only, no regrading)")
+        lines.extend(f"{key}: {value}" for key, value in grades.items())
     lines.extend(canon(finding) for finding in report["findings"])
     return "\n".join(lines)
 
@@ -202,7 +215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        report = verify_index(args.db, args.runs_dir, args.limit)
+        report = verify_index(args.db, args.runs_dir, args.limit, unindexed_grades=args.unindexed_grades)
         text = canon(report) if args.json else _format_human(report)
         if args.out is None:
             print(text)
@@ -212,7 +225,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             ):
                 raise ValueError("output cannot overwrite the index database")
             args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(text + "\n", encoding="utf-8")
+            if args.unindexed_grades:
+                with args.out.open("x", encoding="utf-8") as stream:
+                    stream.write(text + "\n")
+            else:
+                args.out.write_text(text + "\n", encoding="utf-8")
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.error(str(exc))
     return 1 if args.strict and report["findings_total"] else 0
@@ -305,6 +322,88 @@ def _dst_cli(db: Path, runs: Path, root: Path) -> None:
     assert "cannot overwrite" in _dst_cli_error([*args, "--out", str(db)], 2)
 
 
+def _dst_saved(folder: Path, tip: str, bundle: bytes, seed: int, passed: bool) -> None:
+    folder.mkdir(parents=True)
+    start = {"task": "example", "mode": "team", "base": tip}
+    opened = rt_common.make_row(rt_common.GENESIS, 1, seed, "world_started", None, start)
+    closed = rt_common.make_row(opened["entry_hash"], 2, seed + 1, "world_closed", None, {"refs": {"refs/heads/main": tip}})
+    (folder / "events.jsonl").write_text(canon(opened) + "\n" + canon(closed) + "\n", encoding="utf-8")
+    (folder / "repo.bundle").write_bytes(bundle)
+    details = dict(task="example", mode="team", reward=int(passed), closed=True, checks={"behavior": passed},
+                   gates=[], failures=[] if passed else ["check_failed:behavior"], error=None, chain_ok=True)
+    summary = dict(details, label=folder.name, run_id=f"run-{seed}", orchestration_mode="team-falsify",
+                   seats={"falsifier": {"timed_out": True}}, verifier_error=False)
+    (folder / "summary.json").write_text(canon(summary), encoding="utf-8")
+    (folder / "details.json").write_text(canon(details), encoding="utf-8")
+    (folder / "reward.json").write_text(canon({"reward": int(passed)}), encoding="utf-8")
+
+
+def _dst_corrupt(db: Path, runs: Path, target: Path, seed: int) -> None:
+    rng = random.Random(seed)
+    summary, events = target / "summary.json", target / "events.jsonl"
+    base = _read_object(summary)
+    details = _read_object(target / "details.json")
+    faults = [
+        (summary, canon(dict(base, reward=True)).encode()),
+        (summary, canon(dict(base, run_id="run-" + str(seed + 1))).encode()),
+        (summary, canon(dict(base, label="another")).encode()),
+        (summary, canon(dict(base, verifier_error=True)).encode()),
+        (summary, canon(dict(base, verifier_sha256="bad")).encode()),
+        (summary, canon(dict(base, task="other")).encode()),
+        (events, events.read_bytes().splitlines(keepends=True)[0]),
+        (events, events.read_bytes().replace(b"example", b"other")),
+        (target / "reward.json", b'{"reward": 1,"reward": 1}'),
+        (target / "details.json", canon(dict(details, checks={"behavior": False})).encode()),
+        (target / "repo.bundle", (target / "repo.bundle").read_bytes()[:-1]),
+    ]
+    rng.shuffle(faults)
+    for file, broken in faults:
+        before = file.read_bytes()
+        file.write_bytes(broken)
+        try:
+            counts = verify_index(db, runs, unindexed_grades=True)["unindexed_grades"]
+            assert counts["saved_pass"] == 0 and counts["unverified"] >= 1
+        finally:
+            file.write_bytes(before)
+    saved = target / "reward.json"
+    saved.rename(target / "absent")
+    saved.symlink_to(target / "absent")
+    assert verify_index(db, runs, unindexed_grades=True)["unindexed_grades"]["saved_pass"] == 0
+    saved.unlink()
+    assert verify_index(db, runs, unindexed_grades=True)["unindexed_grades"]["saved_pass"] == 0
+    (target / "absent").rename(saved)
+
+
+def _dst_grades(db: Path, root: Path, seed: int) -> None:
+    runs = root / "grade-cases"
+    tip = rt_common.seed_commit(root / "seed", {"a": "alpha"}, "seed")
+    destination = (root / "sample.bundle").resolve()
+    rt_common.run_git(["bundle", "create", str(destination), "refs/heads/main", "HEAD"], cwd=root / "seed")
+    bundle = destination.read_bytes()
+    first, second = runs / "foo", runs / "bar"
+    _dst_saved(first, tip, bundle, seed, True)
+    _dst_saved(second, tip, bundle, seed + 1, False)
+    absent = runs / "empty"
+    absent.mkdir()
+    (absent / "summary.json").write_text(canon(dict(label="empty", run_id="run-empty", reward=None)), encoding="utf-8")
+    plain = verify_index(db, runs)
+    assert "unindexed_grades" not in plain and plain["unindexed_on_disk"] == 3
+    expected = dict(saved_pass=1, saved_fail=1, unscored=1, unverified=0)
+    report = verify_index(db, runs, unindexed_grades=True)
+    assert report["unindexed_grades"] == expected and report["findings_total"] == plain["findings_total"]
+    flags = ["--db", str(db), "--runs-dir", str(runs), "--unindexed-grades"]
+    with redirect_stdout(StringIO()) as output:
+        assert main([*flags, "--strict", "--json"]) == 1
+    assert json.loads(output.getvalue()) == report
+    assert "saved_pass: 1" in _format_human(report)
+    assert "exists" in _dst_cli_error([*flags, "--out", str(first / "summary.json")], 2)
+    _dst_corrupt(db, runs, first, seed)
+    assert verify_index(db, runs, unindexed_grades=True) == report
+    _dst_saved(runs / "clone", tip, bundle, seed, True)
+    counts = verify_index(db, runs, unindexed_grades=True)["unindexed_grades"]
+    assert counts == dict(expected, saved_pass=0, unverified=2)
+
+
 def run_dst(root: Path) -> None:
     assert isinstance(root, Path)
     root.mkdir(parents=True, exist_ok=True)
@@ -323,6 +422,7 @@ def run_dst(root: Path) -> None:
         assert output.getvalue() == canon(clean) + "\n"
         _dst_faults(db, runs, paths)
         _dst_cli(db, runs, scenario)
+        _dst_grades(db, scenario, seed)
         assert db.read_bytes() == original_db
 
 

@@ -210,13 +210,11 @@ def _seat_run(path: Path, record: Mapping[str, Any], config: Mapping[str, Any], 
     trajectory = read_trajectory(seat_dir)
     if trajectory is None or trajectory.problem:
         return seat
-    if model and (trajectory.root_calls is not None or calls == 0 and trajectory.calls):
-        calls = trajectory.root_calls if trajectory.root_calls is not None else len(trajectory.calls)
     return replace(
         seat,
-        calls=calls if calls is not None else trajectory.agent_steps,
+        calls=trajectory.request_count(calls, model),
         agent_steps=trajectory.agent_steps,
-        last_step_at=trajectory.last_agent_at or trajectory.last_step_at,
+        last_step_at=trajectory.activity_at,
     )
 
 
@@ -574,7 +572,7 @@ def _progress(seat: str, directory: Path) -> Progress:
         return Progress(seat, "exited" if exited else "no-trajectory")
     if trajectory.problem:
         return Progress(seat, "exited" if exited else "unreadable")
-    last = trajectory.last_agent_at or trajectory.last_step_at
+    last = trajectory.activity_at
     state = "exited" if exited else "done" if trajectory.marked_complete else "playing"
     return Progress(seat, state, trajectory.agent_steps, last)
 

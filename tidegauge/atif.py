@@ -45,6 +45,22 @@ class Trajectory:
     last_step_at: datetime | None = None
     marked_complete: bool = False
     root_calls: int | None = None
+    ambiguous_root: bool = False
+
+    @property
+    def activity_at(self) -> datetime | None:
+        if self.ambiguous_root:
+            return None
+        return self.last_agent_at if self.root_calls is not None else self.last_agent_at or self.last_step_at
+
+    def request_count(self, known: int | None, model: bool) -> int | None:
+        if self.ambiguous_root or known:
+            return known
+        if self.root_calls is not None:
+            return self.root_calls if model else known
+        if model and known == 0 and self.calls:
+            return len(self.calls)
+        return self.agent_steps if known is None else known
 
 
 def _amount(value: Any) -> float | None:

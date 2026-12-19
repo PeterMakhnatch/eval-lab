@@ -137,7 +137,7 @@ class Document:
             subagents=sum(n.reason == "subagent" for n in nodes), agent_steps=sum(n.owned for n in roots),
             last_agent_at=max((n.last_own for n in roots if n.last_own), default=None), last_step_at=self.latest,
             marked_complete=bool(root and root.complete and root.status not in ("cancelled", "failed")),
-            root_calls=sum(n.own_calls for n in roots),
+            root_calls=root.own_calls if root else None, ambiguous_root=root is None,
         )
 
 
@@ -176,7 +176,8 @@ def _node(doc: Document, row: Row, key: str, session: str | None) -> None:
     if first is None or first < 1 or type(delta) is not bool:
         raise Invalid("invalid step range")
     if parent is None:
-        _require(not reason and not data.get("ancestor_trajectory_ids") and not _count(data.get("trajectory_depth")),
+        _require(not reason and not data.get("ancestor_trajectory_ids") and not _count(data.get("trajectory_depth"))
+                 and all(data.get(k) is None for k in ("parent_event_id", "parent_action_id", "parent_step_id")),
                  "contradictory root")
     _require(parent != key and (not delta or parent in doc.nodes), "invalid delta parent")
     _require(delta or first == 1, "missing prefix")
@@ -196,7 +197,7 @@ def _call(doc: Document, node: Node, number: int, stamp: datetime | None, metric
     if reasoning is not None:
         _require(output is not None and reasoning <= output, "inconsistent output tokens")
     cost = metrics.get("cost_usd")
-    _require(cost is None or (type(cost) in (int, float) and math.isfinite(cost) and cost >= 0), "invalid cost")
+    _require(cost is None or _valid_cost(cost), "invalid cost")
     if prompt is None:
         doc.unmetered += count
         return
@@ -205,15 +206,25 @@ def _call(doc: Document, node: Node, number: int, stamp: datetime | None, metric
     node.metered += 1
 
 
+def _valid_cost(value: Any) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1.7976931348623157e308
+
+
 def _final_metrics(record: Row) -> None:
     if "final_metrics" not in record:
         return
-    for key, value in _mapping_field(record, "final_metrics").items():
+    metrics = _mapping_field(record, "final_metrics")
+    for key, value in metrics.items():
         if key in ("total_input_tokens", "total_output_tokens", "total_cache_read_tokens", "total_cache_write_tokens",
                    "total_reasoning_tokens", "total_llm_calls", "total_steps"):
             _count(value)
         if key in ("total_cost_usd", "total_duration_ms"):
-            _require(type(value) in (int, float) and math.isfinite(value) and value >= 0, "invalid cost")
+            _require(_valid_cost(value), "invalid cost")
+    for part, whole in (("cache_read", "input"), ("cache_write", "input"), ("reasoning", "output")):
+        subset = _count(metrics.get(f"total_{part}_tokens"))
+        size = _count(metrics.get(f"total_{whole}_tokens"))
+        if subset is not None:
+            _require(size is not None and subset <= size, "inconsistent final metrics")
 
 
 def _parts(parts: list[Row], ids: set[str] | None) -> None:
@@ -282,6 +293,7 @@ def _message(doc: Document, node: Node, action: Row, delegated: bool) -> None:
     sender = _mapping_field(data, "sender") if "sender" in data else {}
     own = sender.get("trajectory_id", node.identity) == node.identity and sender.get("name", node.agent) == node.agent
     blocked = not own or delegated or "identifier" in sender and "trajectory_id" not in sender
+    blocked = blocked or sending and "recipients" in data and not peers
     channel = _key(data["channel_id"]) if "channel_id" in data else None
     thread = _key(data["thread_id"]) if "thread_id" in data else None
     _require(len(doc.messages) + max(1, len(ids)) <= 65536, "too many message references")

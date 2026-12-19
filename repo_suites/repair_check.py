@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import stat
 import sys
@@ -16,6 +17,7 @@ from .rt_common import canon, path_owned, run_git, sha256_text
 
 Row = dict[str, Any]
 SCHEMA = "repo_suites.repair-check.v1"
+RECEIPT = "repo_suites.repair-receipt.v1"
 FIXTURES = ("AA", "AB", "BA", "BB")
 LIMIT = ("This measures executable checks on a saved combination. "
          "Workflow failures remain separate. A passing edit may still be unnecessary.")
@@ -39,6 +41,27 @@ def _check(side: pc.Side, target: str) -> None:
              and path_owned(target, task.role_paths[editor]) and not path_owned(target, task.role_paths[owner])
              and target not in task.hidden_files and not path_owned(target, task.protected_prefixes)
              and not target.startswith("tests/"), "invalid_target")
+
+
+def _receipt(a: pc.Side, b: pc.Side, packet: Row) -> str:
+    pc._need(packet["view"] in ("recipient", "solo"), "need_editor_view")
+    sources = [dict(archive=s.info["source_sha256"], tree=sha256_text(canon(s.tree)),
+                    config={k: s.info[k] for k in pc.MATCH}) for s in (a, b)]
+    evidence = dict(schema=RECEIPT, packet_sha256=sha256_text(canon(packet) + "\n"), sources=sources)
+    return canon(dict(schema=RECEIPT, binding_sha256=sha256_text(canon(evidence)))) + "\n"
+
+
+def _bind(a: pc.Side, b: pc.Side, files: Sequence[Path], target: str | None) -> Row:
+    pc._need(len(files) == 2, "need_receipt_and_packet")
+    stamp, raw = (_read(p) for p in files)
+    pc._need(len(stamp) <= 256 and len(raw.encode()) <= (64 << 10) + 1, "invalid_view_size")
+    packet = json.loads(raw)
+    pc._need(isinstance(packet, dict) and isinstance(packet.get("target"), str)
+             and raw == canon(packet) + "\n", "invalid_editor_view")
+    pc._need(stamp == _receipt(a, b, packet), "view_mismatch")
+    _check(b, packet["target"])
+    pc._need(target is None or packet["target"] == target, "view_target_mismatch")
+    return dict(receipt_sha256=sha256_text(stamp), packet_sha256=sha256_text(raw), view=packet["view"])
 
 
 def _candidate(side: pc.Side, source: Path, tree: pc.Tree, target: str, code: str, root: Path) -> tuple[Path, pc.Tree]:
@@ -122,7 +145,8 @@ def _demo(root: Path) -> tuple[Path, Path, str, str]:
 
 
 def repair_check(left: Path | None, right: Path | None, image: str, timeout: int, *, demo: bool,
-                 target: str | None, replacement: Path | None, fixture: str | None = None) -> Row:
+                 target: str | None, replacement: Path | None, fixture: str | None = None,
+                 require_view: Sequence[Path] | None = None) -> Row:
     result: Row = dict(schema=SCHEMA, stage="inputs", status="unmeasured", reason="invalid_record", demo=demo, limitation=LIMIT)
     try:
         pc._need(__debug__ and 1 <= timeout <= 300, "unsupported_runtime_or_timeout")
@@ -136,7 +160,8 @@ def repair_check(left: Path | None, right: Path | None, image: str, timeout: int
                 target = IMPORT_PATH if replacement is not None else None
                 result["fixture"] = fixture
             if demo:
-                pc._need(left is None and right is None and target is None and replacement is None, "unexpected_inputs")
+                pc._need(left is None and right is None and target is None and replacement is None
+                         and require_view is None, "unexpected_inputs")
                 left, right, target, code = _demo(root)
             else:
                 pc._need((replacement is None) == (target is None), "supply_target_and_file")
@@ -145,6 +170,10 @@ def repair_check(left: Path | None, right: Path | None, image: str, timeout: int
                 raise pc.Gap("missing_runs")
             a, b = pc._inspect(left, root / "a"), pc._inspect(right, root / "b")
             result.update(image=image, target=target, replacement_sha256=sha256_text(code) if code is not None else None)
+            if require_view is not None:
+                result["stage"] = "view"
+                result["binding"] = _bind(a, b, require_view, target)
+                result["stage"] = "inputs"
             _measure(result, root, a, b, code, timeout)
     except pc.Gap as exc:
         result["reason"] = str(exc)
@@ -176,10 +205,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--fixture", choices=FIXTURES, help="grade KEEP or --replacement against a ledger combination")
     parser.add_argument("--target", help="existing Python path owned by the second role")
     parser.add_argument("--replacement", type=Path, help="local file with complete replacement source")
+    parser.add_argument("--require-view", type=Path, nargs=2, metavar=("RECEIPT", "PACKET"),
+                        help="check the operator receipt and exact worker JSON against both runs before grading")
     regrade.add_grade_options(parser)
     args = parser.parse_args(argv)
     row = repair_check(args.left, args.right, args.image, args.timeout, demo=args.demo, target=args.target,
-                       replacement=args.replacement, fixture=args.fixture)
+                       replacement=args.replacement, fixture=args.fixture, require_view=args.require_view)
     print(canon(row) if args.json else _text(row))
     return 0 if row["status"] == "compared" else 2
 

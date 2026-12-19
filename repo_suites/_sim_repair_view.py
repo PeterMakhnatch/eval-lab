@@ -3,17 +3,20 @@ from __future__ import annotations
 import json
 import random
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from . import _sim_partner as teams
+from . import partner_check as pc
 from . import regrade
+from . import repair_check as repair
 from . import repair_view as view
 from . import suite_wire_data as wire
 from ._sim_replay import source_digest
 
-SEEDS = (26121894, 26121895)
+SEEDS = (26121894, 26121895, 26121896, 26121897)
 SHARED = (wire.MODEL_PATH, wire.SPEC_PATH)
 
 
@@ -82,11 +85,72 @@ def _archive(folder: Path, rng: random.Random) -> None:
     assert _invoke(args, valid=True) == expected and initial == (source_digest(left), source_digest(right))
 
 
+def _scope(folder: Path, rng: random.Random) -> None:
+    left, right = repair._fixture(folder, "AB")
+    a, b = pc._inspect(left, folder / "a"), pc._inspect(right, folder / "b")
+    extra = "ledger/variant.py"
+    seat = b.task.seats[1]
+    paths = {**b.task.role_paths, seat: (*b.task.role_paths[seat], extra)}
+    task = replace(b.task, role_paths=paths)
+    a, b = (replace(x, task=task, tree={**x.tree, extra: x.tree[wire.IMPORT_PATH]}) for x in (a, b))
+    roles = list(view.VIEWS)
+    rng.shuffle(roles)
+    for role in roles:
+        try:
+            view._packet(a, b, role, wire.EXPORT_PATH, wire.IMPORT_PATH, SHARED, None)
+        except pc.Gap as exc:
+            assert str(exc) == "unshown_changes_use_all_role_files"
+        else:
+            raise AssertionError("unshown file")
+        packet = view._packet(a, b, role, wire.EXPORT_PATH, wire.IMPORT_PATH, SHARED, None, include_all=True)
+        assert (extra in packet["files"]) == (role != "publisher")
+        if role != "publisher":
+            assert packet["files"][extra] == packet["files"][wire.IMPORT_PATH]
+
+
+def _binding(folder: Path, rng: random.Random) -> None:
+    stamp, input_file = folder / "operator", folder / "packet"
+    prefix = ["--fixture", "AB", "--view"]
+    options = ["--receipt", str(stamp)]
+    _invoke([*prefix, "publisher", *options], valid=False)
+    assert not stamp.exists()
+    request = [*prefix, "recipient", "--all-role-files", *options]
+    before = _invoke(request, valid=True)
+    assert before == _invoke(["--fixture", "BB", "--view", "recipient"], valid=True)
+    original = stamp.read_bytes()
+    assert stamp.stat().st_mode & 0o777 == 0o600 and teams.PRIVATE.encode() not in original
+    _invoke(request, valid=False)
+    assert stamp.read_bytes() == original
+    raw = (view.canon(before) + "\n").encode()
+    bad = (view.canon({**before, "note": "different"}) + "\n").encode()
+    cases = [("BB", original, raw), ("BA", original, raw), ("AB", original, bad),
+             ("AB", original + b" ", raw), ("AB", original, b"[]"), ("AB", b"{}", raw)]
+    rng.shuffle(cases)
+    for fixture, receipt, packet in cases:
+        stamp.write_bytes(receipt)
+        input_file.write_bytes(packet)
+        with patch.object(regrade, "_image") as image, patch.object(regrade, "_run") as run:
+            row = repair.repair_check(None, None, teams.IMAGE, 17, demo=False, fixture=fixture,
+                                      target=None, replacement=None, require_view=(stamp, input_file))
+        assert not image.called and not run.called and row["stage"] == "view"
+        assert row["status"] == "unmeasured" and "binding" not in row and "cells" not in row
+    stamp.write_bytes(original)
+    input_file.write_bytes(raw)
+    calls = iter(("AA", "BB", "AB"))
+
+    def grade(work: Path, image: str, timeout: int) -> teams.Row:
+        assert timeout == 17 and image == teams.IMAGE
+        return teams._grade(work, next(calls), (), "")
+
+    with patch.object(regrade, "_image", return_value=teams.IMAGE), patch.object(regrade, "_run", side_effect=grade):
+        row = repair.repair_check(None, None, teams.IMAGE, 17, demo=False, fixture="AB",
+                                  target=None, replacement=None, require_view=(stamp, input_file))
+    assert row["status"] == "compared" and row["binding"]["view"] == "recipient"
+    assert row["binding"]["packet_sha256"] == repair.sha256_text(raw.decode())
+
+
 def simulate(root: Path) -> None:
-    for seed in SEEDS:
+    for seed, walk in zip(SEEDS, (_visibility, _archive, _scope, _binding), strict=True):
         folder, rng = root / str(seed), random.Random(seed)
         folder.mkdir(parents=True)
-        if seed == SEEDS[0]:
-            _visibility(folder, rng)
-        else:
-            _archive(folder, rng)
+        walk(folder, rng)

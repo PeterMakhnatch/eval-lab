@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 from pathlib import Path
@@ -42,7 +43,8 @@ def _script(actors: list[str], session: str, extra: bool, third: bool, late_peer
     ]
 
 
-def _job(rng: random.Random, extra: bool, third: bool, *, late_peer: bool = False) -> tuple[Row, Traces, list[Row]]:
+def _job(rng: random.Random, extra: bool, third: bool, *, late_peer: bool = False,
+         phase: str = "") -> tuple[Row, Traces, list[Row]]:
     actors = rng.sample(["design", "review", "implement"], k=3)
     head = f"{rng.getrandbits(256):064x}"
     session = "shared-review__" + head[:24]
@@ -56,7 +58,10 @@ def _job(rng: random.Random, extra: bool, third: bool, *, late_peer: bool = Fals
                         session_id=session, trajectory_id=f"{session}:{name}")]
     clock = 1
     steps = []
-    for seat, kind, canonical in _script(actors, session, extra, third, late_peer):
+    script = _script(actors, session, extra, third, late_peer)
+    if phase:
+        script = _linked_script(actors, script, phase)
+    for seat, kind, canonical in script:
         clock += rng.randint(1, 75)
         key = f"wal-{clock}"
         action: Row = dict(type="internal", action_id=key, name=kind)
@@ -291,6 +296,95 @@ def _flags(rng: random.Random, root: Path) -> None:
         assert lineage.inspect(folder)["inspect"] is malformed
 
 
+def _linked_script(actors: list[str], script: list[tuple[str, str, Row | None]],
+                   phase: str) -> list[tuple[str, str, Row | None]]:
+    first, second, third = actors
+    reader = first if phase == "same" else third if phase == "no_push" else second
+    prefix = [(first, "task_add", None), (reader, "task_add", None), (first, "task_claim", None), (first, "push", None)]
+    close = [(first, "task_done", None)]
+    claim = [] if phase == "open" else [(reader, "task_claim", None), (reader, "task_done", None)]
+    if phase == "after_claim":
+        return [*prefix, *close, *claim, *script]
+    if phase == "before_completion":
+        return [*prefix, *script, *close, *claim]
+    return [*prefix, *close, *script, *claim]
+
+
+def _task_board(result: Row, traces: Traces, steps: list[Row], fault: str) -> None:
+    keys = [(s["actions"][0]["name"], int(s["actions"][0]["action_id"][4:])) for s in steps]
+    positions = [seq for kind, seq in keys if kind.startswith("task_")]
+    source, dependent, start, done = positions[:4]
+    claim, end = positions[4:] if len(positions) == 6 else (None, None)
+    pushes = [seq for kind, seq in keys if kind == "push"]
+    one: Row = dict(add=source, system=False, needs=[], claim=start, done=done, cited_push=pushes[0])
+    two: Row = dict(add=dependent, system=False, needs=[source], claim=claim, done=end, cited_push=None)
+    if fault == "cycle":
+        one["needs"] = [dependent]
+    if fault == "duplicate":
+        two["needs"] = [source, source]
+    if fault == "wrong_actor":
+        two["cited_push"] = pushes[0]
+    if fault == "missing_claim":
+        two["claim"] = None
+    if fault == "false_slot":
+        one["claim"] = True
+    if fault == "unlisted":
+        two["done"] = None
+    if fault == "unmet":
+        one["done"] = one["cited_push"] = None
+    if fault == "extra":
+        one["name"] = PRIVATE
+    if fault == "plain":
+        return
+    result["task_links"] = [one, two]
+    raw = json.dumps(result["task_links"], sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    result["projection"]["task_links_sha256"] = digest
+    for rows in traces.values():
+        rows[0]["meta"]["extensions"][NAMESPACE]["task_links_sha256"] = digest
+    if fault == "edited":
+        two["needs"] = []
+    if fault == "removed":
+        del result["task_links"]
+    if fault == "mismatch":
+        del next(iter(traces.values()))[0]["meta"]["extensions"][NAMESPACE]["task_links_sha256"]
+
+
+def _dependencies(rng: random.Random, root: Path) -> None:
+    phases = ["after_claim", "before_claim", "before_completion", "no_push"]
+    faults = ["plain", "cycle", "duplicate", "wrong_actor", "missing_claim", "unlisted",
+              "false_slot", "edited", "mismatch", "removed", "extra", "unmet"]
+    rng.shuffle(faults)
+    for n, fault in enumerate(["valid"] * 4 + ["same", "open"] + faults):
+        phase = fault if fault in ("open", "same") else phases[n % 4]
+        result, traces, steps = _job(rng, False, False, phase=phase)
+        _task_board(result, traces, steps, fault)
+        case = root / str(n)
+        _write(case, result, traces)
+        raw = lineage.inspect(case, tasks=True)
+        report, trial = raw["task_links"], raw["trials"][0]
+        assert trial["reward"] == 1 and PRIVATE not in json.dumps(raw)
+        assert "task_links" not in lineage.inspect(case, pairs=True)
+        if fault in ("open", "same"):
+            counts = report["all"]
+            assert counts["declared"] == 1 and counts["links"] == 0
+            assert counts["same_seat"] == int(fault == "same") and counts["unclaimed"] == int(fault == "open")
+            continue
+        if fault != "valid":
+            assert report["status"] == "unknown" and "all" not in report
+            assert "links" not in trial["task_links"]
+            assert (trial["timing"]["status"] == "unknown") == (fault == "mismatch")
+            continue
+        link, = trial["task_links"]["links"]
+        assert link["phase"] == phase and link["first_send"] < link["first_receipt"]
+        assert report["all"] == report["positive"] and report["all"]["links"] == 1
+        assert report["all"]["before_claim_with_receipt"] == int(phase == "before_claim")
+        assert report["all"]["phases"][phase] == 1 and phase in lineage._text(raw)
+    result = lineage.inspect(root, tasks=True)["task_links"]
+    assert result["observed_trials"] == 6 and result["unknown_sources"] == len(faults)
+    assert result["all"]["declared"] == 6 and result["all"]["links"] == 4
+
+
 def run_checks(rng: random.Random, root: Path) -> None:
     for variant in range(4):
         extra, third = bool(variant & 1), bool(variant & 2)
@@ -321,6 +415,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
     _reviews(rng, root / "review-status")
     _pair_swap(rng, root / "pair-timing")
     _flags(rng, root / "reward-flags")
+    _dependencies(rng, root / "task-links")
 
 
 def _faults(rng: random.Random, root: Path) -> None:

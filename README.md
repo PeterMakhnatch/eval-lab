@@ -121,6 +121,28 @@ In a coordination export, an explicit `reward_valid` must be a JSON boolean.
 If the value is malformed, the reader preserves the recorded reward and timing, flags the trial and excludes it from positive totals.
 Older records without the field keep the usual exception checks.
 
+### Did the recipient push before claiming the dependent task?
+
+```sh
+uv run python -m repo_suites store harbor-export --target RUNS --out "$out/linked" --atif-v2 --task-links
+python3 -I "$out/eval-reader.pyz" tidegauge lineage "$out/linked" --task-links --json
+```
+
+Use a new export directory. This option stores prerequisite relationships as hub positions in `result.json`.
+The same digest in each ATIF v2 header binds those relationships to the trial. The export omits board names, file paths and task payloads.
+Keep the source log to authenticate the record. A digest alone cannot do that.
+
+Read `trials[].task_links.links` for each declared prerequisite completed by a different seat.
+Count every prerequisite once. The totals separate unclaimed tasks and claims by the same seat from cross-seat links.
+Compare the producer's completion, the first matched message in that direction and the dependent seat's last push.
+`before_claim` means the last push came after the prerequisite completed and before the dependent claim.
+`before_completion` means it came earlier still. `no_push` means the hub recorded none.
+The hub can add a claim when a worker marks a task complete. The claim does not tell us when the worker started.
+
+A cited push identifies a unique earlier push by the producer with the referenced revision. A missing or ambiguous citation stays null.
+Use `handoff-audit TRIAL` on the original run to check the file against Git. Neither check establishes use.
+The reader reports unknown for older exports without task links. The default export stays unchanged.
+
 ## Does the result change when one team retries more often?
 
 ```sh

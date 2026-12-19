@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import builder, rt_common, spec
+from . import builder, rt_common, rt_coord, spec
 
 Row = dict[str, Any]
 NAMESPACE = "org.evallab.repo-suites"
@@ -106,6 +106,46 @@ def _project(rows: list[Row], ids: dict[str, str]) -> tuple[dict[str, list[Row]]
     return steps, sent, received
 
 
+def _task_links(rows: list[Row]) -> list[Row]:
+    assert 2 <= len(rows) <= MAX_EVENTS
+    hub = rt_coord.Coord(rows[0]["data"])
+    tasks: dict[str, Row] = {}
+    pushes: dict[tuple[str, str], int | None] = {}
+    edges = 0
+    for row in rows:
+        seq, seat, kind, data = row["seq"], row["seat"], row["kind"], row["data"]
+        if kind == "push" and isinstance(data.get("new"), str) and data["new"]:
+            key = (seat, data["new"])
+            pushes[key] = None if key in pushes else seq
+        if kind not in ("task_add", "task_claim", "task_done"):
+            continue
+        name = data.get("id")
+        _require(isinstance(name, str) and bool(rt_coord.ID_RE.fullmatch(name)), "invalid task handle")
+        if kind == "task_add":
+            needs = data.get("needs")
+            _require(isinstance(needs, list) and "owner" in data, "invalid dependency list")
+            edges += len(needs)
+            _require(len(tasks) < 4096 and edges <= 8192, "task link limit exceeded")
+            status, _, _ = hub.task_add(seat or "", data)
+            _require(status == 200, "invalid task declaration")
+            tasks[name] = dict(add=seq, system=seat is None, needs=[tasks[k]["add"] for k in needs],
+                               claim=None, done=None, cited_push=None)
+        elif kind == "task_claim":
+            status, _, events = hub.task_claim(seat, name)
+            _require(status == 200 and len(events) == 1, "invalid or duplicate task claim")
+            tasks[name]["claim"] = seq
+        else:
+            _require("from" in data and "result" in data, "missing completion fields")
+            status, _, events = hub.task_done(seat, data)
+            _require(status == 200 and len(events) == 1, "invalid or unclaimed task completion")
+            tip = data["from"]
+            cited = pushes.get((seat, tip)) if isinstance(tip, str) else None
+            tasks[name].update(done=seq, cited_push=cited)
+        hub.apply(row)
+    assert len(tasks) == len(hub.tasks)
+    return list(tasks.values())
+
+
 def _seat_result(name: str, stats: Row) -> tuple[Row, str]:
     timed_out, code = stats.get("timed_out", False), stats.get("exit_code")
     _require(isinstance(timed_out, bool) and (code is None or type(code) is int), "invalid seat outcome")
@@ -169,7 +209,8 @@ def _document(session: str, identity: str, name: str, status: str, steps: list[R
     return b"".join([*header, *(_encoded(dict(type="step", **ids, step=step)) for step in steps)])
 
 
-def _files(rows: list[Row], report: Row, max_seats: int, *, include_team_falsify: bool) -> tuple[str, dict[Path, bytes], Row]:
+def _files(rows: list[Row], report: Row, max_seats: int, *, include_team_falsify: bool,
+           task_links: bool = False) -> tuple[str, dict[Path, bytes], Row]:
     head = rows[-1]["entry_hash"]
     ok = report.get("chain_ok")
     _require(report.get("wal_head", head) == head and (ok is None or ok is True),
@@ -192,6 +233,9 @@ def _files(rows: list[Row], report: Row, max_seats: int, *, include_team_falsify
                   " The falsifier has no hub seat. See team_falsify in result.json for separate process outcomes.")
     provenance = dict(schema=SCHEMA, projection="coordination-only", scope=scope, wal_head=head, mode=mode,
                       seat_names=naming, report_link="wal_head" if "wal_head" in report else "same directory")
+    board = _task_links(rows) if task_links else None
+    if board is not None:
+        provenance["task_links_sha256"] = rt_common.sha256_text(rt_common.canon(board))
     source = dict(**provenance, events_total=len(rows), events_exported=count, events_omitted=len(rows) - count,
                   messages_sent=sent, messages_received=received)
     files, seats = {}, []
@@ -203,6 +247,8 @@ def _files(rows: list[Row], report: Row, max_seats: int, *, include_team_falsify
     result: Row = dict(trial_name=trial, task_name=task, source=SCHEMA, seat_results=seats, reward_valid=valid,
                        config=dict(participants=[dict(seat=name) for name in names.values()]),
                        verifier_result=dict(rewards=dict(reward=reward)), projection=source)
+    if board is not None:
+        result["task_links"] = board
     if review:
         result["team_falsify"] = review
     if report.get("error"):
@@ -251,7 +297,7 @@ def _stage(folder: Path, existing: Path, files: dict[Path, bytes]) -> bool:
 
 
 def export(runs: list[Path], out: Path, read_report: Callable[[Path], Row], limit: int, max_seats: int,
-           *, skip_roster_mismatch: bool, include_team_falsify: bool = False) -> Row:
+           *, skip_roster_mismatch: bool, include_team_falsify: bool = False, task_links: bool = False) -> Row:
     _require(bool(runs), "no native runs with a report and event log")
     destination = out.resolve()
     _require(not out.is_symlink() and not any(destination.is_relative_to(run) for run in runs),
@@ -264,7 +310,7 @@ def export(runs: list[Path], out: Path, read_report: Callable[[Path], Row], limi
         for run in runs:
             try:
                 name, files, summary = _files(_events(run, limit), read_report(run), max_seats,
-                                              include_team_falsify=include_team_falsify)
+                                              include_team_falsify=include_team_falsify, task_links=task_links)
             except RosterMismatch as error:
                 if not skip_roster_mismatch:
                     raise
@@ -287,6 +333,8 @@ def format_summary(trials: list[Row], selected: int, skipped: dict[str, int]) ->
     for reason, n in sorted(skipped.items()):
         detail = "a model names an extra seat" if reason == "unexpected model seat" else reason
         exclusions.append(f"Skipped {n} {'run' if n == 1 else 'runs'} because {detail}.")
+    if "task_links_sha256" in trials[0]:
+        exclusions.append("Each result links task claims to prerequisite completions. A citation does not prove file use.")
     reviews = [trial["team_falsify"] for trial in trials if "team_falsify" in trial]
     if reviews:
         counts = Counter(entry["falsifier"] for entry in reviews)

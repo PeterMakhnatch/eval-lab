@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from tidegauge import atif_v2 as v2
-from tidegauge import load, receipt_timing
+from tidegauge import load, receipt_timing, task_links
 from tidegauge.atif import read_trajectory
 from tidegauge.model import Problem, Trial
 
@@ -35,6 +35,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         " in Eval Lab coordination exports only")
     parser.add_argument("--pair-timing", action="store_true",
                         help="include timing and separate each sender's receipts at the same recipient")
+    parser.add_argument("--task-links", action="store_true",
+                        help="compare dependent claims with prerequisite completions, receipts and final pushes")
     parser.add_argument("--strict", action="store_true", help="exit 1 on inspection flags or unknown requested timing")
 
 
@@ -159,7 +161,7 @@ def _flags(row: Row) -> list[str]:
     return result
 
 
-def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False) -> Row:
+def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bool = False) -> Row:
     projected = trial.source == receipt_timing.SCHEMA
     tracker = receipt_timing.Tracker(trial, timing=timing) if timing or projected else None
     seats, docs = {}, {}
@@ -205,10 +207,13 @@ def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False) -> Row:
         result.update(invalid_reward_flag=True, inspect=True)
     if tracker and timing:
         result["timing"] = tracker.finish(docs, links, pairs=pairs)
+        if tasks:
+            result["task_links"] = task_links.inspect(tracker, result["timing"])
     return result
 
 
-def inspect(path: Path, *, timing: bool = False, pairs: bool = False) -> Row:
+def inspect(path: Path, *, timing: bool = False, pairs: bool = False, tasks: bool = False) -> Row:
+    pairs = pairs or tasks
     timing = timing or pairs
     if path.is_symlink() or ".." in path.parts:
         raise ValueError("use a real file or directory without traversal")
@@ -218,6 +223,8 @@ def inspect(path: Path, *, timing: bool = False, pairs: bool = False) -> Row:
         single = dict(schema="tidegauge.lineage.v1", document=data, inspect=bool(data["flags"]), limitation=LIMIT)
         if timing:
             single["timing"] = receipt_timing.unknown("trial_required")
+        if tasks:
+            single["task_links"] = receipt_timing.unknown("trial_required")
         return single
     if not path.is_dir():
         raise ValueError("missing Harbor directory or trajectory file")
@@ -231,11 +238,13 @@ def inspect(path: Path, *, timing: bool = False, pairs: bool = False) -> Row:
             documents += max(1, len(item.seats))
             if len(trials) >= MAX_TRIALS or documents > MAX_DOCUMENTS:
                 raise ValueError("too many trials or seats")
-            trial = _trial(item, timing=timing, pairs=pairs)
+            trial = _trial(item, timing=timing, pairs=pairs, tasks=tasks)
             if pairs:
                 pair_count += len(trial["timing"].get("pairs", []))
+                if tasks:
+                    pair_count += len(trial["task_links"].get("links", []))
                 if pair_count > MAX_LINKS:
-                    raise ValueError("too many matched pairs for one timing report")
+                    raise ValueError("too many links for one timing report")
             trials.append(trial)
     if not trials and not problems:
         raise ValueError("no Harbor trials found")
@@ -247,6 +256,8 @@ def inspect(path: Path, *, timing: bool = False, pairs: bool = False) -> Row:
         report["review_limitation"] = "A completed reviewer process does not establish that a useful check ran."
     if timing:
         report["timing"] = receipt_timing.aggregate(trials, problems)
+    if tasks:
+        report["task_links"] = task_links.aggregate(trials, problems)
     return report
 
 
@@ -318,6 +329,8 @@ def _text(report: Row) -> str:
         if "timing" in trial:
             lines.append(_timing(trial["timing"]))
             lines.extend(_pair_text(trial["timing"]))
+        if "task_links" in trial:
+            lines.extend(task_links.text(trial["task_links"]))
     if "review_limitation" in report:
         lines.append(report["review_limitation"])
     if "timing" in report:
@@ -333,13 +346,15 @@ def _text(report: Row) -> str:
         if "pairs" in aggregate:
             lines.extend(_pair_totals(aggregate["pairs"]))
         lines.append(receipt_timing.LIMIT)
+    if "task_links" in report:
+        lines.extend(task_links.totals(report["task_links"]))
     lines.append(f"Inspect {report['flagged']} trials, including {report['flagged_positive']} with positive rewards.")
     lines.append(f"Unreadable or unfinished trials {report['problems']}. Saved scores are unchanged.")
     return "\n".join([*lines, LIMIT])
 
 
 def run(args: argparse.Namespace) -> int:
-    pairs = args.pair_timing
+    pairs = args.pair_timing or args.task_links
     if bool(args.path) == args.demo:
         raise ValueError("choose a job, trial, trajectory file or --demo")
     if args.demo:
@@ -347,12 +362,14 @@ def run(args: argparse.Namespace) -> int:
 
         with TemporaryDirectory(prefix="lineage-") as raw:
             write(Path(raw))
-            report = inspect(Path(raw), timing=args.timing, pairs=pairs)
+            report = inspect(Path(raw), timing=args.timing, pairs=pairs, tasks=args.task_links)
             report["demo"] = True
             for trial in report["trials"]:
                 trial["example"] = "copied review" if trial["inspect"] else "fresh review"
     else:
-        report = inspect(args.path, timing=args.timing, pairs=pairs)
+        report = inspect(args.path, timing=args.timing, pairs=pairs, tasks=args.task_links)
     print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _text(report))
     uncertain = (args.timing or pairs) and report["timing"]["status"] != "observed"
+    if args.task_links and report["task_links"]["status"] != "observed":
+        uncertain = True
     return int(args.strict and (report["inspect"] or uncertain))

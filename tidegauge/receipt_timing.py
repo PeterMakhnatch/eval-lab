@@ -83,7 +83,10 @@ def _manifest(trial: Trial, data: Mapping[str, Any]) -> tuple[Row, Row]:
     _require(isinstance(data.get("projection"), dict), "wrong_schema")
     meta = dict(data["projection"])
     counters = {key: meta.pop(key) for key in COUNTERS}
-    _require(set(meta) == {"schema", "projection", "wal_head", "mode", "seat_names", "report_link", "scope"}
+    task_key = "task_links_sha256"
+    if task_key in meta:
+        _require(bool(re.fullmatch("[0-9a-f]{64}", meta[task_key])), "invalid_task_digest")
+    _require(set(meta) - {task_key} == {"schema", "projection", "wal_head", "mode", "seat_names", "report_link", "scope"}
              and meta["schema"] == SCHEMA and meta["projection"] == "coordination-only"
              and meta["mode"] in ("team", "silent", "solo", "unknown")
              and meta["seat_names"] in ("catalog", "roster order")
@@ -234,6 +237,7 @@ class Tracker:
     def __init__(self, trial: Trial, *, timing: bool = True) -> None:
         self.trial = trial
         self.timing = timing
+        self.task_links: Any = None
         self.review: Row | None = None
         self.invalid_reward_flag = False
         self.reason = ""
@@ -242,6 +246,7 @@ class Tracker:
         try:
             _require(trial.source == SCHEMA, "not_coordination_projection")
             data = atif.coordination_result(trial.path)
+            self.task_links = data.get("task_links")
             self.invalid_reward_flag = malformed_reward_flag(data)
             if "team_falsify" in data or _declares_review(data.get("projection")):
                 self.review = _invalid_review()

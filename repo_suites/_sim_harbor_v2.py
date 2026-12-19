@@ -234,6 +234,54 @@ def _reward_domain(root: Path, rng: Random) -> None:
         assert (run / "summary.json").read_bytes() == original
 
 
+def _board(root: Path, rng: Random) -> None:
+    cases = ["normal", "system", "missing", "ambiguous", "unmet", "foreign", "duplicate", "orphan"]
+    rng.shuffle(cases)
+    for case in cases:
+        rows, report = _hub(rng)
+        first, reader, last = rows[0]["data"]["seats"]
+        end = rows.pop()
+        tip = f"{rng.getrandbits(160):040x}"
+        source, peer = PRIVATE + "-source", PRIVATE + "-peer"
+        script = [
+            ("task_add", None if case == "system" else first, dict(id=source, owner=first, needs=[])),
+            ("task_add", reader, dict(id=peer, owner=reader, needs=[source])),
+            ("task_claim", first, dict(id=source)),
+            ("push", first, dict(new=tip)),
+            ("task_done", first, {"id": source, "from": tip, "result": dict(path=PRIVATE)}),
+            ("task_claim", reader, dict(id=peer)),
+        ]
+        if case == "duplicate":
+            script.append(script[-1])
+        if case == "unmet":
+            script[-2], script[-1] = script[-1], script[-2]
+        if case == "missing":
+            script[4][2]["from"] = None
+        if case == "ambiguous":
+            script.insert(3, script[3])
+        if case == "foreign":
+            script[-1] = ("task_claim", last, dict(id=peer))
+        if case == "orphan":
+            script[1][2]["needs"] = [PRIVATE]
+        base = len(rows) + 1
+        for kind, seat, data in script:
+            rows.append(dict(ts=end["ts"], kind=kind, seat=seat, data=data))
+        native, out = root / case / "native", root / case / "out"
+        _write(native, [*rows, end], report)
+        try:
+            info = harbor_export.export_target(native, out, atif_v2=True, task_links=True)["trials"][0]
+        except ValueError:
+            assert case in ("unmet", "duplicate", "foreign", "orphan") and not list(out.iterdir())
+            continue
+        assert case in ("normal", "system", "missing", "ambiguous")
+        result = json.loads((out / info["trial_name"] / "result.json").read_bytes())
+        assert PRIVATE not in rt_common.canon(result) and tip not in rt_common.canon(result)
+        board = result["task_links"]
+        assert len(board) == 2 and board[0]["system"] == (case == "system") and board[1]["needs"] == [base]
+        assert board[0]["cited_push"] == (base + 3 if case in ("normal", "system") else None)
+        assert info["task_links_sha256"] == rt_common.sha256_text(rt_common.canon(board))
+
+
 def run_checks(root: Path) -> None:
     for seed in SEEDS:
         home = root / str(seed)
@@ -245,6 +293,7 @@ def run_checks(root: Path) -> None:
         _check_trial(trial, info)
         _faults(home, Random(seed))
         _reward_domain(home / "rewards", Random(seed))
+        _board(home / "board", Random(seed))
         _review_cases(home / "review", Random(seed))
         _review_faults(home / "invalid", Random(seed))
         (trial / "extra").symlink_to(run / "summary.json")

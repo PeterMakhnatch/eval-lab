@@ -87,16 +87,14 @@ def _seat(trial: Trial, seat: str | None) -> tuple[Row, v2.Document | None]:
 def _matches(a: v2.Message, b: v2.Message) -> bool:
     if a.unusable or b.unusable or not a.message or a.origin == b.origin:
         return False
-    if b.origin not in a.peers or (b.peers and a.origin not in b.peers):
-        return False
-    return bool(a.channel or a.thread or a.origin in b.peers)
+    return b.origin in a.peers and b.peers == {a.origin}
 
 
 def _links(docs: dict[str, v2.Document]) -> Row:
     locations = Counter(key for doc in docs.values() for key in doc.nodes)
     paired: Counter[tuple[str, str]] = Counter()
     grouped: dict[tuple, list[tuple[str, v2.Message, bool]]] = defaultdict(list)
-    total = ignored = linked_sends = 0
+    total = ignored = linked_sends = ineligible = 0
     for actor, doc in docs.items():
         one_root = len(doc.roots) == 1
         for m in doc.messages:
@@ -106,6 +104,8 @@ def _links(docs: dict[str, v2.Document]) -> Row:
             owned = one_root and locations[m.origin] == 1 and not doc.nodes[m.origin].parent
             if not m.message or not owned:
                 ignored += 1
+            if m.unusable:
+                ineligible += 1
             grouped[m.channel, m.thread, m.message].append((actor, m, owned))
     for entries in grouped.values():
         sends = [(a, m, own) for a, m, own in entries if m.sending]
@@ -123,7 +123,8 @@ def _links(docs: dict[str, v2.Document]) -> Row:
     assert 0 <= linked_sends <= matched and used + ignored <= total
     return dict(references=total, matched=matched, matched_sends=linked_sends,
                 matched_references=used, unmatched_references=total - used,
-                unattributed_references=ignored, seat_pairs=[dict(sender=a, reader=b, count=n)
+                unattributed_references=ignored, ineligible_references=ineligible,
+                seat_pairs=[dict(sender=a, reader=b, count=n)
                 for (a, b), n in sorted(paired.items())])
 
 
@@ -218,7 +219,7 @@ def _text(report: Row) -> str:
     lines = ["Scripted Harbor example" if report.get("demo") else "Harbor trajectory evidence"]
     for trial in report["trials"]:
         name = ascii(trial.get("example", trial["trial"]))
-        lines.append(f"{name}   saved reward {trial['reward']}   matched deliveries {trial['messages']['matched']}")
+        lines.append(f"{name}   saved reward {trial['reward']}   matched read references {trial['messages']['matched']}")
         for seat, data in trial["seats"].items():
             lines.append(f"  {ascii(seat)}   {_line(data)}")
     lines.append(f"Inspect {report['flagged']} trials, including {report['flagged_positive']} with positive rewards.")

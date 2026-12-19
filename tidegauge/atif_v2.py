@@ -287,10 +287,6 @@ def _canonical(action: Row) -> Row:
     return value
 
 
-def _participants(data: Row, name: str) -> frozenset[str]:
-    return frozenset(_key(item["trajectory_id"]) for item in _rows(data, name) if "trajectory_id" in item)
-
-
 @dataclass(frozen=True, slots=True)
 class Message:
     sending: bool
@@ -303,20 +299,36 @@ class Message:
 
 
 def _message(doc: Document, node: Node, action: Row, delegated: bool) -> None:
-    value = _canonical(action)
-    kinds = [name for name in ("message_read", "message_send") if name in value]
-    if not kinds:
-        return
-    _require(len(kinds) == 1 and value.get("type", kinds[0]) == kinds[0], "ambiguous message action")
-    data = _mapping_field(value, kinds[0])
-    sending = kinds[0] == "message_send"
+    queue = [_canonical(action)]
+    for _ in range(4096):
+        if not queue:
+            break
+        item = queue.pop()
+        variants = [key for key in ("multi", "message_read", "message_send") if key in item]
+        if not variants:
+            continue
+        kind = variants[0]
+        _require(len(variants) == 1 and item.get("type", kind) == kind, "ambiguous message action")
+        _require(item.keys() <= {kind, "type", "reason", "mcp", "extensions"}, "conflicting canonical payload")
+        data = _mapping_field(item, kind)
+        if kind == "multi":
+            batch = _rows(data, "actions")
+            _require(len(batch) + len(queue) <= 4096, "too many canonical actions")
+            queue.extend(reversed(batch))
+        else:
+            _references(doc, node, data, kind == "message_send", delegated)
+    _require(not queue, "too many canonical actions")
+
+
+def _references(doc: Document, node: Node, data: Row, sending: bool, delegated: bool) -> None:
     ids = [data.get("message_id")] if sending else data.get("message_ids", [])
     _require(isinstance(ids, list) and len(ids) <= 4096, "invalid message references")
-    peers = _participants(data, "recipients" if sending else "senders")
-    sender = _mapping_field(data, "sender") if "sender" in data else {}
-    own = sender.get("trajectory_id", node.identity) == node.identity and sender.get("name", node.agent) == node.agent
-    blocked = not own or delegated or "identifier" in sender and "trajectory_id" not in sender
-    blocked = blocked or ("recipients" if sending else "senders") in data and not peers
+    addresses = _rows(data, "recipients" if sending else "senders")
+    peers = frozenset(_key(entry["trajectory_id"]) for entry in addresses if "trajectory_id" in entry)
+    blocked = delegated or not peers or not sending and len(addresses) != 1
+    if "sender" in data:
+        sender = _mapping_field(data, "sender")
+        blocked = blocked or sender.get("trajectory_id") != node.identity or sender.get("name", node.agent) != node.agent
     channel = _key(data["channel_id"]) if "channel_id" in data else None
     thread = _key(data["thread_id"]) if "thread_id" in data else None
     _require(len(doc.messages) + max(1, len(ids)) <= 65536, "too many message references")

@@ -151,6 +151,54 @@ def _multicast(rng: random.Random) -> None:
         assert data["matched_references"] == len(readers) + int(bool(readers))
 
 
+def _canonical_batch(rng: random.Random) -> None:
+    variants = ["match", "outer_failure", "name_only", "mixed_senders", "collision", "absent", "spoof", "duplicate"]
+    rng.shuffle(variants)
+    for case in variants:
+        a, b = demo.example("builder", False), demo.example("reviewer", False)
+        send, read = (rows[-1]["step"]["actions"][0] for rows in (a, b))
+        source = send["canonical"]["message_send"]
+        sink = read["canonical"]["message_read"]
+        if case == "outer_failure":
+            send["errored"] = True
+        if case == "name_only":
+            source["sender"] = {"name": "builder"}
+        if case == "absent":
+            del sink["senders"]
+        if case == "mixed_senders":
+            sink["senders"].append({"name": "third"})
+            sink["message_ids"].append("change-13")
+        if case == "spoof":
+            source["sender"] = {"trajectory_id": "someone"}
+        for act in (send, read):
+            value = act["canonical"]
+            children = [value]
+            if case == "duplicate" and act is send:
+                children.append(value)
+            for _ in range(rng.randint(1, 5)):
+                children = [{"type": "multi", "multi": {"actions": children}}]
+            act["canonical"] = children[0]
+        docs = {"a": _doc(a), "b": _doc(b)}
+        if case == "collision":
+            other = demo.example("builder", False)
+            for row in other[1:]:
+                row["trajectory_id"] = "third"
+            docs["third"] = _doc(other)
+        result = lineage._links(docs)
+        assert result["matched"] == int(case == "match")
+        assert result["references"] == 2 + int(case in ("collision", "mixed_senders", "duplicate"))
+        assert result["matched_references"] + result["unmatched_references"] == result["references"]
+    wide = demo.example("reviewer", False)
+    item = wide[-1]["step"]["actions"][0]
+    item["canonical"] = {"type": "multi", "multi": {"actions": [item["canonical"]] * 4096}}
+    try:
+        _doc(wide)
+    except v2.Invalid as exc:
+        assert str(exc) == "too many canonical actions"
+    else:
+        raise AssertionError("excessive canonical actions")
+
+
 def _files(root: Path) -> None:
     demo.write(root)
     out = lineage.inspect(root)
@@ -304,6 +352,7 @@ def run_checks(seed: int, root: Path) -> None:
     _faults(rng)
     _pair(rng)
     _multicast(rng)
+    _canonical_batch(rng)
     _files(root / "v2")
     _timeout(rng, root / "deadline")
     _accounting(rng, root / "accounting")

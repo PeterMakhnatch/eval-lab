@@ -303,6 +303,11 @@ def _linked_script(actors: list[str], script: list[tuple[str, str, Row | None]],
     prefix = [(first, "task_add", None), (reader, "task_add", None), (first, "task_claim", None), (first, "push", None)]
     close = [(first, "task_done", None)]
     claim = [] if phase == "open" else [(reader, "task_claim", None), (reader, "task_done", None)]
+    if phase == "revision":
+        push = (reader, "push", None)
+        return [*prefix, *close, *script, claim[0], push, claim[1], push]
+    if phase == "pending":
+        return [*prefix, *close, *script, claim[0]]
     if phase == "after_claim":
         return [*prefix, *close, *claim, *script]
     if phase == "before_completion":
@@ -314,7 +319,9 @@ def _task_board(result: Row, traces: Traces, steps: list[Row], fault: str) -> No
     keys = [(s["actions"][0]["name"], int(s["actions"][0]["action_id"][4:])) for s in steps]
     positions = [seq for kind, seq in keys if kind.startswith("task_")]
     source, dependent, start, done = positions[:4]
-    claim, end = positions[4:] if len(positions) == 6 else (None, None)
+    assert 4 <= len(positions) <= 6
+    claim = positions[4] if len(positions) >= 5 else None
+    end = positions[5] if len(positions) == 6 else None
     pushes = [seq for kind, seq in keys if kind == "push"]
     one: Row = dict(add=source, system=False, needs=[], claim=start, done=done, cited_push=pushes[0])
     two: Row = dict(add=dependent, system=False, needs=[source], claim=claim, done=end, cited_push=None)
@@ -322,6 +329,12 @@ def _task_board(result: Row, traces: Traces, steps: list[Row], fault: str) -> No
         one["needs"] = [dependent]
     if fault == "duplicate":
         two["needs"] = [source, source]
+    if fault in ("prior", "early", "cite_pending"):
+        two["cited_push"] = pushes[2]
+    if fault == "late":
+        two["cited_push"] = pushes[-2]
+    if fault == "future":
+        two["cited_push"] = pushes[-1]
     if fault == "wrong_actor":
         two["cited_push"] = pushes[0]
     if fault == "missing_claim":
@@ -377,12 +390,55 @@ def _dependencies(rng: random.Random, root: Path) -> None:
             continue
         link, = trial["task_links"]["links"]
         assert link["phase"] == phase and link["first_send"] < link["first_receipt"]
+        assert link["dependent_cited_push"] is None and link["dependent_cited_phase"] == "no_citation"
+        assert (link["last_push"] is None) == (phase == "no_push")
+        assert report["all"]["dependent_cited_phases"]["no_citation"] == 1
         assert report["all"] == report["positive"] and report["all"]["links"] == 1
         assert report["all"]["before_claim_with_receipt"] == int(phase == "before_claim")
         assert report["all"]["phases"][phase] == 1 and phase in lineage._text(raw)
     result = lineage.inspect(root, tasks=True)["task_links"]
     assert result["observed_trials"] == 6 and result["unknown_sources"] == len(faults)
     assert result["all"]["declared"] == 6 and result["all"]["links"] == 4
+
+
+def _citations(rng: random.Random, root: Path) -> None:
+    cases = {"prior": ("before_completion", "before_completion"), "early": ("revision", "before_claim"),
+             "late": ("revision", "after_claim"), "pending": ("pending", "no_completion"),
+             "future": ("revision", None), "cite_pending": ("pending", None)}
+    for name in rng.sample(list(cases), len(cases)):
+        scenario, expected = cases[name]
+        result, traces, steps = _job(rng, False, False, phase=scenario)
+        _task_board(result, traces, steps, name)
+        result["reward_valid"] = name != "late"
+        folder = root / name
+        _write(folder, result, traces)
+        raw = lineage.inspect(folder, tasks=True)
+        trial, = raw["trials"]
+        assert trial["timing"]["status"] == "observed" and trial["reward"] == 1
+        assert trial["reward_valid"] == result["reward_valid"] and PRIVATE not in lineage._text(raw)
+        if expected is None:
+            assert trial["task_links"] == dict(status="unknown", reason="invalid_task_links")
+            assert "all" not in raw["task_links"]
+            continue
+        link, = trial["task_links"]["links"]
+        push = link["dependent_cited_push"]
+        assert link["cited_push"] == result["task_links"][0]["cited_push"]
+        assert push == result["task_links"][1]["cited_push"] and link["dependent_cited_phase"] == expected
+        assert f"dependent cited push {push or 'none'}   {expected}" in lineage._text(raw)
+        if scenario == "revision":
+            assert push < link["dependent_completion"] < link["last_push"] and link["phase"] == "after_claim"
+            assert (push < link["dependent_claim"]) == (name == "early")
+        elif name == "pending":
+            assert link["dependent_completion"] is None and push is None and link["last_push"] is not None
+        else:
+            assert push == link["last_push"] < link["producer_completion"]
+    report = lineage.inspect(root, tasks=True)["task_links"]
+    assert report["observed_trials"] == 4 and report["unknown_sources"] == 2
+    for key, later in (("all", 2), ("positive", 1)):
+        summary = report[key]
+        assert summary["links_with_later_push"] == later and summary["links_with_phase_change"] == 1
+        assert summary["dependent_cited_phases"] == dict(before_completion=1, before_claim=1,
+                after_claim=later - 1, no_completion=1, no_citation=0)
 
 
 def run_checks(rng: random.Random, root: Path) -> None:
@@ -416,6 +472,7 @@ def run_checks(rng: random.Random, root: Path) -> None:
     _pair_swap(rng, root / "pair-timing")
     _flags(rng, root / "reward-flags")
     _dependencies(rng, root / "task-links")
+    _citations(rng, root / "citations")
 
 
 def _faults(rng: random.Random, root: Path) -> None:

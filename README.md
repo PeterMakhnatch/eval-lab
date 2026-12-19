@@ -157,7 +157,13 @@ Compare the producer's completion, the first matched message in that direction a
 `before_completion` means it came earlier still. `no_push` means the hub recorded none.
 The hub can add a claim when a worker marks a task complete. The claim does not tell us when the worker started.
 
-A cited push identifies a unique earlier push by the producer with the referenced revision. A missing or ambiguous citation stays null.
+Compare `cited_push` for the producer with `dependent_cited_push` for the recipient.
+Each citation requires a unique earlier push of the referenced revision by that seat.
+The recipient can push again after reporting completion, for example during a revision after review.
+Read `dependent_cited_phase` to place the cited work relative to the same completion and claim.
+It shows `no_completion` for open work and `no_citation` for a finished task without a unique citation.
+The group totals count links with a later push and those where that push changes the phase.
+A later push can include unrelated work.
 Use `handoff-audit TRIAL` on the original run to check the file against Git. Neither check establishes use.
 The reader reports unknown for older exports without task links. The default export stays unchanged.
 

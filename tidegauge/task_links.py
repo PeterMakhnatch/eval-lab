@@ -9,7 +9,9 @@ from tidegauge.receipt_timing import Event, Tracker, Unknown, unknown
 
 Row = dict[str, Any]
 FIELDS = {"add", "system", "needs", "claim", "done", "cited_push"}
-STATES = ("before_completion", "before_claim", "after_claim", "no_push")
+PUSH_PHASES = ("before_completion", "before_claim", "after_claim")
+STATES = (*PUSH_PHASES, "no_push")
+CITED_PHASES = (*PUSH_PHASES, "no_completion", "no_citation")
 LIMIT = ("Each link counts one declared prerequisite from a different seat. A claim can accompany completion. "
          "The cited push is a reference. These records cannot establish file contents, file use or when work began.")
 
@@ -68,6 +70,13 @@ def _phase(last: int | None, done: int, claim: int) -> str:
     return "before_claim" if last < claim else "after_claim"
 
 
+def _dependent_phase(task: Row, done: int, claim: int) -> str:
+    if task["done"] is None:
+        return "no_completion"
+    push = task["cited_push"]
+    return "no_citation" if push is None else _phase(push, done, claim)
+
+
 def _links(tasks: dict[int, Row], events: dict[int, Event], pairs: list[Row]) -> list[Row]:
     latest: dict[str, int] = {}
     for seq, (seat, action, _) in events.items():
@@ -90,6 +99,7 @@ def _links(tasks: dict[int, Row], events: dict[int, Event], pairs: list[Row]) ->
             pair = receipts.get((producer, reader), {})
             links.append(dict(producer=producer, reader=reader, cited_push=source["cited_push"],
                               producer_completion=done, dependent_claim=claim, dependent_completion=task["done"],
+                              dependent_cited_push=task["cited_push"], dependent_cited_phase=_dependent_phase(task, done, claim),
                               first_send=pair.get("first_send"), first_receipt=pair.get("first_receipt"),
                               last_push=last, phase=_phase(last, done, claim)))
     assert len(links) <= 8192
@@ -122,6 +132,10 @@ def inspect(tracker: Tracker, timing: Row) -> Row:
 def _count(trials: list[Row]) -> Row:
     links = [link for trial in trials for link in trial["task_links"]["links"]]
     phases = Counter(link["phase"] for link in links)
+    citations = Counter(link["dependent_cited_phase"] for link in links)
+    later = [link for link in links if link["dependent_cited_push"] is not None
+             and link["dependent_cited_push"] < link["last_push"]]
+    assert citations.total() == len(links) and citations.keys() <= set(CITED_PHASES)
     early = [link for link in links if link["phase"] == "before_claim"]
     matched = sum(link["first_receipt"] is not None and link["first_receipt"] < link["last_push"] for link in early)
     assert phases.total() == len(links) and phases.keys() <= set(STATES)
@@ -129,6 +143,8 @@ def _count(trials: list[Row]) -> Row:
     assert totals["declared"] == totals["unclaimed"] + totals["same_seat"] + len(links)
     return dict(**totals, links=len(links), trials=sum(bool(t["task_links"]["links"]) for t in trials),
                 phases={k: phases[k] for k in STATES}, before_claim_with_receipt=matched,
+                dependent_cited_phases={k: citations[k] for k in CITED_PHASES}, links_with_later_push=len(later),
+                links_with_phase_change=sum(link["phase"] != link["dependent_cited_phase"] for link in later),
                 without_cited_push=sum(link["cited_push"] is None for link in links))
 
 
@@ -164,7 +180,8 @@ def text(data: Row) -> list[str]:
         sent = link["first_send"] or "none"
         lines.append(f"  {ascii(link['producer'])} completed at {link['producer_completion']}   "
                      f"{ascii(link['reader'])} claimed at {link['dependent_claim']}   "
-                     f"first send {sent}   first receipt {receipt}   last push {last}   {link['phase']}")
+                     f"first send {sent}   first receipt {receipt}   last push {last}   {link['phase']}   "
+                     f"dependent cited push {link['dependent_cited_push'] or 'none'}   {link['dependent_cited_phase']}")
     return lines
 
 
@@ -176,4 +193,7 @@ def totals(data: Row) -> list[str]:
             counts = "   ".join(f"{k} {n}" for k, n in group["phases"].items())
             lines.append(f"  {key}   {group['declared']} declared   {group['unclaimed']} unclaimed   "
                          f"{group['same_seat']} same seat   {group['links']} cross-seat   {counts}")
+            cited = "   ".join(f"{k} {n}" for k, n in group["dependent_cited_phases"].items())
+            lines.append(f"  {key} dependent citations   {cited}   later final push {group['links_with_later_push']}   "
+                         f"phase changed {group['links_with_phase_change']}")
     return [*lines, LIMIT]

@@ -316,7 +316,7 @@ def _message(doc: Document, node: Node, action: Row, delegated: bool) -> None:
     sender = _mapping_field(data, "sender") if "sender" in data else {}
     own = sender.get("trajectory_id", node.identity) == node.identity and sender.get("name", node.agent) == node.agent
     blocked = not own or delegated or "identifier" in sender and "trajectory_id" not in sender
-    blocked = blocked or sending and "recipients" in data and not peers
+    blocked = blocked or ("recipients" if sending else "senders") in data and not peers
     channel = _key(data["channel_id"]) if "channel_id" in data else None
     thread = _key(data["thread_id"]) if "thread_id" in data else None
     _require(len(doc.messages) + max(1, len(ids)) <= 65536, "too many message references")

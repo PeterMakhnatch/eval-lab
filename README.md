@@ -64,8 +64,10 @@ A repeated session and trajectory ID across seats can indicate overlapping logs.
 It also omits per-call estimates for aggregate or incomplete usage. An unpriced trial makes cost per pass unknown.
 
 A root agent step excludes copied steps and named delegates. Branches and subagents stay inside their seat.
-The reader matches a unique directed send and read by message, channel, thread and trajectory IDs within one trial.
-Ambiguous, repeated, failed and unaddressed references stay unmatched. Missing references can reflect limited logging.
+The reader matches one directed send to distinct readers by message, channel, thread and trajectory IDs within each trial.
+One send to 2 readers counts as 2 deliveries, 1 matched send and 3 matched references.
+Repeated reads add no deliveries. Ambiguous sends, failed actions and unaddressed posts stay unmatched.
+The reader limits each trial to 16,384 trajectories and 100,000 message references. Missing references can reflect limited logging.
 A match does not prove that the reader used the message. This check does not validate every ATIF field.
 See the [ATIF v2 specification](https://github.com/harbor-framework/atif/blob/python-v2.0.0/spec/v2.0/SPEC.md).
 

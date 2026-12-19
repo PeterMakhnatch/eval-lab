@@ -94,32 +94,35 @@ def _matches(a: v2.Message, b: v2.Message) -> bool:
 
 def _links(docs: dict[str, v2.Document]) -> Row:
     locations = Counter(key for doc in docs.values() for key in doc.nodes)
-    single = {a for a, doc in docs.items() if len(doc.roots) == 1}
     paired: Counter[tuple[str, str]] = Counter()
-    grouped: dict[tuple, list[tuple[str, v2.Message]]] = defaultdict(list)
-    total = ignored = 0
+    grouped: dict[tuple, list[tuple[str, v2.Message, bool]]] = defaultdict(list)
+    total = ignored = linked_sends = 0
     for actor, doc in docs.items():
-        one_root = actor in single
+        one_root = len(doc.roots) == 1
         for m in doc.messages:
             total += 1
             if total > MAX_LINKS:
                 raise ValueError("too many message references in one trial")
-            if not m.message or locations[m.origin] != 1 or not one_root or doc.nodes[m.origin].parent:
+            owned = one_root and locations[m.origin] == 1 and not doc.nodes[m.origin].parent
+            if not m.message or not owned:
                 ignored += 1
-            grouped[m.channel, m.thread, m.message].append((actor, m))
+            grouped[m.channel, m.thread, m.message].append((actor, m, owned))
     for entries in grouped.values():
-        sends = [(a, m) for a, m in entries if m.sending]
-        reads = [(a, m) for a, m in entries if not m.sending]
-        if len(sends) != 1 or len(reads) != 1:
+        sends = [(a, m, own) for a, m, own in entries if m.sending]
+        if len(sends) != 1 or not sends[0][2]:
             continue
-        (first, sent), (second, received) = sends[0], reads[0]
-        if first == second or not _matches(sent, received):
-            continue
-        if all(locations[m.origin] == 1 and not docs[a].nodes[m.origin].parent and a in single
-               for a, m in entries):
+        first, sent, _ = sends[0]
+        readers = {a for a, m, own in entries
+                   if own and not m.sending and a != first and _matches(sent, m)}
+        if readers:
+            linked_sends += 1
+        for second in readers:
             paired[first, second] += 1
     matched = sum(paired.values())
-    return dict(references=total, matched=matched, unmatched_references=total - 2 * matched,
+    used = matched + linked_sends
+    assert 0 <= linked_sends <= matched and used + ignored <= total
+    return dict(references=total, matched=matched, matched_sends=linked_sends,
+                matched_references=used, unmatched_references=total - used,
                 unattributed_references=ignored, seat_pairs=[dict(sender=a, reader=b, count=n)
                 for (a, b), n in sorted(paired.items())])
 
@@ -145,10 +148,19 @@ def _flags(row: Row) -> list[str]:
 
 def _trial(trial: Trial) -> Row:
     seats, docs = {}, {}
+    nodes = references = 0
     for name in trial.seats or (None,):
         key = name or "single"
         data, doc = _seat(trial, name)
         if doc is not None:
+            nodes += len(doc.nodes)
+            references += len(doc.messages)
+            if references > MAX_LINKS or nodes > MAX_DOCUMENTS:
+                raise ValueError("too many message references or trajectories in one trial")
+            doc.calls.clear()
+            doc.sessions.clear()
+            for node in doc.nodes.values():
+                node.action_ids.clear()
             docs[key] = doc
         data["seat_exception"] = bool(name and name in trial.seat_exceptions)
         seats[key] = data
@@ -206,7 +218,7 @@ def _text(report: Row) -> str:
     lines = ["Scripted Harbor example" if report.get("demo") else "Harbor trajectory evidence"]
     for trial in report["trials"]:
         name = ascii(trial.get("example", trial["trial"]))
-        lines.append(f"{name}   saved reward {trial['reward']}   matched messages {trial['messages']['matched']}")
+        lines.append(f"{name}   saved reward {trial['reward']}   matched deliveries {trial['messages']['matched']}")
         for seat, data in trial["seats"].items():
             lines.append(f"  {ascii(seat)}   {_line(data)}")
     lines.append(f"Inspect {report['flagged']} trials, including {report['flagged_positive']} with positive rewards.")

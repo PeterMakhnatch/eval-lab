@@ -107,6 +107,50 @@ def _pair(rng: random.Random) -> None:
         assert data["references"] == data["unmatched_references"] + 2 * data["matched"]
 
 
+def _multicast(rng: random.Random) -> None:
+    faults = ["normal", "poll", "stale", "outsider", "failed", "collision", "duplicate", "unresolved", "wrong"]
+    rng.shuffle(faults)
+    for fault in faults:
+        a = demo.example("builder", False)
+        send = a[-1]["step"]["actions"][0]["canonical"]["message_send"]
+        send["recipients"].append({"trajectory_id": "tester"})
+        docs = {"builder": _doc(a)}
+        if fault == "collision":
+            extra = demo.example("builder", False)
+            for row in extra[1:]:
+                row["trajectory_id"] = "another"
+            docs["another"] = _doc(extra)
+        names = ["reviewer", "tester"] + (["other"] if fault == "outsider" else [])
+        rng.shuffle(names)
+        for name in names:
+            records = demo.example("reviewer", name == "tester" and fault == "stale")
+            for row in records[1:]:
+                row["trajectory_id"] = name
+            step = records[-1]["step"]
+            act = step["actions"][0]
+            read = act["canonical"]["message_read"]
+            if name == "tester":
+                if fault == "poll":
+                    step["actions"].append({**act, "action_id": "a2"})
+                if fault == "failed":
+                    act["errored"] = True
+                if fault == "unresolved":
+                    read["senders"] = [{"name": "other"}]
+                if fault == "wrong":
+                    read["senders"] = [{"trajectory_id": "another"}]
+            docs[name] = _doc(records)
+        if fault == "duplicate":
+            docs["second"] = docs["tester"]
+        data = lineage._links(docs)
+        readers = [] if fault == "collision" else ["reviewer"]
+        if fault in ("normal", "poll", "outsider"):
+            readers.append("tester")
+        assert data["matched"] == len(readers) and data["matched_sends"] == int(bool(readers))
+        assert data["seat_pairs"] == [dict(sender="builder", reader=name, count=1) for name in readers]
+        assert data["references"] == data["unmatched_references"] + data["matched_references"]
+        assert data["matched_references"] == len(readers) + int(bool(readers))
+
+
 def _files(root: Path) -> None:
     demo.write(root)
     out = lineage.inspect(root)
@@ -222,6 +266,7 @@ def run_checks(seed: int, root: Path) -> None:
     _branches(rng, root)
     _faults(rng)
     _pair(rng)
+    _multicast(rng)
     _files(root / "v2")
     _timeout(rng, root / "deadline")
     _accounting(rng, root / "accounting")

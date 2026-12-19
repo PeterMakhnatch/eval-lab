@@ -278,13 +278,87 @@ def _text(report: Row) -> str:
     return "\n".join([*lines, NOTE, message_impact.LIMITATION])
 
 
+CANDIDATE_NOTE = (
+    "Each option moves one complete inbox read after the recipient's final push. "
+    "Seat numbers follow the recorded roster. The count covers all message types and recipients. "
+    "This checks the event order only. No grades or agent responses are predicted."
+)
+BLOCKED = {"no_recipient_push": "no recorded recipient push",
+           "receipt_already_after_last_push": "already after the last push",
+           "inbox_would_change": "another message would enter the inbox"}
+
+
+def _candidate(rows: list[Row], state: Row, read: Row, last: Row, timely: int) -> Row:
+    seq, seat = read["seq"], read["seat"]
+    data = dict(receipt_seq=seq, recipient_number=rows[0]["data"]["seats"].index(seat) + 1,
+                messages=len(read["data"]["ids"]), recipient_last_push_seq=last.get(seat))
+    try:
+        _, change = message_impact._delayed(rows, state, seq)
+    except message_impact.Gap as exc:
+        reason = str(exc)
+        if reason not in BLOCKED:
+            raise
+        return dict(**data, reason=reason, remaining=None)
+    remaining = change[message_impact.DELAY_ARM]["timely_deliveries"]
+    _need(0 <= remaining < timely and remaining + data["messages"] == timely, "unexpected_delivery")
+    return dict(**data, reason=None, remaining=remaining)
+
+
+def _candidates(source: Path) -> Row:
+    info, rows = message_impact._original(source)
+    reads = [r for r in rows if r["kind"] == "recv"]
+    _need(len(reads) <= 64 and len(rows) * len(reads) <= 200_000, "delay_scan_limit")
+    size = sum(len(canon(r).encode()) + 1 for r in rows)
+    _need(size * len(reads) <= 128 << 20, "delay_scan_limit")
+    state = message_impact._state(rows)
+    digest = message_impact._events_sha256(rows)
+    _need(info["source_sha256"]["events.jsonl"] == digest, "noncanonical_log")
+    _need(message_impact._variant(rows, state, ()) == rows, "noncanonical_log")
+    last = {r["seat"]: r["seq"] for r in rows if r["kind"] == "push"}
+    timely = sum(m["read_seq"] < last.get(m["to"], 0) for m in state["delivered"])
+    options = [_candidate(rows, state, r, last, timely) for r in reads]
+    possible = sum(o["reason"] is None for o in options)
+    assert 0 <= possible <= len(reads) and sum(o["remaining"] == 0 for o in options) <= 1
+    return dict(schema="repo_suites.delay-candidates.v1", events_sha256=digest, timely_deliveries=timely,
+                eligible=possible, reads=options, limitation=CANDIDATE_NOTE)
+
+
+def _candidate_text(report: Row) -> str:
+    lines = [f"Timely deliveries {report['timely_deliveries']}   Eligible reads {report['eligible']} of {len(report['reads'])}"]
+    for r in report["reads"]:
+        seq, push = r["receipt_seq"], r["recipient_last_push_seq"]
+        suffix = (BLOCKED[r["reason"]] if r["reason"] else
+                  f"remaining timely deliveries {r['remaining']}   --delay-receipt {seq}")
+        lines.append(f"Read {seq}   seat {r['recipient_number']}   messages {r['messages']}   "
+                     f"last push {push if push is not None else 'none'}   {suffix}")
+    return "\n".join([*lines, "", CANDIDATE_NOTE])
+
+
+def _list_delays(source: Path, as_json: bool) -> int:
+    try:
+        report = _candidates(source)
+    except message_impact.ERRORS as exc:
+        reason = str(exc) if str(exc) in ("delay_scan_limit", "missing_recorded_reward", "expected_team") else "invalid_record"
+        if as_json:
+            print(canon(dict(schema="repo_suites.delay-candidates.v1", error=reason)))
+        else:
+            print(f"Cannot list receipt delays ({reason}). Use a complete, scored team run.", file=sys.stderr)
+        return 2
+    print(canon(report) if as_json else _candidate_text(report))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m repo_suites message-report",
                                      description="Compare saved message-impact receipts offline, without Docker.")
-    parser.add_argument("source", type=Path, help="JSONL file with one message-impact receipt per line")
+    parser.add_argument("source", type=Path, help="message-impact JSONL file, or a team directory with --delay-candidates")
     parser.add_argument("--json", action="store_true", help="print aggregate counts as JSON")
-    parser.add_argument("--html", type=Path, help="write a new offline report with filters and evidence")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--html", type=Path, help="write a new offline report with filters and evidence")
+    mode.add_argument("--delay-candidates", action="store_true", help="list receipt sequences and blocked moves in one run")
     args = parser.parse_args(argv)
+    if args.delay_candidates:
+        return _list_delays(args.source, args.json)
     try:
         report, cases = summarize(args.source)
         if args.html is not None:

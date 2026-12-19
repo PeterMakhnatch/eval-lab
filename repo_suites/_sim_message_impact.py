@@ -7,7 +7,15 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from . import _review_demo, message_impact, regrade, regrade_at, replay, replay_checkpoint
+from . import (
+    _review_demo,
+    message_impact,
+    message_report,
+    regrade,
+    regrade_at,
+    replay,
+    replay_checkpoint,
+)
 from .rt_common import canon
 
 Row = replay.Row
@@ -369,6 +377,56 @@ def _post_checks(trial: Path) -> None:
     assert len(changed) == 2 and changed[-1]["data"] == end["data"]
 
 
+def _choices(trial: Path, rows: list[Row], rng: random.Random) -> None:
+    reads = [r for r in rows if r["kind"] == "recv"]
+    a, b = rows[0]["data"]["seats"]
+    fault = next(r for r in rows if r["kind"] == "send" and r["data"]["id"] == "m5")
+    path = trial / "events.jsonl"
+    order = ["changed", "complete", "missing", "late", "broken", "limit"]
+    rng.shuffle(order)
+    for scenario in order:
+        events = list(rows)
+        if scenario == "changed":
+            events[fault["seq"] - 1] = dict(fault, seat=a, data=dict(fault["data"], to=b))
+        if scenario == "missing":
+            first = next(e for e in events if e["kind"] == "push")
+            events[first["seq"] - 1] = dict(first, seat=b)
+        if scenario == "late":
+            events, _ = message_impact._delayed(rows, message_impact._state(rows), reads[1]["seq"])
+        if scenario == "limit":
+            events.extend([reads[0]] * 65)
+        events = replay_checkpoint.chain_rows([(None, e["ts"], e["kind"], e["seat"], e["data"]) for e in events])
+        if scenario == "broken":
+            events[2] = dict(events[2], seq=5)
+        replay_checkpoint.write_rows(path, events)
+        buf = StringIO()
+        with patch.object(regrade, "_image") as image, patch.object(regrade, "_run") as run, redirect_stdout(buf):
+            code = message_report.main(["--delay-candidates", str(trial), "--json"])
+        assert not image.called and not run.called and path.read_bytes() == b"".join((canon(e) + "\n").encode() for e in events)
+        output = buf.getvalue()
+        assert PRIVATE not in output and str(trial) not in output
+        report = json.loads(output)
+        assert report["schema"] == "repo_suites.delay-candidates.v1"
+        if scenario in ("broken", "limit"):
+            assert code == 2 and "error" in report and "reads" not in report
+            continue
+        assert code == 0 and report["events_sha256"] == message_impact._events_sha256(events)
+        assert len(report["reads"]) == 3
+        reasons = [r["reason"] for r in report["reads"]]
+        text = message_report._candidate_text(report)
+        assert PRIVATE not in text and text.count("--delay-receipt ") == report["eligible"]
+        if scenario == "complete":
+            assert report["eligible"] == 2 and report["timely_deliveries"] == 3
+            assert [r["remaining"] for r in report["reads"]] == [1, 2, None]
+        if scenario == "changed":
+            assert reasons[1] == "inbox_would_change" and report["eligible"] == 1
+        if scenario == "missing":
+            assert "no_recipient_push" in reasons
+        if scenario == "late":
+            assert reasons.count("receipt_already_after_last_push") == 2
+    replay_checkpoint.write_rows(path, rows)
+
+
 def simulate(root: Path) -> None:
     for seed in SEEDS:
         rng = random.Random(seed)
@@ -396,5 +454,6 @@ def simulate(root: Path) -> None:
         replay_checkpoint.write_rows(trial / "events.jsonl", rows)
         _delay_grades(trial, rows, rng)
         _delay_rejections(trial, rows, rng)
+        _choices(trial, rows, rng)
         replay_checkpoint.write_rows(trial / "events.jsonl", original)
         assert replay_checkpoint.load_run(trial)["source"] == source

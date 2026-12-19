@@ -331,8 +331,20 @@ In the JSON summary, `paired_patterns` has its own order. Read the original grad
 For example, `paired_patterns["110"]` counts those tag-only losses. The ordinary removal patterns use the order above.
 All edits keep the code and other recorded decisions fixed. They cannot predict how the agents would behave without communication.
 
-To test delivery time, choose one `recv` event by its hub sequence number in a recorded team run.
-For example, if event 8 records a read before the recipient's last push, run
+To test delivery time, first list the inbox reads in one scored team run. This uses Git and the saved evidence.
+It needs no Docker image or model. Seat numbers follow the original roster.
+
+```sh
+python3 -I "$out/eval-reader.pyz" message-report --delay-candidates RUN
+```
+
+Each eligible row shows the exact option to use, the recipient's last push and the number of timely deliveries left after that move.
+The count includes all recipients and all message types. A blocked row explains why the move would be invalid.
+An eligible move need not affect the grade. Inspect all the options if several would remove the same number of timely deliveries.
+The reader checks up to 64 inbox reads. It limits the product of reads and recorded events to 200,000.
+The number of reads times the canonical log size must fit in 128 MiB.
+
+To actually test one listed option, use the full checkout and a trusted local image. For example, if event 8 is eligible, run
 
 ```sh
 uv run python -m repo_suites message-impact RUN --delay-receipt 8 --image IMAGE --json

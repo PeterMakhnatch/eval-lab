@@ -12,6 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
+from tidegauge import pluribus_visibility as visibility
 from tidegauge import render
 
 HELP = "recount PluribusBench votes and check reported agreements"
@@ -36,6 +37,8 @@ Votes = dict[str, Vote]
 
 def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("root", type=Path, metavar="DATASET", help="directory containing games.jsonl and games/")
+    parser.add_argument("--visibility", type=int, action="append", nargs=4, metavar=("ROW", "ROUND", "EARLIER", "LATER"),
+                        help="read only selected games and check a message pair, all positions start at 1 (repeat up to 32)")
     parser.add_argument("--json", action="store_true", help="include per-game evidence and input digests")
     parser.add_argument("--strict", action="store_true", help="exit 1 on disagreement with a reported result")
 
@@ -256,16 +259,21 @@ def _replay(game: Row, index: Row, people: set[str]) -> Row:
     return dict(**last, rounds=number, fallback_casts=fallbacks, errors={k: v for k, v in errors.items() if v})
 
 
-def _game(fd: int, raw: bytes, seen: set[str], budget: list[int]) -> Row:
+def _game(fd: int, raw: bytes, seen: set[str], budget: list[int],
+          selected: dict[int, list[visibility.Query]]) -> Row | None:
     index = _parse(raw)
     key = _identity(index)
     name = f"games/{key}.json"
     _need(key not in seen and index["record"] == name)
     seen.add(key)
+    if selected and len(seen) not in selected:
+        return None
     body, digest = _read(fd, name.split("/"), budget)
     game = _parse(body)
     _need(_identity(game) == key)
     row = _replay(game, index, _roster(game, index))
+    if selected:
+        row["visibility"] = visibility.trace(game, selected[len(seen)])
     return dict(index_row=len(seen), sha256=digest, **row)
 
 
@@ -283,7 +291,7 @@ def _totals(rows: list[Row]) -> Row:
     return result
 
 
-def build(root: Path) -> Row:
+def build(root: Path, queries: list[list[int]] | None = None) -> Row:
     rows: list[Row] = []
     seen: set[str] = set()
     budget = [MAX_TOTAL]
@@ -295,19 +303,28 @@ def build(root: Path) -> Row:
             _need(data.count(b"\n") <= MAX_GAMES)
             lines = data.removesuffix(b"\n").split(b"\n")
             _need(0 < len(lines) <= MAX_GAMES)
+            selected = visibility.requests(queries, len(lines))
             for i, line in enumerate(lines, 1):
                 where = f"index row {i}"
-                rows.append(_game(fd, line, seen, budget))
+                row = _game(fd, line, seen, budget, selected)
+                if row is not None:
+                    rows.append(row)
         finally:
             os.close(fd)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         raise ValueError(f"PluribusBench {where} missing, repeated, malformed or over the input limit") from None
-    return dict(schema="tidegauge.pluribus.v1", index_sha256=digest, totals=_totals(rows),
+    assert len(rows) == (len(selected) or len(seen))
+    scope = {} if not selected else dict(index_games=len(seen), selected_only=True, visibility_limit=visibility.LIMIT)
+    return dict(schema="tidegauge.pluribus.v1", index_sha256=digest, totals=_totals(rows), **scope,
                 by_rule={s: _totals([r for r in rows if r["voting_scheme"] == s]) for s in SCHEMES},
                 games=rows, limitation=LIMIT)
 
 
 def text(report: Row) -> str:
+    if report.get("selected_only"):
+        items = [v for row in report["games"] for v in row["visibility"]]
+        heading = f"Selected games only. {report['totals']['conflicts']} games have conflicting vote evidence."
+        return heading + "\n\n" + visibility.text(items)
     fields = ("games", "agreements", "conflicts", "literal_changes", "omissions")
     records = [("Total", report["totals"]), *report["by_rule"].items()]
     rows = [[label, *(r[name] for name in fields)] for label, r in records if r["games"]]
@@ -320,6 +337,6 @@ def text(report: Row) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
-    report = build(args.root)
+    report = build(args.root, args.visibility)
     print(render.to_json(report) if args.json else text(report))
     return int(args.strict and report["totals"]["conflicts"] > 0)

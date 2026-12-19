@@ -249,6 +249,24 @@ Omissions remove one eligible voter at a time and recompute the threshold. The t
 The JSON separates cases with at least 2 voters left. Index rows start at 1. No messages, names or votes appear in the report.
 The reader cannot tell how the remaining voters would have acted. It checks neither the reward formula nor the authenticity of the records.
 
+### Could the next agent see an earlier message?
+
+Use `--visibility` with an index row, round, earlier message and later message. Numbers start at 1.
+Message numbers restart each round. Count all `message_sent` events, including scripted messages.
+
+```sh
+python3 -I "$out/eval-reader.pyz" tidegauge pluribus ./pluribus_bench \
+  --visibility 1401 1 24 30 --visibility 1281 1 24 30
+```
+
+Both logs put message 24 before message 30. The later prompt in row 1401 includes messages 1 to 20.
+The engine published both messages in the same batch. In row 1281, the later prompt includes messages 1 to 29.
+The reader uses the recorded prompt boundary. It cannot establish what an agent used.
+`after_snapshot` means a message appeared after the asynchronous prompt snapshot and before the reply.
+
+Each request reads the index and the selected game files only. Use up to 32 queries.
+The later sender must be a model. The JSON names seats by position and gives event numbers and recorded times.
+
 ### Did a successful DeLM apply write any files?
 
 Use one or more run folders from the [DeLM trajectory release](https://huggingface.co/datasets/yuzhenm/delm-720-trajectories/tree/15d5133454d5ecd702fa957be414c479f8afcdd0).

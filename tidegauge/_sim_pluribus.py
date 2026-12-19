@@ -70,7 +70,7 @@ def _expect_failure(home: Path) -> None:
 def _strict(home: Path, code: int) -> Row:
     output = StringIO()
     with redirect_stdout(output):
-        status = pluribus.run(argparse.Namespace(root=home, strict=True, json=True))
+        status = pluribus.run(argparse.Namespace(root=home, strict=True, json=True, visibility=None))
     assert status == code and SECRET not in output.getvalue()
     report = json.loads(output.getvalue())
     assert SECRET not in pluribus.text(report)
@@ -122,6 +122,51 @@ def _damage(home: Path, table: Path, record: Path) -> None:
     saved.rename(record)
 
 
+def _snapshots(table: Path, rng: Random) -> None:
+    entries = []
+    for sync in (True, False):
+        index, game = _game(21 + int(sync), rng, 1)
+        entries.append(json.dumps(index) + "\n")
+        cfg = game["settings"]
+        cfg["communication_protocol"] = "sync_rounds" if sync else "async"
+        first, second, third = rng.sample([p["name"] for p in game["players"]], k=3)
+        players = [first, second, third, second]
+        visible = [0, 1, 1, 3] if sync else [0, 1, 2, 2]
+        events = game["events"]
+        chat = [dict(type="message_sent", message=SECRET, sender=name, round=1, prompt_t=1, t=1, latest_visible_message=n)
+                for name, n in zip(players, visible, strict=True)]
+        events[2:3] = chat
+        record = table.parent / index["record"]
+        record.write_text(json.dumps(game))
+    table.write_text("".join(entries))
+    queries = [[1, 1, 2, 3], [2, 1, 2, 3], [2, 1, 3, 4]]
+    report = pluribus.build(table.parent, queries)
+    rows = [case for game in report["games"] for case in game["visibility"]]
+    assert [r["state"] for r in rows] == ["same_batch", "visible", "after_snapshot"]
+    assert [(r["row_gap"], r["intervening"]) for r in rows] == [(1, 0), (0, 0), (1, 1)]
+    assert SECRET not in pluribus.text(report) and SECRET not in json.dumps(report)
+    one = pluribus.build(table.parent, queries[-1:])
+    assert one["index_games"] == 2 and one["totals"]["games"] == 1 and one["games"][0]["index_row"] == 2
+    missing = [[2, 9, 1, 2], [2, 1, 2, 8], [2, 1, 3, 2], [3, 1, 1, 2]]
+    for bad in [queries * 2, queries * 12, *([x] for x in missing)]:
+        _reject_query(table, bad)
+    for name, value in (("latest_visible_message", 3), ("prompt_t", True), ("sender", SECRET)):
+        original = chat[2][name]
+        chat[2][name] = value
+        record.write_text(json.dumps(game))
+        _reject_query(table, queries)
+        chat[2][name] = original
+
+
+def _reject_query(table: Path, queries: list[list[int]]) -> None:
+    try:
+        pluribus.build(table.parent, queries)
+    except ValueError as error:
+        assert SECRET not in str(error)
+        return
+    raise AssertionError("invalid visibility query accepted")
+
+
 def run_checks(seed: int, home: Path) -> None:
     rng = Random(seed)
     root = home / "pluribus"
@@ -153,3 +198,4 @@ def run_checks(seed: int, home: Path) -> None:
     broken = _strict(root, 1)
     assert broken["games"][0]["errors"] == {k: [1] for k in pluribus.CHECKS}
     assert broken["totals"]["conflicts"] == 1 and broken["totals"]["agreements"] == 1
+    _snapshots(table, rng)

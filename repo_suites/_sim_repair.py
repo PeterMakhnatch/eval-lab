@@ -17,14 +17,15 @@ TARGET, CODE = next(iter(teams.GOLD["A"][teams.TASK.seats[1]].items()))
 
 
 def _case(left: Path, right: Path, repair_file: Path, fault: str) -> None:
-    both = fault in ("same", "regress")
+    both = fault in ("same", "regress", "intact")
     candidate = fault in ("repair", "still", "same", "regress", "noop", "timeout", "drift", "redacted")
     order = (["AA", "AA"] if both else ["AA", "BB", "AB"])
     if candidate and fault not in ("noop", "same"):
         order.append("AB" if both else "AA")
     expected = {"repair": "repaired", "keep": "still_failing", "still": "passing_edit",
                 "same": "preserved", "regress": "regressed", "noop": "still_failing", "drift": "runtime_drift",
-                "timeout": "timeout", "redacted": "invalid_gate_list", "control": "control_failed"}
+                "timeout": "timeout", "redacted": "invalid_gate_list", "control": "control_failed",
+                "intact": "preserved", "compatible": "preserved"}
     calls = []
     if candidate:
         code = next(iter(teams.GOLD["B"][teams.TASK.seats[1]].values())) if fault in ("noop", "regress") else CODE
@@ -38,7 +39,7 @@ def _case(left: Path, right: Path, repair_file: Path, fault: str) -> None:
         issue = bad.get(fault, "") if len(calls) == len(order) else ""
         if fault == "control" and len(calls) == 1:
             issue = "control"
-        return teams._grade(work, key, ("AB",) if fault == "still" else (), issue)
+        return teams._grade(work, key, ("AB",) if fault in ("still", "compatible") else (), issue)
 
     args = [str(left), str(left if both else right), "--image", teams.IMAGE, "--timeout", "17", "--json"]
     if candidate:
@@ -52,7 +53,14 @@ def _case(left: Path, right: Path, repair_file: Path, fault: str) -> None:
     assert teams.PRIVATE not in out.getvalue() and CODE not in out.getvalue() and str(repair_file) not in out.getvalue()
     measured = fault not in ("drift", "timeout", "redacted", "control")
     assert measured == (row["status"] == "compared") == (exit_code == 0)
+    text = repair._text(row)
+    assert str(repair_file) not in text and CODE not in text
     if measured:
+        assert row["same_source"] is both and (row["replacement_sha256"] is not None) is candidate
+        assert ("same recording" in text) is both and ("crossed recordings" in text) is not both
+        assert ("replacement supplied" in text) is candidate and ("no replacement" in text) is not candidate
+        if candidate:
+            assert row["replacement_sha256"] not in text
         cells = row["cells"]
         assert cells["AA"]["passed"] and cells["BB"]["passed"]
         assert row["changed"] == (cells["before"]["tree_sha256"] != cells["after"]["tree_sha256"])
@@ -60,6 +68,7 @@ def _case(left: Path, right: Path, repair_file: Path, fault: str) -> None:
         if fault == "still":
             assert cells["before"]["passed"] and cells["before"]["gates"]
     else:
+        assert "Inputs" not in text and "Unmeasured" in text
         assert "cells" not in row and "changed" not in row and "replacement_sha256" not in row
 
 
@@ -79,6 +88,7 @@ def _reject(left: Path, right: Path, source: Path) -> None:
 
 def simulate(root: Path) -> None:
     faults = ["repair", "keep", "same", "regress", "still", "noop", "drift", "timeout", "redacted", "control"]
+    faults += ["intact", "compatible"]
     for index, seed in enumerate(SEEDS):
         rng = random.Random(seed)
         folder = root / str(seed)

@@ -188,7 +188,9 @@ def repair_check(left: Path | None, right: Path | None, image: str, timeout: int
 def _text(row: Row) -> str:
     if row["status"] != "compared":
         return f"Unmeasured at {row['stage']}. Reason {row['reason']}."
-    lines = [f"{row['task']}   {row['reason']}   changed {row['changed']}"]
+    inputs = "same recording" if row["same_source"] else "crossed recordings"
+    candidate = "no replacement" if row["replacement_sha256"] is None else "replacement supplied"
+    lines = [f"{row['task']}   {row['reason']}   changed {row['changed']}", f"Inputs   {inputs}   {candidate}"]
     for label in ("AA", "BB", "before", "after"):
         item = row["cells"][label]
         failed = [k for k, ok in item["checks"].items() if not ok]

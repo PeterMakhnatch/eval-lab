@@ -627,6 +627,11 @@ uv run python -m repo_suites repair-check RUN_A RUN_B --image IMAGE --target ser
 Both originals must pass again. The reader checks the complete file tree and allows one existing second-role Python file to change.
 It reuses a check result for an unchanged tree. Use the same run twice to check whether a worker changes an intact pair.
 A failed check that turns green is a repair. A passing pair can stay untouched, pass after an edit or regress.
+The text lists whether the roles came from the same recording and whether the check used a replacement.
+A `preserved` result means the files passed before the edit and the tree stayed the same.
+A compatible swap and a replacement with identical bytes can both give this result.
+For an intact control without an edit proposal, look for `same recording` and `no replacement`.
+In JSON, check that `same_source` is true and `replacement_sha256` is null.
 The report separates executable checks from workflow failures. The historical messages and approvals can refer to an older implementation.
 Exit 0 means the comparison finished. Exit 2 leaves it unmeasured. Use only trusted inputs and a local Docker image with Python and Git.
 

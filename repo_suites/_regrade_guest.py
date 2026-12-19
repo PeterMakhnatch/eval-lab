@@ -11,6 +11,7 @@ from typing import Any
 from . import replay, replay_checkpoint
 
 FILES = ("task.json", "events.jsonl", "repo.bundle", "reward.json")
+UNSCORED = ("task.json", "events.jsonl", "repo.bundle")
 SOURCE = Path("/trusted/repo_suites")
 TRIAL = Path("/record")
 
@@ -31,12 +32,12 @@ def source_digest(root: Path, copy: Path | None = None) -> str:
     return digest.hexdigest()
 
 
-def _preflight() -> None:
+def _preflight(files: tuple[str, ...]) -> None:
     flags = Path("/proc/self/status").read_text().splitlines()
     assert os.geteuid() == os.getegid() == 65534 and not Path("/var/run/docker.sock").exists()
     for key, value in (("CapEff:", 0), ("CapBnd:", 0), ("NoNewPrivs:", 1), ("Seccomp:", 2)):
         assert int(next(line.split()[1] for line in flags if line.startswith(key)), 16) == value
-    assert all(os.statvfs(p).f_flag & os.ST_RDONLY for p in (Path("/"), SOURCE, *(TRIAL / f for f in FILES)))
+    assert all(os.statvfs(p).f_flag & os.ST_RDONLY for p in (Path("/"), SOURCE, *(TRIAL / f for f in files)))
     assert {p.name for p in Path("/sys/class/net").iterdir()} <= {"lo"}
 
 
@@ -55,15 +56,16 @@ def verify(record: dict[str, Any], reward: replay.Reward, details: dict[str, Any
     return "graded"
 
 
-def main() -> None:
+def main(*, inspect_timeout: bool = False) -> None:
+    files = UNSCORED if inspect_timeout else FILES
     record: dict[str, Any] = {"reason": "sandbox_preflight"}
     try:
-        _preflight()
+        _preflight(files)
         record["reason"] = "input_read_error"
         record["runtime"] = [sys.version.split()[0], subprocess.check_output(["git", "--version"], text=True, timeout=3).strip()]
         record["source_sha256"] = source_digest(SOURCE)
-        record["files_sha256"] = {f: replay_checkpoint.file_sha256(TRIAL / f) for f in FILES}
-        record["stored_reward"] = replay._stored_reward(TRIAL)
+        record["files_sha256"] = {f: replay_checkpoint.file_sha256(TRIAL / f) for f in files}
+        record["stored_reward"] = None if inspect_timeout else replay._stored_reward(TRIAL)
         record["reason"] = "regrade_exception"
         work = Path("/tmp/grade")
         value = replay._grade_dir(TRIAL, work)

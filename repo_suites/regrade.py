@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import _regrade_guest as guest
-from . import replay, replay_prepare
+from . import _timeout_review, replay, replay_prepare
 from .rt_common import canon
 
 Selector = Callable[[dict[str, Any], Path], bool]
@@ -22,7 +22,7 @@ DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
 LIMIT = 16384
 EXIT = {"match": 0, "mismatch": 1, "unmeasured": 2}
-ENTRY = "import sys;sys.path.insert(0,'/trusted');from repo_suites._regrade_guest import main;main()"
+ENTRY = "import sys;sys.path.insert(0,'/trusted');from repo_suites._regrade_guest import main;"
 
 
 def _docker(*args: str) -> str:
@@ -42,11 +42,12 @@ def _image(image: str) -> str:
     return digest
 
 
-def _create(root: Path, image: str, name: str) -> list[str]:
+def _create(root: Path, image: str, name: str, *, inspect_timeout: bool = False) -> list[str]:
     if any(c in str(root) for c in ',\r\n"'):
         raise ValueError("unsupported mount path")
     mounts = []
-    paths = [("repo_suites", "/trusted/repo_suites"), *((f"trial/{f}", f"/record/{f}") for f in guest.FILES)]
+    files = guest.UNSCORED if inspect_timeout else guest.FILES
+    paths = [("repo_suites", "/trusted/repo_suites"), *((f"trial/{f}", f"/record/{f}") for f in files)]
     for path, dst in paths:
         mounts.extend(["--mount", f"type=bind,source={root / path},target={dst},readonly,bind-recursive=disabled"])
     return [
@@ -55,7 +56,8 @@ def _create(root: Path, image: str, name: str) -> list[str]:
         "--memory=512m", "--memory-swap=512m", "--log-driver=none", "--ulimit=nofile=128:128", "--ulimit=core=0:0",
         "--ulimit=fsize=134217728:134217728", "--tmpfs=/tmp:rw,nodev,nosuid,exec,size=256m,mode=1777", "--shm-size=8m",
         "--workdir=/tmp", "--env=HOME=/tmp", "--env=PYTHONPATH=", "--env=GIT_TERMINAL_PROMPT=0", *mounts,
-        "--entrypoint=/usr/local/bin/python3", image, "-I", "-B", "-S", "-X", "pycache_prefix=/tmp/cache", "-c", ENTRY,
+        "--entrypoint=/usr/local/bin/python3", image, "-I", "-B", "-S", "-X", "pycache_prefix=/tmp/cache", "-c",
+        ENTRY + ("main(inspect_timeout=True)" if inspect_timeout else "main()"),
     ]
 
 
@@ -93,10 +95,10 @@ def _start(container: str, timeout: int) -> dict[str, Any]:
                 proc.wait(timeout=4)
 
 
-def _run(root: Path, image: str, timeout: int) -> dict[str, Any]:
+def _run(root: Path, image: str, timeout: int, *, inspect_timeout: bool = False) -> dict[str, Any]:
     name = "rs-regrade-" + secrets.token_hex(12)
     try:
-        container = _docker(*_create(root, image, name))
+        container = _docker(*_create(root, image, name, inspect_timeout=inspect_timeout))
     except subprocess.TimeoutExpired:
         _docker("rm", "-f", name)
         raise
@@ -117,6 +119,9 @@ def _accept(report: dict[str, Any], result: dict[str, Any]) -> None:
         return
     if any(report[k] != result.get(k) for k in ("files_sha256", "source_sha256", "stored_reward")):
         report["reason"] = "sandbox_input_mismatch"
+        return
+    if report.get("inspection") == "timeout":
+        _timeout_review.accept(report, result)
         return
     reward = replay._reward_value(result.get("replayed_reward"))
     if reward is None or replay._reward_value(result.get("stored_reward")) is None:
@@ -139,7 +144,11 @@ def _regrade(
     report.update(stored_reward=provenance["recorded_reward"], summary_sha256=provenance["source_sha256"]["summary.json"])
     files = {**provenance["source_sha256"], "task.json": provenance["task_sha256"]}
     report["files_sha256"] = {key: files[key] for key in guest.FILES if key in files}
-    if report["stored_reward"] is None:
+    inspect_timeout = report.get("inspection") == "timeout"
+    if inspect_timeout:
+        if select is not None or not _timeout_review.prepare(report, provenance, trial):
+            return
+    elif report["stored_reward"] is None:
         report["reason"] = "missing_recorded_reward"
         return
     if select is not None and not select(report, trial):
@@ -148,19 +157,25 @@ def _regrade(
     package.mkdir()
     package.chmod(0o755)
     report["source_sha256"] = guest.source_digest(Path(__file__).parent, package)
-    for filename in guest.FILES:
+    for filename in report["files_sha256"]:
         (trial / filename).chmod(0o444)
     report["reason"] = "local_image_unavailable_or_unsupported"
     report["image"] = _image(image)
     report["reason"] = "sandbox_failed"
-    _accept(report, _run(root, report["image"], timeout))
+    if inspect_timeout:
+        _accept(report, _run(root, report["image"], timeout, inspect_timeout=True))
+    else:
+        _accept(report, _run(root, report["image"], timeout))
 
 
-def _evaluate(run: Path, image: str, timeout: int, select: Selector | None) -> dict[str, Any]:
+def _evaluate(run: Path, image: str, timeout: int, select: Selector | None,
+              *, inspect_timeout: bool = False) -> dict[str, Any]:
     if not 1 <= timeout <= 300:
         raise ValueError("timeout must be in 1..300 seconds")
-    report = {"schema": 1, "trial": run.name, "status": "unmeasured", "reason": "invalid_record",
+    report: dict[str, Any] = {"schema": 1, "trial": run.name, "status": "unmeasured", "reason": "invalid_record",
               "stored_reward": None, "replayed_reward": None, "image": None, "orchestration_mode": None}
+    if inspect_timeout:
+        report.update(inspection="timeout", ranking_eligible=False, snapshot=None, limitation=_timeout_review.LIMIT)
     try:
         with TemporaryDirectory(prefix="rs-regrade-") as temp:
             _regrade(report, Path(temp), run, image, timeout, select)
@@ -179,6 +194,10 @@ def regrade(run: Path, image: str, timeout: int = 90) -> dict[str, Any]:
     return report
 
 
+def inspect_timeout(run: Path, image: str, timeout: int = 90) -> dict[str, Any]:
+    return _evaluate(run, image, timeout, None, inspect_timeout=True)
+
+
 def add_grade_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--image", required=True, help="trusted local Linux image with /usr/local/bin/python3 and Git, never pulled")
     parser.add_argument("--timeout", type=int, default=90, help="container runtime limit in seconds, 1..300 (default 90)")
@@ -194,6 +213,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("run", type=Path, help="original recorded directory (read only)")
     add_grade_options(parser)
+    parser.add_argument("--inspect-timeout", action="store_true",
+                        help="inspect submitted code from a closed, unscored timeout. The run stays unmeasured (exit 2)")
     return parser
 
 
@@ -202,6 +223,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 300:
         parser.error("--timeout must be in 1..300 seconds")
+    if args.inspect_timeout:
+        report = inspect_timeout(args.run, args.image, args.timeout)
+        print(canon(report) if args.json else _timeout_review.text(report))
+        return EXIT["unmeasured"]
     report = regrade(args.run, args.image, args.timeout)
     text = f"{report['status']} ({report['reason']}) stored={report['stored_reward']} replayed={report['replayed_reward']}"
     text += f" base={report.get('mode', 'unknown')} orchestration={report['orchestration_mode'] or 'unknown'}"
@@ -299,6 +324,9 @@ def _dst_check_deadlines(root: Path, seed: int) -> None:
 def run_dst(root: Path) -> None:
     import random
 
+    from . import _sim_timeout_review
+
+    _sim_timeout_review.run_dst(root)
     seed = 26121734
     rng = random.Random(seed)
     source, _ = replay_prepare._dst_source(root, seed)

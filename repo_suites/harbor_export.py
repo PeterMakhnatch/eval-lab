@@ -278,9 +278,11 @@ def _discover(target: Path, limit: int, out_dir: Path) -> list[Path]:
 
 
 def export_target(target: Path, out_dir: Path, limit: int = 200, *, atif_v2: bool = False,
-                  skip_roster_mismatch: bool = False) -> dict[str, Any]:
+                  skip_roster_mismatch: bool = False, include_team_falsify: bool = False) -> dict[str, Any]:
     assert isinstance(target, Path) and isinstance(out_dir, Path)
     assert 0 < limit <= MAX_RUNS, limit
+    if include_team_falsify and not atif_v2:
+        raise ValueError("--include-team-falsify requires --atif-v2")
     if skip_roster_mismatch and not atif_v2:
         raise ValueError("--skip-roster-mismatch requires --atif-v2")
     if atif_v2 and (out_dir.is_symlink() or out_dir.resolve().is_relative_to(target.resolve())):
@@ -292,7 +294,7 @@ def export_target(target: Path, out_dir: Path, limit: int = 200, *, atif_v2: boo
         from . import harbor_v2
 
         return harbor_v2.export(runs, out_dir, _native_report, DEFAULT_EVENT_LIMIT, MAX_SEATS,
-                                skip_roster_mismatch=skip_roster_mismatch)
+                                skip_roster_mismatch=skip_roster_mismatch, include_team_falsify=include_team_falsify)
     if len({run.name for run in runs}) != len(runs):
         raise ValueError("native run directory names must be unique within an export")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -339,6 +341,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=200)
     parser.add_argument("--atif-v2", action="store_true",
                         help="export accepted hub events per seat, without text, tools, model calls or timing")
+    parser.add_argument("--include-team-falsify", action="store_true",
+                        help="with --atif-v2, distinguish writer seats from the falsifier and second-pass processes")
     parser.add_argument("--skip-roster-mismatch", action="store_true",
                         help="with --atif-v2, skip incompatible rosters and report their counts")
     parser.add_argument("--json", action="store_true")
@@ -348,7 +352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.atif_v2 and args.out_md is not None and args.out_md.resolve().is_relative_to(args.target.resolve()):
             raise ValueError("write summaries outside the native evidence")
         summary = export_target(args.target, args.out, args.limit, atif_v2=args.atif_v2,
-                                skip_roster_mismatch=args.skip_roster_mismatch)
+                                skip_roster_mismatch=args.skip_roster_mismatch, include_team_falsify=args.include_team_falsify)
         markdown = format_export_md(summary)
         if args.out_md is not None:
             _write_summary(args.out_md, markdown, atif_v2=args.atif_v2)

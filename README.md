@@ -88,6 +88,10 @@ The export omits message text, tool output, model calls and wall-clock timing. I
 The default input limit is 200 runs. Use `--limit N` to change it.
 If the reported seats disagree with the hub, inspect the rosters first.
 Add `--skip-roster-mismatch` to exclude those trials and check the exclusion counts.
+For a team with a separate falsifier, add `--include-team-falsify`.
+Each writer has one hub trajectory across both passes. Either pass can mark the writer as failed.
+The falsifier has no hub seat. Check `team_falsify` in each result for its process outcome and any second pass.
+A completed process alone cannot establish that it ran a useful check.
 
 `timing.without_receipt_at_last_push` counts earlier sends that still had no receipt when the recipient made its last recorded push.
 Later receipts, sends after that push and sends to recipients with no observed push have separate counts.

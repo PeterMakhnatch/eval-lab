@@ -116,6 +116,46 @@ def _seat_result(name: str, stats: Row) -> tuple[Row, str]:
     return record, "completed" if code == 0 else "unknown"
 
 
+def _outcome(stats: Row) -> str:
+    _, status = _seat_result("process", stats)
+    return "timed_out" if stats.get("timed_out") else status
+
+
+def _review(report: Row, names: dict[str, str], mode: str, models: Row, include: bool) -> Row:
+    writers, stats = set(names), report["seats"]
+    if include and report.get("orchestration_mode") == "team-falsify":
+        second = {s + "_pass2" for s in writers}
+        if (mode != "team" or "falsifier" in writers or writers & second
+                or set(models) != writers | {"falsifier"} or not writers <= stats.keys()):
+            raise RosterMismatch("invalid team-falsify roster")
+        auxiliary = set(stats) - writers
+        if not auxiliary and report.get("error") and report.get("reward") is None:
+            return dict(falsifier="not_recorded", second_pass={})
+        if auxiliary not in ({"falsifier"}, second | {"falsifier"}):
+            raise RosterMismatch("unexpected team-falsify processes")
+        reviewer = _outcome(stats["falsifier"])
+        again = {}
+        if second <= auxiliary:
+            if reviewer != "completed":
+                raise RosterMismatch("second pass without a completed falsifier")
+            again = {names[s]: _outcome(stats[s + "_pass2"]) for s in names}
+        return dict(falsifier=reviewer, second_pass=again)
+    if writers != set(stats):
+        raise RosterMismatch("hub and report rosters differ")
+    if not set(models) <= writers:
+        raise RosterMismatch("unexpected model seat")
+    return {}
+
+
+def _writer(name: str, stats: Row, second: str | None) -> tuple[Row, str]:
+    record, status = _seat_result(name, stats)
+    if second == "timed_out" or second == "failed" and status != "failed":
+        return _seat_result(name, dict(exit_code=1, timed_out=second == "timed_out"))
+    if second == "unknown" and status != "failed":
+        status = "unknown"
+    return record, status
+
+
 def _encoded(data: Row) -> bytes:
     return (rt_common.canon(data) + "\n").encode()
 
@@ -129,7 +169,7 @@ def _document(session: str, identity: str, name: str, status: str, steps: list[R
     return b"".join([*header, *(_encoded(dict(type="step", **ids, step=step)) for step in steps)])
 
 
-def _files(rows: list[Row], report: Row, max_seats: int) -> tuple[str, dict[Path, bytes], Row]:
+def _files(rows: list[Row], report: Row, max_seats: int, *, include_team_falsify: bool) -> tuple[str, dict[Path, bytes], Row]:
     head = rows[-1]["entry_hash"]
     ok = report.get("chain_ok")
     _require(report.get("wal_head", head) == head and (ok is None or ok is True),
@@ -145,27 +185,32 @@ def _files(rows: list[Row], report: Row, max_seats: int) -> tuple[str, dict[Path
     valid = reward is not None and not report.get("error") and report.get("reward_valid", True) is True
     models = report.get("seat_models", {})
     _require(isinstance(models, dict) and len(models) <= max_seats, "invalid model roster")
-    if set(names) != set(report["seats"]):
-        raise RosterMismatch("hub and report rosters differ")
-    if not set(models) <= set(names):
-        raise RosterMismatch("unexpected model seat")
-    provenance = dict(schema=SCHEMA, projection="coordination-only", scope=SCOPE, wal_head=head, mode=mode,
+    review = _review(report, names, mode, models, include_team_falsify)
+    scope = SCOPE
+    if review:
+        scope += (" Team-falsify writers share one trajectory across passes. A failed pass marks that writer failed."
+                  " The falsifier has no hub seat. See team_falsify in result.json for separate process outcomes.")
+    provenance = dict(schema=SCHEMA, projection="coordination-only", scope=scope, wal_head=head, mode=mode,
                       seat_names=naming, report_link="wal_head" if "wal_head" in report else "same directory")
     source = dict(**provenance, events_total=len(rows), events_exported=count, events_omitted=len(rows) - count,
                   messages_sent=sent, messages_received=received)
     files, seats = {}, []
     for seat, name in names.items():
-        record, status = _seat_result(name, report["seats"][seat])
+        record, status = _writer(name, report["seats"][seat], review.get("second_pass", {}).get(name))
         seats.append(record)
         path = Path("seats") / name / "agent/trajectory.atif.jsonl"
         files[path] = _document(trial, ids[seat], name, status, steps[seat], provenance)
     result: Row = dict(trial_name=trial, task_name=task, source=SCHEMA, seat_results=seats, reward_valid=valid,
                        config=dict(participants=[dict(seat=name) for name in names.values()]),
                        verifier_result=dict(rewards=dict(reward=reward)), projection=source)
+    if review:
+        result["team_falsify"] = review
     if report.get("error"):
         result["exception_info"] = dict(exception_type="NativeRunError")
     files[Path("result.json")] = _encoded(result)
     summary = dict(trial_name=trial, task=task, reward=reward, reward_valid=valid, seat_count=len(names), **source)
+    if review:
+        summary["team_falsify"] = review
     return trial, files, summary
 
 
@@ -206,7 +251,7 @@ def _stage(folder: Path, existing: Path, files: dict[Path, bytes]) -> bool:
 
 
 def export(runs: list[Path], out: Path, read_report: Callable[[Path], Row], limit: int, max_seats: int,
-           *, skip_roster_mismatch: bool) -> Row:
+           *, skip_roster_mismatch: bool, include_team_falsify: bool = False) -> Row:
     _require(bool(runs), "no native runs with a report and event log")
     destination = out.resolve()
     _require(not out.is_symlink() and not any(destination.is_relative_to(run) for run in runs),
@@ -218,7 +263,8 @@ def export(runs: list[Path], out: Path, read_report: Callable[[Path], Row], limi
     with TemporaryDirectory(prefix=".coordination-", dir=out) as temp:
         for run in runs:
             try:
-                name, files, summary = _files(_events(run, limit), read_report(run), max_seats)
+                name, files, summary = _files(_events(run, limit), read_report(run), max_seats,
+                                              include_team_falsify=include_team_falsify)
             except RosterMismatch as error:
                 if not skip_roster_mismatch:
                     raise
@@ -241,6 +287,13 @@ def format_summary(trials: list[Row], selected: int, skipped: dict[str, int]) ->
     for reason, n in sorted(skipped.items()):
         detail = "a model names an extra seat" if reason == "unexpected model seat" else reason
         exclusions.append(f"Skipped {n} {'run' if n == 1 else 'runs'} because {detail}.")
+    reviews = [trial["team_falsify"] for trial in trials if "team_falsify" in trial]
+    if reviews:
+        counts = Counter(entry["falsifier"] for entry in reviews)
+        again = sum(bool(entry["second_pass"]) for entry in reviews)
+        states = ", ".join(f"{name} {counts[name]}" for name in sorted(counts))
+        exclusions.append(f"Team-falsify runs {len(reviews)}. Falsifier outcomes include {states}. "
+                          f"Runs with a second writing pass {again}. Only writers have hub trajectories.")
     lines = ["# Harbor ATIF v2 coordination export", "", SCOPE, "",
              f"Exported {len(trials)} of {selected} selected runs.", *exclusions, "",
              "| Trial | Mode | Reward | Seats | Events kept | Inbox receipts / sends |",

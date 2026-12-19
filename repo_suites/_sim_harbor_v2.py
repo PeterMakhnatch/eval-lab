@@ -126,6 +126,91 @@ def _faults(root: Path, rng: Random) -> None:
             assert PRIVATE not in rt_common.canon(info)
 
 
+def _team_report(rng: Random, kind: str) -> tuple[list[Row], Row]:
+    rows, report = _hub(rng)
+    writers = list(report["seats"])
+    report.update(orchestration_mode="team-falsify", seat_models=dict.fromkeys([*writers, "falsifier"], PRIVATE))
+    if kind == "absent":
+        report.update(error=PRIVATE, reward=None)
+        return rows, report
+    report["seats"]["falsifier"] = dict(exit_code=0, timed_out=kind == "timeout", model=PRIVATE)
+    if kind in ("timeout", "one"):
+        return rows, report
+    for i, name in enumerate(writers):
+        report["seats"][name + "_pass2"] = dict(exit_code=1 if i == 2 else 0, timed_out=i == 1)
+    return rows, report
+
+
+def _review_cases(root: Path, rng: Random) -> None:
+    scenarios = ["absent", "timeout", "one", "two"]
+    rng.shuffle(scenarios)
+    for kind in scenarios:
+        base, out = root / kind / "source", root / kind / "dest"
+        rows, report = _team_report(rng, kind)
+        _write(base, rows, report)
+        try:
+            harbor_export.export_target(base, out, atif_v2=True)
+        except ValueError:
+            assert not any(out.iterdir())
+        else:
+            raise AssertionError("silently narrowed a roster")
+        info = harbor_export.export_target(base, out, atif_v2=True, include_team_falsify=True)
+        assert "Team-falsify runs 1" in harbor_export.format_export_md(info)
+        trial, = info["trials"]
+        folder = out / trial["trial_name"]
+        result = json.loads((folder / "result.json").read_bytes())
+        assert result["reward_valid"] is (kind != "absent")
+        review = result["team_falsify"]
+        assert review == trial["team_falsify"] and PRIVATE not in rt_common.canon([info, result])
+        expected = {"absent": "not_recorded", "timeout": "timed_out"}.get(kind, "completed")
+        assert review["falsifier"] == expected
+        again = dict(zip(("seat-1", "seat-2", "seat-3"), ("completed", "timed_out", "failed"), strict=True))
+        assert review["second_pass"] == (again if kind == "two" else {})
+        assert sorted(item.name for item in (folder / "seats").iterdir()) == sorted(again)
+        for i, seat in enumerate(again):
+            trace = folder / "seats" / seat / "agent/trajectory.atif.jsonl"
+            meta, node, *_ = map(json.loads, trace.read_bytes().splitlines())
+            assert "Team-falsify writers" in rt_common.canon(meta)
+            failed = i == 2 or kind == "two" and i == 1
+            assert ("exception_info" in result["seat_results"][i]) is failed
+            assert (node["trajectory"]["status"] == "failed") is failed
+
+
+def _review_faults(root: Path, rng: Random) -> None:
+    faults = ["partial", "missing", "extra", "model", "collision", "without_review", "type", "wrong_mode", "outcome"]
+    rng.shuffle(faults)
+    for fault in faults:
+        rows, report = _team_report(rng, "two")
+        writers = rows[0]["data"]["seats"]
+        stats = report["seats"]
+        if fault == "partial":
+            stats.pop(writers[0] + "_pass2")
+        if fault == "missing":
+            stats.pop(writers[1])
+        if fault == "extra":
+            stats["extra"] = {}
+        if fault == "model":
+            report["seat_models"]["extra"] = PRIVATE
+        if fault == "collision":
+            writers.append("falsifier")
+        if fault == "without_review":
+            stats.pop("falsifier")
+        if fault == "type":
+            stats["falsifier"]["exit_code"] = False
+        if fault == "wrong_mode":
+            report["orchestration_mode"] = "review-loop"
+        if fault == "outcome":
+            stats["falsifier"]["timed_out"] = True
+        base, out = root / fault / "source", root / fault / "dest"
+        _write(base, rows, report)
+        try:
+            harbor_export.export_target(base, out, atif_v2=True, include_team_falsify=True)
+        except ValueError:
+            assert not any(out.iterdir())
+        else:
+            raise AssertionError(fault)
+
+
 def run_checks(root: Path) -> None:
     for seed in SEEDS:
         home = root / str(seed)
@@ -136,6 +221,8 @@ def run_checks(root: Path) -> None:
         trial = out / info["trial_name"]
         _check_trial(trial, info)
         _faults(home, Random(seed))
+        _review_cases(home / "review", Random(seed))
+        _review_faults(home / "invalid", Random(seed))
         (trial / "extra").symlink_to(run / "summary.json")
         try:
             harbor_export.export_run(run, out, atif_v2=True)

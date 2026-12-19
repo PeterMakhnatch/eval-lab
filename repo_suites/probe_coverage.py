@@ -8,6 +8,47 @@ STATES = ("reported", "timed_out_zero", "other_zero", "unknown")
 Row = dict[str, Any]
 
 
+def source_claim(db: Path, root: Path | None, row: Row, directory: Path | None,
+                 summary: Row, bad: bool) -> tuple[int, int] | None:
+    if bad or directory is None or not summary:
+        return None
+    stored = Path(row["path"] if isinstance(row["path"], str) and row["path"] else row["run_key"])
+    if "run_key" in summary and summary["run_key"] != row["run_key"]:
+        return None
+    key_matches = summary.get("run_key") == row["run_key"]
+    id_matches = bool(row["run_id"]) and summary.get("run_id") == row["run_id"]
+    if row.get("run_id") and not (id_matches or key_matches):
+        return None
+    direct = directory == (stored if stored.is_absolute() else db.parent / stored)
+    if root is not None and not stored.is_absolute():
+        direct |= directory == root / stored
+    if not (direct or id_matches or key_matches):
+        return None
+    if row["mode"] in ("team", "solo") and not summary.get("orchestration_mode"):
+        return None
+    try:
+        stat = directory.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
+def attribute(rows: list[Row]) -> None:
+    seen: dict[tuple[int, int], Row] = {}
+    for row in rows:
+        claim = row.pop("coverage_source")
+        row["coverage_unresolved"] = claim is None and row["mode"] in (*MODES, "team", "solo")
+        if claim is not None:
+            prior = seen.setdefault(claim, row)
+            if prior is not row:
+                for item in (prior, row):
+                    if item["mode"] in (*MODES, "team", "solo"):
+                        item["coverage_unresolved"] = True
+                        item["probe_state"] = "unknown"
+        if row["coverage_unresolved"]:
+            row["probe_state"] = "unknown"
+
+
 def _consistent(records: Any, total: int, failed: int) -> bool:
     if not isinstance(records, list) or len(records) != total or total > 10_000:
         return False
@@ -86,25 +127,40 @@ NOTE = ("All selected falsifier workflows. Pass uses the task reward threshold o
         "A pass can coexist with zero probes. These counts do not change task scores.")
 
 
-def markdown(overall: dict[str, Row]) -> list[str]:
+def _missing(count: int) -> str:
+    assert type(count) is int and count >= 0
+    return (f"Could not attribute {count} selected run(s) to distinct summaries and workflows. "
+            "Check the source paths and run identifiers before using the coverage result.")
+
+
+def markdown(overall: dict[str, Row], unresolved: int = 0) -> list[str]:
     rows = table(overall)
-    if not rows:
+    if not rows and not unresolved:
         return []
-    headers = ["", "## Falsifier coverage", "", NOTE, "", "| " + " | ".join(HEAD) + " |", "|" + "---|" * len(HEAD)]
+    headers = ["", "## Falsifier coverage", "", NOTE]
+    if unresolved:
+        headers.extend(["", _missing(unresolved)])
+    if not rows:
+        return headers
+    headers.extend(["", "| " + " | ".join(HEAD) + " |", "|" + "---|" * len(HEAD)])
     return headers + [f"| {mode} | " + " | ".join(map(str, values)) + " |" for mode, values in rows]
 
 
-def html(overall: dict[str, Row]) -> str:
+def html(overall: dict[str, Row], unresolved: int = 0) -> str:
     rows = table(overall)
-    if not rows:
+    if not rows and not unresolved:
         return ""
+    note = f"<p>{_missing(unresolved)}</p>" if unresolved else ""
+    start = f'<section aria-labelledby="coverage"><h2 id="coverage">Falsifier coverage</h2><p>{NOTE}</p>{note}'
+    if not rows:
+        return start + "</section>"
     headers = "".join(f'<th scope="col">{label}</th>' for label in HEAD)
     body = []
     for mode, values in rows:
         assert mode in MODES and len(values) == len(HEAD) - 1
         cells = "".join(f"<td>{value}</td>" for value in values)
         body.append(f'<tr><th scope="row">{mode}</th>{cells}</tr>')
-    return (f'<section aria-labelledby="coverage"><h2 id="coverage">Falsifier coverage</h2><p>{NOTE}</p>'
+    return (start +
             '<div class="table-wrap" tabindex="0" role="region" aria-label="Falsifier coverage">'
             f'<table><thead><tr>{headers}</tr></thead><tbody>{"".join(body)}</tbody></table></div></section>')
 

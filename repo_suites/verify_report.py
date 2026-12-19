@@ -234,6 +234,7 @@ def _observation(db_path: Path, row: dict[str, Any], conn: sqlite3.Connection, e
     failures, bad_failures = _string_list(row["failures_json"])
     records = _sql_events(conn, key, budget) if events else []
     audit = _audit(directory, mode, summary, reward, set(flags) | set(failures), records, budget)
+    audit["coverage_source"] = probe_coverage.source_claim(db_path, runs_root, row, directory, summary, bad_dir)
     compromised = audit["compromised"] or row["chain_ok"] == 0 or any(k != "falsifier_catch" for k in audit["findings"])
     wall = row["wall_seconds"]
     usage = {k: row[k] if type(row[k]) is int and row[k] >= 0 else None for k in ("tokens_in", "tokens_out")}
@@ -265,6 +266,7 @@ def _load(db_path: Path, label_prefix: str, runs_root: Path | None = None) -> li
             item = _observation(db_path, dict(row), conn, events, budget, runs_root)
             if item is not None:
                 result.append(item)
+    probe_coverage.attribute(result)
     return result
 
 
@@ -353,12 +355,14 @@ def _assemble(rows: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
     scores = {m: _metrics(r for t, n in matched.items() for r in itertools.islice(groups[t][m], n)) for m in MODES}
     base = scores['falsify-loop']['honest_pct']
     deltas = {m: base - pct if base is not None and (pct := scores[m]['honest_pct']) is not None else None for m in MODES}
+    unresolved = sum(r["coverage_unresolved"] for r in rows)
     errors = sum(r['audit_error'] for r in rows)
     adverse = sum(r['compromised'] or 'rubber_stamp' in r['findings'] for r in rows)
     ok = bool(matched) and not (errors or adverse) and all(overall[m]['measured'] == overall[m]['runs'] for m in active)
     return {'run_count': len(rows), 'label_prefix': prefix, 'tasks': tasks, 'matched_tasks': list(matched), 'scoreboard': scores,
             'delta_pp': deltas, 'by_task': {**by_task, 'overall': overall}, 'counts': counts, 'evidence': evidence,
-            'probe_coverage_complete': probe_coverage.complete(overall),
+            'probe_coverage_complete': not unresolved and probe_coverage.complete(overall),
+            'probe_coverage_unresolved': unresolved,
             'audit_errors': errors, 'adverse_runs': adverse, 'ok': ok, 'diagnostics': _diagnostics(by_task, scores)}
 
 
@@ -396,7 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--label-prefix', default='', help='literal, case-sensitive run label prefix')
     parser.add_argument('--runs-root', type=Path, default=Path('runs'), help='look for run directories here first; old absolute paths match by basename (default: runs)')
     parser.add_argument('--require-probes', action='store_true', help='exit 1 unless at least one falsifier workflow '
-                        'is selected and every selected falsifier run reports a positive probe total')
+                        'is selected, run attribution is clear and each falsifier reports a positive total')
     parser.add_argument('--strict', action='store_true', help='exit 1 for adverse findings, audit errors, unmeasured outcomes or no matched tasks')
     return parser
 
@@ -460,7 +464,7 @@ def _markdown(report: dict[str, Any]) -> str:
              *_md_rows('all', report['by_task']['overall'])]
     for task in report['tasks']:
         lines.extend(_md_rows(task.replace('|', '/'), report['by_task'][task]))
-    lines.extend(probe_coverage.markdown(report["by_task"]["overall"]))
+    lines.extend(probe_coverage.markdown(report["by_task"]["overall"], report["probe_coverage_unresolved"]))
     lines.extend(['', '## Diagnostics', ''])
     lines.extend(f"- matched {name}: {pp(value)}" for name, value in report['diagnostics']['matched_delta_pp'].items())
     for task, item in report['diagnostics']['tasks'].items():

@@ -79,6 +79,57 @@ def _walk(root: Path, seed: int) -> None:
         assert ("Incomplete probe coverage" in err.getvalue()) == bool(status)
 
 
+def _aliases(root: Path, seed: int) -> None:
+    root.mkdir(parents=True)
+    db = root / "db"
+    target = pc.MODES[seed % len(pc.MODES)]
+    mode = "team" if target == "team-falsify" else "solo"
+    _arrange(root / "one", "positive", target)
+    _arrange(root / "two", "positive", target)
+    first = root / "one" / "summary.json"
+    second = root / "two" / "summary.json"
+    before = first.read_bytes()
+    valid = json.loads(before)
+    order = ["direct", "copied", "adjacent", "reused", "metadata", "missing", "lost", "wrong_id", "qualified"]
+    random.Random(seed).shuffle(order)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE runs(run_key TEXT, label TEXT, task TEXT, mode TEXT, reward REAL, path TEXT, run_id TEXT)")
+        conn.execute("INSERT INTO runs VALUES ('first','one','task',?,1,'one',NULL)", (mode,))
+        for fault in order:
+            conn.execute("DELETE FROM runs WHERE run_key='next'")
+            first.write_bytes(before)
+            second.write_bytes(before)
+            label, path, rid = "two", "two", None
+            if fault in ("adjacent", "lost", "qualified"):
+                path = "absent"
+            if fault in ("adjacent", "copied", "reused"):
+                label = "one"
+            if fault == "reused":
+                path = "one"
+            if fault == "copied":
+                path = str((root / "other" / "one").resolve())
+            if fault == "metadata":
+                second.write_text(json.dumps({**valid, "run_key":"unrelated"}))
+            if fault == "missing":
+                second.unlink()
+            if fault in ("wrong_id", "qualified"):
+                rid = "qualified"
+                second.write_text(json.dumps({**valid, "run_id":rid if fault == "qualified" else "wrong"}))
+            second_mode = mode if fault in ("missing", "lost") else target
+            conn.execute("INSERT INTO runs VALUES ('next',?,'task',?,1,?,?)", (label, second_mode, path, rid))
+            conn.commit()
+            data = report.build_report(db, runs_root=root)
+            coverage = data["by_task"]["overall"][target]["probe_coverage"]
+            valid_pair = fault in ("direct", "qualified")
+            assert data["probe_coverage_complete"] == valid_pair, (seed, fault)
+            assert data["probe_coverage_unresolved"] == (0 if valid_pair else 2 if fault == "reused" else 1)
+            assert coverage["reported"] == (2 if valid_pair else 0 if fault == "reused" else 1)
+            assert ("Could not attribute" in report.render_html(data)) != valid_pair
+            assert ("Could not attribute" in report._markdown(data)) != valid_pair
+            assert data["run_count"] == 2 and first.read_bytes() == before
+
+
 def simulate(root: Path) -> None:
     for seed in SEEDS:
         _walk(root / str(seed), seed)
+        _aliases(root / f"claim-{seed}", seed)

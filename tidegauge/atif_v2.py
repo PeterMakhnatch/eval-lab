@@ -6,7 +6,7 @@ import math
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -468,7 +468,10 @@ def _finish(doc: Document) -> None:
         settled.update(active)
 
 
-def read_stream(stream: BinaryIO) -> Document:
+Observer = Callable[[Row, list[Message]], None]
+
+
+def read_stream(stream: BinaryIO, *, observe: Observer | None = None) -> Document:
     digest = hashlib.sha256()
     total = 0
     doc = None
@@ -486,10 +489,13 @@ def read_stream(stream: BinaryIO) -> Document:
         except (ValueError, RecursionError, OverflowError) as error:
             raise Invalid("incomplete or invalid JSON line") from error
         _require(isinstance(record, dict), "invalid record")
+        start = len(doc.messages) if observe is not None and doc is not None else 0
         if doc is None:
             doc = _header(record)
         else:
             _record(doc, record)
+        if observe is not None:
+            observe(record, doc.messages[start:])
     else:
         raise Invalid("too many records")
     if doc is None:
@@ -499,11 +505,11 @@ def read_stream(stream: BinaryIO) -> Document:
     return doc
 
 
-def read_document(path: Path) -> Document:
+def read_document(path: Path, *, observe: Observer | None = None) -> Document:
     with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
         before = os.fstat(handle.fileno())
         _require(stat.S_ISREG(before.st_mode) and before.st_size <= MAX_BYTES, "unsupported file")
-        doc = read_stream(handle)
+        doc = read_stream(handle, observe=observe)
         after = os.fstat(handle.fileno())
         _require((before.st_mtime_ns, before.st_size) == (after.st_mtime_ns, after.st_size), "file changed")
         return doc

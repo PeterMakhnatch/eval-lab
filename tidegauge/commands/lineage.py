@@ -3,12 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter, defaultdict
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from tidegauge import atif_v2 as v2
-from tidegauge import load
+from tidegauge import load, receipt_timing
 from tidegauge.atif import read_trajectory
 from tidegauge.model import Problem, Trial
 
@@ -30,7 +31,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", nargs="?", type=Path, help="Harbor job, trial or ATIF v2 trajectory file")
     parser.add_argument("--demo", action="store_true", help="compare a fresh review with a copied review after cancellation")
     parser.add_argument("--json", action="store_true", help="print counts and source hashes without messages or tool inputs")
-    parser.add_argument("--strict", action="store_true", help="exit 1 if any trial requires inspection")
+    parser.add_argument("--timing", action="store_true", help="compare inbox receipts with each recipient's last push"
+                        " in Eval Lab coordination exports only")
+    parser.add_argument("--strict", action="store_true", help="exit 1 on inspection flags or unknown requested timing")
 
 
 def _details(doc: v2.Document) -> Row:
@@ -50,9 +53,9 @@ def _details(doc: v2.Document) -> Row:
                 failed_roots=sum(n.status == "failed" for n in roots), unknown_records=doc.unknown)
 
 
-def _document(path: Path) -> tuple[Row, v2.Document | None]:
+def _document(path: Path, *, observe: v2.Observer | None = None) -> tuple[Row, v2.Document | None]:
     try:
-        doc = v2.read_document(path)
+        doc = v2.read_document(path, observe=observe)
     except v2.Invalid as error:
         return {"problem": str(error)}, None
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
@@ -60,7 +63,7 @@ def _document(path: Path) -> tuple[Row, v2.Document | None]:
     return _details(doc), doc
 
 
-def _seat(trial: Trial, seat: str | None) -> tuple[Row, v2.Document | None]:
+def _seat(trial: Trial, seat: str | None, *, observe: v2.Observer | None = None) -> tuple[Row, v2.Document | None]:
     if seat is not None and (not load.SEAT_NAME.fullmatch(seat) or seat in (".", "..")):
         return {"problem": "invalid seat"}, None
     parent = trial.path if seat is None else trial.path / "seats" / seat
@@ -73,7 +76,7 @@ def _seat(trial: Trial, seat: str | None) -> tuple[Row, v2.Document | None]:
     if any(p.is_symlink() for p in (v1, native, events)):
         return {"problem": "symlink in evidence"}, None
     if native.is_file():
-        info, doc = _document(native)
+        info, doc = _document(native, observe=observe)
         info.update(v1_also_present=v1.is_file(), events_present=events.is_file())
         return info, doc
     legacy = read_trajectory(parent)
@@ -150,12 +153,16 @@ def _flags(row: Row) -> list[str]:
     return result
 
 
-def _trial(trial: Trial) -> Row:
+def _trial(trial: Trial, *, timing: bool = False) -> Row:
+    tracker = receipt_timing.Tracker(trial) if timing else None
     seats, docs = {}, {}
     nodes = references = 0
     for name in trial.seats or (None,):
         key = name or "single"
-        data, doc = _seat(trial, name)
+        observe = partial(tracker.record, key) if tracker and not tracker.reason else None
+        data, doc = _seat(trial, name, observe=observe)
+        if tracker and not tracker.reason and (data.get("v1_also_present") or data.get("events_present")):
+            tracker.reason = "ambiguous_trace"
         if doc is not None:
             nodes += len(doc.nodes)
             references += len(doc.messages)
@@ -180,17 +187,23 @@ def _trial(trial: Trial) -> Row:
         data["flags"] = _flags(data)
     links = _links(docs)
     flagged = bool(trial.roster_issues or any(row["flags"] for row in seats.values()))
-    return dict(trial=trial.trial_name, task=trial.task_name, reward=trial.reward, reward_valid=trial.valid,
-                seats=seats, has_roster_issue=bool(trial.roster_issues), messages=links, inspect=flagged)
+    result = dict(trial=trial.trial_name, task=trial.task_name, reward=trial.reward, reward_valid=trial.valid,
+                  seats=seats, has_roster_issue=bool(trial.roster_issues), messages=links, inspect=flagged)
+    if tracker:
+        result["timing"] = tracker.finish(docs, links)
+    return result
 
 
-def inspect(path: Path) -> Row:
+def inspect(path: Path, *, timing: bool = False) -> Row:
     if path.is_symlink() or ".." in path.parts:
         raise ValueError("use a real file or directory without traversal")
     if path.is_file():
         data, _ = _document(path)
         data["flags"] = _flags(data)
-        return dict(schema="tidegauge.lineage.v1", document=data, inspect=bool(data["flags"]), limitation=LIMIT)
+        single = dict(schema="tidegauge.lineage.v1", document=data, inspect=bool(data["flags"]), limitation=LIMIT)
+        if timing:
+            single["timing"] = receipt_timing.unknown("trial_required")
+        return single
     if not path.is_dir():
         raise ValueError("missing Harbor directory or trajectory file")
     trials, problems, documents = [], 0, 0
@@ -203,13 +216,16 @@ def inspect(path: Path) -> Row:
             documents += max(1, len(item.seats))
             if len(trials) >= MAX_TRIALS or documents > MAX_DOCUMENTS:
                 raise ValueError("too many trials or seats")
-            trials.append(_trial(item))
+            trials.append(_trial(item, timing=timing))
     if not trials and not problems:
         raise ValueError("no Harbor trials found")
     flagged = sum(t["inspect"] for t in trials)
     positive = sum(t["inspect"] and t["reward_valid"] and t["reward"] is not None and t["reward"] > 0 for t in trials)
-    return dict(schema="tidegauge.lineage.v1", trials=trials, problems=problems, inspect=bool(flagged or problems),
-                flagged=flagged, flagged_positive=positive, limitation=LIMIT)
+    report = dict(schema="tidegauge.lineage.v1", trials=trials, problems=problems, inspect=bool(flagged or problems),
+                  flagged=flagged, flagged_positive=positive, limitation=LIMIT)
+    if timing:
+        report["timing"] = receipt_timing.aggregate(trials, problems)
+    return report
 
 
 def _line(data: Row) -> str:
@@ -220,15 +236,40 @@ def _line(data: Row) -> str:
             f"retries {data.get('retries', '?')}   copied {data.get('copied_steps', '?')}   {tags}")
 
 
+def _timing(row: Row) -> str:
+    if "counts" not in row:
+        return "Receipt timing unknown (" + row.get("reason", "no verified trials") + ")"
+    counts = row["counts"]
+    return (f"Sent before recipient's last push   received before {counts['receipt_before_last_push']}   "
+            f"received later {counts['receipt_after_last_push']}   no receipt {counts['missing_receipt']}\n"
+            f"Sent after recipient's last push {counts['send_after_last_push']}   "
+            f"of these without a receipt {row['outstanding_after_last_push']}\n"
+            f"Sent to recipients with no observed push {counts['no_observed_push']}")
+
+
 def _text(report: Row) -> str:
     if "document" in report:
-        return _line(report["document"]) + "\n" + LIMIT
+        extra = "\n" + _timing(report["timing"]) if "timing" in report else ""
+        return _line(report["document"]) + extra + "\n" + LIMIT
     lines = ["Scripted Harbor example" if report.get("demo") else "Harbor trajectory evidence"]
     for trial in report["trials"]:
         name = ascii(trial.get("example", trial["trial"]))
         lines.append(f"{name}   saved reward {trial['reward']}   matched read references {trial['messages']['matched']}")
         for seat, data in trial["seats"].items():
             lines.append(f"  {ascii(seat)}   {_line(data)}")
+        if "timing" in trial:
+            lines.append(_timing(trial["timing"]))
+    if "timing" in report:
+        aggregate = report["timing"]
+        if len(report["trials"]) != 1 or report["problems"]:
+            lines.append(f"Receipt timing across {aggregate['observed_trials']} trials   "
+                         f"unknown sources {aggregate['unknown_sources']}")
+            if aggregate["observed_trials"]:
+                lines.append(_timing(aggregate))
+                gap = aggregate["without_receipt_at_last_push"]
+                lines.append(f"No receipt by the last push   {gap['sends']} messages in {gap['trials']} trials"
+                             f"   {gap['positive_sends']} in {gap['positive_trials']} trials with positive rewards")
+        lines.append(receipt_timing.LIMIT)
     lines.append(f"Inspect {report['flagged']} trials, including {report['flagged_positive']} with positive rewards.")
     lines.append(f"Unreadable or unfinished trials {report['problems']}. Saved scores are unchanged.")
     return "\n".join([*lines, LIMIT])
@@ -242,11 +283,12 @@ def run(args: argparse.Namespace) -> int:
 
         with TemporaryDirectory(prefix="lineage-") as raw:
             write(Path(raw))
-            report = inspect(Path(raw))
+            report = inspect(Path(raw), timing=args.timing)
             report["demo"] = True
             for trial in report["trials"]:
                 trial["example"] = "copied review" if trial["inspect"] else "fresh review"
     else:
-        report = inspect(args.path)
+        report = inspect(args.path, timing=args.timing)
     print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _text(report))
-    return int(args.strict and report["inspect"])
+    uncertain = args.timing and report["timing"]["status"] != "observed"
+    return int(args.strict and (report["inspect"] or uncertain))

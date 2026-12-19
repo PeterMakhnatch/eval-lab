@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -194,6 +195,22 @@ def unlisted_seat_logs(trial_dir: Path, seats: tuple[str, ...]) -> tuple[str, ..
         return None
     assert found.isdisjoint(roster)
     return tuple(sorted(found))
+
+
+def coordination_result(trial_dir: Path) -> Mapping[str, Any]:
+    from tidegauge import atif_v2 as v2
+
+    limit = 1 << 20
+    path = trial_dir / "result.json"
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        before = os.fstat(f.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise ValueError("unsupported projection result")
+        raw = f.read(limit + 1)
+        after = os.fstat(f.fileno())
+        if len(raw) != before.st_size or before.st_mtime_ns != after.st_mtime_ns:
+            raise ValueError("projection result changed")
+    return _mapping(json.loads(raw, object_pairs_hook=v2._fields, parse_constant=v2._constant))
 
 
 def read_trajectory(

@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from tidegauge import _lineage_demo as demo
+from tidegauge import _sim_receipt_timing, health, load
 from tidegauge import atif_v2 as v2
-from tidegauge import health, load
 from tidegauge.atif import read_trajectory
 from tidegauge.commands import context, lineage
 
@@ -438,3 +438,4 @@ def run_checks(seed: int, root: Path) -> None:
     _agent_system(rng, root / "aliases")
     _sessions(rng, root / "sessions")
     _lifecycle(rng, root / "lifecycle")
+    _sim_receipt_timing.run_checks(rng, root / "receipt-timing")

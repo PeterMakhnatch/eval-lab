@@ -66,9 +66,9 @@ class MidgameAgent(BaseAgent):
 
     def begin(self, instruction: str, folder: Path) -> tuple[Record, Branch | None, int]:
         session = str(uuid.uuid4())
-        if not self.resume:
+        start = json.loads((folder / START_FILE).read_text()) if self.resume else {"step": 0}
+        if start["step"] == 0:
             return Record(session, [first_message(instruction)], 0), None, 0
-        start = json.loads((folder / START_FILE).read_text())
         assert start["history"][0] == first_message(instruction), "the saved chat has another task"
         saved = session_file(start["session"])
         if not saved.exists():

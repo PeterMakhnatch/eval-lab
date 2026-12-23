@@ -20,16 +20,17 @@ def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
     config, changed = IMAGE_LINE.subn(f'docker_image = "{image}"', text)
     assert changed == 1, f"{task.name} needs exactly one docker_image line"
     (state / "task.toml").write_text(config)
+    start = {"step": step}
     if 1 <= step < len(record["calls"]):
-        start = {
-            "step": step,
+        start |= {
             "session": record["session"],
             "message": record["calls"][step - 1]["message"],
             "next_input_tokens": record["calls"][step]["input_tokens"],
             "history": record["history"][: 2 * step + 1],
         }
-        (state / "environment" / START_FILE).write_text(json.dumps(start, ensure_ascii=False))
         shutil.copyfile(trial / "agent" / CHAT_FILE, state / "environment" / CHAT_FILE)
+    if step < len(record["calls"]):
+        (state / "environment" / START_FILE).write_text(json.dumps(start, ensure_ascii=False))
     return state
 
 

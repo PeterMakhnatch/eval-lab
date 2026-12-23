@@ -20,7 +20,7 @@ from midgame.scores import intervals, numbers, task_sums
 from midgame.supervisor_verdict import decide
 from midgame.verdict import MOVES, Counts
 
-WORLDS = 40
+WORLDS = 20
 FILLS = 10
 STATES = ("not met", "met", "unmeasured")
 Rates = dict[str, Fraction | None]

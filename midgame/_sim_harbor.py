@@ -33,6 +33,7 @@ SECRETS = (
     "AKIAABCDEFGHIJKL",
 )
 SECRETS += ("run__ghp_abcdefgh1234", "x=sk-abcdefgh12345", "C:\\Users\\x", "someuser__run")
+SECRETS += ("run__sk-abcdefgh12345", "Zsk-abcdefghij0123456789")
 SECRETS += ("ghp_abcdefgh1234", "0123456789abcdef0123456789abcdef01234567", "someuser")
 TOKENS = (100_000, 60_000, 9_000)
 

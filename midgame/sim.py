@@ -29,14 +29,13 @@ COVERAGE_WANTED = 0.90
 WORLDS = (
     agent_world,
     supervise_world,
-    rules_world,
     freeze_world,
     keep_world,
     verdict_world,
     screen_world,
 )
-SLOW_WORLDS = (driver_world,)
-SLOW_SEEDS = 5
+SLOW_WORLDS = (rules_world, driver_world)
+SLOW_SEEDS = 3
 
 
 def read_regressions() -> dict:

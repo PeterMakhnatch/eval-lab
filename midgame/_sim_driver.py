@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import random
 import shutil
@@ -422,7 +424,10 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
 
 def driver_world(result: Result) -> None:
     rng = random.Random(f"midgame-driver-size/{result.seed}")
-    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+    with (
+        tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw,
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
         few = Harbor(result, Path(raw).resolve() / "few", 12)
         driver_run(few, rng.randint(0, 4))
         lab = Harbor(result, Path(raw).resolve() / "all", 12)

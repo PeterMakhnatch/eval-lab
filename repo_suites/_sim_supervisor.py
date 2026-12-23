@@ -62,6 +62,17 @@ code = s.run_alone(s.Job("job", (sys.executable, "-c", "import sys; sys.exit(int
 print(len(sent), len(calls), signal.getsignal(signal.SIGCHLD) is reap, flush=True)
 sys.exit(code)
 """
+LATE_STOP = """
+import os, sys
+from repo_suites import _supervisor as s
+number, entry, inner, job = int(sys.argv[1]), sys.argv[2], s._reap, s.Job("job", (sys.executable, "-c", ""))
+def reap(live, codes, *rest):
+    inner(live, codes, *rest)
+    if codes == {"job": 0} and number:
+        os.kill(os.getpid(), number)
+s._reap = reap
+sys.exit(s.run_alone(job, "rs-owned-") if entry == "alone" else s.run([job], "rs-owned-", 1)[1])
+"""
 SLEEPER = f"""
 import subprocess, sys, tempfile, time
 code, depth = sys.argv[1], int(sys.argv[2])
@@ -281,6 +292,8 @@ def _check_codes(case: tuple[int, int], world: _World, codes: Mapping[str, int],
             want = INCOMPLETE if _incomplete(world, name) else status if status >= 0 else 128 - status
         assert codes[name] == want, (case, name, codes[name], want)
     assert all(codes[name] == code for name, code, _ in reports), (case, reports)
+    stopped = [cut] if world.received else []
+    assert _supervisor.overall(codes, world.received) == max([*codes.values(), *stopped]), (case, "a stop did not give its exit code")
 
 
 def _check_world(root: Path, case: tuple[int, int], rng: random.Random) -> None:
@@ -395,6 +408,15 @@ def _check_reaper(root: Path, code: int) -> None:
     assert seen == (code, b"0 0 True\n", []), (SEEDS[0], "a SIGCHLD handler of the caller took a child or a signal was sent", seen)
 
 
+def _check_late_stop(root: Path, number: int, entry: str) -> None:
+    temp = root / "tmp"
+    temp.mkdir(parents=True)
+    host = subprocess.run([sys.executable, "-c", LATE_STOP, str(number), entry], env={**os.environ, "TMPDIR": str(temp)},
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DEADLINE_SECONDS, check=False)
+    seen = (host.returncode, sorted(path.name for path in temp.iterdir()))
+    assert seen == (128 + number if number else 0, []), (SEEDS[0], "a stop as the last job ended with success", number, entry, seen)
+
+
 def _read(stream: int, wanted: bytes | None, deadline: float) -> bool:
     seen = b""
     for _ in range(MAX_READS):
@@ -444,5 +466,8 @@ def run_dst(root: Path) -> None:
     rng = random.Random(SEEDS[0])
     _check_reaped()
     _check_reaper(root / "reaper", rng.choice((3, 7, 21)))
+    for entry in ("alone", "many"):
+        _check_late_stop(root / f"late-stop-{entry}", rng.choice(STOP_SIGNALS), entry)
+    _check_late_stop(root / "no-stop", 0, rng.choice(("alone", "many")))
     _check_stop(root / "stop", (rng.choice(STOP_SIGNALS),), signal.SIGCHLD.name, rng.randint(1, 3))
     _check_stop(root / "nohup", (signal.SIGHUP, signal.SIGTERM), signal.SIGHUP.name, rng.randint(1, 3))

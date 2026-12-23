@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, MutableMapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -253,18 +253,24 @@ def unremoved(codes: dict[str, int], left: Sequence[str]) -> dict[str, int]:
     return {name: (code or NOT_REMOVED) if name in left else code for name, code in codes.items()}
 
 
-def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | None = None) -> dict[str, int]:
+def overall(codes: Mapping[str, int], received: Sequence[int]) -> int:
+    assert codes and all(0 <= code <= 255 for code in codes.values()), codes
+    return max([*codes.values(), *(128 + number for number in received[:1])])
+
+
+def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | None = None) -> tuple[dict[str, int], int]:
     with _recorded_signals() as received:
         folder = TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
         try:
             codes = supervise(jobs, Path(folder.name).resolve(), workers, finished, REAL, received)
         finally:
             left = remove(folder, [job.name for job in jobs], REAL)
-    return unremoved(codes, left)
+    codes = unremoved(codes, left)
+    return codes, overall(codes, received)
 
 
 def run_alone(job: Job, prefix: str) -> int:
-    code = run([job], prefix, 1)[job.name]
+    _, code = run([job], prefix, 1)
     if code == TIMED_OUT or code > NOT_REMOVED:
         REAL.say(f"{job.name}: stopped with exit code {code}")
     return code

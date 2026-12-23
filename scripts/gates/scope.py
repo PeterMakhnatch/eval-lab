@@ -120,11 +120,13 @@ def simulate(names: Sequence[str], options: Sequence[str]) -> int:
         jobs.append(_supervisor.Job("scope.py", ("uv", "run", "--no-sync", "python", "scripts/gates/scope.py", "check"), True))
     workers = max(2, (os.cpu_count() or 4) // 2)
     print(f"gate: simulations (at most {workers} at the same time): {', '.join(job.name for job in jobs)}", flush=True)
-    codes = _supervisor.run(jobs, "rs-gate-", workers, _report)
-    failed = sorted(name for name, code in codes.items() if code)
+    codes, code = _supervisor.run(jobs, "rs-gate-", workers, _report)
+    failed = sorted(name for name, each in codes.items() if each)
     if failed:
         print(f"gate: failed or stopped: {', '.join(failed)}", file=sys.stderr)
-    return max(codes.values())
+    elif code:
+        print(f"gate: stopped with exit code {code} when all simulations had ended", file=sys.stderr)
+    return code
 
 
 SEEDS = (26122205, 26122206, 26122207)

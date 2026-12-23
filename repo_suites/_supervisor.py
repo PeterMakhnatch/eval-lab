@@ -7,21 +7,23 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Protocol
 
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT)
-OWNED = "REPO_SUITES_OWNED_TMPDIR"
-WITH_ENVIRONMENT = ("-A", "-E", "-ww") if sys.platform == "darwin" else ("axeww",)
+ENTRY = (sys.executable, "-m", "repo_suites._job")
 MAX_JOBS = 64
-MAX_SECONDS = 24 * 3600
 TICK_SECONDS = 0.05
-PS_SECONDS = 10.0
-FREEZE_ROUNDS = 16
+MAX_TICKS = int(24 * 3600 / TICK_SECONDS)
+STOP_SECONDS = 10.0
 REMOVE_ROUNDS = 100
 TIMED_OUT = 124
+NOT_STARTED = 125
+NOT_STOPPED = 126
+NOT_REMOVED = 127
 
 
 @dataclass(frozen=True)
@@ -30,17 +32,81 @@ class Job:
     argv: tuple[str, ...]
 
 
+class Child(Protocol):
+    def poll(self) -> int | None: ...
+
+    def kill_group(self) -> None: ...
+
+    def wait(self, seconds: float) -> int | None: ...
+
+
+class System(Protocol):
+    def now(self) -> float: ...
+
+    def sleep(self, seconds: float) -> None: ...
+
+    def start(self, argv: Sequence[str], folder: Path, log: Path | None) -> Child: ...
+
+    def say(self, text: str) -> None: ...
+
+
+class Folder(Protocol):
+    name: str
+
+    def cleanup(self) -> None: ...
+
+
 Finished = Callable[[Job, int, float, Path], None]
+Live = dict[str, tuple[Job, Child, float]]
 
 
-def active() -> bool:
-    owned = os.environ.get(OWNED)
-    return owned is not None and owned == os.environ.get("TMPDIR")
+class Process:
+    def __init__(self, child: subprocess.Popen[bytes]) -> None:
+        assert child.pid > 1
+        self._child = child
+
+    def poll(self) -> int | None:
+        return self._child.poll()
+
+    def kill_group(self) -> None:
+        if self._child.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self._child.pid, signal.SIGKILL)
+
+    def wait(self, seconds: float) -> int | None:
+        assert seconds >= 0
+        try:
+            return self._child.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            return None
 
 
-def _say(text: str) -> None:
-    with contextlib.suppress(OSError):
-        print(text, file=sys.stderr)
+class _Real:
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def start(self, argv: Sequence[str], folder: Path, log: Path | None) -> Child:
+        folder.mkdir()
+        env = {**os.environ, "TMPDIR": str(folder)}
+        with contextlib.ExitStack() as opened:
+            stream = None if log is None else opened.enter_context(log.open("wb"))
+            return Process(subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream,
+                                            start_new_session=True))
+
+    def say(self, text: str) -> None:
+        with contextlib.suppress(OSError):
+            print(text, file=sys.stderr)
+
+
+REAL = _Real()
+
+
+def simulation(name: str, module: str, function: str, arguments: Sequence[str]) -> Job:
+    return Job(name, (*ENTRY, module, function, *arguments))
 
 
 @contextlib.contextmanager
@@ -54,109 +120,97 @@ def _recorded_signals() -> Iterator[list[int]]:
         yield received
 
 
-@contextlib.contextmanager
-def _owned_folder(prefix: str) -> Iterator[Path]:
-    folder = TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
-    try:
-        yield Path(folder.name).resolve()
-    finally:
-        for _ in range(REMOVE_ROUNDS):
-            folder.cleanup()
-            if not os.path.lexists(folder.name):
-                break
-            time.sleep(TICK_SECONDS)
-        else:
-            _say(f"{folder.name}: could not be removed")
+def end(child: subprocess.Popen[bytes]) -> bool:
+    process = Process(child)
+    process.kill_group()
+    return process.wait(STOP_SECONDS) is not None
 
 
-def _processes(options: Sequence[str], columns: str) -> list[str]:
-    try:
-        return subprocess.run(["ps", *options, "-o", columns], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=PS_SECONDS, check=True).stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):
-        return []
+def _reap(live: Live, codes: dict[str, int], root: Path, finished: Finished | None, system: System) -> None:
+    for name, (job, child, started) in list(live.items()):
+        code = child.poll()
+        if code is None:
+            continue
+        del live[name]
+        codes[name] = code if code >= 0 else 128 - code
+        if finished is not None:
+            finished(job, codes[name], system.now() - started, root / f"{name}.log")
 
 
-def family(roots: Iterable[int], owned: Path | None = None) -> dict[int, int]:
-    groups = {pid: pid for pid in roots}
-    if owned is not None:
-        mark = f" {OWNED}={owned}/"
-        marked = [line.split(None, 2) for line in _processes(WITH_ENVIRONMENT, "pid=,pgid=,args=") if mark in line]
-        groups.update({int(pid): int(group) for pid, group, _ in marked})
-    rows = [[int(field) for field in line.split()] for line in _processes(("-A",), "pid=,ppid=,pgid=")] if groups else []
-    for _ in rows:
-        found = {pid: group for pid, parent, group in rows if parent in groups and pid not in groups}
-        if not found:
-            break
-        groups.update(found)
-    assert os.getpid() not in groups and os.getpgrp() not in groups.values()
-    return groups
+def _launch(waiting: list[Job], live: Live, codes: dict[str, int], root: Path, room: int, captured: bool, system: System) -> None:
+    for _ in range(min(len(waiting), max(0, room))):
+        job = waiting.pop(0)
+        try:
+            child = system.start(job.argv, root / job.name, root / f"{job.name}.log" if captured else None)
+        except OSError:
+            codes[job.name] = NOT_STARTED
+            system.say(f"{job.name}: could not be started")
+            continue
+        live[job.name] = (job, child, system.now())
 
 
-def signal_groups(groups: Iterable[int], number: signal.Signals) -> None:
-    for group in groups:
-        assert group > 1
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(group, number)
+def _stop(live: Live, system: System) -> list[str]:
+    for _, child, _ in live.values():
+        child.kill_group()
+    deadline = system.now() + STOP_SECONDS
+    unstopped = [name for name, (_, child, _) in live.items() if child.wait(max(0.0, deadline - system.now())) is None]
+    for name in unstopped:
+        system.say(f"{name}: could not be stopped in {STOP_SECONDS:.0f} s")
+    return unstopped
 
 
-def freeze(roots: Sequence[int], owned: Path | None = None) -> list[int]:
-    frozen: list[int] = []
-    for _ in range(FREEZE_ROUNDS):
-        fresh = [group for group in dict.fromkeys(family(roots, owned).values()) if group not in frozen]
-        if not fresh:
-            break
-        signal_groups(fresh, signal.SIGSTOP)
-        frozen.extend(fresh)
-    return frozen
-
-
-def stop(children: Sequence[subprocess.Popen[bytes]], owned: Path) -> None:
-    frozen = freeze([child.pid for child in children if child.poll() is None], owned)
-    signal_groups(reversed(frozen), signal.SIGKILL)
-    for child in children:
-        child.wait(timeout=PS_SECONDS)
-
-
-def _start(job: Job, root: Path, captured: bool) -> subprocess.Popen[bytes]:
-    folder = root / job.name
-    folder.mkdir()
-    env = {**os.environ, "TMPDIR": str(folder), OWNED: str(folder)}
-    with (root / f"{job.name}.log").open("wb") as log:
-        return subprocess.Popen(job.argv, env=env, stdin=subprocess.DEVNULL, stdout=log if captured else None,
-                                stderr=log if captured else None, start_new_session=True)
-
-
-def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | None = None) -> dict[str, int]:
-    assert 0 < len(jobs) <= MAX_JOBS and len({job.name for job in jobs}) == len(jobs) and workers > 0
+def supervise(jobs: Sequence[Job], root: Path, workers: int, finished: Finished | None, system: System,
+              received: Sequence[int], ticks: int = MAX_TICKS) -> dict[str, int]:
+    names = [job.name for job in jobs]
+    assert 0 < len(names) <= MAX_JOBS and len(set(names)) == len(names) and workers > 0 and ticks > 0
+    assert all(name == os.path.basename(name) and name.strip(".") for name in names), names
     waiting = list(jobs)
     codes: dict[str, int] = {}
-    live: dict[str, tuple[Job, subprocess.Popen[bytes], float]] = {}
-    with _recorded_signals() as received, _owned_folder(prefix) as root:
-        try:
-            for _ in range(int(MAX_SECONDS / TICK_SECONDS)):
-                for name, (job, child, started) in list(live.items()):
-                    if (code := child.poll()) is not None:
-                        codes[name] = code if code >= 0 else 128 - code
-                        del live[name]
-                        if finished is not None:
-                            finished(job, codes[name], time.monotonic() - started, root / f"{name}.log")
-                if received or not (waiting or live):
-                    break
-                while waiting and len(live) < workers:
-                    job = waiting.pop(0)
-                    live[job.name] = (job, _start(job, root, finished is not None), time.monotonic())
-                time.sleep(TICK_SECONDS)
-        finally:
-            stop([child for _, child, _ in live.values()], root)
+    live: Live = {}
+    try:
+        for _ in range(ticks):
+            _reap(live, codes, root, finished, system)
+            if received or not (waiting or live):
+                break
+            _launch(waiting, live, codes, root, workers - len(live), finished is not None, system)
+            system.sleep(TICK_SECONDS)
+    finally:
+        unstopped = _stop(live, system)
     cut = 128 + received[0] if received else TIMED_OUT
-    codes.update({job.name: cut for job in (*waiting, *(job for job, _, _ in live.values()))})
-    assert set(codes) == {job.name for job in jobs}
+    codes.update({job.name: cut for job in waiting})
+    codes.update({name: NOT_STOPPED if name in unstopped else cut for name in live})
+    assert set(codes) == set(names) and all(codes[name] for name in (*live, *(job.name for job in waiting)))
     return codes
 
 
-def run_alone(name: str, argv: Sequence[str], prefix: str) -> int:
-    code = run([Job(name, tuple(argv))], prefix, 1)[name]
-    if code >= TIMED_OUT:
-        _say(f"{name}: stopped with exit code {code}")
+def remove(folder: Folder, names: Sequence[str], system: System) -> list[str]:
+    for _ in range(REMOVE_ROUNDS):
+        folder.cleanup()
+        if not os.path.lexists(folder.name):
+            return []
+        system.sleep(TICK_SECONDS)
+    left = [name for name in names if os.path.lexists(os.path.join(folder.name, name))] or list(names)
+    system.say(f"{folder.name}: could not be removed, it holds the temporary files of: {', '.join(left)}")
+    return left
+
+
+def unremoved(codes: dict[str, int], left: Sequence[str]) -> dict[str, int]:
+    assert set(left) <= set(codes)
+    return {name: (code or NOT_REMOVED) if name in left else code for name, code in codes.items()}
+
+
+def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | None = None) -> dict[str, int]:
+    with _recorded_signals() as received:
+        folder = TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
+        try:
+            codes = supervise(jobs, Path(folder.name).resolve(), workers, finished, REAL, received)
+        finally:
+            left = remove(folder, [job.name for job in jobs], REAL)
+    return unremoved(codes, left)
+
+
+def run_alone(job: Job, prefix: str) -> int:
+    code = run([job], prefix, 1)[job.name]
+    if code == TIMED_OUT or code > NOT_REMOVED:
+        REAL.say(f"{job.name}: stopped with exit code {code}")
     return code

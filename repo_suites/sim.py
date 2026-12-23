@@ -537,10 +537,6 @@ def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[
     return failures
 
 
-def _check_patching_platform(root: Path) -> list[dict[str, Any]]:
-    return [*check_platform(root, _guard), *_check_unregistered_platform(root / "unregistered")]
-
-
 def _run(
     pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int], tasks: Sequence[str] | None = None,
 ) -> Outcome:
@@ -562,15 +558,12 @@ def _run(
         failures.extend(found)
         faults += count
     assert all(future.done() for future in (*modes, *pending))
-    failures.extend(_check_patching_platform(root))
+    failures.extend([*check_platform(root, _guard), *_check_unregistered_platform(root / "unregistered")])
     return failures, faults
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
-    seeds, tasks = _options(args)
-    if not _supervisor.active():
-        return _supervisor.run_alone("sim", (sys.executable, "-m", "repo_suites", "sim", *args), "rs-sim-")
+def replay(argv: Sequence[str]) -> int:
+    seeds, tasks = _options(argv)
     workers = min(8, os.cpu_count() or 4)
     with tempfile.TemporaryDirectory(prefix="rs-sim-") as raw, ThreadPoolExecutor(max_workers=workers) as pool:
         try:
@@ -593,6 +586,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "0 findings; silent and solo modes passed."
     )
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    _options(args)
+    return _supervisor.run_alone(_supervisor.simulation("sim", f"{__package__}.sim", "replay", args), "rs-sim-")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 - Use [TigerStyle](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md). Assert preconditions, postconditions, and invariants. Bound loops and queues. Prefer simple control flow. New functions must have at most 70 lines.
 - Use the standard library or small in-repo code. Keep essential native and service dependencies. Get Peter's approval before adding a dependency. Keep hashes locked and apply the release-age delay.
 - No documentation directories, repository skill directories, or nested agent instructions. This file is the only agent-facing instruction file.
-- Put new systems and infrastructure in top-level packages in this repository, never in new repositories. When you add a root, update the placement list, and add the simulation of a new package as one line of `SIMULATIONS` in `scripts/gates/scope.py`. The gate refuses a change in a package without that line.
+- Put new systems and infrastructure in top-level packages in this repository, never in new repositories. When you add a root, update the placement list, and add the simulation of a new package as one line of `SIMULATIONS` in `scripts/gates/scope.py`: a module that has `main(argv) -> int`, and its arguments. The gate refuses a change in a package without that line.
 - Use Python for application code, adapters, verifiers, and first-party task authoring. Shell, SQL, Dockerfiles, and configuration are allowed.
 
 ## Change and land
@@ -21,7 +21,7 @@
    - When a core module or the recorded seeds of `repo_suites/` changed (`SUITE_CORE` in the same file), or a suite file that belongs to no task: `sim` instead of `sim --fast` (all tasks, seeds 3 and 17 and every recorded seed), and the simulation of the gate itself.
    - When `pyproject.toml`, `scripts/gate` or `scripts/gates/scope.py` changed, when your branch and `origin/main` have no common commit in this checkout, or with `scripts/gate --full`: all of this, for every package.
 
-   The gate does not check `src/`, `library/`, `research/`, `tools/` or the task families in `muster/tasks/`. `coordkit` and `worldwatch` read that folder by path: after a change there, run `scripts/gate --full` and the family checks below. To stop a gate, send SIGTERM, SIGHUP or SIGINT: it then ends its simulations and removes their temporary files. SIGKILL leaves both behind.
+   The gate does not check `src/`, `library/`, `research/`, `tools/` or the task families in `muster/tasks/`. `coordkit` and `worldwatch` read that folder by path: after a change there, run `scripts/gate --full` and the family checks below. To stop a gate, send SIGTERM, SIGHUP or SIGINT: it then kills the process group of each simulation that it started and that still runs, removes their temporary files, and names each simulation that it could not stop or clean (exit code 126 or 127). The gate does not search for other processes, so a process that left such a group (a detached grandchild, for example a hub that a simulation starts in its own session) can survive a stop. SIGKILL leaves all of them behind.
 4. Commit only your changes, push your branch, open a GitHub PR (`gh pr create`), and merge via `gh pr merge --squash --delete-branch` (or run `make land` for serialized direct main push).
 
 On demand:

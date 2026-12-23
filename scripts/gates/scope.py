@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import os
 import random
 import signal
@@ -27,14 +28,14 @@ SIMULATIONS: dict[str, tuple[str, ...]] = {
     "campaign": ("campaign.sim check",),
     "coordkit": ("coordkit.sim check",),
     "seatcore": ("seatcore.sim check",),
-    "asyncode_harbor": ("asyncode_harbor sim",),
+    "asyncode_harbor": ("asyncode_harbor.cli sim",),
 }
 ALWAYS = "repo_suites"
 KNOWN = (ALWAYS, *SIMULATIONS)
 NOT_CHECKED = ("muster/tasks",)
 EVERYTHING = frozenset({"pyproject.toml", "scripts/gate", "scripts/gates/scope.py"})
 SUITE_CORE = frozenset({"repo_suites/sim_regressions.json", *(f"repo_suites/{name}.py" for name in (
-    "sim", "controls", "rt_hub", "rt_common", "rt_coord", "rt_verify", "builder", "spec", "docker_smoke", "runner", "_supervisor"))})
+    "sim", "controls", "rt_hub", "rt_common", "rt_coord", "rt_verify", "builder", "spec", "docker_smoke", "runner", "_supervisor", "_job"))})
 MAX_OUTPUT = 1 << 20
 USAGE = """usage: scope.py select [--full] < NUL_ENDED_PATHS   print the repo_suites options, then the packages to check
        scope.py run PACKAGES SUITE_OPTION...      run their simulations in parallel
@@ -102,7 +103,8 @@ def packages(root: Path, paths: set[str], full: bool) -> tuple[str, ...]:
 
 
 def _report(job: _supervisor.Job, code: int, seconds: float, log: Path) -> None:
-    with log.open("rb") as stream:
+    lines = ["gate: the output of this simulation could not be read"]
+    with contextlib.suppress(OSError), log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - MAX_OUTPUT))
         lines = stream.read().decode("utf-8", errors="replace").splitlines()
     print(f"gate: {job.name} {'passed' if code == 0 else f'FAILED with exit code {code}'} in {seconds:.0f} s", flush=True)
@@ -111,8 +113,9 @@ def _report(job: _supervisor.Job, code: int, seconds: float, log: Path) -> None:
 
 def simulate(names: Sequence[str], options: Sequence[str]) -> int:
     assert set(names) <= set(SIMULATIONS) and options, (names, options)
-    commands = [f"{ALWAYS} sim {' '.join(options)}", *(command for name in names for command in SIMULATIONS[name])]
-    jobs = [_supervisor.Job(command.split()[0], (sys.executable, "-m", *command.split())) for command in commands]
+    jobs = [_supervisor.simulation(ALWAYS, f"{ALWAYS}.sim", "replay", options)]
+    for module, *arguments in (command.split() for name in names for command in SIMULATIONS[name]):
+        jobs.append(_supervisor.simulation(module, module, "main", arguments))
     if "--full" in options:
         jobs.append(_supervisor.Job("scope.py", ("uv", "run", "--no-sync", "python", "scripts/gates/scope.py", "check")))
     workers = max(2, (os.cpu_count() or 4) // 2)
@@ -136,13 +139,21 @@ IMPORTS = (
 NEWCOMERS = ("caf\u00e9", "\u6a21\u62df", "new comer", "tab\tname", 'quo"te')
 MENTIONS = ("TEXT = 'import {0}'\n", "from . import {0}\n", "from .{0} import thing\n", "NAMES = ['-n', '{0}']\n")
 STUB = """import os, sys, tempfile, time
-line = " ".join(["NAME", *sys.argv[1:]])
-with open(os.environ["GATE_LOG"], "a") as log:
-    log.write(line + "\\n")
-if sys.argv[1] in ("check", "sim"):
-    tempfile.mkdtemp()
-time.sleep(3600 if line == os.environ["GATE_HANG"] else 0)
-raise SystemExit(5 if line == os.environ["GATE_FAULT"] else 0)
+
+
+def main(argv=None):
+    line = " ".join(["NAME", *(sys.argv[1:] if argv is None else argv)])
+    with open(os.environ["GATE_LOG"], "a") as log:
+        log.write(line + "\\n")
+    if argv is not None:
+        tempfile.mkdtemp()
+    time.sleep(60 if line == os.environ["GATE_HANG"] else 0)
+    return 5 if line == os.environ["GATE_FAULT"] else 0
+
+
+replay = main
+if __name__ == "__main__":
+    raise SystemExit(main())
 """
 UV = """#!/bin/sh
 if [ "$1 $2 $3" = "run --no-sync python" ] && [ "$5" != check ]; then shift 3; exec "$GATE_PYTHON" "$@"; fi
@@ -207,11 +218,11 @@ def _repository(root: Path, rng: random.Random) -> dict[str, tuple[str, ...]]:
 
     repo = root / "repo"
     users = _random_imports(repo, rng)
-    stubs = {"repo_suites/__main__.py": "repo_suites", "tools/check_tigerstyle_multiagent.py": "tigerstyle"}
+    stubs = {"repo_suites/__main__.py": ALWAYS, "repo_suites/sim.py": f"{ALWAYS} sim", "tools/check_tigerstyle_multiagent.py": "tigerstyle"}
     for module in (command.split()[0] for commands in SIMULATIONS.values() for command in commands):
-        stubs[f"{module.replace('.', '/')}.py" if "." in module else f"{module}/__main__.py"] = module
+        stubs[f"{module.replace('.', '/')}.py"] = module
     files = {path: STUB.replace("NAME", name) for path, name in stubs.items()}
-    for name in ("scripts/gate", "scripts/gates/scope.py", "repo_suites/_supervisor.py"):
+    for name in ("scripts/gate", "scripts/gates/scope.py", "repo_suites/_supervisor.py", "repo_suites/_job.py"):
         files[name] = (ROOT / name).read_text(encoding="utf-8")
     files[".gitignore"] = "__pycache__/\n"
     files["repo_suites/builder.py"] = "def suite_owners():\n    return {'suite_api': 'api-task', 'suite_api_v2': 'second-task'}\n"
@@ -232,10 +243,10 @@ def _gate(root: Path, play: Play) -> tuple[int, list[str], list[str], str]:
     temp.mkdir(exist_ok=True)
     log.write_text("", encoding="utf-8")
     env = {**git_env("gate", "gate@example.invalid"), "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(temp),
-           _supervisor.OWNED: str(root / "host"), "GATE_LOG": str(log), "GATE_PYTHON": sys.executable, "GATE_FAULT": play.fault, "GATE_HANG": play.hang}
+           "GATE_LOG": str(log), "GATE_PYTHON": sys.executable, "GATE_FAULT": play.fault, "GATE_HANG": play.hang}
     with output.open("wb") as stream:
         gate = subprocess.Popen(["bash", "scripts/gate", *play.args], cwd=root / "repo", env=env, stdin=subprocess.DEVNULL,
-                                stdout=stream, stderr=stream, start_new_session=True)
+                                stdout=stream, stderr=stream)
     try:
         for _ in range(int(GATE_SECONDS / TICK_SECONDS)):
             if gate.poll() is not None:
@@ -246,7 +257,8 @@ def _gate(root: Path, play: Play) -> tuple[int, list[str], list[str], str]:
             time.sleep(TICK_SECONDS)
         code = gate.wait(timeout=GATE_SECONDS)
     finally:
-        _supervisor.stop([gate], root)
+        gate.kill()
+        gate.wait(timeout=GATE_SECONDS)
     left = sorted(path.name for path in temp.iterdir())
     return code, log.read_text(encoding="utf-8").splitlines(), left, output.read_text(encoding="utf-8")[-2000:]
 
@@ -346,7 +358,7 @@ def main(argv: Sequence[str]) -> int:
     if command == "run" and len(rest) >= 2:
         return simulate(rest[0].split(), rest[1:])
     if argv == ["check"]:
-        return check() if _supervisor.active() else _supervisor.run_alone("scope.py", (sys.executable, __file__, "check"), "rs-gate-")
+        return check()
     print(USAGE, file=sys.stderr)
     return 2
 

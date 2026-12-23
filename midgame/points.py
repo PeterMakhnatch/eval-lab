@@ -85,6 +85,7 @@ def check_moment(trial: Path, task: Path, step: int, record: dict) -> str:
 
 
 def write_state(trial: Path, task: Path, step: int, out: Path, record: dict | None = None) -> Path:
+    refuse_excluded(task)
     record = read_record(trial) if record is None else record
     image = check_moment(trial, task, step, record)
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"

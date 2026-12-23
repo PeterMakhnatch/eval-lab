@@ -134,6 +134,7 @@ class Harbor:
             for agent in job["agents"]:
                 for _ in range(job["n_samples"]):
                     self.trial(folder, Path(task["path"]), agent, rate)
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / "config.json").write_text("{}")
         (folder / "result.json").write_text(json.dumps({"finished_at": START.isoformat()}))
 

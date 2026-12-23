@@ -34,6 +34,16 @@
    "seed": 1005,
    "invariant": "only_the_kept_image_stays",
    "found_with": "new seed: a final commit without an answer left its image"
+  },
+  {
+   "seed": 12430980995108100895,
+   "invariant": "the_world_ends",
+   "found_with": "hunt: a state of an excluded task read the record before the refusal"
+  },
+  {
+   "seed": 17846373425282271876,
+   "invariant": "the_world_ends",
+   "found_with": "hunt: a retry job whose only run left no folder"
   }
  ],
  "statistics": {

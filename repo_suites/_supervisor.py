@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -118,9 +118,14 @@ def simulation(name: str, module: str, function: str, arguments: Sequence[str]) 
     return Job(name, (*ENTRY, module, function, *arguments), True)
 
 
-def record_of(argument: str) -> Path:
+def take_record(argument: str, lists: Sequence[list[str]], environment: MutableMapping[str, str]) -> Path:
     record = Path(argument)
     assert record.is_absolute() and record.suffix == ".done", "the last argument must be the completion record that a supervisor gave"
+    for held in lists:
+        held[:] = [value for value in held if value != argument]
+    for key in [key for key, value in environment.items() if value == argument]:
+        del environment[key]
+    assert not any(argument in held for held in lists) and argument not in environment.values()
     return record
 
 

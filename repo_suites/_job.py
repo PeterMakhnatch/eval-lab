@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from collections.abc import Sequence
 
@@ -14,7 +15,7 @@ def main(argv: Sequence[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     module, function, *arguments, last = argv
-    record = _supervisor.record_of(last)
+    record = _supervisor.take_record(last, (sys.argv, sys.orig_argv), os.environ)
     code = getattr(importlib.import_module(module), function)(arguments)
     assert type(code) is int, (module, function, type(code).__name__)
     if code == 0:

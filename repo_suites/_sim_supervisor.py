@@ -84,6 +84,7 @@ EXITS = {("soft", "generation"): 1, ("soft", "seed"): 1, ("soft", "check"): 1, (
          ("soft", "options"): INCOMPLETE, ("soft", "first-import"): INCOMPLETE, ("abrupt", "check"): INCOMPLETE, ("abrupt", "seed"): INCOMPLETE}
 Trace = list[tuple[str, str, float]]
 PARTS = ("", ".log", ".done")
+SEEN = ("soft", "abrupt")
 
 
 @dataclass(frozen=True)
@@ -291,14 +292,37 @@ class _Quiet(_supervisor.Real):
         self.said.append(text)
 
 
+def write_seen_record(arguments: Sequence[str]) -> int:
+    root = os.path.dirname(os.environ["TMPDIR"])
+    for value in sorted({*arguments, *sys.argv, *sys.orig_argv, *os.environ.values()}):
+        if value.endswith(".done") and os.path.dirname(value) == root:
+            Path(value).write_bytes(COMPLETED)
+    if arguments == ["abrupt"]:
+        os._exit(0)
+    sys.exit(0)
+
+
 def _check_exits(root: Path) -> None:
     root.mkdir(parents=True)
     wanted = {f"{kind}-exit-in-{place}": code for (kind, place), code in EXITS.items()}
+    wanted.update({f"{kind}-exit-after-seen-record": INCOMPLETE for kind in SEEN})
     jobs = [Job(f"{kind}-exit-in-{place}", (sys.executable, "-c", EARLY_EXIT, place, kind), True) for kind, place in EXITS]
+    jobs += [_supervisor.simulation(f"{kind}-exit-after-seen-record", __name__, "write_seen_record", [kind]) for kind in SEEN]
     system = _Quiet()
     codes = _supervisor.supervise(jobs, root, 4, lambda *_: None, system, [], int(EXITS_SECONDS / TICK_SECONDS))
     early = [f"{name}: ended with exit code 0 and without its completion record" for name, code in wanted.items() if code == INCOMPLETE]
     assert codes == wanted and sorted(system.said) == sorted(early), (SEEDS[0], codes, system.said)
+
+
+def _check_hidden(case: tuple[int, int], rng: random.Random) -> None:
+    record = f"/rs-gate-{case[0]}/job-{case[1]}.done"
+    plain = [f"--option-{index}" for index in range(rng.randint(0, 4))]
+    lists = [rng.sample([*plain, *[record] * copies], len(plain) + copies) for copies in (rng.randint(0, 2), rng.randint(0, 2))]
+    environment = {f"NAME_{index}": rng.choice((record, f"{record}.log", "value")) for index in range(rng.randint(0, 4))}
+    kept = ([[value for value in held if value != record] for held in lists],
+            {key: value for key, value in environment.items() if value != record})
+    assert _supervisor.take_record(record, lists, environment) == Path(record), case
+    assert (lists, environment) == kept, (case, "the completion record stayed visible")
 
 
 def _check_removal(root: Path, case: tuple[int, int], rng: random.Random) -> None:
@@ -386,6 +410,7 @@ def run_dst(root: Path) -> None:
         for index in range(WORLDS):
             _check_world(root, (seed, index), rng)
             _check_removal(root, (seed, index), rng)
+            _check_hidden((seed, index), rng)
     _check_records(root)
     _check_exits(root / "exits")
     rng = random.Random(SEEDS[0])

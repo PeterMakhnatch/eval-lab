@@ -377,7 +377,7 @@ def main(argv: Sequence[str]) -> int:
     if command == "run" and len(rest) >= 2:
         return simulate(rest[0].split(), rest[1:])
     if command == "check" and len(rest) <= 1:
-        records = [_supervisor.record_of(argument) for argument in rest]
+        records = [_supervisor.take_record(argument, (sys.argv, sys.orig_argv), os.environ) for argument in rest]
         code = check()
         if records and code == 0:
             _supervisor.complete(records[0])

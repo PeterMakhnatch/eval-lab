@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Sequence
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,27 @@ def _read(path: Path) -> str:
     return raw.decode("utf-8")
 
 
+def matched(c: TaskContent, author: Submission, saved: Sequence[Path] | None = None) -> dict[str, str | int | bool]:
+    first, second = paths(c)
+    checked = _validate(author, [first], "author")
+    suffix = "\nFinal contract note:\n" + json.dumps(checked["note"])
+    base, lost_target = prep(c, "lost")
+    restored, rescue_target = prep(c, "rescue", checked)
+    if lost_target != [second] or rescue_target != [second] or restored != base + suffix:
+        raise ValueError("receiver prompts must differ only by the final contract note")
+    if saved is not None:
+        if len(saved) != 2:
+            raise ValueError("expected both saved receiver prompts")
+        for arm, path, expected in zip(("lost", "rescue"), saved, (base, restored), strict=True):
+            if _read(path) != expected:
+                raise ValueError(f"saved {arm} prompt differs from the reconstructed assignment")
+    shared, added = base.encode("utf-8"), suffix.encode("utf-8")
+    return {"task": c.name, "saved_prompts_verified": saved is not None,
+            "shared_bytes": len(shared), "added_bytes": len(added),
+            "lost_sha256": sha256(shared).hexdigest(), "rescue_sha256": sha256(shared + added).hexdigest(),
+            "note_suffix_sha256": sha256(added).hexdigest()}
+
+
 def _output(c: TaskContent, arm: str, author: Path | None, answer: Path | None) -> str:
     previous = None
     if arm in ("team", "rescue") or (arm == "lost" and answer is not None):
@@ -126,12 +148,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m repo_suites.rescue",
                                      description="Print an assignment or assemble answer JSON without running any code.")
     parser.add_argument("task", choices=NAMES)
-    parser.add_argument("arm", choices=ARMS, help="team sees note and source, rescue sees note, lost sees neither")
+    parser.add_argument("arm", choices=(*ARMS, "matched"),
+                        help="team sees note and source, rescue sees note, lost sees neither, matched prints prompt hashes")
+    parser.add_argument("--verify-prompts", nargs=2, type=Path, metavar=("LOST", "RESCUE"),
+                        help="with matched, compare saved UTF-8 prompts byte for byte, including trailing newlines")
     parser.add_argument("--author", type=Path, help="same author answer for team, rescue and assembling lost")
     parser.add_argument("--answer", type=Path, help="validate the arm's JSON answer and print the resulting candidate")
     args = parser.parse_args(argv)
     try:
-        print(_output(TASKS[args.task], args.arm, args.author, args.answer), end="")
+        c = TASKS[args.task]
+        if args.arm == "matched":
+            if args.author is None or args.answer is not None:
+                parser.error("matched requires --author and takes no --answer")
+            author = unpack(_read(args.author), paths(c)[:1], "author")
+            print(json.dumps(matched(c, author, args.verify_prompts), sort_keys=True))
+        else:
+            if args.verify_prompts is not None:
+                parser.error("--verify-prompts requires matched")
+            print(_output(c, args.arm, args.author, args.answer), end="")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     return 0

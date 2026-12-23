@@ -76,7 +76,9 @@ def _cli(c: TaskContent) -> None:
     with redirect_stdout(solo):
         assert rescue.main([c.name, "solo"]) == 0
     assert sha256(solo.getvalue().encode()).hexdigest() == SOLO_SHA256
-    for args in (["team"], ["rescue"], ["lost", "--answer", "reply"], ["solo", "--author", "input"]):
+    for args in (["team"], ["rescue"], ["lost", "--answer", "reply"], ["solo", "--author", "input"],
+                 ["matched"], ["matched", "--author", "input", "--answer", "reply"],
+                 ["lost", "--verify-prompts", "a", "b"]):
         output = StringIO()
         with redirect_stdout(output), redirect_stderr(StringIO()), patch.object(rescue, "_read") as read:
             try:
@@ -88,6 +90,53 @@ def _cli(c: TaskContent) -> None:
                 raise AssertionError(args)
 
 
+def _matched(c: TaskContent, root: Path, rng: random.Random) -> None:
+    first, second = rescue.paths(c)
+    source, marker = rng.randbytes(16).hex(), rng.randbytes(16).hex()
+    author = {"note": marker + '\n"Å"\nSynchronized teammate commit:\n', "files": {first: source}}
+    lost, _ = rescue.prep(c, "lost")
+    suffix = "\nFinal contract note:\n" + json.dumps(author["note"])
+    restored = lost + suffix
+    saved = [root / "lost", root / "rescue"]
+    receipt = rescue.matched(c, author)
+    assert receipt == {"task": c.name, "saved_prompts_verified": False,
+                       "shared_bytes": len(lost.encode()), "added_bytes": len(suffix.encode()),
+                       "lost_sha256": sha256(lost.encode()).hexdigest(),
+                       "rescue_sha256": sha256(restored.encode()).hexdigest(),
+                       "note_suffix_sha256": sha256(suffix.encode()).hexdigest()}
+    assert rescue.matched(c, {**author, "files": {first: "changed"}}) == receipt
+    changed = rescue.matched(c, {**author, "note": "different"})
+    assert changed["lost_sha256"] == receipt["lost_sha256"] and changed["rescue_sha256"] != receipt["rescue_sha256"]
+    raw = {root / "author": json.dumps(author), saved[0]: lost, saved[1]: restored}
+    args = [c.name, "matched", "--author", str(root / "author"), "--verify-prompts", *map(str, saved)]
+    output = StringIO()
+    with patch.object(rescue, "_read", side_effect=raw.__getitem__), redirect_stdout(output):
+        assert rescue.main(args) == 0
+    assert source not in output.getvalue() and marker not in output.getvalue()
+    assert json.loads(output.getvalue()) == {**receipt, "saved_prompts_verified": True}
+    faults = [(restored, lost), (lost, restored + source), (lost, restored + "\n"), (lost, lost),
+              (lost + source, lost + source + suffix), (lost, restored.replace(marker, "other"))]
+    rng.shuffle(faults)
+    for index, (left, right) in enumerate(faults):
+        raw[saved[0]], raw[saved[1]] = left, right
+        output, error = StringIO(), StringIO()
+        with patch.object(rescue, "_read", side_effect=raw.__getitem__), redirect_stdout(output), redirect_stderr(error):
+            try:
+                rescue.main(args)
+            except SystemExit as exc:
+                assert exc.code == 2 and not output.getvalue()
+                assert source not in error.getvalue() and marker not in error.getvalue()
+            else:
+                raise AssertionError((c.name, index))
+    for bad in ((restored + source, [second]), (restored, [first]), (restored + "\n", [second])):
+        with patch.object(rescue, "prep", side_effect=[(lost, [second]), bad]):
+            try:
+                rescue.matched(c, author)
+            except ValueError:
+                continue
+            raise AssertionError((c.name, "prompt construction drift"))
+
+
 def simulate(root: Path) -> None:
     assert set(rescue.TASKS) == set(rescue.NAMES) and len(rescue.TASKS) == 6
     _cli(rescue.TASKS["ledger-wire-agreement"])
@@ -96,3 +145,4 @@ def simulate(root: Path) -> None:
         for task in rng.sample(list(rescue.TASKS.values()), len(rescue.TASKS)):
             _controls(task, root, rng)
             _faults(task, rng)
+            _matched(task, root, random.Random(seed))

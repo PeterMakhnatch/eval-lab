@@ -58,6 +58,35 @@ These assignments use the coding problems from the Repo Suites Harbor packages. 
 The offline runner does not start a Harbor trial, stop a live process, or award credit for Git actions.
 Compare several matched runs before drawing conclusions about the effect of the note.
 
+### Check the handoff and swap teammates
+
+Save two receiver prompts for the same author. Verify that the only addition is the JSON-encoded contract note.
+
+```sh
+python3 -m repo_suites.rescue "$task" lost > lost.txt
+python3 -m repo_suites.rescue "$task" rescue --author author.json > rescue.txt
+python3 -m repo_suites.rescue "$task" matched --author author.json --verify-prompts lost.txt rescue.txt
+```
+
+The receipt contains lengths and hashes. It checks the saved files. It cannot prove delivery to a model or tell if the author put code inside the note.
+
+Now assemble two or more independent pairs using the same task and assignment. Keep each receiver's code fixed.
+The swap command runs every combination in the same offline Docker grader. Try the two built-in reference pairs first.
+
+```sh
+python3 -m repo_suites.rescue_swap ledger-wire-agreement --references
+python3 -m repo_suites.rescue_swap "$task" pair-a.json pair-b.json > swaps.json
+```
+
+Rows select the author's file. Columns select the receiver's file. Both start at 0 in argument order.
+The diagonal contains the original pairs. Each other cell replaces only the author.
+Look at `summary.receivers` for the exact substitutions that broke a passing pair.
+A missing score is unknown. A known failure still counts even when another substitution is unknown.
+The command accepts 2 to 8 pairs and runs up to 64 grades. It sends no model requests.
+Each pair needs a different author file. Compare `unique_receivers` to the number of pairs to spot repeated receiver code.
+Keep the original run records. Different tasks can share file paths. The candidate file alone cannot establish its task or assignment.
+Several cells reuse the same files. The comparison measures code compatibility. It does not ask receivers to adapt to a different note.
+
 ## Inspect saved runs offline
 
 Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.

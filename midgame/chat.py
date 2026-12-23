@@ -24,6 +24,11 @@ SAME_CONTEXT_ON_EVERY_MACHINE = {
 }
 
 
+def clean_env() -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key not in PARENT_KEYS}
+    return {**env, **SAME_CONTEXT_ON_EVERY_MACHINE}
+
+
 class ChatError(RuntimeError):
     pass
 
@@ -96,11 +101,10 @@ class ClaudeChat:
     async def open(self) -> None:
         assert self.process is None, "a chat opens once"
         EMPTY_DIR.mkdir(exist_ok=True)
-        env = {key: value for key, value in os.environ.items() if key not in PARENT_KEYS}
         self.process = await asyncio.create_subprocess_exec(
             *self.command(),
             cwd=EMPTY_DIR,
-            env={**env, **SAME_CONTEXT_ON_EVERY_MACHINE},
+            env=clean_env(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,

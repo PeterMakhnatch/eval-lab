@@ -10,6 +10,7 @@ from pathlib import Path
 from midgame._sim_agent import agent_world
 from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_stats import measure
+from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = tuple(range(1, 11))
@@ -19,6 +20,7 @@ REGRESSIONS_MAX = 100
 HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
+WORLDS = (agent_world, supervise_world)
 
 
 def read_regressions() -> dict:
@@ -34,10 +36,12 @@ def read_regressions() -> dict:
 def run_seed(seed: int) -> Result:
     assert 0 <= seed <= SEED_MAX
     result = Result(seed)
-    try:
-        agent_world(result)
-    except Exception as error:
-        result.require("agent_world", "the_world_ends", False, f"{type(error).__name__}: {error}")
+    for world in WORLDS:
+        try:
+            world(result)
+        except Exception as error:
+            text = f"{type(error).__name__}: {error}"
+            result.require(world.__name__, "the_world_ends", False, text)
     return result
 
 
@@ -79,7 +83,7 @@ def check() -> int:
         digests[seed] = digest(result)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted(set(FAULTS) - set(faults))
+    missing = sorted({*FAULTS, *JUDGE_FAULTS} - set(faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]

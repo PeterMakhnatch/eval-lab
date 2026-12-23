@@ -151,11 +151,10 @@ class Trial:
 
 
 class FakeProcess:
-    def __init__(self, trial: Trial) -> None:
-        self.trial = trial
+    def __init__(self, processes: list["FakeProcess"]) -> None:
         self.returncode: int | None = None
         self.ended = asyncio.Event()
-        trial.processes.append(self)
+        processes.append(self)
 
     def finish(self, code: int) -> None:
         if self.returncode is None:
@@ -173,7 +172,8 @@ class FakeProcess:
 
 class FakeDocker(FakeProcess):
     def __init__(self, trial: Trial, args: tuple[str, ...]) -> None:
-        super().__init__(trial)
+        super().__init__(trial.processes)
+        self.trial = trial
         self.args = args
 
     async def communicate(self) -> tuple[bytes, bytes]:
@@ -203,7 +203,8 @@ class FakeDocker(FakeProcess):
 
 class FakeClaude(FakeProcess):
     def __init__(self, trial: Trial, argv: tuple[str, ...], options: dict[str, Any]) -> None:
-        super().__init__(trial)
+        super().__init__(trial.processes)
+        self.trial = trial
         self.stdin = self.stdout = self
         self.lines: asyncio.Queue[bytes] = asyncio.Queue()
         self.flags = dict(zip(argv, argv[1:], strict=False))

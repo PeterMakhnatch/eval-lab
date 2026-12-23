@@ -73,6 +73,18 @@ python3 -m repo_suites.rescue "$task" matched --author author.json --verify-prom
 
 The receipt contains lengths and hashes. It checks the saved files. It cannot prove delivery to a model or tell if the author put code inside the note.
 
+Two authors can send the same note and write different code. To check the file used in each grade, pass both assembled candidates.
+
+```sh
+python3 -m repo_suites.rescue "$task" matched --author author.json \
+  --verify-prompts lost.txt rescue.txt --verify-candidates lost.json rescue.json
+```
+
+Both candidates must contain the author’s exact source. The receiver’s file can differ.
+Compare `lost_candidate_sha256` and `rescue_candidate_sha256` with the corresponding grader `patch` values.
+These digests cover each candidate’s file map. The saved prompts alone cannot establish which files were graded.
+The check cannot distinguish swapped arguments if both candidates have the same author. Keep the original grade records.
+
 Now assemble two or more independent pairs using the same task and assignment. Keep each receiver's code fixed.
 The swap command runs every combination in the same offline Docker grader. Try the two built-in reference pairs first.
 

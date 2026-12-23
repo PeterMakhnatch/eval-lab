@@ -105,7 +105,32 @@ def _read(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def matched(c: TaskContent, author: Submission, saved: Sequence[Path] | None = None) -> dict[str, str | int | bool]:
+def _file_digest(files: dict[str, str]) -> str:
+    return sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _candidates(c: TaskContent, files: dict[str, str], saved: Sequence[Path]) -> dict[str, str | int | bool]:
+    from . import rescue_grade
+
+    first, _ = paths(c)
+    assert set(files) == {first}
+    if len(saved) != 2:
+        raise ValueError("expected both assembled candidates")
+    receipt: dict[str, str | int | bool] = {"author_files_sha256": _file_digest(files)}
+    for arm, path in zip(("lost", "rescue"), saved, strict=True):
+        try:
+            candidate = rescue_grade.candidate(c, path)
+        except (OSError, ValueError, RecursionError):
+            raise ValueError(f"invalid assembled {arm} candidate") from None
+        if candidate[first] != files[first]:
+            raise ValueError(f"assembled {arm} candidate has a different author file")
+        receipt[f"{arm}_candidate_sha256"] = _file_digest(candidate)
+    receipt["saved_candidates_verified"] = True
+    return receipt
+
+
+def matched(c: TaskContent, author: Submission, saved: Sequence[Path] | None = None,
+            candidates: Sequence[Path] | None = None) -> dict[str, str | int | bool]:
     first, second = paths(c)
     checked = _validate(author, [first], "author")
     suffix = "\nFinal contract note:\n" + json.dumps(checked["note"])
@@ -120,7 +145,8 @@ def matched(c: TaskContent, author: Submission, saved: Sequence[Path] | None = N
             if _read(path) != expected:
                 raise ValueError(f"saved {arm} prompt differs from the reconstructed assignment")
     shared, added = base.encode("utf-8"), suffix.encode("utf-8")
-    return {"task": c.name, "saved_prompts_verified": saved is not None,
+    bound = _candidates(c, checked["files"], candidates) if candidates is not None else {}
+    return {**bound, "task": c.name, "saved_prompts_verified": saved is not None,
             "shared_bytes": len(shared), "added_bytes": len(added),
             "lost_sha256": sha256(shared).hexdigest(), "rescue_sha256": sha256(shared + added).hexdigest(),
             "note_suffix_sha256": sha256(added).hexdigest()}
@@ -152,6 +178,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="team sees note and source, rescue sees note, lost sees neither, matched prints prompt hashes")
     parser.add_argument("--verify-prompts", nargs=2, type=Path, metavar=("LOST", "RESCUE"),
                         help="with matched, compare saved UTF-8 prompts byte for byte, including trailing newlines")
+    parser.add_argument("--verify-candidates", type=Path, nargs=2, metavar=("LOST_JSON", "RESCUE_JSON"),
+                        help="with matched, check that both assembled candidates use the supplied author file")
     parser.add_argument("--author", type=Path, help="same author answer for team, rescue and assembling lost")
     parser.add_argument("--answer", type=Path, help="validate the arm's JSON answer and print the resulting candidate")
     args = parser.parse_args(argv)
@@ -161,10 +189,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.author is None or args.answer is not None:
                 parser.error("matched requires --author and takes no --answer")
             author = unpack(_read(args.author), paths(c)[:1], "author")
-            print(json.dumps(matched(c, author, args.verify_prompts), sort_keys=True))
+            receipt = matched(c, author, args.verify_prompts, args.verify_candidates)
+            print(json.dumps(receipt, sort_keys=True))
         else:
             if args.verify_prompts is not None:
                 parser.error("--verify-prompts requires matched")
+            if args.verify_candidates is not None:
+                parser.error("--verify-candidates requires matched")
             print(_output(c, args.arm, args.author, args.answer), end="")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

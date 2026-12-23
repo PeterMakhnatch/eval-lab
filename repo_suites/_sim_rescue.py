@@ -78,7 +78,8 @@ def _cli(c: TaskContent) -> None:
     assert sha256(solo.getvalue().encode()).hexdigest() == SOLO_SHA256
     for args in (["team"], ["rescue"], ["lost", "--answer", "reply"], ["solo", "--author", "input"],
                  ["matched"], ["matched", "--author", "input", "--answer", "reply"],
-                 ["lost", "--verify-prompts", "a", "b"]):
+                 ["lost", "--verify-prompts", "a", "b"], ["lost", "--verify-candidates", "a", "b"],
+                 ["matched", "--verify-candidates", "a", "b"]):
         output = StringIO()
         with redirect_stdout(output), redirect_stderr(StringIO()), patch.object(rescue, "_read") as read:
             try:
@@ -137,6 +138,84 @@ def _matched(c: TaskContent, root: Path, rng: random.Random) -> None:
             raise AssertionError((c.name, "prompt construction drift"))
 
 
+def _candidate_cli(args: list[str], markers: list[str], expected: rescue.Submission | None) -> None:
+    output, error = StringIO(), StringIO()
+    with redirect_stdout(output), redirect_stderr(error):
+        try:
+            code = rescue.main(args)
+        except SystemExit as exc:
+            assert expected is None and exc.code == 2 and not output.getvalue()
+        else:
+            assert code == 0 and expected is not None and json.loads(output.getvalue()) == expected
+    assert all(marker not in output.getvalue() + error.getvalue() for marker in markers)
+
+
+def _digest(files: dict[str, str]) -> str:
+    return sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def _bound_candidates(c: TaskContent, root: Path, rng: random.Random) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    first, second = rescue.paths(c)
+    markers = [rng.randbytes(16).hex() for _ in range(4)]
+    note, source, left, right = markers
+    submitted = {first: f'raise AssertionError("{source} Å")\n'}
+    author = {"note": note, "files": submitted}
+    prior = root / "author.json"
+    prior.write_text(json.dumps(author), encoding="utf-8")
+    paths, saved = [root / "lost.json", root / "rescue.json"], [root / "lost", root / "rescue"]
+    for arm, receiver, path, prompt in zip(("lost", "rescue"), (left, right), paths, saved, strict=True):
+        answer = root / "answer.json"
+        answer.write_text(json.dumps({"note": "", "files": {second: receiver}}), encoding="utf-8")
+        path.write_text(rescue._output(c, arm, prior, answer), encoding="utf-8")
+        prompt.write_text(rescue.prep(c, arm, author)[0], encoding="utf-8")
+    prompt_only = rescue.matched(c, author)
+    replacement = {first: submitted[first].rstrip()}
+    altered = {**author, "files": replacement}
+    assert rescue.matched(c, altered) == prompt_only
+    expected = dict(prompt_only, saved_candidates_verified=True, author_files_sha256=_digest(submitted),
+                    lost_candidate_sha256=_digest({**submitted, second: left}),
+                    rescue_candidate_sha256=_digest({**submitted, second: right}))
+    args = [c.name, "matched", "--author", str(prior), "--verify-candidates", *map(str, paths)]
+    assert rescue.matched(c, author, candidates=paths) == expected
+    _candidate_cli(args, markers, expected)
+    both = [*args, "--verify-prompts", *map(str, saved)]
+    _candidate_cli(both, markers, dict(expected, saved_prompts_verified=True))
+    saved[1].write_text("wrong " + note, encoding="utf-8")
+    _candidate_cli(both, markers, None)
+    paths[1].write_text(json.dumps({"note": "", "files": {second: left, **submitted}}), encoding="utf-8")
+    _candidate_cli(args, markers, dict(expected, rescue_candidate_sha256=expected["lost_candidate_sha256"]))
+    for invalid in ([], paths[:1], paths + paths[:1]):
+        try:
+            rescue.matched(c, author, candidates=invalid)
+        except ValueError:
+            continue
+        raise AssertionError((c.name, "candidate count"))
+    prior.write_text(json.dumps(altered), encoding="utf-8")
+    _candidate_cli(args, markers, None)
+    updated = {**replacement, second: left}
+    for path in paths:
+        path.write_text(json.dumps({"note": "", "files": updated}), encoding="utf-8")
+    _candidate_cli(args, markers, dict(expected, author_files_sha256=_digest(replacement),
+                                      lost_candidate_sha256=_digest(updated), rescue_candidate_sha256=_digest(updated)))
+    prior.write_text(json.dumps(author), encoding="utf-8")
+    for path in paths:
+        path.write_text(json.dumps({"note": "", "files": {**submitted, second: left}}), encoding="utf-8")
+    faults = [json.dumps({"note": "", "files": files}) for files in
+              (updated, submitted, {second: right},
+               {**submitted, second: ""}, {**submitted, second: right, "extra.py": left})]
+    faults.extend([source + "{", '{"files":{}, "files":{}, "note":""}'])
+    for i in rng.sample([0, 1], 2):
+        good = paths[i].read_bytes()
+        for raw in rng.sample(faults, len(faults)):
+            paths[i].write_text(raw, encoding="utf-8")
+            _candidate_cli(args, markers, None)
+        paths[i].write_bytes(good)
+        missing = [*args]
+        missing[-2 + i] = str(root / "missing.json")
+        _candidate_cli(missing, markers, None)
+
+
 def simulate(root: Path) -> None:
     assert set(rescue.TASKS) == set(rescue.NAMES) and len(rescue.TASKS) == 6
     _cli(rescue.TASKS["ledger-wire-agreement"])
@@ -146,3 +225,4 @@ def simulate(root: Path) -> None:
             _controls(task, root, rng)
             _faults(task, rng)
             _matched(task, root, random.Random(seed))
+            _bound_candidates(task, root / f"binding-{seed}-{task.name}", random.Random(seed))

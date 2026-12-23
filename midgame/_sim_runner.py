@@ -1,0 +1,323 @@
+import contextlib
+import io
+import json
+import random
+import tempfile
+import time
+from argparse import Namespace
+from datetime import timedelta
+from pathlib import Path
+from subprocess import CompletedProcess
+
+from midgame import runner, screen
+from midgame._sim_fakes import Result, patched
+from midgame._sim_harbor import START, Harbor
+from midgame._sim_runner_world import FakeRunServer, Killed, RunWorld, changes
+from midgame.runner_jobs import (
+    DIED,
+    GATE_OPEN,
+    LONG,
+    NO_PERMISSION,
+    NOT_FINAL,
+    RETRY_HELD,
+    SAYS_STOP,
+    TASK_LEFT,
+    RunPlaces,
+    time_limit,
+)
+from midgame.screen_server import Places, Server, ServerError
+
+CASES: dict[str, set[int]] = {
+    "plain": set(),
+    "permission": {NO_PERMISSION},
+    "not_final": {NOT_FINAL},
+    "says_stop": {SAYS_STOP},
+    "pool": {TASK_LEFT},
+    "final": {TASK_LEFT},
+    "size": {TASK_LEFT},
+    "tokens": {TASK_LEFT},
+    "fewer": {TASK_LEFT},
+    "late_fewer": {TASK_LEFT},
+    "open_gate": {GATE_OPEN},
+    "die": {DIED},
+    "die_retry": {DIED},
+    "die_empty": {DIED},
+    "disk": {screen.DISK},
+    "memory": {screen.MEMORY},
+    "stranger": {screen.BUSY},
+    "short_wait": set(),
+    "quota": {screen.QUOTA},
+    "stop": {screen.STOPPED},
+    "fill": {screen.DISK_WATCH},
+    "lock": {screen.BUSY},
+    "write_error": {screen.SERVER},
+    "fewer_twice": {TASK_LEFT},
+    "kill_launch": set(),
+    "login": {RETRY_HELD},
+    "long_inside": set(),
+    "long_over": {LONG},
+}
+BRIEF = ("permission", "not_final", "disk", "memory", "stranger", "lock")
+STARTS_MAX = 120
+SCREENS_MAX = 50
+FAULTS = 0.15
+KILLS = 4
+LONG_ONLY = ("fewer", "size")
+Picture = dict[str, str]
+
+
+class Test:
+    def __init__(self, result: Result, root: Path, name: str, faults: float, kills: float = 0.0):
+        self.name, self.lab = name, Harbor(result, root, 12)
+        self.lab.fault_rate = faults
+        self.rng = random.Random(f"midgame-runner/{name}/{result.seed}")
+        self.world = RunWorld(self.lab, name, self.rng)
+        self.world.kill_rate = kills
+        self.codes: set[int] = set()
+        self.ended: list[str] = []
+        self.fewer, self.kills = False, 0
+        self.since: str | None = None
+        self.prepare()
+
+    def prepare(self) -> None:
+        lab, hour = self.lab, timedelta(hours=1)
+        band = {"says_stop": 4, "fewer": 5, "late_fewer": 5, "fewer_twice": 5}.get(self.name, 6)
+        for _ in range(SCREENS_MAX):
+            self.whole = lab.screen(band).read_text()
+            if len(lab.band) == band:
+                break
+        assert len(lab.band) == band
+        self.ledger = lab.home / "screen" / "ledger.jsonl"
+        self.ledger.parent.mkdir()
+        part = "".join(self.whole.splitlines(keepends=True)[:32])
+        self.ledger.write_text(part if self.name == "not_final" else self.whole)
+        for path in ("venv/bin/harbor", "tmp/x", "supervisor-test/POOL-ALLOWED"):
+            (lab.home / path).parent.mkdir(parents=True, exist_ok=True)
+            (lab.home / path).write_text("")
+        if self.name == "permission":
+            (lab.home / "supervisor-test" / "POOL-ALLOWED").unlink()
+        if self.name in ("pool", "fewer"):
+            lab.short.add(lab.band[1])
+        if self.name == "fewer_twice":
+            lab.short |= {lab.band[1], lab.band[3]}
+        lows = {"disk": 20479, "memory": 1999, "stranger": 1}
+        for place, (what, value) in enumerate(lows.items()):
+            begin = START + place * hour / 10
+            if self.name == "short_wait":
+                self.world.low[what] = begin, begin + hour / 10, value
+            if self.name == what:
+                self.world.low[what] = START, START + 2 * hour, value
+
+    def start(self) -> int | None:
+        world, quiet = self.world, io.StringIO()
+        given = {"ended": self.ended, "fewer": self.fewer, "quota_since": self.since}
+        options = Namespace(command="run", experiment=self.lab.experiment, **given)
+        server = FakeRunServer(world)
+        with (
+            patched(*changes(world)),
+            contextlib.redirect_stdout(quiet),
+            contextlib.redirect_stderr(quiet),
+        ):
+            world.armed, world.alarm = True, False
+            try:
+                return runner.act(server, world.places, options)
+            except Killed:
+                self.kills += 1
+                return None
+            finally:
+                world.armed = False
+                if server.lock_file is not None:
+                    server.lock_file.close()
+
+    def lead(self, code: int) -> None:
+        world, text = self.world, self.world.output[-1]
+        self.ended, self.fewer = [], False
+        self.codes.add(code)
+        if code == NO_PERMISSION:
+            Path(world.places.permission).write_text("")
+        elif code == NOT_FINAL:
+            self.ledger.write_text(self.whole)
+        elif code == RETRY_HELD:
+            self.allow_retry(text)
+        elif code == LONG:
+            begin, limit = world.began[text.split(": ", 1)[1].split()[0]]
+            late = (world.clock - begin).total_seconds() / 60 - limit
+            world.sure(
+                "the_limit_is_5_minutes_for_a_run",
+                late >= 0 and (self.kills or late % limit <= 1),
+                late,
+            )
+        elif code in (TASK_LEFT, GATE_OPEN):
+            self.replace(text)
+        elif code == DIED:
+            self.ended = [job for job, folder in world.died.items() if folder and job in text]
+        elif code in (screen.STOPPED, screen.DISK_WATCH):
+            Path(world.places.stop).unlink()
+            world.advance(9000)
+        elif code == screen.QUOTA:
+            self.lab.quota = 0.1
+            self.since = (START + timedelta(seconds=self.lab.runs + 1)).isoformat()
+        elif code in (screen.DISK, screen.MEMORY, screen.BUSY):
+            world.advance(3600)
+
+    def allow_retry(self, text: str) -> None:
+        kind = text.rsplit("RETRY-ALLOWED-", 1)[1]
+        path = Path(self.world.places.retry_permission(kind))
+        good = self.world.held[f"st-{kind}"] and not path.exists()
+        self.world.sure("only_many_lost_runs_wait", good and "unmeasured (" in text, text)
+        self.lab.login_from = None
+        path.write_text("")
+
+    def replace(self, text: str) -> None:
+        lab, work = self.lab, self.lab.home / "supervisor-test"
+        chosen = json.loads((work / "tasks.json").read_text())
+        table, gone = work / "gates.json", set(chosen["without"])
+        rows = json.loads(table.read_text()) if table.exists() else {}
+        for task in chosen["tasks"]:
+            path = work / f"draw-{task}.json"
+            leaves = path.exists() and json.loads(path.read_text())["leaves"]
+            if leaves or rows.get(task, {}).get("leaves") or f"{task}: gate " in text:
+                gone.add(task)
+        self.world.sure("a_task_left", gone, text)
+        spare = [task for task in lab.band if task not in {*gone, *chosen["tasks"]}]
+        late = (lab.home / "st-a.json").exists()
+        new = gone - set(chosen["without"])
+        if not late and (spare or f"{text}".count(": gate ")) and new:
+            with patched(*changes(self.world)):
+                lab.expect("tasks", "--ledger", str(self.ledger), "--without", *sorted(gone))
+            return
+        self.fewer = True
+        self.world.allowed = self.world.leaving()
+
+    def play(self) -> Picture:
+        code: int | None = None
+        for _ in range(STARTS_MAX):
+            code = self.start()
+            if code == 0:
+                break
+            if code is None and self.world.brief:
+                self.world.sure("each_expected_stop_occurs", CASES[self.name] <= self.codes)
+                return {}
+            if code is None:
+                self.world.advance(self.rng.choice((0, 1, 60, 7200)))
+                continue
+            known = code in CASES[self.name] | {RETRY_HELD, TASK_LEFT}
+            self.world.sure("each_stop_has_its_reason", known, self.world.output[-3:])
+            if code == SAYS_STOP or not known:
+                break
+            self.lead(code)
+        wanted = CASES[self.name]
+        if self.kills or (self.name == "die_retry" and self.world.first("die")):
+            wanted = set()
+        self.world.sure("each_expected_stop_occurs", wanted <= self.codes | {code})
+        if self.name == "says_stop":
+            self.world.sure("no_job_after_a_stop_of_the_screen", not self.world.launches)
+            return {}
+        ready = code == 0 and self.world.output[-1] == runner.READY
+        self.world.sure("the_test_ends_ready", ready, self.world.output[-3:])
+        if ready:
+            self.world.check_end()
+        return self.world.picture()
+
+
+def one_test(
+    result: Result, name: str, kill: tuple[int, bool] | None = None, *, brief: bool = False
+) -> tuple[Picture, Test]:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        test = Test(result, Path(raw).resolve() / "run", name, FAULTS)
+        test.world.kill_at, test.world.brief = kill, brief
+        picture = test.play()
+        result.scenarios += test.lab.runs
+        return picture, test
+
+
+def killed_tests(result: Result, count: int) -> int:
+    whole, test = one_test(result, "pool")
+    places = range(1, test.world.points + 1)
+    chosen = [(place, before) for place in places for before in (True, False)]
+    rng = random.Random(f"midgame-runner-kills/{result.seed}")
+    for place, before in rng.sample(chosen, min(count, len(chosen))):
+        seen, other = one_test(result, "pool", (place, before))
+        differ = [key for key in {*whole, *seen} if whole.get(key) != seen.get(key)]
+        detail = (place, before, differ[:5])
+        result.require("runner.kill", "the_kill_occurs", other.kills == 1, detail)
+        result.require("runner.kill", "a_kill_changes_nothing", not differ, detail)
+    return len(chosen)
+
+
+def check_server(result: Result, root: Path) -> None:
+    home = root / "home"
+    places = RunPlaces(str(home), "")
+    server = Server(places, str(root / "proc"))
+    python, tool = f"{home}/venv/bin/python", f"{home}/venv/bin/harbor"
+    for pid, words in {
+        "10": (python, tool, "run", "-c", f"{home}/restart-check-3.json"),
+        "11": ("/usr/bin/python", "/opt/other/bin/harbor", "run", "-c", "/opt/x.json"),
+        "12": (python, "-m", "midgame.runner", "run", "--home", str(home)),
+        "13": ("grep", "harbor"),
+        "14": (python, "venv/bin/harbor", "run", "-c", "st-a.json"),
+        "15": (),
+    }.items():
+        (root / "proc" / pid).mkdir(parents=True)
+        (root / "proc" / pid / "cmdline").write_bytes("\0".join(words).encode() + b"\0")
+    (root / "proc" / "16").mkdir()
+    runs = server.harbor_runs()
+    result.require("runner.server", "own_runs_are_seen", runs == ["restart-check-3", "st-a"], runs)
+    for text in ("1\n", "2\n"):
+        server.append(places.disk_log, text)
+    good = server.read(places.disk_log) == "1\n2\n"
+    result.require("runner.server", "the_disk_log_grows", good)
+    screens = Server(Places(str(home), ""))
+    good = server.lock() and not screens.lock()
+    result.require("runner.server", "1_lock_with_the_screen", good)
+    for opened in (server, screens):
+        opened.lock_file.close()
+
+    def docker(*words: str) -> CompletedProcess:
+        return CompletedProcess(words, 1, "[]", "Cannot connect to docker")
+
+    try:
+        with patched((server, "docker", docker)):
+            runner.image_sizes(server, ["a:1"])
+        good = False
+    except ServerError:
+        good = True
+    result.require("runner.server", "a_docker_error_is_no_missing_image", good)
+
+
+def runner_cases(result: Result) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        check_server(result, Path(raw).resolve())
+    hours = [time_limit(runs) / 3600 for runs in (8, 36, 37, 512)]
+    good = hours == [3, 3, 37 / 12, 512 / 12]
+    result.require("runner.limit", "15_minutes_for_a_run_and_3_at_once", good, hours)
+    for name in [name for name in CASES if name not in LONG_ONLY]:
+        one_test(result, name, brief=name in BRIEF)
+    killed_tests(result, KILLS)
+
+
+def random_test(result: Result) -> None:
+    rng = random.Random(f"midgame-runner-random/{result.seed}")
+    name, faults = rng.choice(list(CASES)), rng.choice((0.0, 0.1, 0.25))
+    kills = rng.choice((0.0, 0.01, 0.05))
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        Test(result, Path(raw).resolve() / "run", name, faults, kills).play()
+
+
+def long_runner_check(rounds: int) -> int:
+    started, result = time.monotonic(), Result(1)
+    for name in CASES:
+        one_test(result, name)
+    places = killed_tests(result, 10**6)
+    violations = list(result.violations)
+    for seed in range(rounds):
+        result = Result(seed)
+        random_test(result)
+        violations += result.violations
+    for violation in violations[:20]:
+        print(f"Failure: {violation.format()[:1500]}")
+    print(
+        f"Runner: 1 kill at each of {places} places and {rounds} random tests."
+        f" Violations: {len(violations)}. Time: {time.monotonic() - started:.1f} s."
+    )
+    return int(bool(violations))

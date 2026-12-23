@@ -14,6 +14,7 @@ from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_rules import check_pilot, rules_world
+from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
@@ -103,7 +104,7 @@ def run_draws(recorded: dict) -> Result:
 
 def run_case() -> Result:
     result = Result(CASE_SEED)
-    for case in (report_cases, driver_case):
+    for case in (report_cases, driver_case, runner_cases):
         try:
             case(result)
         except Exception as error:
@@ -200,11 +201,13 @@ def main(argv: list[str]) -> int:
     again.add_argument("states", type=Path)
     screen = commands.add_parser("screen", help=f"the long screen check, {len(SEEDS)} seeds")
     screen.add_argument("--rounds", type=int, default=60, help="rounds for each seed")
+    chain = commands.add_parser("runner", help="the long runner check: a kill at each place")
+    chain.add_argument("--rounds", type=int, default=300, help="random tests")
     args = parser.parse_args(argv)
-    if args.command == "screen":
+    if args.command in ("screen", "runner"):
         if not 1 <= args.rounds <= 1000:
             parser.error("use --rounds from 1 to 1000")
-        return long_check(args.rounds)
+        return (long_check if args.command == "screen" else long_runner_check)(args.rounds)
     if args.command == "pilot":
         return pilot(args.states)
     if args.command == "hunt":

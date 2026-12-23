@@ -105,6 +105,39 @@ def table(tasks: tuple[str, ...], rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def newest_quota(server: Server, places: Places, since: datetime | None) -> float | None:
+    newest: tuple[datetime, float] | None = None
+    for job in server.folders(places.jobs):
+        seen: list[tuple[datetime, float]] = []
+        for trial in server.folders(f"{places.jobs}/{job}"):
+            result = parse(server.read(f"{places.jobs}/{job}/{trial}/result.json"))
+            when, value = moment(dig(result, "started_at")), quota_of(result)
+            if when and value is not None and (since is None or when >= since):
+                seen.append((when, value))
+        if seen:
+            last = (max(when for when, _ in seen), max(value for _, value in seen))
+            newest = last if newest is None else max(newest, last)
+    return newest[1] if newest else None
+
+
+def quota_problems(quota: float | None) -> list[tuple[int, str]]:
+    if quota is None or quota < QUOTA_LIMIT:
+        return []
+    text = f"the newest job used {quota:.0%} of the weekly quota, the limit is {QUOTA_LIMIT:.0%}"
+    return [(QUOTA, text)]
+
+
+def room_problems(server: Server) -> list[tuple[int, str]]:
+    problems, disk = [], server.disk_mb()
+    if disk < DISK_START_MIN_MB:
+        problems.append((DISK, f"{disk} MB of disk is free, {DISK_START_MIN_MB} MB is necessary"))
+    memory = server.memory_mb()
+    if memory < MEMORY_MIN_MB:
+        text = f"{memory} MB of memory is available, {MEMORY_MIN_MB} MB is necessary"
+        problems.append((MEMORY, text))
+    return problems
+
+
 class Screen:
     def __init__(self, server: Server, places: Places, quota_since: datetime | None):
         assert quota_since is None or quota_since.tzinfo is not None
@@ -157,22 +190,7 @@ class Screen:
         return Job(tasks=tuple(saved["tasks"]), **fields)
 
     def quota(self) -> float | None:
-        newest: tuple[datetime, float] | None = None
-        for job in self.server.folders(self.places.jobs):
-            seen: list[tuple[datetime, float]] = []
-            for trial in self.server.folders(f"{self.places.jobs}/{job}"):
-                result = parse(self.server.read(f"{self.places.jobs}/{job}/{trial}/result.json"))
-                when, value = moment(dig(result, "started_at")), quota_of(result)
-                if (
-                    when
-                    and value is not None
-                    and (self.quota_since is None or when >= self.quota_since)
-                ):
-                    seen.append((when, value))
-            if seen:
-                last = (max(when for when, _ in seen), max(value for _, value in seen))
-                newest = last if newest is None else max(newest, last)
-        return newest[1] if newest else None
+        return newest_quota(self.server, self.places, self.quota_since)
 
     def guard_problems(self) -> list[tuple[int, str]]:
         problems = []
@@ -184,28 +202,11 @@ class Screen:
             )
         elif stop is not None:
             problems.append((STOPPED, f"the stop file {self.places.stop} exists"))
-        quota = self.quota()
-        if quota is not None and quota >= QUOTA_LIMIT:
-            problems.append(
-                (
-                    QUOTA,
-                    f"the newest job used {quota:.0%} of the weekly quota, the limit is {QUOTA_LIMIT:.0%}",
-                )
-            )
+        problems += quota_problems(self.quota())
         busy = [job for job in self.state["launched"] if self.server.alive(job)]
         if busy:
             problems.append((BUSY, f"a harbor run of this tool is alive: {', '.join(busy)}"))
-        disk = self.server.disk_mb()
-        if disk < DISK_START_MIN_MB:
-            problems.append(
-                (DISK, f"{disk} MB of disk is free, {DISK_START_MIN_MB} MB is necessary")
-            )
-        memory = self.server.memory_mb()
-        if memory < MEMORY_MIN_MB:
-            problems.append(
-                (MEMORY, f"{memory} MB of memory is available, {MEMORY_MIN_MB} MB is necessary")
-            )
-        return problems
+        return problems + room_problems(self.server)
 
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []

@@ -46,6 +46,10 @@ class Places:
         return f"{self.folder}/STOP"
 
     @property
+    def lock(self) -> str:
+        return f"{self.home}/screen/lock"
+
+    @property
     def harbor(self) -> str:
         return f"{self.home}/venv/bin/harbor"
 
@@ -77,7 +81,7 @@ class Server:
         print(f"{self.now():%Y-%m-%d %H:%M:%SZ} {text}", flush=True)
 
     def lock(self) -> bool:
-        path = Path(self.places.folder) / "lock"
+        path = Path(self.places.lock)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             self.lock_file = open(path, "w")  # noqa: SIM115
@@ -124,6 +128,14 @@ class Server:
             os.replace(fresh, target)
         except OSError as error:
             raise ServerError(f"cannot write {path}: {error}") from error
+
+    def append(self, path: str, text: str) -> None:
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as file:
+                file.write(text)
+        except OSError as error:
+            raise ServerError(f"cannot add to {path}: {error}") from error
 
     def folders(self, path: str) -> list[str]:
         try:
@@ -190,6 +202,22 @@ class Server:
         except OSError as error:
             raise ServerError(f"cannot look at process {pid}: {error}") from error
         return self.places.config(job).encode() in words
+
+    def harbor_runs(self) -> list[str]:
+        found = []
+        for name in filter(str.isdigit, self.folders(str(self.proc))):
+            try:
+                raw = (self.proc / name / "cmdline").read_bytes()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except OSError as error:
+                raise ServerError(f"cannot look at process {name}: {error}") from error
+            words = raw.decode("utf-8", errors="replace").split("\0")
+            own = any(word.startswith(f"{self.places.home}/") for word in words)
+            if own and any(Path(word).name == "harbor" for word in words):
+                jobs = [Path(word).stem for word in words if word.endswith(".json")]
+                found.append(jobs[0] if jobs else f"process {name}")
+        return found
 
     def signal(self, job: str, number: int, group: bool) -> None:
         pid = self.pid(job)

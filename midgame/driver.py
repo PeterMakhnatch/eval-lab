@@ -294,17 +294,26 @@ def gates(desk: Desk, sizes: Path, dead: Dead) -> dict:
     return table
 
 
-def write_finals(desk: Desk) -> Path:
+def finals_left(desk: Desk) -> list[Path]:
     kinds = desk.final_kinds()
     jobs = [json.loads(desk.job(kind).read_text(encoding="utf-8")) for kind in kinds]
     played = {Path(task["path"]).name for job in jobs for task in job["tasks"]}
     states = [drawn["final"]["state"] for drawn in draws(desk).values() if drawn["final"]]
-    finals = [desk.finals / name for name in states if name not in played]
+    return [desk.finals / name for name in states if name not in played]
+
+
+def write_finals(desk: Desk) -> Path:
+    kinds, finals = desk.final_kinds(), finals_left(desk)
     if not finals:
         raise ValueError("no task has a final state without a replay job")
     assert len(kinds) < FINAL_JOBS_MAX
     kind = f"final-{len(kinds) + 1}" if kinds else "final"
     return new_job(desk, kind, finals, [{"name": "nop"}], 1)
+
+
+def spare_tasks(chosen: dict) -> list[str]:
+    gone = {*chosen["tasks"], *chosen["without"]}
+    return [task for task in chosen["in_band"] if task not in gone]
 
 
 def check_design(desk: Desk, table: dict, fewer: bool) -> None:
@@ -316,7 +325,7 @@ def check_design(desk: Desk, table: dict, fewer: bool) -> None:
     if stay == size:
         return
     text = f"{stay} of {size} test tasks stay, {', '.join(leaving) or 'no task'} leaves"
-    spare = set(chosen["in_band"]) - set(chosen["tasks"]) - set(chosen["without"])
+    spare = spare_tasks(chosen)
     if spare:
         raise ValueError(f"{text}: replace with tasks --without, {len(spare)} in band are left")
     if not fewer:

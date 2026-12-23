@@ -6,6 +6,7 @@ import subprocess
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from midgame import driver, export, freeze
 from midgame._sim_fakes import Result, patched
@@ -53,6 +54,9 @@ class Harbor:
         self.cut: set[str] = set()
         self.broken = ""
         self.done: set[str] = set()
+        self.login_from: int | None = None
+        self.short: set[str] = set()
+        self.quota: float | None = None
         self.runs = 0
         self.experiment.mkdir(parents=True)
         listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
@@ -127,13 +131,29 @@ class Harbor:
         return rows
 
     def play(self, path: Path, fault_rate: float | None = None) -> None:
+        self.play_trials(path, self.fault_rate if fault_rate is None else fault_rate)
+        self.end_job(path)
+
+    def play_trials(self, path: Path, rate: float, count: int | None = None) -> None:
         job = json.loads(path.read_text())
         folder = Path(job["jobs_dir"]) / job["job_name"]
-        rate = self.fault_rate if fault_rate is None else fault_rate
-        for task in job["tasks"]:
-            for agent in job["agents"]:
-                for _ in range(job["n_samples"]):
-                    self.trial(folder, Path(task["path"]), agent, rate)
+        runs = [
+            (Path(task["path"]), agent)
+            for task in job["tasks"]
+            for agent in job["agents"]
+            for _ in range(job["n_samples"])
+        ]
+        folder.mkdir(parents=True, exist_ok=True)
+        for place, (state, agent) in enumerate(runs):
+            if count is None or place < count:
+                self.trial(folder, state, agent, rate)
+                continue
+            move = export.move_of(state.name, agent)
+            self.truth.append(self.true_run(folder, state, move, "missing", None))
+
+    def end_job(self, path: Path) -> None:
+        job = json.loads(path.read_text())
+        folder = Path(job["jobs_dir"]) / job["job_name"]
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "config.json").write_text("{}")
         (folder / "result.json").write_text(json.dumps({"finished_at": START.isoformat()}))
@@ -142,6 +162,8 @@ class Harbor:
         rng, move = self.rng, export.move_of(state.name, agent)
         self.runs += 1
         fault = rng.choice(RUN_FAULTS) if rng.random() < rate else ""
+        if self.login_from is not None and self.runs >= self.login_from:
+            fault = "exception"
         if fault == "missing" and rng.random() < 0.5:
             self.truth.append(self.true_run(folder, state, move, "missing", None))
             return
@@ -158,9 +180,11 @@ class Harbor:
         error = {"exception_type": "ChatError", "exception_message": "no reply"}
         if failed_tokens and rng.random() < 0.5:
             error["exception_message"] = "the restored chat has 9 tokens, not 8"
-        spent = dict(
+        spent: dict[str, Any] = dict(
             zip(("n_input_tokens", "n_cache_tokens", "n_output_tokens"), TOKENS, strict=True)
         )
+        if self.quota is not None:
+            spent["metadata"] = {"quota_used": self.quota}
         broken = failed_tokens or fault == "exception"
         self.write_record(place, move, fault, broken, first)
         rewards = {} if fault == "no_reward" else {"reward": float(passed)}
@@ -197,6 +221,7 @@ class Harbor:
     def write_record(self, place: Path, move: str, fault: str, broken: bool, first: int) -> None:
         rng = self.rng
         replies = rng.choice((1, 2, 3, 5, 9)) if move == "pool" else rng.randint(1, 9)
+        replies = 1 if place.name.rsplit("__", 1)[0] in self.short else replies
         head = f"midgame/{place.name.lower().replace('__', '-')}"
         observation, full = "There is enough free space. Error: invalid signature", ""
         if fault == "disk":

@@ -37,7 +37,7 @@ EXITS_SECONDS = 120.0
 MAX_READS = 64
 LAUNCHER = """
 import os, signal, sys
-for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGCHLD):
     signal.signal(number, signal.SIG_IGN if number.name == sys.argv[1] else signal.SIG_DFL)
 os.execv(sys.argv[2], sys.argv[2:])
 """
@@ -374,5 +374,5 @@ def run_dst(root: Path) -> None:
     _check_exits(root / "exits")
     rng = random.Random(SEEDS[0])
     _check_reaped()
-    _check_stop(root / "stop", (rng.choice(STOP_SIGNALS),), "", rng.randint(1, 3))
+    _check_stop(root / "stop", (rng.choice(STOP_SIGNALS),), signal.SIGCHLD.name, rng.randint(1, 3))
     _check_stop(root / "nohup", (signal.SIGHUP, signal.SIGTERM), signal.SIGHUP.name, rng.randint(1, 3))

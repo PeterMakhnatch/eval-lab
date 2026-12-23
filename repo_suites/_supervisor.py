@@ -73,7 +73,7 @@ class Process:
         return self._child.poll()
 
     def kill_group(self) -> None:
-        if self._child.returncode is not None:
+        if self._child.returncode is not None or signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self._child.pid, signal.SIGKILL)
@@ -137,6 +137,9 @@ def _recorded_signals() -> Iterator[list[int]]:
     assert threading.current_thread() is threading.main_thread()
     received: list[int] = []
     with contextlib.ExitStack() as restore:
+        if signal.getsignal(signal.SIGCHLD) is signal.SIG_IGN:
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+            restore.callback(signal.signal, signal.SIGCHLD, signal.SIG_IGN)
         for number in STOP_SIGNALS:
             if signal.getsignal(number) is not signal.SIG_IGN:
                 restore.callback(signal.signal, number, signal.signal(number, lambda got, _frame: received.append(got)))

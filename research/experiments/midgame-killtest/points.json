@@ -1,0 +1,90 @@
+{
+ "seed": "midgame-killtest-1",
+ "chosen_before_any_replay": true,
+ "points": [
+  {
+   "point": "adaptive-rejection-sampler-gd4ryyg-s2",
+   "trial": "adaptive-rejection-sampler__Gd4RYYg",
+   "step": 2,
+   "replies": 5,
+   "base_run_passed": false
+  },
+  {
+   "point": "adaptive-rejection-sampler-fqw2upc-s1",
+   "trial": "adaptive-rejection-sampler__Fqw2UpC",
+   "step": 1,
+   "replies": 5,
+   "base_run_passed": false
+  },
+  {
+   "point": "adaptive-rejection-sampler-nruwbbf-s2",
+   "trial": "adaptive-rejection-sampler__nRuwBBf",
+   "step": 2,
+   "replies": 5,
+   "base_run_passed": true
+  },
+  {
+   "point": "adaptive-rejection-sampler-ag2qaxp-s2",
+   "trial": "adaptive-rejection-sampler__aG2QaXP",
+   "step": 2,
+   "replies": 5,
+   "base_run_passed": false
+  },
+  {
+   "point": "sanitize-git-repo-2x3taw6-s4",
+   "trial": "sanitize-git-repo__2x3tAW6",
+   "step": 4,
+   "replies": 8,
+   "base_run_passed": true
+  },
+  {
+   "point": "sanitize-git-repo-6dzia2w-s2",
+   "trial": "sanitize-git-repo__6dziA2w",
+   "step": 2,
+   "replies": 8,
+   "base_run_passed": true
+  },
+  {
+   "point": "sanitize-git-repo-xb8nxie-s6",
+   "trial": "sanitize-git-repo__xB8NXie",
+   "step": 6,
+   "replies": 7,
+   "base_run_passed": false
+  },
+  {
+   "point": "sanitize-git-repo-n28dvvq-s7",
+   "trial": "sanitize-git-repo__N28dvvq",
+   "step": 7,
+   "replies": 9,
+   "base_run_passed": true
+  },
+  {
+   "point": "db-wal-recovery-edrs76z-s5",
+   "trial": "db-wal-recovery__eDrS76Z",
+   "step": 5,
+   "replies": 9,
+   "base_run_passed": false
+  },
+  {
+   "point": "db-wal-recovery-waksddm-s2",
+   "trial": "db-wal-recovery__WakSdDm",
+   "step": 2,
+   "replies": 9,
+   "base_run_passed": true
+  },
+  {
+   "point": "db-wal-recovery-qzxdssp-s3",
+   "trial": "db-wal-recovery__QzXDsSP",
+   "step": 3,
+   "replies": 10,
+   "base_run_passed": false
+  },
+  {
+   "point": "db-wal-recovery-grtxegj-s6",
+   "trial": "db-wal-recovery__GrTxegJ",
+   "step": 6,
+   "replies": 11,
+   "base_run_passed": true
+  }
+ ]
+}

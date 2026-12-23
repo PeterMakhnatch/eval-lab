@@ -7,6 +7,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from midgame.play import START_FILE
+from midgame.rules import RULES
+
 MOVES = ("keep", "clear", "restart")
 BATCHES = ("a", "b")
 GAINS = ("over_keep", "over_best_fixed", "over_fixed_from_a")
@@ -233,6 +236,45 @@ def read_answers(folder: Path) -> dict[str, dict]:
     return answers
 
 
+def picks_value(points: list[Point], picks: dict[str, str]) -> float:
+    return mean([point.both(picks[point.name]) for point in points])
+
+
+def read_histories(states: Path, names: list[str]) -> dict[str, list[str]]:
+    histories = {}
+    for name in names:
+        path = states / name / "environment" / START_FILE
+        start = json.loads(path.read_text(encoding="utf-8"))
+        if len(start["history"]) != 2 * start["step"] + 1:
+            raise ValueError(f"{name}: the chat does not end at the frozen moment")
+        histories[name] = start["history"]
+    return histories
+
+
+def rule_picks(histories: dict[str, list[str]]) -> dict[str, dict[str, str]]:
+    return {
+        rule: {name: decide(history) for name, history in histories.items()}
+        for rule, decide in RULES.items()
+    }
+
+
+def show_rules(points: list[Point], states: Path) -> None:
+    histories = read_histories(states, [point.name for point in points])
+    print(
+        f"{'rule':18} {'points':>6} {'value':>7} {'over keep':>10} {'90% interval':>16} {'fires':>6}  picks"
+    )
+    for rule, picks in rule_picks(histories).items():
+        keep = mean([point.both("keep") for point in points])
+        value = picks_value(points, picks)
+        over = [(p.task, p.both(picks[p.name]) - p.both("keep")) for p in points]
+        low, high = pick_interval(over)
+        fires = sum(pick != "keep" for pick in picks.values())
+        print(
+            f"{rule:18} {len(points):>6} {value:>7.1%} {value - keep:>+10.1%}"
+            f" {low:>+7.1%} to {high:>+6.1%} {fires:>6}  {dict(Counter(picks.values()))}"
+        )
+
+
 def show_supervisor(name: str, known: list[Point], answers: dict[str, dict]) -> None:
     picks = [answers[point.name]["choice"] for point in known]
     values = [point.both(pick) for point, pick in zip(known, picks, strict=True)]
@@ -265,6 +307,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m midgame.verdict")
     parser.add_argument("folder", type=Path, help="folder with points.json and the .jsonl rows")
     parser.add_argument("--supervisors", type=Path, help="folder with 1 folder for each supervisor")
+    parser.add_argument("--rules", type=Path, help="folder with the frozen states of the points")
     args = parser.parse_args(argv)
     try:
         points = load(args.folder)
@@ -274,6 +317,8 @@ def main(argv: list[str]) -> int:
             print("no supervisor answers: that part is skipped")
         else:
             show_supervisors(points, args.supervisors)
+        if args.rules is not None:
+            show_rules(points, args.rules)
     except (OSError, ValueError, KeyError) as error:
         print(f"verdict: {type(error).__name__}: {error}", file=sys.stderr)
         return 1

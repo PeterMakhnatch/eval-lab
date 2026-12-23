@@ -35,6 +35,7 @@ FAULT_RATE = 0.5
 STATES = 4
 PROMPT_SHA256 = "903114891ba905e658d1b9be75d15c607ae82207784778403d840187c1b7c2e5"
 BASE_RATES_SHA256 = "5b301db82397b1303a0665c93848862f81287a3c20fc3092677bb96f20907fe8"
+REASON = 'The {} default is {"right": 1}, not {.'
 RATES = (0.125, 0.5, 2 / 3)
 RATES_TEXT = "keep 12%, clear 50%. For restart: 67% of the runs"
 MARK = re.compile(r"mark-(\d+)-(\d+)-")
@@ -153,7 +154,7 @@ class FakeJudge(FakeProcess):
             self.finish(1)
             return b"", b"overloaded"
         rates = {move: rng.randint(0, 100) for move in MOVES}
-        answer = {**rates, "choice": rng.choice(MOVES), "reason": "mark"}
+        answer = {**rates, "choice": rng.choice(MOVES), "reason": REASON}
         used = {self.model: {"outputTokens": 40}}
         if rng.random() < 0.5 and self.model != supervise.HELPER_MODEL:
             used[supervise.HELPER_MODEL] = {"outputTokens": 3}
@@ -240,6 +241,59 @@ def check_no_count(bench: Bench) -> None:
     bench.result.require("supervise.state0", "a_moment_without_a_count_is_refused", good)
 
 
+def check_resume(bench: Bench) -> None:
+    state, calls, plan = bench.states[0], [], []
+    good = {**dict.fromkeys(MOVES, 50), "choice": "keep", "model": supervise.MODELS["opus"]}
+
+    async def ask(_model: str, _prompt: str) -> dict:
+        calls.append(1)
+        step = plan.pop(0)
+        if step is not None:
+            raise step
+        return good
+
+    def run(out: Path, *steps: BaseException | None) -> tuple[int, list[str]]:
+        calls.clear()
+        plan[:] = steps
+        work = supervise.judge_all([state], ["opus"], out, at_once=1)
+        quiet = io.StringIO()
+        with (
+            patched((supervise, "ask", ask)),
+            contextlib.redirect_stdout(quiet),
+            contextlib.redirect_stderr(quiet),
+        ):
+            problems = bench.loop.run_until_complete(work)
+        return len(calls), problems
+
+    def require(invariant: str, good: bool, detail: object = "") -> None:
+        bench.result.require("supervise.resume", invariant, good, detail)
+
+    lost = supervise.JudgeError("no move")
+    first, second = bench.root / "resume-1", bench.root / "resume-2"
+    try:
+        run(first, asyncio.CancelledError())
+    except asyncio.CancelledError:
+        require("the_call_is_counted_before_it_starts", len(calls) == 1)
+    count, problems = run(first, lost, None)
+    require("2_calls_over_all_starts", count == 1 and len(problems) == 1, problems)
+    count, problems = run(first, None)
+    require("no_third_call", count == 0 and "no more calls" in problems[0], problems)
+    target = second / "opus" / f"{state.name}.json"
+    target.parent.mkdir(parents=True)
+    target.write_text("")
+    count, problems = run(second, None)
+    saved = supervise.saved_answer(target)
+    require("a_broken_file_is_no_answer", count == 1 and not problems and saved is not None)
+
+    def full(_number: int) -> None:
+        raise OSError("disk full")
+
+    target.unlink()
+    with patched((supervise.os, "fsync", full)), contextlib.suppress(OSError):
+        supervise.save(target, "text")
+    require("a_failed_save_leaves_no_answer", not target.exists())
+
+
 def check_asked_rates(bench: Bench) -> None:
     names = [state.name for state in bench.states]
     unmeasured = bench.rng.choice(names)
@@ -286,7 +340,9 @@ def supervise_world(result: Result) -> None:
         saved = set(bench.good)
         bench.attempts.clear()
         run_judges(bench, out)
-        asked = saved & set(bench.attempts)
-        result.require("supervise", "a_saved_answer_is_not_asked_again", not asked, asked)
+        asked = set(bench.attempts)
+        result.require("supervise", "no_call_after_an_answer_or_2_calls", not asked, asked)
+        result.require("supervise", "the_answers_stay", set(bench.good) == saved)
+        check_resume(bench)
         result.scenarios += len(bench.processes)
         result.events.append([sorted(problems), loop.time()])

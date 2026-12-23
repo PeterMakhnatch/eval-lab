@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import json
-import re
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -15,6 +15,8 @@ from midgame.verdict import MOVES
 CALL_TIMEOUT_SEC = 900
 ATTEMPTS_MAX = 2
 AT_ONCE_MAX = 16
+OBJECTS_MAX = 1000
+NO_MOVE = "the answer names no move"
 STATES_MAX = 1000
 RATES_TAG = "-rates"
 Rates = dict[str, tuple[float, float, float] | None]
@@ -31,18 +33,30 @@ class JudgeError(RuntimeError):
     pass
 
 
+def last_answer(text: str) -> dict:
+    start, problem = text.find("{"), "the answer has no JSON object"
+    answers: list[dict] = []
+    decoder = json.JSONDecoder()
+    for _ in range(OBJECTS_MAX):
+        if start < 0:
+            break
+        try:
+            answer, end = decoder.raw_decode(text, start)
+            answers += [answer] if "choice" in answer else []
+        except json.JSONDecodeError as error:
+            problem, end = f"the answer is not JSON: {error}", start + 1
+        start = text.find("{", end)
+    if not answers:
+        raise JudgeError(problem if "not JSON" in problem or "{" not in text else NO_MOVE)
+    return answers[-1]
+
+
 def read_answer(text: str) -> dict:
-    found = re.findall(r"\{[^{}]*\}", text, re.DOTALL)
-    if not found:
-        raise JudgeError("the answer has no JSON object")
-    try:
-        answer = json.loads(found[-1])
-    except json.JSONDecodeError as error:
-        raise JudgeError(f"the answer is not JSON: {error}") from error
+    answer = last_answer(text)
     if answer.get("choice") not in MOVES:
-        raise JudgeError("the answer names no move")
+        raise JudgeError(NO_MOVE)
     for move in MOVES:
-        rate = answer.get(move)
+        rate = answer.get(move, -1)
         if type(rate) not in (int, float) or not 0 <= rate <= 100:
             raise JudgeError(f"the answer has no percentage for {move}")
     return answer
@@ -101,24 +115,56 @@ async def ask(model: str, prompt: str) -> dict:
     return read_output(out, model)
 
 
+def saved_answer(path: Path) -> dict | None:
+    try:
+        return read_answer(path.read_text(encoding="utf-8"))
+    except (JudgeError, UnicodeDecodeError):
+        return None
+
+
+def save(path: Path, text: str) -> None:
+    fresh = path.with_name(f"{path.name}.new")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with fresh.open("w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    fresh.replace(path)
+
+
+def calls_made(path: Path) -> int:
+    if not path.exists():
+        return 0
+    text = path.read_text(encoding="utf-8").strip()
+    if not text.isdigit():
+        raise ValueError(f"{path} is not a number of calls")
+    return int(text)
+
+
 async def judge(state: Path, name: str, out: Path, rates: Rates | None) -> str:
     folder = name if rates is None else f"{name}{RATES_TAG}"
     target, problem = out / folder / f"{state.name}.json", ""
     if target.exists():
-        return ""
+        if saved_answer(target) is not None:
+            return ""
+        print(f"{folder} {state.name}: the saved answer is not valid", file=sys.stderr)
     line = None if rates is None else rates.get(state.name)
     if rates is not None and line is None:
         return f"{folder} {state.name}: the base rates are unmeasured"
     prompt = build_prompt(state, line)
-    for attempt in range(1, ATTEMPTS_MAX + 1):
+    counter = out / folder / f"{state.name}.calls"
+    made = calls_made(counter)
+    if made >= ATTEMPTS_MAX:
+        return f"{folder} {state.name}: {made} calls gave no valid answer, no more calls"
+    for attempt in range(made + 1, ATTEMPTS_MAX + 1):
+        save(counter, f"{attempt}\n")
         try:
             answer = await ask(MODELS[name], prompt)
         except (JudgeError, OSError) as error:
             problem = f"{folder} {state.name} attempt {attempt}: {str(error)[:300]}"
             print(problem, file=sys.stderr, flush=True)
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps({**answer, "attempts": attempt}), encoding="utf-8")
+        save(target, json.dumps({**answer, "attempts": attempt}))
         shown = " ".join(f"{answer[move]:>3}" for move in MOVES)
         print(f"{folder:12} {state.name:44} {answer['choice']:8} {shown}", flush=True)
         return ""

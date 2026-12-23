@@ -1,0 +1,170 @@
+from dataclasses import dataclass
+
+from midgame.bounds import (
+    Picks,
+    Span,
+    gain_span,
+    lead_span,
+    mean_lead,
+    possible_fixed,
+    possible_largest,
+    possible_rules,
+    score_span,
+)
+from midgame.moments import Design, Moment
+from midgame.runs import IN_BAND_GO, in_band, next_job
+from midgame.verdict import MOVES, ROUNDING, at_least
+
+GAIN_MIN = 0.05
+RULE_MARGIN = 0.03
+WIN_MARGIN = 0.15
+WINS_MIN = {5: 4, 8: 5}
+COST_MAX = {5: 15.0, 8: 21.0}
+COST_SURE = 0.8
+PRICES = {"input": 0.10, "cache": 0.01, "output": 0.50}
+MET, NOT_MET, UNMEASURED = "met", "not met", "unmeasured"
+
+
+@dataclass(frozen=True)
+class Criterion:
+    number: int
+    state: str
+    text: str
+
+
+def points(span: Span) -> str:
+    low, high = (100 * value for value in span)
+    return f"{low:+.1f}" if high - low < 100 * ROUNDING else f"{low:+.1f} to {high:+.1f}"
+
+
+def share(span: Span) -> str:
+    low, high = span
+    return f"{low:.1%}" if high - low < ROUNDING else f"{low:.1%} to {high:.1%}"
+
+
+def state_of(surely: bool, surely_not: bool) -> str:
+    assert not (surely and surely_not)
+    return MET if surely else NOT_MET if surely_not else UNMEASURED
+
+
+def main_gain(moments: list[Moment], picks: Picks) -> Criterion:
+    if len({moment.task for moment in moments}) < 2:
+        return Criterion(1, UNMEASURED, "fewer than 2 tasks have moments")
+    low, high = gain_span(moments, "b", picks)
+    rests = {
+        task: gain_span([moment for moment in moments if moment.task != task], "b", picks)
+        for task in possible_largest(moments, "b", picks)
+    }
+    small = not at_least(high, GAIN_MIN)
+    gone = all(most <= ROUNDING for _, most in rests.values())
+    good = at_least(low, GAIN_MIN) and all(least > ROUNDING for least, _ in rests.values())
+    parts = [f"without {task} {points(span)}" for task, span in rests.items()]
+    text = (
+        f"Opus gains {points((low, high))} points over the best fixed move of batch B"
+        f" ({' or '.join(possible_fixed(moments, 'b'))}; limit 5.0); {' or '.join(parts)}"
+        f" (must be above 0); {len(moments)} moments"
+    )
+    return Criterion(1, state_of(small or gone, good), text)
+
+
+def rule_gap(moments: list[Moment], picks: Picks, rules: dict[str, Picks]) -> Criterion:
+    if not moments:
+        return Criterion(2, UNMEASURED, "there is no moment")
+    first = {name: score_span(moments, "a", rules[name]) for name in rules}
+    gaps = {
+        name: mean_lead(moments, "b", picks, rules[name])
+        for name in possible_rules(moments, "a", rules)
+    }
+    near = all(high <= RULE_MARGIN + ROUNDING for _, high in gaps.values())
+    far = all(low > RULE_MARGIN + ROUNDING for low, _ in gaps.values())
+    parts = [
+        f"{name} (batch A {share(first[name])}, batch B {share(score_span(moments, 'b', rules[name]))},"
+        f" Opus ahead by {points(gap)} points)"
+        for name, gap in gaps.items()
+    ]
+    text = (
+        f"Opus has {share(score_span(moments, 'b', picks))} in batch B; best rule of batch A:"
+        f" {' or '.join(parts)}; limit 3.0; {len(moments)} moments"
+    )
+    return Criterion(2, state_of(near, far), text)
+
+
+def wins(moment: Moment, move: str, best: dict[str, list[str]]) -> tuple[bool, bool]:
+    surely = possibly = True
+    for batch in "ab":
+        leads = [
+            (0.0, 0.0) if move == fixed else lead_span(moment, batch, move, fixed)
+            for fixed in best[batch]
+        ]
+        surely = surely and all(at_least(low, WIN_MARGIN) for low, _ in leads)
+        possibly = possibly and any(at_least(high, WIN_MARGIN) for _, high in leads)
+    assert possibly or not surely
+    return surely, possibly
+
+
+def clear_wins(moments: list[Moment], design: Design) -> Criterion:
+    limit, missing = WINS_MIN[design.tasks], design.moments - len(moments)
+    assert missing >= 0, "there are more moments than the plan has"
+    sure, open_ones = [], []
+    for task in sorted({moment.task for moment in moments}):
+        mine = [moment for moment in moments if moment.task == task]
+        best = {batch: possible_fixed(mine, batch) for batch in "ab"}
+        for moment in mine:
+            found = {move: wins(moment, move, best) for move in MOVES}
+            named = [f"{moment.name} {move}" for move in MOVES if found[move][0]]
+            sure += named[:1]
+            if not named and any(possibly for _, possibly in found.values()):
+                open_ones.append(moment.name)
+    most = len(sure) + len(open_ones) + missing
+    text = (
+        f"{len(sure)} of {design.moments} moments have a move that wins by 15 points in both"
+        f" batches (limit {limit}): {', '.join(sure) or 'none'}; open because of unmeasured"
+        f" cells: {', '.join(open_ones) or 'none'}; moments of tasks that left: {missing}"
+    )
+    return Criterion(3, state_of(most < limit, len(sure) >= limit), text)
+
+
+def price(row: dict) -> float | None:
+    parts = [row[f"{name}_tokens"] for name in ("input", "cache", "output")]
+    if None in parts:
+        return None
+    tokens, cached, output = parts
+    assert 0 <= cached <= tokens and output >= 0, "the input tokens include the cache tokens"
+    return (
+        (tokens - cached) * PRICES["input"] + cached * PRICES["cache"] + output * PRICES["output"]
+    ) / 1e6
+
+
+def total_cost(rows: list[dict], design_tasks: int) -> Criterion:
+    prices = [price(row) for row in rows]
+    known = [value for value in prices if value is not None]
+    unknown, spent, limit = len(prices) - len(known), sum(known), COST_MAX[design_tasks]
+    total = spent + unknown * max(known, default=limit)
+    most = limit * COST_SURE if unknown else limit + ROUNDING
+    good = total < most if unknown else total <= most
+    text = (
+        f"{spent:.2f} USD-equivalent for {len(rows)} runs (limit {limit:.0f}); {unknown} runs have"
+        f" no token count, with the highest known price for each of them {total:.2f}"
+        f" (below {limit * COST_SURE:.1f} is sure)"
+    )
+    return Criterion(4, state_of(spent > limit + ROUNDING, good), text)
+
+
+def screen_result(tasks: tuple[str, ...], rows: list[dict]) -> Criterion:
+    band, ended = in_band(tasks, rows), next_job(tasks, rows) is None
+    state = NOT_MET if len(band) >= IN_BAND_GO else MET if ended else UNMEASURED
+    end = "ended" if ended else "is not finished"
+    return Criterion(5, state, f"{len(band)} tasks in band (limit {IN_BAND_GO}), the screen {end}")
+
+
+def final_line(criteria: list[Criterion]) -> str:
+    assert [item.number for item in criteria] == [1, 2, 3, 4, 5]
+    named = {
+        state: ", ".join(str(item.number) for item in criteria if item.state == state)
+        for state in (MET, UNMEASURED)
+    }
+    if named[MET]:
+        return f"VERDICT: stop (criteria {named[MET]})"
+    if named[UNMEASURED]:
+        return f"VERDICT: none, criteria {named[UNMEASURED]} are unmeasured"
+    return "VERDICT: go (permits the larger test only)"

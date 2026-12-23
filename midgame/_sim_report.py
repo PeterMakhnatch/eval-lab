@@ -84,10 +84,10 @@ def true_prompts(states: Path, moments: list[Moment]) -> Counter[str]:
     return prompts
 
 
-def decide(home: Path, experiment: Path, ledger: Path) -> tuple[int, str]:
+def decide(home: Path, experiment: Path, ledger: Path, *more: str) -> tuple[int, str]:
     data, out = home / "supervisor-test", io.StringIO()
     argv = [str(data), "--allowlist", str(experiment / "allowlist.json"), "--ledger", str(ledger)]
-    argv += ["--supervisors", str(home / "answers"), "--states", str(home / "states-st")]
+    argv += ["--supervisors", str(home / "answers"), "--states", str(home / "states-st"), *more]
     with (
         patched((supervisor_verdict, "DRAWS", 40)),
         contextlib.redirect_stdout(out),
@@ -97,7 +97,11 @@ def decide(home: Path, experiment: Path, ledger: Path) -> tuple[int, str]:
 
 
 def check_no_tasks(home: Path, experiment: Path, ledger: Path, require: Require) -> None:
-    code, text = decide(home, experiment, ledger)
+    rows = ledger.read_text().splitlines(keepends=True)
+    extra = home / "more.jsonl"
+    extra.write_text(json.dumps({**json.loads(rows[0]), "job": "restart-check"}) + "\n")
+    code, text = decide(home, experiment, ledger, "--more-runs", str(extra))
+    require("more_runs_have_their_cost", f"for {len(rows) + 1} runs (limit" in text, text)
     good = code == 0 and re.search(r"^VERDICT: stop \(criteria .*5\)$", text, re.MULTILINE)
     require("too_few_tasks_stop_the_test", bool(good), text)
 
@@ -140,4 +144,8 @@ def check_report(
     path.write_text(json.dumps({**json.loads(saved), "model": "other"}))
     code, text = decide(home, experiment, ledger)
     require("an_answer_of_another_model_is_refused", code == 1 and "answered, not" in text, text)
+    path.write_text("")
+    code, text = decide(home, experiment, ledger)
+    named = "no valid answer: opus/" in text and "\nVERDICT: " in text
+    require("a_broken_answer_is_named", code == 0 and named, text)
     path.write_text(saved)

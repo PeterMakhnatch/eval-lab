@@ -77,12 +77,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python3 -m repo_suites.rescue_swap",
         description="Keep receiver code fixed and substitute each other author's file. "
-                    "Input order sets zero-based row and column IDs. Requires offline Docker image " + grader.IMAGE,
+                    "Input order sets zero-based row and column IDs. Grading requires offline Docker image "
+                    + grader.IMAGE + ". Rendering a saved report needs only Python.",
     )
-    parser.add_argument("task", choices=grader.NAMES)
+    parser.add_argument("task", nargs="?", choices=grader.NAMES)
     parser.add_argument("pairs", nargs="*", type=Path, help="2 to 8 assembled candidate JSON files for this task")
     parser.add_argument("--references", action="store_true", help="compare the 2 built-in independent reference pairs")
+    parser.add_argument("--render", type=Path, metavar="SAVED_JSON", help="check a saved report and print offline HTML")
     args = parser.parse_args(argv)
+    if args.render is not None:
+        from . import _rescue_swap_view
+
+        if args.task is not None or args.pairs or args.references:
+            parser.error("--render takes only a saved JSON report")
+        try:
+            page = _rescue_swap_view.render(args.render)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(page)
+        return 0
+    if args.task is None:
+        parser.error("supply a task to grade or use --render")
     if args.references and args.pairs or not args.references and not 2 <= len(args.pairs) <= LIMIT:
         parser.error("provide --references or 2 to 8 assembled pairs")
     task = grader.TASKS[args.task]
@@ -99,9 +114,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_dst(root: Path) -> None:
-    from . import _sim_rescue_swap
+    from . import _sim_rescue_swap, _sim_swap_record
 
     _sim_rescue_swap.simulate(root)
+    _sim_swap_record.run_dst(root / "reports")
 
 
 if __name__ == "__main__":

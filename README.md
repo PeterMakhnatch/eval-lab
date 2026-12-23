@@ -90,6 +90,18 @@ Each pair needs a different author file. Compare `unique_receivers` to the numbe
 Keep the original run records. Different tasks can share file paths. The candidate file alone cannot establish its task or assignment.
 Several cells reuse the same files. The comparison measures code compatibility. It does not ask receivers to adapt to a different note.
 
+### Inspect a swap report without Docker
+
+```sh
+python3 -m repo_suites.rescue_swap --render swaps.json > swaps.html
+```
+
+Open `swaps.html` in a browser. Choose a cell to see the original check results and the combined patch hash.
+Select the original pair to keep the receiver fixed and restore its teammate.
+The HTML contains no scripts, network requests, input paths, notes or candidate code.
+Rendering checks the saved counts, grades and pair identities for consistency. It cannot authenticate the report.
+A result with an unknown score remains unknown. Older reports can lack the separate check of the writer’s own examples.
+
 ## Inspect saved runs offline
 
 Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.

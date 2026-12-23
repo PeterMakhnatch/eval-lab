@@ -43,7 +43,7 @@ EXITS_SECONDS = 120.0
 MAX_READS = 64
 MAX_LINES = 8
 LAND = Path(__file__).resolve().parents[1] / "scripts" / "land"
-FULL_GATE_SECONDS = 1269
+FULL_GATE_SECONDS = 1450
 LANDINGS_AHEAD = 2
 LAUNCHER = """
 import os, signal, sys
@@ -419,14 +419,21 @@ def _check_nested_signals(seed: int, rng: random.Random, length: int) -> None:
         assert stops.first in (sent[:1] or last), (seed, length, point, stops.first, "the first stop signal was lost")
 
 
+def _queue_fits(text: str, queue: Sequence[int]) -> bool:
+    waits = [int(found) for found in (*re.findall(r"flock -w (\d+) 9", text), *re.findall(r"\$waited -ge (\d+)", text))]
+    assert len(waits) == 2 and waits[0] == waits[1], (waits, "scripts/land must hold 2 equal lock waits")
+    return sum(queue) <= waits[0]
+
+
 def _check_land_wait(seed: int, rng: random.Random) -> None:
     text = LAND.read_text(encoding="utf-8")
-    waits = [int(found) for found in (*re.findall(r"flock -w (\d+) 9", text), *re.findall(r"\$waited -ge (\d+)", text))]
-    assert len(waits) == 2 and waits[0] == waits[1], (seed, waits, "scripts/land must hold 2 equal lock waits")
-    queues = [[FULL_GATE_SECONDS] * LANDINGS_AHEAD]
-    queues += [[rng.randint(1, FULL_GATE_SECONDS) for _ in range(LANDINGS_AHEAD)] for _ in range(WORLDS)]
-    for queue in queues:
-        assert sum(queue) <= waits[0], (seed, queue, waits, "a landing behind this queue gives up before it gets the lock")
+    full = [FULL_GATE_SECONDS] * LANDINGS_AHEAD
+    queues = [full, *([rng.randint(1, FULL_GATE_SECONDS) for _ in range(LANDINGS_AHEAD)] for _ in range(WORLDS))]
+    late = [queue for queue in queues if not _queue_fits(text, queue)]
+    assert not late, (seed, late[:1], "a landing behind this queue gives up before it gets the lock")
+    reduced = str(rng.randint(1, sum(full) - 1))
+    short = re.sub(r"(flock -w |\$waited -ge )\d+", lambda found: found.group(1) + reduced, text)
+    assert short != text and not _queue_fits(short, full), (seed, reduced, "a lock wait below 2 full gates was accepted")
 
 
 def _check_removal(root: Path, case: tuple[int, int], rng: random.Random) -> None:

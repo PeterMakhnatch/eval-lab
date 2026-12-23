@@ -70,9 +70,11 @@ release.set()
 sys.exit(result)
 """
 LATE_STOP = """
-import os, sys
+import os, signal, sys
 from repo_suites import _supervisor as s
 number, entry, inner, job = int(sys.argv[1]), sys.argv[2], s._reap, s.Job("job", (sys.executable, "-c", ""))
+if number:
+    signal.signal(number, signal.SIG_IGN if sys.argv[3] == "ignored" else signal.SIG_DFL)
 def reap(live, codes, *rest):
     inner(live, codes, *rest)
     if codes == {"job": 0} and number:
@@ -440,13 +442,14 @@ def _check_contract(root: Path, mode: str, code: int) -> None:
     assert seen == wanted, (SEEDS[0], "the supervisor must refuse a host with a second thread or with its own SIGCHLD handling", mode, seen)
 
 
-def _check_late_stop(root: Path, number: int, entry: str) -> None:
+def _check_late_stop(root: Path, number: int, entry: str, handling: str) -> None:
     temp = root / "tmp"
     temp.mkdir(parents=True)
-    host = subprocess.run([sys.executable, "-c", LATE_STOP, str(number), entry], env={**os.environ, "TMPDIR": str(temp)},
+    host = subprocess.run([sys.executable, "-c", LATE_STOP, str(number), entry, handling], env={**os.environ, "TMPDIR": str(temp)},
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DEADLINE_SECONDS, check=False)
     seen = (host.returncode, sorted(path.name for path in temp.iterdir()))
-    assert seen == (128 + number if number else 0, []), (SEEDS[0], "a stop as the last job ended with success", number, entry, seen)
+    wanted = 128 + number if number and handling == "default" else 0
+    assert seen == (wanted, []), (SEEDS[0], "a stop as the last job ended with success", number, entry, handling, seen)
 
 
 def _read(stream: int, wanted: bytes | None, deadline: float) -> bool:
@@ -503,7 +506,8 @@ def run_dst(root: Path) -> None:
     for mode in ("thread", "handler", "ignored", "normal"):
         _check_contract(root / f"contract-{mode}", mode, rng.choice((0, 3, 7, 21)))
     for entry in ("alone", "many"):
-        _check_late_stop(root / f"late-stop-{entry}", rng.choice(STOP_SIGNALS), entry)
-    _check_late_stop(root / "no-stop", 0, rng.choice(("alone", "many")))
+        _check_late_stop(root / f"late-stop-{entry}", rng.choice(STOP_SIGNALS), entry, "default")
+    _check_late_stop(root / "late-ignored-stop", rng.choice(STOP_SIGNALS), rng.choice(("alone", "many")), "ignored")
+    _check_late_stop(root / "no-stop", 0, rng.choice(("alone", "many")), "default")
     _check_stop(root / "stop", (rng.choice(STOP_SIGNALS),), "NONE", rng.randint(1, 3))
     _check_stop(root / "nohup", (signal.SIGHUP, signal.SIGTERM), signal.SIGHUP.name, rng.randint(1, 3))

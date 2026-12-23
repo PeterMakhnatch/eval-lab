@@ -43,6 +43,25 @@ for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, sig
 os.execv(sys.argv[2], sys.argv[2:])
 """
 HOST = "import sys; from repo_suites import _supervisor as s; sys.exit(s.run_alone(s.Job('job', tuple(sys.argv[1:])), 'rs-owned-'))"
+REAPER = """
+import os, signal, sys
+from types import SimpleNamespace
+from repo_suites import _supervisor as s
+calls, sent = [], []
+def reap(*_):
+    calls.append("reap")
+    try:
+        os.waitpid(-1, os.WNOHANG)
+    except ChildProcessError:
+        pass
+signal.signal(signal.SIGCHLD, reap)
+real, os.killpg = os.killpg, lambda *call: sent.append(call)
+s.Process(SimpleNamespace(pid=os.getpid(), returncode=None)).kill_group()
+os.killpg = real
+code = s.run_alone(s.Job("job", (sys.executable, "-c", "import sys; sys.exit(int(sys.argv[1]))", sys.argv[1])), "rs-owned-")
+print(len(sent), len(calls), signal.getsignal(signal.SIGCHLD) is reap, flush=True)
+sys.exit(code)
+"""
 SLEEPER = f"""
 import subprocess, sys, tempfile, time
 code, depth = sys.argv[1], int(sys.argv[2])
@@ -367,6 +386,15 @@ def _check_reaped() -> None:
         _supervisor.end(stranger)
 
 
+def _check_reaper(root: Path, code: int) -> None:
+    temp = root / "tmp"
+    temp.mkdir(parents=True)
+    host = subprocess.run([sys.executable, "-c", REAPER, str(code)], env={**os.environ, "TMPDIR": str(temp)}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=DEADLINE_SECONDS, check=False)
+    seen = (host.returncode, host.stdout, sorted(path.name for path in temp.iterdir()))
+    assert seen == (code, b"0 0 True\n", []), (SEEDS[0], "a SIGCHLD handler of the caller took a child or a signal was sent", seen)
+
+
 def _read(stream: int, wanted: bytes | None, deadline: float) -> bool:
     seen = b""
     for _ in range(MAX_READS):
@@ -415,5 +443,6 @@ def run_dst(root: Path) -> None:
     _check_exits(root / "exits")
     rng = random.Random(SEEDS[0])
     _check_reaped()
+    _check_reaper(root / "reaper", rng.choice((3, 7, 21)))
     _check_stop(root / "stop", (rng.choice(STOP_SIGNALS),), signal.SIGCHLD.name, rng.randint(1, 3))
     _check_stop(root / "nohup", (signal.SIGHUP, signal.SIGTERM), signal.SIGHUP.name, rng.randint(1, 3))

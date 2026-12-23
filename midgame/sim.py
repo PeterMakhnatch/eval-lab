@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from midgame._sim_agent import agent_world
+from midgame._sim_driver import driver_world
 from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
@@ -24,6 +25,8 @@ HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
 WORLDS = (agent_world, supervise_world, rules_world, freeze_world, keep_world)
+SLOW_WORLDS = (driver_world,)
+SLOW_SEEDS = 5
 
 
 def read_regressions() -> dict:
@@ -36,10 +39,10 @@ def read_regressions() -> dict:
     return saved
 
 
-def run_seed(seed: int) -> Result:
+def run_seed(seed: int, slow: bool = True) -> Result:
     assert 0 <= seed <= SEED_MAX
     result = Result(seed)
-    for world in WORLDS:
+    for world in (*WORLDS, *SLOW_WORLDS) if slow else WORLDS:
         try:
             world(result)
         except Exception as error:
@@ -107,9 +110,10 @@ def pilot(states: Path) -> int:
 def check() -> int:
     started, saved, digests, faults = time.monotonic(), read_regressions(), {}, Counter()
     seeds = list(dict.fromkeys((*(row["seed"] for row in saved["seeds"]), *FIXED_SEEDS)))
+    slow = {seed for seed in seeds if seed in FIXED_SEEDS[:SLOW_SEEDS]}
     results = []
     for seed in [*seeds, seeds[0]]:
-        result = run_seed(seed)
+        result = run_seed(seed, seed in slow)
         if seed in digests:
             same = digests[seed] == digest(result)
             result.require("runner", "a_seed_repeats_exactly", same)

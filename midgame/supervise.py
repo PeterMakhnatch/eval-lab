@@ -12,7 +12,7 @@ from midgame.supervisor_prompt import CONTEXT_ENV, build_prompt, command
 from midgame.verdict import MOVES
 
 CALL_TIMEOUT_SEC = 900
-ATTEMPTS_MAX = 3
+ATTEMPTS_MAX = 2
 AT_ONCE_MAX = 16
 STATES_MAX = 1000
 MODELS = {

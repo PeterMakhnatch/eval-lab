@@ -1,0 +1,164 @@
+import json
+import math
+import statistics
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+WAVE_SIZE = 4
+RUNS_PER_TASK = 8
+PASSES_MIN, PASSES_MAX = 2, 6
+LONG_COMMANDS, LONG_RUNS_MIN = 6, 4
+IN_BAND_ENOUGH, IN_BAND_GO = 8, 5
+TASKS_MAX = 100
+DISK_SIGNS = (
+    "no space left on device",
+    "enough free space",
+    "invalid signature",
+    "disk quota exceeded",
+)
+REASONS = ("disk", "missing", "exception", "reward_invalid", "no_reward")
+ROW_KEYS = (
+    *("wave", "task", "trial", "job", "attempt", "started_utc", "start_hour_et", "reward"),
+    *("outcome", "commands", "input_tokens", "cache_tokens", "output_tokens", "quota_used"),
+    *("exception_type", "unmeasured_reason", "graded"),
+)
+
+
+@dataclass(frozen=True)
+class Job:
+    name: str
+    wave: int
+    attempt: int
+    tasks: tuple[str, ...]
+    samples: int
+
+
+@dataclass(frozen=True)
+class Verdict:
+    task: str
+    graded: int
+    passes: int
+    long_runs: int
+    median: float | None
+    label: str
+
+
+def dig(value: Any, *keys: str) -> Any:
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def number(value: Any) -> float | int | None:
+    usable = isinstance(value, int | float) and not isinstance(value, bool)
+    return value if usable and math.isfinite(value) else None
+
+
+def text_of(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def moment(text: Any) -> datetime | None:
+    if not isinstance(text, str):
+        return None
+    try:
+        found = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    return found.astimezone(UTC) if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def parse(text: str | None) -> Any:
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def has_disk_sign(record_text: str | None, verifier_text: str | None) -> bool:
+    record = parse(record_text)
+    steps = dig(record, "steps")
+    if isinstance(steps, list):
+        seen = [str(dig(step, "observation") or "") for step in steps]
+    else:
+        seen = [record_text or ""]
+    return any(sign in text.lower() for text in [*seen, verifier_text or ""] for sign in DISK_SIGNS)
+
+
+def reason_of(result: Any, disk: bool) -> str | None:
+    if disk:
+        return "disk"
+    if not isinstance(result, dict):
+        return "missing"
+    if result.get("exception_info") is not None:
+        return "exception"
+    if result.get("reward_valid") is False:
+        return "reward_invalid"
+    reward = number(dig(result, "verifier_result", "rewards", "reward"))
+    return "no_reward" if reward is None else None
+
+
+def judge(task: str, rows: list[dict]) -> Verdict:
+    mine = [row for row in rows if row["task"] == task]
+    graded = [row for row in mine if row["graded"]]
+    assert len(graded) <= RUNS_PER_TASK, f"{task} has too many graded runs"
+    passes = sum(row["reward"] == 1 for row in graded)
+    counts = [row["commands"] for row in graded if row["commands"] is not None]
+    long_runs = sum(count >= LONG_COMMANDS for count in counts)
+    if not mine:
+        label = "not run"
+    elif len(graded) < RUNS_PER_TASK:
+        label = "unmeasured" if any(row["attempt"] == 2 for row in mine) else "retry"
+    else:
+        inside = PASSES_MIN <= passes <= PASSES_MAX and long_runs >= LONG_RUNS_MIN
+        label = "in band" if inside else "out"
+    middle = statistics.median(counts) if counts else None
+    return Verdict(task, len(graded), passes, long_runs, middle, label)
+
+
+def next_job(tasks: tuple[str, ...], rows: list[dict]) -> Job | None:
+    in_band = 0
+    for start in range(0, len(tasks), WAVE_SIZE):
+        wave, group = start // WAVE_SIZE + 1, tasks[start : start + WAVE_SIZE]
+        verdicts = [judge(task, rows) for task in group]
+        fresh = [verdict.label == "not run" for verdict in verdicts]
+        if any(fresh):
+            assert all(fresh), f"wave {wave} is only partly in the ledger"
+            enough = in_band >= IN_BAND_ENOUGH
+            return None if enough else Job(f"screen-w{wave:02d}-a1", wave, 1, group, RUNS_PER_TASK)
+        missing = {
+            verdict.task: RUNS_PER_TASK - verdict.graded
+            for verdict in verdicts
+            if verdict.label == "retry"
+        }
+        if missing:
+            samples = min(missing.values())
+            chosen = tuple(task for task, count in missing.items() if count == samples)
+            return Job(f"screen-w{wave:02d}-a2-n{samples}", wave, 2, chosen, samples)
+        in_band += sum(verdict.label == "in band" for verdict in verdicts)
+    return None
+
+
+def read_screen(allowlist: str, ledger: str) -> tuple[tuple[str, ...], list[dict]]:
+    listing = parse(allowlist)
+    order = dig(listing, "screen_order")
+    if not isinstance(order, list) or not 0 < len(order) <= TASKS_MAX:
+        raise ValueError("the allowlist has no usable screen_order")
+    if len(set(order)) != len(order) or dig(listing, "waves_of") != WAVE_SIZE:
+        raise ValueError(f"the allowlist repeats a task or has other waves than {WAVE_SIZE}")
+    rows = [parse(line) for line in ledger.splitlines()]
+    for row in rows:
+        good = isinstance(row, dict) and tuple(row) == ROW_KEYS and row["task"] in order
+        reason = row["unmeasured_reason"] if good else None
+        if not good or row["graded"] != (reason is None) or reason not in (None, *REASONS):
+            raise ValueError("the screen ledger has a line that the screen tool did not write")
+        if row["graded"] and number(row["reward"]) is None:
+            raise ValueError("the screen ledger has a graded run without a reward")
+    return tuple(order), rows
+
+
+def in_band(tasks: tuple[str, ...], rows: list[dict]) -> list[str]:
+    return [task for task in tasks if judge(task, rows).label == "in band"]

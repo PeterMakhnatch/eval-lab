@@ -42,6 +42,13 @@ def refuse_excluded(folder: Path) -> None:
         raise ExcludedTaskError(f"{folder.name}: task {found[0]} is in {EXCLUDED_FILE.name}")
 
 
+def set_image(task: Path, state: Path, image: str) -> None:
+    text = (task / "task.toml").read_text()
+    config, changed = IMAGE_LINE.subn(f'docker_image = "{image}"', text)
+    assert changed == 1, f"{task.name} needs exactly one docker_image line"
+    (state / "task.toml").write_text(config)
+
+
 def step_image(name: str, record: dict, step: int) -> str:
     if "kept_step" not in record:
         return record["steps"][0]["image"].rsplit("-", 1)[0] + f"-{step}"
@@ -60,10 +67,7 @@ def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
     image = step_image(trial.name, record, step)
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
     shutil.copytree(task, state)
-    text = (task / "task.toml").read_text()
-    config, changed = IMAGE_LINE.subn(f'docker_image = "{image}"', text)
-    assert changed == 1, f"{task.name} needs exactly one docker_image line"
-    (state / "task.toml").write_text(config)
+    set_image(task, state, image)
     start = {"step": step}
     if 1 <= step < len(record["calls"]):
         start |= {
@@ -75,6 +79,25 @@ def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
         shutil.copyfile(trial / "agent" / CHAT_FILE, state / "environment" / CHAT_FILE)
     if step < len(record["calls"]):
         (state / "environment" / START_FILE).write_text(json.dumps(start, ensure_ascii=False))
+    return state
+
+
+def write_origin(task: Path, out: Path) -> Path:
+    refuse_excluded(task)
+    state = out / f"{task.name}-origin-s0"
+    shutil.copytree(task, state)
+    (state / "environment" / START_FILE).write_text(json.dumps({"step": 0}))
+    return state
+
+
+def write_final(trial: Path, task: Path, out: Path) -> Path:
+    refuse_excluded(task)
+    record = json.loads((trial / "agent" / RECORD_FILE).read_text())
+    if not record.get("final_image") or record["image_problems"]:
+        raise ValueError(f"{trial.name} has no usable final image")
+    state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-final"
+    shutil.copytree(task, state)
+    set_image(task, state, record["final_image"])
     return state
 
 

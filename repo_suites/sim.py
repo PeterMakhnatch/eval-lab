@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    _supervisor,
     analyze,
     audit,
     builder,
@@ -27,7 +28,7 @@ from . import (
     spec,
 )
 from ._sim_agreement import AGREEMENT_SCENARIOS, AGREEMENT_TASKS, WIRE
-from ._sim_platform import PLATFORM_CHECKS, check_platform, synth_bundle, synth_wal
+from ._sim_platform import PLATFORM_CHECKS, check_platform, start_checks, synth_bundle, synth_wal
 from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
@@ -553,7 +554,7 @@ def _run(
         future
         for index, seed in enumerate(seeds)
         for future in _check_seed(pool, out, root / f"seed-{seed}", seed, index == 0, selected)
-    ]
+    ] + start_checks(pool, root, _guard)
     failures = _check_static(root, out, modes)
     faults = 0
     for future in pending:
@@ -566,7 +567,10 @@ def _run(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    seeds, tasks = _options(list(sys.argv[1:] if argv is None else argv))
+    args = list(sys.argv[1:] if argv is None else argv)
+    seeds, tasks = _options(args)
+    if not _supervisor.active():
+        return _supervisor.run_alone("sim", (sys.executable, "-m", "repo_suites", "sim", *args), "rs-sim-")
     workers = min(8, os.cpu_count() or 4)
     with (
         tempfile.TemporaryDirectory(prefix="rs-sim-") as raw,

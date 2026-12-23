@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from . import (
     _sim_batch_status,
     _sim_runner,
     _sim_runner_signals,
+    _sim_supervisor,
     _sim_temp_folder,
     analyze,
     audit,
@@ -277,13 +279,16 @@ def _check_probe_agreement(root: Path) -> None:
     probe_agreement.run_dst(root)
 
 
+PROCESS_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
+    ("temp_folder", _sim_temp_folder.run_dst),
+    ("supervisor", _sim_supervisor.run_dst),
+)
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
     ("store_runner", _check_store_and_runner),
     ("recorded_options", _sim_runner.run_dst),
     ("runner_signals", _sim_runner_signals.run_dst),
-    ("temp_folder", _sim_temp_folder.run_dst),
     ("harbor_import", _check_harbor_import),
     ("compare", compare.run_dst),
     ("blame", blame.run_dst),
@@ -328,8 +333,12 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
 )
 
 
+def start_checks(pool: ThreadPoolExecutor, root: Path, guard: Guard) -> list[Future[tuple[list[dict[str, Any]], int]]]:
+    return [pool.submit(lambda label=label, check=check: (guard(label, lambda: check(root / label)), 0)) for label, check in PROCESS_CHECKS]
+
+
 def check_platform(root: Path, guard: Guard) -> list[dict[str, Any]]:
-    labels = [label for label, _ in PLATFORM_CHECKS]
+    labels = [label for label, _ in (*PROCESS_CHECKS, *PLATFORM_CHECKS)]
     assert len(set(labels)) == len(labels), labels
     failures: list[dict[str, Any]] = []
     for label, check in PLATFORM_CHECKS:

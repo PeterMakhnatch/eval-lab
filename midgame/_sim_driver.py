@@ -11,6 +11,7 @@ from pathlib import Path
 
 from midgame import driver, export, freeze
 from midgame._sim_fakes import Result, patched
+from midgame._sim_report import check_no_tasks, check_report
 from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE
 from midgame.runs import LONG_COMMANDS, ROW_KEYS, RUNS_PER_TASK, WAVE_SIZE, Job, next_job
 
@@ -376,6 +377,7 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     require("the_first_tasks_in_band", chosen["tasks"] == wanted, chosen)
     require("moments_of_a_task", chosen["moments_per_task"] == count)
     if not wanted:
+        check_no_tasks(lab.home, lab.experiment, ledger, require)
         return [], set()
     plan, drawn = lab.experiment / "plan.md", []
     plan.write_text(PLAN.replace("Text", "Other text"))
@@ -413,6 +415,9 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     table = json.loads((lab.home / "supervisor-test" / "gates.json").read_text())
     left = {task for task, row in table.items() if row["leaves"]}
     require("the_gates_find_each_bad_task", left == leaves | late, (left, leaves, late))
+    tasks = {item["task"]: item for item in drawn if not item["leaves"]}
+    stay = {name: item for name, item in tasks.items() if name not in leaves | late}
+    check_report(lab.home, lab.experiment, ledger, lab.truth, stay, require)
     return drawn, leaves | late
 
 

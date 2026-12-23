@@ -1,0 +1,105 @@
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from midgame.verdict import MOVES, Counts, count, mean, read_rows
+
+GRADED_MIN = 6
+DESIGNS = {5: 4, 8: 3}
+
+
+@dataclass(frozen=True)
+class Moment:
+    name: str
+    task: str
+    a: Counts
+    b: Counts
+
+    def rate(self, batch: str, move: str) -> float | None:
+        assert batch in ("a", "b") and move in MOVES
+        passed, graded = getattr(self, batch)[move]
+        assert 0 <= passed <= graded, f"{self.name} {batch} {move}: {passed}/{graded}"
+        return passed / graded if graded >= GRADED_MIN else None
+
+    def sure(self, batch: str, move: str) -> float:
+        rate = self.rate(batch, move)
+        assert rate is not None, f"{self.name}: {move} is unmeasured in batch {batch}"
+        return rate
+
+    def unmeasured(self, batch: str) -> list[str]:
+        return [f"{move} in {batch.upper()}" for move in MOVES if self.rate(batch, move) is None]
+
+
+@dataclass(frozen=True)
+class Design:
+    tasks: int
+    leaves: dict[str, str]
+    names: dict[str, str]
+
+    @property
+    def tasks_named(self) -> bool:
+        return bool(self.names or self.leaves)
+
+    @property
+    def moments(self) -> int:
+        return self.tasks * DESIGNS[self.tasks]
+
+
+def read_design(data: Path) -> Design:
+    chosen = json.loads((data / "tasks.json").read_text(encoding="utf-8"))
+    gates = data / "gates.json"
+    table = json.loads(gates.read_text(encoding="utf-8")) if chosen["tasks"] else {}
+    leaves, names = {}, {}
+    for task in chosen["tasks"]:
+        drawn = json.loads((data / f"draw-{task}.json").read_text(encoding="utf-8"))
+        if table[task]["leaves"]:
+            leaves[task] = table[task]["leaves"]
+            continue
+        names |= {moment["state"]: task for moment in drawn["moments"]}
+    assert chosen["design_tasks"] in DESIGNS
+    return Design(chosen["design_tasks"], leaves, names)
+
+
+def as_grades(rows: list[dict]) -> list[dict]:
+    return [
+        {"measured": row["graded"], "passed": row["reward"] == 1 if row["graded"] else None}
+        for row in rows
+    ]
+
+
+def cells(rows: list[dict], name: str, task: str) -> Counts:
+    found = {
+        move: [row for row in rows if row["state"] == name and row["move"] == move]
+        for move in ("keep", "clear")
+    }
+    found["restart"] = [row for row in rows if row["task"] == task and row["move"] == "restart"]
+    return {move: count(as_grades(found[move])) for move in MOVES}
+
+
+def build_moments(design: Design, rows_a: list[dict], rows_b: list[dict]) -> list[Moment]:
+    return [
+        Moment(name, task, cells(rows_a, name, task), cells(rows_b, name, task))
+        for name, task in sorted(design.names.items())
+    ]
+
+
+def load_moments(data: Path, batches: str = "ab") -> tuple[Design, list[Moment]]:
+    design = read_design(data)
+    rows = {
+        batch: read_rows(data / f"export-{batch}.jsonl") if batch in batches else []
+        for batch in "ab"
+    }
+    return design, build_moments(design, rows["a"], rows["b"])
+
+
+def rates_of_others(moments: list[Moment], name: str) -> tuple[float, float, float] | None:
+    own = next(moment for moment in moments if moment.name == name)
+    others = [moment for moment in moments if moment.task == own.task and moment.name != name]
+    means = []
+    for move in ("keep", "clear"):
+        rates = [rate for moment in others if (rate := moment.rate("a", move)) is not None]
+        if not rates:
+            return None
+        means.append(mean(rates))
+    restart = own.rate("a", "restart")
+    return None if restart is None else (means[0], means[1], restart)

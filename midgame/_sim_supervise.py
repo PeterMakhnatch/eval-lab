@@ -223,6 +223,30 @@ def check_rates(bench: Bench) -> None:
         bench.result.require("supervise.rates", "only_the_line_is_added", good)
 
 
+def check_asked_rates(bench: Bench) -> None:
+    names = [state.name for state in bench.states]
+    unmeasured = bench.rng.choice(names)
+    rates: supervise.Rates = dict.fromkeys(names, RATES)
+    rates[unmeasured] = None
+    line, prompts = supervisor_prompt.base_rates(*RATES), []
+
+    async def ask(model: str, prompt: str) -> dict:
+        prompts.append(prompt)
+        return {**dict.fromkeys(MOVES, 50), "choice": "keep", "model": model}
+
+    out = bench.root / "answers"
+    work = supervise.judge_all(bench.states, ["opus"], out, at_once=1, rates=rates)
+    with patched((supervise, "ask", ask)), contextlib.redirect_stdout(io.StringIO()):
+        problems = bench.loop.run_until_complete(work)
+    require = bench.result.require
+    saved = set(read_answers(out / "opus-rates"))
+    require("supervise.rates", "a_second_entry_has_its_folder", saved == {*names} - {unmeasured})
+    wanted = [f"opus-rates {unmeasured}: the base rates are unmeasured"]
+    require("supervise.rates", "unmeasured_rates_are_named", problems == wanted, problems)
+    good = all(prompt.count(line) == 1 for prompt in prompts)
+    require("supervise.rates", "each_prompt_has_the_line", good and len(prompts) == len(saved))
+
+
 def supervise_world(result: Result) -> None:
     texts = (supervisor_prompt.PROMPT, supervisor_prompt.BASE_RATES)
     digests = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
@@ -240,6 +264,7 @@ def supervise_world(result: Result) -> None:
         check_rates(bench)
         problems, log = run_judges(bench, out)
         check_answers(bench, out, problems, log)
+        check_asked_rates(bench)
         saved = set(bench.good)
         bench.attempts.clear()
         run_judges(bench, out)

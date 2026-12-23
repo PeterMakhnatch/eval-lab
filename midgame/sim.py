@@ -15,6 +15,7 @@ from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
+from midgame._sim_verdict import verdict_world
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (*range(1, 13), 1223, 20261223)
@@ -24,7 +25,7 @@ REGRESSIONS_MAX = 100
 HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
-WORLDS = (agent_world, supervise_world, rules_world, freeze_world, keep_world)
+WORLDS = (agent_world, supervise_world, rules_world, freeze_world, keep_world, verdict_world)
 SLOW_WORLDS = (driver_world,)
 SLOW_SEEDS = 5
 

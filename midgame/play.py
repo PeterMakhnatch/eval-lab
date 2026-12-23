@@ -3,13 +3,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import Protocol
 
+from midgame.chat import Reply
 from midgame.shell import Outcome, render
 
 STEPS_MAX = 200
-DONE_LINE = "TASK COMPLETE"
+LAST_LINES = {"TASK COMPLETE": "done", "CANNOT COMPLETE": "quit"}
 BLOCK = re.compile(r"^```(?:bash|sh|shell)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
 
-SYSTEM = f"""You are an engineer who solves a task in a Linux container through a shell.
+SYSTEM = """You are an engineer who solves a task in a Linux container through a shell.
 
 In each reply, write one or two short sentences about what you do next. Then give exactly one command in a block:
 
@@ -22,17 +23,13 @@ Rules:
 - Each command runs in a new shell in the start directory. Files stay. Directory changes, variables and background processes do not stay.
 - A command stops after 120 seconds. No command can wait for input.
 - Nobody can answer questions. Make a sensible choice and continue.
-- Check your work before you finish. When the task is complete, reply with the single line {DONE_LINE} and no block."""
+- Check your work before you finish. When the task is complete, reply with the single line TASK COMPLETE and no block.
+- If you cannot complete the task, reply with the single line CANNOT COMPLETE and no block."""
 
-REMINDER = f"Your reply had no command block. Give exactly one ```bash block, or the single line {DONE_LINE}."
-
-
-class Reply(Protocol):
-    text: str
-    message: str
-    input_tokens: int
-    cached_tokens: int
-    output_tokens: int
+REMINDER = (
+    "Your reply had no command block. Give exactly one ```bash block, or the single line"
+    " TASK COMPLETE, or the single line CANNOT COMPLETE."
+)
 
 
 class Chat(Protocol):
@@ -83,8 +80,9 @@ def parse(text: str) -> tuple[str, str]:
     blocks = BLOCK.findall(text)
     if blocks and blocks[0].strip():
         return "command", blocks[0].strip("\n")
-    done = any(line.strip().strip("*`# .") == DONE_LINE for line in text.splitlines())
-    return ("done", "") if done else ("malformed", "")
+    lines = [line.strip().strip("*`# .") for line in text.splitlines()]
+    ends = [LAST_LINES[line] for line in lines if line in LAST_LINES]
+    return (ends[-1], "") if ends else ("malformed", "")
 
 
 async def play(
@@ -102,8 +100,8 @@ async def play(
         record.calls.append(Call(reply.message, *tokens))
         record.history.append(reply.text)
         kind, command = parse(reply.text)
-        if kind == "done":
-            record.outcome = "done"
+        if kind in LAST_LINES.values():
+            record.outcome = kind
             break
         result = await execute(command) if kind == "command" else None
         observation = render(result) if result else REMINDER
@@ -113,7 +111,7 @@ async def play(
         record.history.append(observation)
     else:
         record.outcome = "cap"
-    assert record.outcome in ("done", "cap")
+    assert record.outcome in ("done", "quit", "cap")
     assert len(record.history) == 2 * (record.first_step + len(record.calls)) + (
         record.outcome == "cap"
     )

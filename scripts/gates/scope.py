@@ -39,7 +39,7 @@ SUITE_CORE = frozenset({"repo_suites/sim_regressions.json", *(f"repo_suites/{nam
 MAX_OUTPUT = 1 << 20
 USAGE = """usage: scope.py select [--full] < NUL_ENDED_PATHS   print the repo_suites options, then the packages to check
        scope.py run PACKAGES SUITE_OPTION...      run their simulations in parallel
-       scope.py check                             simulate the gate itself"""
+       scope.py check [RECORD]                    simulate the gate itself, and then write the completion record"""
 
 
 def suites(paths: set[str], full: bool) -> str:
@@ -117,7 +117,7 @@ def simulate(names: Sequence[str], options: Sequence[str]) -> int:
     for module, *arguments in (command.split() for name in names for command in SIMULATIONS[name]):
         jobs.append(_supervisor.simulation(module, module, "main", arguments))
     if "--full" in options:
-        jobs.append(_supervisor.Job("scope.py", ("uv", "run", "--no-sync", "python", "scripts/gates/scope.py", "check")))
+        jobs.append(_supervisor.Job("scope.py", ("uv", "run", "--no-sync", "python", "scripts/gates/scope.py", "check"), True))
     workers = max(2, (os.cpu_count() or 4) // 2)
     print(f"gate: simulations (at most {workers} at the same time): {', '.join(job.name for job in jobs)}", flush=True)
     codes = _supervisor.run(jobs, "rs-gate-", workers, _report)
@@ -130,6 +130,7 @@ def simulate(names: Sequence[str], options: Sequence[str]) -> int:
 SEEDS = (26122205, 26122206, 26122207)
 GRAPHS = 8
 GATE_SECONDS = 120.0
+CHECK = "scripts/gates/scope.py check"
 TICK_SECONDS = 0.05
 IMPORTS = (
     "import {0}\n", "import os, {0}.deep as alias\n", "from {0} import thing\n", "from {0}.deep import thing\n",
@@ -148,6 +149,10 @@ def main(argv=None):
     if argv is not None:
         tempfile.mkdtemp()
     time.sleep(60 if line == os.environ["GATE_HANG"] else 0)
+    if line == os.environ["GATE_EARLY"]:
+        sys.exit(0)
+    if line == os.environ["GATE_ABRUPT"]:
+        os._exit(0)
     return 5 if line == os.environ["GATE_FAULT"] else 0
 
 
@@ -156,7 +161,11 @@ if __name__ == "__main__":
     raise SystemExit(main())
 """
 UV = """#!/bin/sh
-if [ "$1 $2 $3" = "run --no-sync python" ] && [ "$5" != check ]; then shift 3; exec "$GATE_PYTHON" "$@"; fi
+if [ "$1 $2 $3" = "run --no-sync python" ]; then
+    if [ "$5" != check ]; then shift 3; exec "$GATE_PYTHON" "$@"; fi
+    if [ "$4 $5" != "$GATE_EARLY" ]; then printf 'COMPLETED' > "$6"; fi
+    set -- run --no-sync python "$4" check
+fi
 echo "${0##*/} $*" >> "$GATE_LOG"
 """
 
@@ -170,6 +179,8 @@ class Play:
     args: Sequence[str] = ()
     fault: str = ""
     hang: str = ""
+    early: str = ""
+    abrupt: str = ""
     refused: str = ""
 
 
@@ -228,7 +239,8 @@ def _repository(root: Path, rng: random.Random) -> dict[str, tuple[str, ...]]:
     files["repo_suites/builder.py"] = "def suite_owners():\n    return {'suite_api': 'api-task', 'suite_api_v2': 'second-task'}\n"
     files.update(dict.fromkeys(["pyproject.toml", "muster/lab/__init__.py", *(f"{name}/old.txt" for name in (*KNOWN, "scripts", "."))], ""))
     _write(repo, files)
-    _write(root / "bin", {"uv": UV, "uvx": UV})
+    fake = UV.replace("COMPLETED", _supervisor.COMPLETED.decode().replace("\n", "\\n"))
+    _write(root / "bin", {"uv": fake, "uvx": fake})
     for tool in (root / "bin").iterdir():
         tool.chmod(0o755)
     for command in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "--message", "base"], ["update-ref", "refs/remotes/origin/main", "HEAD"]):
@@ -243,7 +255,8 @@ def _gate(root: Path, play: Play) -> tuple[int, list[str], list[str], str]:
     temp.mkdir(exist_ok=True)
     log.write_text("", encoding="utf-8")
     env = {**git_env("gate", "gate@example.invalid"), "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(temp),
-           "GATE_LOG": str(log), "GATE_PYTHON": sys.executable, "GATE_FAULT": play.fault, "GATE_HANG": play.hang}
+           "GATE_LOG": str(log), "GATE_PYTHON": sys.executable, "GATE_FAULT": play.fault, "GATE_HANG": play.hang,
+           "GATE_EARLY": play.early, "GATE_ABRUPT": play.abrupt}
     with output.open("wb") as stream:
         gate = subprocess.Popen(["bash", "scripts/gate", *play.args], cwd=root / "repo", env=env, stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=stream)
@@ -305,7 +318,7 @@ def _play(root: Path, play: Play) -> None:
     static = [line.split() for line in log if line.startswith(("uv run --no-sync ruff check ", "uvx ty@"))]
     assert len(static) == 2 and all([word for word in line if word in SIMULATIONS] == list(play.names) for line in static), (play.name, static)
     assert ("uv run --no-sync python scripts/gates/scope.py check" in log) == (play.options == "--full"), (play.name, log)
-    expected = 128 + signal.SIGTERM if play.hang else 5 if play.fault else 0
+    expected = 128 + signal.SIGTERM if play.hang else 5 if play.fault else _supervisor.INCOMPLETE if play.early or play.abrupt else 0
     assert (code, left) == (expected, []), (play.name, {"code": code, "expected": expected, "left": left}, output)
     _restore(root / "repo")
 
@@ -330,6 +343,12 @@ def _check_gate(root: Path, rng: random.Random) -> int:
         Play("the full gate", partial(_change, repo, ".", "untracked"), every, "--full", ("--full",)),
         Play(f"{broken} fails", partial(_change, repo, broken, "changed"), users[broken], fault=rng.choice(SIMULATIONS[broken])),
         Play(f"{stuck} stopped", partial(_change, repo, stuck, "changed"), users[stuck], hang=rng.choice([fast, *SIMULATIONS[stuck]])),
+    ])
+    early, abrupt = rng.sample(every, 2)
+    plays.extend([
+        Play(f"{early} ends early", partial(_change, repo, early, "changed"), users[early], early=rng.choice([fast, *SIMULATIONS[early]])),
+        Play(f"{abrupt} ends abruptly", partial(_change, repo, abrupt, "changed"), users[abrupt], abrupt=rng.choice([fast, *SIMULATIONS[abrupt]])),
+        Play("the simulation of the gate ends early", partial(_change, repo, ".", "untracked"), every, "--full", ("--full",), early=CHECK),
     ])
     for play in rng.sample(plays, len(plays)):
         _play(root, play)
@@ -357,8 +376,12 @@ def main(argv: Sequence[str]) -> int:
         return 0
     if command == "run" and len(rest) >= 2:
         return simulate(rest[0].split(), rest[1:])
-    if argv == ["check"]:
-        return check()
+    if command == "check" and len(rest) <= 1:
+        records = [_supervisor.record_of(argument) for argument in rest]
+        code = check()
+        if records and code == 0:
+            _supervisor.complete(records[0])
+        return code
     print(USAGE, file=sys.stderr)
     return 2
 

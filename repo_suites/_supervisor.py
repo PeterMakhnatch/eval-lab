@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -20,6 +21,8 @@ TICK_SECONDS = 0.05
 MAX_TICKS = int(24 * 3600 / TICK_SECONDS)
 STOP_SECONDS = 10.0
 REMOVE_ROUNDS = 100
+COMPLETED = b"completed\n"
+INCOMPLETE = 123
 TIMED_OUT = 124
 NOT_STARTED = 125
 NOT_STOPPED = 126
@@ -30,6 +33,7 @@ NOT_REMOVED = 127
 class Job:
     name: str
     argv: tuple[str, ...]
+    recorded: bool = False
 
 
 class Child(Protocol):
@@ -82,7 +86,7 @@ class Process:
             return None
 
 
-class _Real:
+class Real:
     def now(self) -> float:
         return time.monotonic()
 
@@ -102,11 +106,30 @@ class _Real:
             print(text, file=sys.stderr)
 
 
-REAL = _Real()
+REAL = Real()
 
 
 def simulation(name: str, module: str, function: str, arguments: Sequence[str]) -> Job:
-    return Job(name, (*ENTRY, module, function, *arguments))
+    return Job(name, (*ENTRY, module, function, *arguments), True)
+
+
+def record_of(argument: str) -> Path:
+    record = Path(argument)
+    assert record.is_absolute() and record.suffix == ".done", "the last argument must be the completion record that a supervisor gave"
+    return record
+
+
+def complete(record: Path) -> None:
+    with record.open("xb") as stream:
+        stream.write(COMPLETED)
+
+
+def completed(record: Path) -> bool:
+    try:
+        status = os.lstat(record)
+        return stat.S_ISREG(status.st_mode) and status.st_size == len(COMPLETED) and record.read_bytes() == COMPLETED
+    except OSError:
+        return False
 
 
 @contextlib.contextmanager
@@ -133,6 +156,9 @@ def _reap(live: Live, codes: dict[str, int], root: Path, finished: Finished | No
             continue
         del live[name]
         codes[name] = code if code >= 0 else 128 - code
+        if code == 0 and job.recorded and not completed(root / f"{name}.done"):
+            codes[name] = INCOMPLETE
+            system.say(f"{name}: ended with exit code 0 and without its completion record")
         if finished is not None:
             finished(job, codes[name], system.now() - started, root / f"{name}.log")
 
@@ -140,8 +166,11 @@ def _reap(live: Live, codes: dict[str, int], root: Path, finished: Finished | No
 def _launch(waiting: list[Job], live: Live, codes: dict[str, int], root: Path, room: int, captured: bool, system: System) -> None:
     for _ in range(min(len(waiting), max(0, room))):
         job = waiting.pop(0)
+        record = root / f"{job.name}.done"
         try:
-            child = system.start(job.argv, root / job.name, root / f"{job.name}.log" if captured else None)
+            record.unlink(missing_ok=True)
+            argv = (*job.argv, str(record)) if job.recorded else job.argv
+            child = system.start(argv, root / job.name, root / f"{job.name}.log" if captured else None)
         except OSError:
             codes[job.name] = NOT_STARTED
             system.say(f"{job.name}: could not be started")
@@ -163,7 +192,7 @@ def supervise(jobs: Sequence[Job], root: Path, workers: int, finished: Finished 
               received: Sequence[int], ticks: int = MAX_TICKS) -> dict[str, int]:
     names = [job.name for job in jobs]
     assert 0 < len(names) <= MAX_JOBS and len(set(names)) == len(names) and workers > 0 and ticks > 0
-    assert all(name == os.path.basename(name) and name.strip(".") for name in names), names
+    assert all(name == os.path.basename(name) and name.strip(".") and not name.endswith((".log", ".done")) for name in names), names
     waiting = list(jobs)
     codes: dict[str, int] = {}
     live: Live = {}

@@ -4,16 +4,23 @@ import importlib
 import sys
 from collections.abc import Sequence
 
-USAGE = "usage: python -m repo_suites._job MODULE FUNCTION [ARGUMENT]..."
+from . import _supervisor
+
+USAGE = "usage: python -m repo_suites._job MODULE FUNCTION [ARGUMENT]... RECORD"
 
 
 def main(argv: Sequence[str]) -> int:
-    if len(argv) < 2:
+    if len(argv) < 3:
         print(USAGE, file=sys.stderr)
         return 2
-    module, function, *arguments = argv
+    module, function, *arguments, last = argv
+    record = _supervisor.record_of(last)
     code = getattr(importlib.import_module(module), function)(arguments)
     assert type(code) is int, (module, function, type(code).__name__)
+    if code == 0:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        _supervisor.complete(record)
     return code
 
 

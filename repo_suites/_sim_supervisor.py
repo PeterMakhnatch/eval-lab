@@ -14,6 +14,8 @@ from pathlib import Path
 
 from . import _supervisor
 from ._supervisor import (
+    COMPLETED,
+    INCOMPLETE,
     NOT_REMOVED,
     NOT_STARTED,
     NOT_STOPPED,
@@ -50,6 +52,35 @@ else:
 time.sleep({HELPER_SECONDS})
 """
 WAITER = f"import select, sys; select.select([sys.stdin], [], [], {HELPER_SECONDS})"
+EARLY_EXIT = """
+import os, sys
+from concurrent.futures import Future
+from types import SimpleNamespace
+place, kind, record = sys.argv[1:]
+leave = (lambda *_: os._exit(0)) if kind == "abrupt" else (lambda *_: sys.exit(0))
+class Leaver:
+    def find_spec(self, name, path=None, target=None):
+        if name == "repo_suites._sim_batch_status":
+            leave()
+if place == "first-import":
+    sys.meta_path.insert(0, Leaver())
+from repo_suites import _job
+if place != "first-import":
+    from repo_suites import sim
+    done = Future()
+    done.set_result(([], 1))
+    sim._options = leave if place == "options" else sim._options
+    sim._check_generation = leave if place == "generation" else lambda root: root
+    sim._check_modes = sim._check_static = lambda *_: []
+    sim._check_seed = lambda pool, *_: [pool.submit(leave) if place == "seed" else done]
+    sim.start_checks = lambda *_: []
+    sim.check_platform = lambda root, guard: guard("platform", leave) if place == "check" else []
+    sim.PLATFORM_CHECKS = ()
+    sim.importlib = SimpleNamespace(import_module=leave if place == "import" else lambda *_: None)
+sys.exit(_job.main(["repo_suites.sim", "replay", "--fast", record]))
+"""
+EXITS = {("soft", "generation"): 1, ("soft", "seed"): 1, ("soft", "check"): 1, ("soft", "import"): 1, ("soft", "nowhere"): 0,
+         ("soft", "options"): INCOMPLETE, ("soft", "first-import"): INCOMPLETE, ("abrupt", "check"): INCOMPLETE, ("abrupt", "seed"): INCOMPLETE}
 Trace = list[tuple[str, str, float]]
 
 
@@ -60,11 +91,14 @@ class Plan:
     status: int
     dies: int | None
     refused: bool
+    recorded: bool = False
+    record: bytes | None = None
+    stale: bool = False
 
 
 class _Fake:
-    def __init__(self, world: _World, plan: Plan) -> None:
-        self.world, self.plan, self.status = world, plan, plan.status
+    def __init__(self, world: _World, plan: Plan, record: Path | None) -> None:
+        self.world, self.plan, self.status, self.record = world, plan, plan.status, record
         self.exit_at = None if plan.ends is None else world.clock + plan.ends * TICK_SECONDS
         self.reaped = self.killed = self.zombie = False
 
@@ -74,6 +108,8 @@ class _Fake:
             return None
         self.reaped = True
         self.world.trace.append(("reap", self.plan.name, max(self.world.clock, self.exit_at)))
+        if self.record is not None and self.plan.record is not None and (self.zombie or not self.killed):
+            self.record.write_bytes(self.plan.record)
         return self.status
 
     def poll(self) -> int | None:
@@ -116,15 +152,17 @@ class _World:
         self.received.extend(self.arrivals.get(self.sleeps, ()))
 
     def start(self, argv: Sequence[str], folder: Path, log: Path | None) -> _supervisor.Child:
-        (name,) = argv
+        name, *records = argv
         assert name not in self.started and not self.received, (name, "started twice or after a signal")
+        assert records == [str(folder.parent / f"{name}.done")] * self.plans[name].recorded, (name, records)
+        assert not any(os.path.lexists(record) for record in records), (name, "an old completion record was left")
         assert sum(not child.reaped for child in self.children.values()) < self.workers, (name, "too many at the same time")
         assert folder.name == name and (log is None or log.parent == folder.parent)
         self.started.append(name)
         self.trace.append(("start", name, self.clock))
         if self.plans[name].refused:
             raise OSError("the start was refused")
-        self.children[name] = _Fake(self, self.plans[name])
+        self.children[name] = _Fake(self, self.plans[name], Path(records[0]) if records else None)
         return self.children[name]
 
     def say(self, text: str) -> None:
@@ -142,8 +180,10 @@ class _Folder:
 
 
 def _plans(rng: random.Random) -> list[Plan]:
+    records = (COMPLETED, COMPLETED, COMPLETED, None, COMPLETED[:4], COMPLETED * 2)
     return [Plan(f"job-{index}", rng.choice((None, 0, 1, 2, 5, 12)), rng.choice((0, 0, 0, 1, 3, -signal.SIGKILL)),
-                 rng.choice((0, 0, 1, 4, 150, 250, None)), rng.random() < 0.1) for index in range(rng.randint(1, MAX_PLANS))]
+                 rng.choice((0, 0, 1, 4, 150, 250, None)), rng.random() < 0.1, rng.random() < 0.7, rng.choice(records),
+                 rng.random() < 0.2) for index in range(rng.randint(1, MAX_PLANS))]
 
 
 def _arrivals(rng: random.Random) -> dict[int, list[int]]:
@@ -164,12 +204,22 @@ def _supervised(root: Path, plans: Sequence[Plan], workers: int, arrivals: Mappi
         if len(reports) == fault:
             raise OSError("the report failed")
 
+    for plan in plans:
+        (root / f"{plan.name}.done").unlink(missing_ok=True)
+        if plan.stale:
+            (root / f"{plan.name}.done").write_bytes(COMPLETED)
     try:
-        codes = _supervisor.supervise([Job(plan.name, (plan.name,)) for plan in plans], root, workers, finished, world, world.received, ticks)
+        jobs = [Job(plan.name, (plan.name,), plan.recorded) for plan in plans]
+        codes = _supervisor.supervise(jobs, root, workers, finished, world, world.received, ticks)
     except OSError:
         assert len(reports) == fault
         return world, None, reports
     return world, codes, reports
+
+
+def _incomplete(world: _World, name: str) -> bool:
+    plan, child = world.plans[name], world.children[name]
+    return not child.killed and plan.status == 0 and plan.recorded and plan.record != COMPLETED
 
 
 def _check_children(case: tuple[int, int], world: _World, reports: Sequence[tuple[str, int, float]]) -> None:
@@ -180,8 +230,10 @@ def _check_children(case: tuple[int, int], world: _World, reports: Sequence[tupl
     alone = [name for name, child in world.children.items() if not child.killed]
     assert sorted(name for name, _, _ in reports) == sorted(alone), (case, reports, alone)
     refused = [f"{name}: could not be started" for name in world.started if name not in world.children]
+    early = [f"{name}: ended with exit code 0 and without its completion record" for name in world.children if _incomplete(world, name)]
     unstopped = [f"{name}: could not be stopped in {STOP_SECONDS:.0f} s" for name, child in world.children.items() if not child.reaped]
-    assert world.said == [*refused, *unstopped], (case, world.said)
+    assert sorted(world.said) == sorted([*refused, *early, *unstopped]), (case, world.said)
+    assert world.said[len(world.said) - len(unstopped):] == unstopped, (case, world.said)
 
 
 def _check_codes(case: tuple[int, int], world: _World, codes: Mapping[str, int], reports: Sequence[tuple[str, int, float]], ticks: int) -> None:
@@ -198,7 +250,7 @@ def _check_codes(case: tuple[int, int], world: _World, codes: Mapping[str, int],
         elif child.killed:
             want = cut if child.reaped else NOT_STOPPED
         else:
-            want = status if status >= 0 else 128 - status
+            want = INCOMPLETE if _incomplete(world, name) else status if status >= 0 else 128 - status
         assert codes[name] == want, (case, name, codes[name], want)
     assert all(codes[name] == code for name, code, _ in reports), (case, reports)
 
@@ -212,6 +264,33 @@ def _check_world(root: Path, case: tuple[int, int], rng: random.Random) -> None:
         _check_codes(case, world, codes, reports, ticks)
     again, same, repeated = _supervised(root, plans, workers, arrivals, ticks, fault)
     assert (again.trace, again.said, same, repeated) == (world.trace, world.said, codes, reports), (case, "2 runs of 1 seed differ")
+
+
+def _check_records(root: Path) -> None:
+    plans = [Plan("completes", 1, 0, 0, False, True, COMPLETED), Plan("exits-early", 1, 0, 0, False, True),
+             Plan("old-record", 1, 0, 0, False, True, None, True), Plan("cut-record", 1, 0, 0, False, True, COMPLETED[:4]),
+             Plan("fails", 1, 1, 0, False, True, COMPLETED), Plan("tool", 1, 0, 0, False)]
+    world, codes, _ = _supervised(root, plans, 2, {}, 40, 0)
+    wanted = {"completes": 0, "exits-early": INCOMPLETE, "old-record": INCOMPLETE, "cut-record": INCOMPLETE, "fails": 1, "tool": 0}
+    assert codes == wanted and len(world.said) == 3, (codes, world.said)
+
+
+class _Quiet(_supervisor.Real):
+    def __init__(self) -> None:
+        self.said: list[str] = []
+
+    def say(self, text: str) -> None:
+        self.said.append(text)
+
+
+def _check_exits(root: Path) -> None:
+    root.mkdir(parents=True)
+    wanted = {f"{kind}-exit-in-{place}": code for (kind, place), code in EXITS.items()}
+    jobs = [Job(f"{kind}-exit-in-{place}", (sys.executable, "-c", EARLY_EXIT, place, kind), True) for kind, place in EXITS]
+    system = _Quiet()
+    codes = _supervisor.supervise(jobs, root, 4, lambda *_: None, system, [], int(DEADLINE_SECONDS / TICK_SECONDS))
+    early = [f"{name}: ended with exit code 0 and without its completion record" for name, code in wanted.items() if code == INCOMPLETE]
+    assert codes == wanted and sorted(system.said) == sorted(early), (SEEDS[0], codes, system.said)
 
 
 def _check_removal(root: Path, case: tuple[int, int], rng: random.Random) -> None:
@@ -290,6 +369,8 @@ def run_dst(root: Path) -> None:
         for index in range(WORLDS):
             _check_world(root, (seed, index), rng)
             _check_removal(root, (seed, index), rng)
+    _check_records(root)
+    _check_exits(root / "exits")
     rng = random.Random(SEEDS[0])
     _check_reaped()
     _check_stop(root / "stop", (rng.choice(STOP_SIGNALS),), "", rng.randint(1, 3))

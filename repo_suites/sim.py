@@ -131,7 +131,7 @@ def _control(world: World, control: str, scenario: Scenario, rng: random.Random)
     return {"head": rows[-1]["entry_hash"], "faults": faults}
 
 
-def _failure(seed: int | None, task: str, control: str, exc: Exception) -> dict[str, Any]:
+def _failure(seed: int | None, task: str, control: str, exc: BaseException) -> dict[str, Any]:
     detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:600]
     return {"seed": seed, "task": task, "control": control, "detail": detail}
 
@@ -328,7 +328,7 @@ def _options(args: Sequence[str]) -> tuple[tuple[int, ...], tuple[str, ...]]:
 def _guard(label: str, check: Callable[[], None]) -> list[dict[str, Any]]:
     try:
         check()
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         return [_failure(None, "all", label, exc)]
     return []
 
@@ -572,12 +572,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not _supervisor.active():
         return _supervisor.run_alone("sim", (sys.executable, "-m", "repo_suites", "sim", *args), "rs-sim-")
     workers = min(8, os.cpu_count() or 4)
-    with (
-        tempfile.TemporaryDirectory(prefix="rs-sim-") as raw,
-        ThreadPoolExecutor(max_workers=workers) as pool,
-    ):
+    with tempfile.TemporaryDirectory(prefix="rs-sim-") as raw, ThreadPoolExecutor(max_workers=workers) as pool:
         try:
             failures, faults = _run(pool, Path(raw).resolve(), seeds, tasks)
+        except SystemExit as exc:
+            failures, faults = [_failure(None, "all", "early_exit", exc)], 0
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
     if not failures and faults == 0:

@@ -37,6 +37,24 @@ for count in range(10**9):
     with contextlib.suppress(OSError):
         (Path(os.environ["TMPDIR"]) / str(depth) / str(count % 50)).mkdir(parents=True, exist_ok=True)
 """
+EARLY_EXIT = """
+import os, sys
+from concurrent.futures import Future
+from types import SimpleNamespace
+from repo_suites import _supervisor, sim
+os.environ[_supervisor.OWNED] = os.environ["TMPDIR"]
+leave = lambda *_: sys.exit(0)
+done = Future()
+done.set_result(([], 1))
+sim._check_generation = leave if sys.argv[1] == "generation" else lambda root: root
+sim._check_modes = sim._check_static = lambda *_: []
+sim._check_seed = lambda pool, *_: [pool.submit(leave) if sys.argv[1] == "seed" else done]
+sim.start_checks = lambda *_: []
+sim.check_platform = lambda root, guard: guard("platform", leave) if sys.argv[1] == "check" else []
+sim.PLATFORM_CHECKS = ()
+sim.importlib = SimpleNamespace(import_module=leave if sys.argv[1] == "import" else lambda *_: None)
+sys.exit(sim.main(["--fast"]))
+"""
 LEAVER = """
 import os, signal, sys, tempfile
 tempfile.mkdtemp()
@@ -64,6 +82,8 @@ def _cases(rng: random.Random) -> list[Case]:
         Case("crash", (*host, LEAVER, "crash"), 128 + signal.SIGKILL),
         Case("simulation", (sys.executable, "-m", "repo_suites", "sim", "--fast"), 128 + signal.SIGTERM, (signal.SIGTERM,), 3),
     ]
+    cases.extend(Case(f"exit in {place}", (sys.executable, "-c", EARLY_EXIT, place), 1) for place in ("generation", "seed", "check", "import"))
+    cases.append(Case("no exit", (sys.executable, "-c", EARLY_EXIT, "nowhere"), 0))
     for number in _supervisor.STOP_SIGNALS:
         depth = rng.randint(1, MAX_DEPTH)
         cases.append(Case(number.name, (*host, WRITER, WRITER, str(depth)), 128 + number, (number,), depth + 1))

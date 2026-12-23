@@ -76,7 +76,11 @@ def run_statistics(recorded: dict) -> Result:
 
 def run_draws(recorded: dict) -> Result:
     result = Result(STATS_SEED)
-    table = measure_draws(STATS_SEED, result)
+    try:
+        table = measure_draws(STATS_SEED, result)
+    except Exception as error:
+        result.require("draws", "the_world_ends", False, f"{type(error).__name__}: {error}")
+        return result
     text = json.dumps(table)
     result.require("draws", "measured_rates_are_the_recorded_rates", table == recorded, text)
     print(f"One kept snapshot: {table['commits_12_steps']} commits for a run of 12 steps.")

@@ -26,12 +26,11 @@ Rules:
 - Each command runs in a new shell in the start directory. Files stay. Directory changes, variables and background processes do not stay.
 - A command stops after 120 seconds. No command can wait for input.
 - Nobody can answer questions. Make a sensible choice and continue.
-- Check your work before you finish. When the task is complete, reply with the single line TASK COMPLETE and no block.
-- If you cannot complete the task, reply with the single line CANNOT COMPLETE and no block."""
+- Check your work before you finish. When the task is complete, reply with the single line TASK COMPLETE and no block."""
 
 REMINDER = (
-    "Your reply had no command block. Give exactly one ```bash block, or the single line"
-    " TASK COMPLETE, or the single line CANNOT COMPLETE."
+    "Your reply had no command block, so nothing ran. To continue, give exactly one ```bash block."
+    " To stop here, reply with the single line TASK COMPLETE or the single line CANNOT COMPLETE."
 )
 
 

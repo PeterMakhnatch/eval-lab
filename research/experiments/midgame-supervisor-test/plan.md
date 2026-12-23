@@ -114,3 +114,14 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
 - The 5 own single-agent tasks with a verifier pass 30 of 30 runs with this agent, so they cannot give moments. They can serve as an engine control later.
 - The rules were written after their author read the chats, both batches and the supervisors' reasons of the pilot. On the pilot, the best rule makes the
   same 12 picks as Opus 5.6. The pilot is therefore no test of the rules. The new tasks are.
+- Readings of the frozen text, written on Dec 23, 2026 at 2:30 PM ET, before any run on a new task, after 2 code reviews:
+  - Stop criterion 3 compares at the moment. For each task and batch, f is the fixed move with the highest mean pass rate over the moments of the task
+    (tie: KEEP, then CLEAR, then RESTART). A move v wins at a moment when v is not f and its pass rate at that moment is 15 points or more above
+    the pass rate of f at that moment. A moment counts when the same v wins in batch A and in batch B. A move never beats itself.
+  - "Unmeasured" belongs to 1 moment, 1 move and 1 batch. No moment is removed from a mean. A criterion is "met" or "not met" only when no possible
+    value of an unmeasured rate (0 to 1) or of a missing supervisor answer (any move) can change it. Otherwise the criterion is "unmeasured".
+    When no criterion is met and 1 or more is unmeasured, the verdict is "none". Missing data never gives "go".
+  - Stop criterion 4 with runs that have no token count: such a run is estimated at the highest known price of a run of the test. The criterion is
+    "not met" only when the total with these estimates is under 80% of the limit, and "met" when the known costs alone are above the limit.
+  - "The first pool run" is the first by trial name in byte order among the pool runs that can give a moment.
+  - An exception of any type makes a run unmeasured, an agent timeout included. The 742 earlier trials of this agent had 0 agent timeouts.

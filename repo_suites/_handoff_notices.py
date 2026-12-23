@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from . import harbor_v2, replay, rt_coord
+from . import replay, rt_coord
 
 Row = replay.Row
 TOKENS = re.compile(r"(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9a-f])", re.IGNORECASE | re.ASCII)
@@ -82,8 +82,8 @@ def _link(rows: list[Row], trees: dict[str, dict[str, str]], source: Row, task: 
                 revision_and_digest=_timing(both, end, known))
 
 
-def inspect(rows: list[Row], trees: dict[str, dict[str, str]], records: list[Row]) -> list[Row]:
-    tasks = {task["add"]: task for task in harbor_v2._task_links(rows)}
+def inspect(rows: list[Row], trees: dict[str, dict[str, str]], records: list[Row], board: list[Row]) -> list[Row]:
+    tasks = {task["add"]: task for task in board}
     receipts = {r["event"]: r for r in records}
     pairs = _mail(rows)
     links = []

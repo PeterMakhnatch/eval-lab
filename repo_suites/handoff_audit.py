@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import (
+    harbor_v2,
     regrade_at,
     regrade_batch,
     regrade_diff,
@@ -16,7 +17,6 @@ from . import (
     replay_checkpoint,
     replay_prepare,
     review_impact,
-    rt_coord,
     rt_verify,
 )
 from .rt_common import canon, run_git
@@ -145,12 +145,12 @@ def _inspect(trial: Path, rows: list[Row], report: Row, *, notices: bool) -> Non
     regrade_at._prefix_refs(rows, len(rows), repo)
     report["reason"] = "invalid_coordination_history"
     replay_checkpoint.replay_state(rows, base, seats)
-    done: set[str] = set()
-    for note in notes:
-        key = note["data"]["id"]
-        if note["seat"] not in seats or not rt_coord.ID_RE.fullmatch(key) or key in done:
-            raise ValueError("invalid completion")
-        done.add(key)
+    for row in rows:
+        if row["kind"] == "task_add" and row["seat"] is None:
+            continue
+        if row["kind"] in ("task_add", "task_claim", "task_done") and row["seat"] not in seats:
+            raise ValueError("unknown task participant")
+    board = harbor_v2._task_links(rows)
     cutoff = report["through_event"]
     chosen = [n for n in notes if cutoff is None or n["seq"] <= cutoff]
     report["reason"] = "invalid_or_oversized_git_evidence"
@@ -160,7 +160,7 @@ def _inspect(trial: Path, rows: list[Row], report: Row, *, notices: bool) -> Non
         from . import _handoff_notices
 
         report["reason"] = "invalid_notice_evidence"
-        report["notices"] = _handoff_notices.inspect(rows, trees, records)
+        report["notices"] = _handoff_notices.inspect(rows, trees, records, board)
     unresolved = sum(r["status"] == "unresolved" for r in records)
     status = "audited" if records else "no_completions"
     if unresolved:

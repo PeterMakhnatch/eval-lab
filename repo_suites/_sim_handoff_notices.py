@@ -77,6 +77,51 @@ def _invariant(trial: Path, source: list[Row], fault: str, seed: int) -> None:
     assert summary["matching_file_without_early_digest"] == int(expected not in ("before_push", "unmeasured"))
 
 
+def _task_history(trial: Path, source: list[Row]) -> None:
+    seed = 2026122301
+    rng = random.Random(seed)
+    faults = ("missing_claim", "early_claim", "wrong_owner", "missing_need", "wrong_claimant",
+              "duplicate_claim", "unknown_author", "unknown_reader", "system_owned", "unassigned")
+    for fault in rng.sample(faults, len(faults)):
+        rows = deepcopy(source)
+        producer, add, claim, done = rows[7], rows[10], rows[12], rows[14]
+        assert [r["kind"] for r in (producer, add, claim, done)] == ["task_done", "task_add", "task_claim", "task_done"]
+        if fault == "missing_claim":
+            rows.remove(claim)
+        elif fault == "early_claim":
+            rows.insert(12, rows.pop(7))
+            assert rows.index(claim) < rows.index(producer) < rows.index(done)
+        elif fault == "wrong_owner":
+            add["data"]["owner"] = producer["seat"]
+        elif fault == "missing_need":
+            add["data"]["needs"] = ["missing"]
+        elif fault == "wrong_claimant":
+            add["data"]["owner"] = None
+            claim["seat"] = producer["seat"]
+        elif fault == "duplicate_claim":
+            rows.insert(13, deepcopy(claim))
+        elif fault == "unknown_author":
+            add["seat"] = "outsider"
+        elif fault == "unknown_reader":
+            add["data"]["owner"] = None
+            claim["seat"] = "outsider"
+            rows.remove(done)
+        elif fault == "system_owned":
+            add["seat"] = None
+        else:
+            assert fault == "unassigned"
+            add["data"]["owner"] = None
+        _handoff_demo._rewrite(trial, rows)
+        for notices in (False, True):
+            result = handoff_audit.audit(trial, notices=notices)
+            if fault in ("system_owned", "unassigned"):
+                assert result["status"] == "audited" and len(result["receipts"]) == 2, (seed, fault, notices)
+                assert ("notices" in result) == notices
+            else:
+                assert result["status"] == "unmeasured" and not result["receipts"], (seed, fault, notices)
+                assert result["reason"] == "invalid_coordination_history" and "notices" not in result, (seed, fault, notices)
+
+
 def simulate(root: Path) -> None:
     faults = ("ok", "digest", "prefix", "short", "different_messages", "other_first", "pending",
               "late", "bad_reader", "repeat", "unknown", "open", "before_source")
@@ -85,6 +130,7 @@ def simulate(root: Path) -> None:
     source = replay._rows(trial)
     original = handoff_audit.audit(trial)
     assert "notices" not in original and original["status"] == "audited"
+    _task_history(trial, source)
     for seed in SEEDS:
         rng = random.Random(seed)
         for fault in rng.sample(faults, len(faults)):

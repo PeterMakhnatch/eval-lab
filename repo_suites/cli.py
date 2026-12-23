@@ -278,6 +278,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if command in ("-h", "--help"):
             sys.stdout.write(usage())
             return 0
+        tempfile.tempdir = str(Path(tempfile.gettempdir()).resolve())
         if command == "generate":
             return _generate(rest)
         if command == "verify" and rest and rest[0] in REPORTS:

@@ -13,6 +13,8 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
+from typing import Any
 
 from . import _supervisor
 from ._supervisor import (
@@ -39,6 +41,7 @@ HELPER_SECONDS = 90
 DEADLINE_SECONDS = 45.0
 EXITS_SECONDS = 120.0
 MAX_READS = 64
+MAX_LINES = 8
 LAND = Path(__file__).resolve().parents[1] / "scripts" / "land"
 FULL_GATE_SECONDS = 1269
 LANDINGS_AHEAD = 2
@@ -178,7 +181,7 @@ class _World:
         self.plans = {plan.name: plan for plan in plans}
         self.workers, self.arrivals = workers, arrivals
         self.clock, self.sleeps = 0.0, 0
-        self.received: list[int] = []
+        self.stops = _supervisor.Stops()
         self.started: list[str] = []
         self.children: dict[str, _Fake] = {}
         self.said: list[str] = []
@@ -192,11 +195,12 @@ class _World:
         assert seconds == TICK_SECONDS
         self.sleeps += 1
         self.clock += seconds
-        self.received.extend(self.arrivals.get(self.sleeps, ()))
+        for number in self.arrivals.get(self.sleeps, ()):
+            self.stops.record(number, None)
 
     def start(self, argv: Sequence[str], folder: Path, log: Path | None) -> _supervisor.Child:
         name, *records = argv
-        assert name not in self.started and not self.received, (name, "started twice or after a signal")
+        assert name not in self.started and not self.stops.first, (name, "started twice or after a signal")
         assert records == [str(folder.parent / f"{name}.done")] * self.plans[name].recorded, (name, records)
         assert not any(os.path.lexists(record) for record in records), (name, "an old completion record was left")
         assert sum(not child.reaped for child in self.children.values()) < self.workers, (name, "too many at the same time")
@@ -258,7 +262,7 @@ def _supervised(root: Path, plans: Sequence[Plan], workers: int, arrivals: Mappi
             (root / f"{plan.name}.done").write_bytes(COMPLETED)
     try:
         jobs = [Job(plan.name, (plan.name,), plan.recorded) for plan in plans]
-        codes = _supervisor.supervise(jobs, root, workers, finished, world, world.received, ticks)
+        codes = _supervisor.supervise(jobs, root, workers, finished, world, world.stops, ticks)
     except OSError:
         assert len(reports) == fault
         return world, None, reports
@@ -285,10 +289,12 @@ def _check_children(case: tuple[int, int], world: _World, reports: Sequence[tupl
 
 
 def _check_codes(case: tuple[int, int], world: _World, codes: Mapping[str, int], reports: Sequence[tuple[str, int, float]], ticks: int) -> None:
-    cut = 128 + world.received[0] if world.received else TIMED_OUT
+    first = next((world.arrivals[sleep][0] for sleep in sorted(world.arrivals) if sleep <= world.sleeps), 0)
+    assert world.stops.first == first, (case, world.stops.first, first, "the first stop signal was not kept")
+    cut = 128 + first if first else TIMED_OUT
     names = list(world.plans)
     assert world.started == names[:len(world.started)] and world.sleeps <= ticks, (case, world.started, world.sleeps)
-    assert len(world.started) == len(names) or world.received or world.sleeps == ticks, (case, "a job was not started without a reason")
+    assert len(world.started) == len(names) or first or world.sleeps == ticks, (case, "a job was not started without a reason")
     for name in names:
         status, child = world.plans[name].status, world.children.get(name)
         if name not in world.started:
@@ -301,8 +307,8 @@ def _check_codes(case: tuple[int, int], world: _World, codes: Mapping[str, int],
             want = INCOMPLETE if _incomplete(world, name) else status if status >= 0 else 128 - status
         assert codes[name] == want, (case, name, codes[name], want)
     assert all(codes[name] == code for name, code, _ in reports), (case, reports)
-    stopped = [cut] if world.received else []
-    assert _supervisor.overall(codes, world.received) == max([*codes.values(), *stopped]), (case, "a stop did not give its exit code")
+    stopped = [cut] if first else []
+    assert _supervisor.overall(codes, world.stops.first) == max([*codes.values(), *stopped]), (case, "a stop did not give its exit code")
 
 
 def _check_world(root: Path, case: tuple[int, int], rng: random.Random) -> None:
@@ -350,7 +356,7 @@ def _check_exits(root: Path) -> None:
     jobs = [Job(f"{kind}-exit-in-{place}", (sys.executable, "-c", EARLY_EXIT, place, kind), True) for kind, place in EXITS]
     jobs += [_supervisor.simulation(f"{kind}-exit-after-seen-record", __name__, "write_seen_record", [kind]) for kind in SEEN]
     system = _Quiet()
-    codes = _supervisor.supervise(jobs, root, 4, lambda *_: None, system, [], int(EXITS_SECONDS / TICK_SECONDS))
+    codes = _supervisor.supervise(jobs, root, 4, lambda *_: None, system, _supervisor.Stops(), int(EXITS_SECONDS / TICK_SECONDS))
     early = [f"{name}: ended with exit code 0 and without its completion record" for name, code in wanted.items() if code == INCOMPLETE]
     assert codes == wanted and sorted(system.said) == sorted(early), (SEEDS[0], codes, system.said)
 
@@ -368,14 +374,49 @@ def _check_hidden(case: tuple[int, int], rng: random.Random) -> None:
 
 def _check_signal_bound(seed: int, rng: random.Random, count: int) -> None:
     sent = [rng.choice(STOP_SIGNALS) for _ in range(count)]
-    heard: list[int] = []
-    with _supervisor.recorded_signals() as received:
+    with _supervisor.recorded_signals() as stops:
+        installed = [signal.getsignal(number) for number in STOP_SIGNALS]
+        assert all(handler in (stops.record, signal.SIG_IGN) for handler in installed), (seed, "a stop signal has another handler")
         for number in sent:
-            handler = signal.getsignal(number)
-            if handler is not None and not isinstance(handler, int):
-                handler(number, None)
-                heard.append(number)
-        assert received == heard[:MAX_SIGNALS], (seed, count, len(received), "the list of stop signals has no bound")
+            stops.record(number, None)
+    assert stops.first == (sent[0] if sent else 0) and list(stops.seen) == sent[-MAX_SIGNALS:], (seed, count, len(stops.seen))
+
+
+def _interrupted(stops: _supervisor.Stops, outer: int, inner: int, point: int) -> int:
+    lines = [0]
+
+    def trace(frame: FrameType, event: str, _argument: object) -> Any:
+        if frame.f_code is not _supervisor.Stops.record.__code__:
+            return None
+        if event == "line":
+            lines[0] += 1
+            if lines[0] == point:
+                stops.record(inner, None)
+        return trace
+
+    earlier = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        stops.record(outer, None)
+    finally:
+        sys.settrace(earlier)
+    return lines[0]
+
+
+def _check_nested_signals(seed: int, rng: random.Random, length: int) -> None:
+    sent = [rng.choice(STOP_SIGNALS) for _ in range(length)]
+    outer, inner = rng.sample(STOP_SIGNALS, 2)
+    for point in range(1, MAX_LINES + 1):
+        stops = _supervisor.Stops()
+        for number in sent:
+            stops.record(number, None)
+        lines = _interrupted(stops, outer, inner, point)
+        assert 0 < lines < MAX_LINES, (seed, lines, "the handler was not traced or it is too long for this check")
+        last = [outer, inner] if point <= lines else [outer]
+        kept = list(stops.seen)
+        assert len(kept) == min(length + len(last), MAX_SIGNALS), (seed, length, point, len(kept), "the list of stop signals is not bounded")
+        assert sorted(kept[-len(last):]) == sorted(last) and kept[:-len(last)] == sent[length + len(last) - len(kept):], (seed, length, point)
+        assert stops.first in (sent[:1] or last), (seed, length, point, stops.first, "the first stop signal was lost")
 
 
 def _check_land_wait(seed: int, rng: random.Random) -> None:
@@ -494,6 +535,8 @@ def run_dst(root: Path) -> None:
         rng = random.Random(seed)
         for count in (0, 1, MAX_SIGNALS - 1, MAX_SIGNALS, MAX_SIGNALS + 1, 3 * MAX_SIGNALS):
             _check_signal_bound(seed, rng, count)
+        for length in (0, MAX_SIGNALS - 2, MAX_SIGNALS - 1, MAX_SIGNALS):
+            _check_nested_signals(seed, rng, length)
         _check_land_wait(seed, rng)
         for index in range(WORLDS):
             _check_world(root, (seed, index), rng)

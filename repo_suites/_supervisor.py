@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -144,21 +145,26 @@ def completed(record: Path) -> bool:
         return False
 
 
-def _record(received: list[int], number: int) -> None:
-    if len(received) < MAX_SIGNALS:
-        received.append(number)
-    assert len(received) <= MAX_SIGNALS, "the list of received stop signals is over its bound"
+class Stops:
+    def __init__(self) -> None:
+        self.first = 0
+        self.seen: deque[int] = deque(maxlen=MAX_SIGNALS)
+
+    def record(self, number: int, _frame: object) -> None:
+        if not self.first:
+            self.first = number
+        self.seen.append(number)
 
 
 @contextlib.contextmanager
-def recorded_signals() -> Iterator[list[int]]:
+def recorded_signals() -> Iterator[Stops]:
     assert threading.current_thread() is threading.main_thread()
-    received: list[int] = []
+    stops = Stops()
     with contextlib.ExitStack() as restore:
         for number in STOP_SIGNALS:
             if signal.getsignal(number) is not signal.SIG_IGN:
-                restore.callback(signal.signal, number, signal.signal(number, lambda got, _frame: _record(received, got)))
-        yield received
+                restore.callback(signal.signal, number, signal.signal(number, stops.record))
+        yield stops
 
 
 def end(child: subprocess.Popen[bytes]) -> bool:
@@ -207,7 +213,7 @@ def _stop(live: Live, system: System) -> list[str]:
 
 
 def supervise(jobs: Sequence[Job], root: Path, workers: int, finished: Finished | None, system: System,
-              received: Sequence[int], ticks: int = MAX_TICKS) -> dict[str, int]:
+              stops: Stops, ticks: int = MAX_TICKS) -> dict[str, int]:
     names = [job.name for job in jobs]
     assert 0 < len(names) <= MAX_JOBS and len(set(names)) == len(names) and workers > 0 and ticks > 0
     assert all(name == os.path.basename(name) and name.strip(".") and not name.endswith((".log", ".done")) for name in names), names
@@ -217,13 +223,13 @@ def supervise(jobs: Sequence[Job], root: Path, workers: int, finished: Finished 
     try:
         for _ in range(ticks):
             _reap(live, codes, root, finished, system)
-            if received or not (waiting or live):
+            if stops.first or not (waiting or live):
                 break
             _launch(waiting, live, codes, root, workers - len(live), finished is not None, system)
             system.sleep(TICK_SECONDS)
     finally:
         unstopped = _stop(live, system)
-    cut = 128 + received[0] if received else TIMED_OUT
+    cut = 128 + stops.first if stops.first else TIMED_OUT
     codes.update({job.name: cut for job in waiting})
     codes.update({name: NOT_STOPPED if name in unstopped else cut for name in live})
     assert set(codes) == set(names) and all(codes[name] for name in (*live, *(job.name for job in waiting)))
@@ -257,9 +263,9 @@ def unremoved(codes: dict[str, int], left: Sequence[str]) -> dict[str, int]:
     return {name: (code or NOT_REMOVED) if name in left else code for name, code in codes.items()}
 
 
-def overall(codes: Mapping[str, int], received: Sequence[int]) -> int:
-    assert codes and len(received) <= MAX_SIGNALS and all(0 <= code <= 255 for code in codes.values()), codes
-    return max([*codes.values(), *(128 + number for number in received[:1])])
+def overall(codes: Mapping[str, int], first: int) -> int:
+    assert codes and 0 <= first < signal.NSIG and all(0 <= code <= 255 for code in codes.values()), (codes, first)
+    return max([*codes.values(), *([128 + first] if first else [])])
 
 
 def reaps_alone() -> bool:
@@ -270,14 +276,15 @@ def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | Non
     if not reaps_alone():
         REAL.say(REFUSED)
         return {job.name: NOT_STARTED for job in jobs}, NOT_STARTED
-    with recorded_signals() as received:
+    with recorded_signals() as stops:
         folder = TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
         try:
-            codes = supervise(jobs, Path(folder.name).resolve(), workers, finished, REAL, received)
+            codes = supervise(jobs, Path(folder.name).resolve(), workers, finished, REAL, stops)
         finally:
             left = remove(folder, [job.name for job in jobs], REAL)
     codes = unremoved(codes, left)
-    return codes, overall(codes, received)
+    assert len(stops.seen) <= MAX_SIGNALS, "the list of received stop signals is over its bound"
+    return codes, overall(codes, stops.first)
 
 
 def run_alone(job: Job, prefix: str) -> int:

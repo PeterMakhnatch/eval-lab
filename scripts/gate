@@ -4,65 +4,27 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export UV_PYTHON=3.12
 
-full=false
+full=""
 if [[ $# -gt 0 ]]; then
     if [[ $# -ne 1 || $1 != "--full" ]]; then
         echo "usage: scripts/gate [--full]" >&2
         exit 2
     fi
-    full=true
-fi
-
-uv run --no-sync ruff check repo_suites/
-uvx ty@0.0.71 check repo_suites/ --output-format=concise
-uv run --no-sync python tools/check_tigerstyle_multiagent.py repo_suites/*.py
-uv run --no-sync python -m repo_suites audit
-
-if $full; then
-    uv run --no-sync python -m repo_suites sim
-    exit 0
+    full="--full"
 fi
 
 base="$(git merge-base origin/main HEAD 2>/dev/null || echo HEAD)"
 committed="$(git diff --name-only --no-renames "$base" HEAD)"
 local_changes="$(git diff --name-only --no-renames HEAD)"
-selection="$(printf '%s\n%s\n' "$committed" "$local_changes" | uv run --no-sync python -c '
-import sys
+untracked="$(git ls-files --others --exclude-standard)"
+plan="$(printf '%s\n' "$committed" "$local_changes" "$untracked" | uv run --no-sync python scripts/gates/scope.py select $full)"
+{ read -r suites; read -r packages || true; } <<< "$plan"
 
-full = {"scripts/gate", "pyproject.toml"} | {
-    f"repo_suites/{name}.py"
-    for name in ("sim", "controls", "rt_hub", "rt_common", "rt_coord", "rt_verify", "builder", "spec", "docker_smoke", "runner")
-}
-paths = set(sys.stdin.read().splitlines())
-if paths & full:
-    print("FULL")
-    raise SystemExit(0)
-suites = sorted(
-    path for path in paths
-    if path.startswith("repo_suites/suite_") and path.endswith(".py") and path.count("/") == 1
-    and path != "repo_suites/suite_linter.py"
-)
-if not suites:
-    raise SystemExit(0)
-try:
-    from repo_suites.builder import suite_owners
-    owners = suite_owners()
-except (ImportError, AttributeError, AssertionError):
-    print("FULL")
-    raise SystemExit(0)
-tasks = set()
-for path in suites:
-    stem = path.removeprefix("repo_suites/").removesuffix(".py")
-    match = [name for name in owners if stem == name or stem.startswith(name + "_")]
-    if not match:
-        print("FULL")
-        raise SystemExit(0)
-    tasks.add(owners[max(match, key=len)])
-print(",".join(sorted(tasks)))
-')"
-
-case "$selection" in
-    FULL) uv run --no-sync python -m repo_suites sim ;;
-    "") uv run --no-sync python -m repo_suites sim --fast ;;
-    *) uv run --no-sync python -m repo_suites sim --fast --tasks "$selection" ;;
-esac
+uv run --no-sync ruff check repo_suites/ scripts/gates/scope.py $packages
+uvx ty@0.0.71 check repo_suites/ scripts/gates/scope.py $packages --exclude 'muster/tasks/**' --output-format=concise
+uv run --no-sync python tools/check_tigerstyle_multiagent.py repo_suites/*.py scripts/gates/scope.py
+uv run --no-sync python -m repo_suites audit
+if [[ $suites == "--full" ]]; then
+    uv run --no-sync python scripts/gates/scope.py check
+fi
+exec uv run --no-sync python scripts/gates/scope.py run "$packages" $suites

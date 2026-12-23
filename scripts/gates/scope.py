@@ -33,10 +33,10 @@ ALWAYS = "repo_suites"
 KNOWN = (ALWAYS, *SIMULATIONS)
 NOT_CHECKED = ("muster/tasks",)
 EVERYTHING = frozenset({"pyproject.toml", "scripts/gate", "scripts/gates/scope.py"})
-SUITE_CORE = frozenset(f"repo_suites/{name}.py" for name in (
-    "sim", "controls", "rt_hub", "rt_common", "rt_coord", "rt_verify", "builder", "spec", "docker_smoke", "runner", "_supervisor"))
+SUITE_CORE = frozenset({"repo_suites/sim_regressions.json", *(f"repo_suites/{name}.py" for name in (
+    "sim", "controls", "rt_hub", "rt_common", "rt_coord", "rt_verify", "builder", "spec", "docker_smoke", "runner", "_supervisor"))})
 MAX_OUTPUT = 1 << 20
-USAGE = """usage: scope.py select [--full] < CHANGED_PATHS   print the repo_suites options, then the packages to check
+USAGE = """usage: scope.py select [--full] < NUL_ENDED_PATHS   print the repo_suites options, then the packages to check
        scope.py run PACKAGES SUITE_OPTION...      run their simulations in parallel
        scope.py check                             simulate the gate itself"""
 
@@ -88,8 +88,8 @@ def _uses(root: Path, package: str) -> set[str]:
 def packages(root: Path, paths: set[str], full: bool) -> tuple[str, ...]:
     full = full or bool(paths & EVERYTHING)
     touched = {path.partition("/")[0] for path in paths if "/" in path}
-    present = {path.parent.name for path in root.glob("*/__init__.py")}
-    unlisted = sorted(name for name in present.difference(KNOWN) if full or name in touched)
+    names = {path.parent.name for path in root.glob("*/__init__.py")} if full else touched
+    unlisted = sorted(name for name in names.difference(KNOWN) if (root / name / "__init__.py").is_file())
     if unlisted:
         raise SystemExit(f"gate: add {', '.join(unlisted)} to SIMULATIONS in scripts/gates/scope.py")
     if full:
@@ -131,6 +131,7 @@ IMPORTS = (
     "def late():\n    from {0} import thing\n    return thing\n", "import sys\nARGV = [sys.executable, '-B', '-m', '{0}.deep']\n",
     "ARGV = ('python', '-m', '{0}', 'sim')\n",
 )
+NEWCOMERS = ("caf\u00e9", "\u6a21\u62df", "new comer", "tab\tname", 'quo"te')
 MENTIONS = ("TEXT = 'import {0}'\n", "from . import {0}\n", "from .{0} import thing\n", "NAMES = ['-n', '{0}']\n")
 STUB = """import os, sys, tempfile, time
 line = " ".join(["NAME", *sys.argv[1:]])
@@ -156,6 +157,7 @@ class Play:
     args: Sequence[str] = ()
     fault: str = ""
     hang: str = ""
+    refused: str = ""
 
 
 def _write(root: Path, files: Mapping[str, str]) -> None:
@@ -209,6 +211,7 @@ def _repository(root: Path, rng: random.Random) -> dict[str, tuple[str, ...]]:
     files = {path: STUB.replace("NAME", name) for path, name in stubs.items()}
     for name in ("scripts/gate", "scripts/gates/scope.py", "repo_suites/_supervisor.py"):
         files[name] = (ROOT / name).read_text(encoding="utf-8")
+    files[".gitignore"] = "__pycache__/\n"
     files["repo_suites/builder.py"] = "def suite_owners():\n    return {'suite_api': 'api-task', 'suite_api_v2': 'second-task'}\n"
     files.update(dict.fromkeys(["pyproject.toml", "muster/lab/__init__.py", *(f"{name}/old.txt" for name in (*KNOWN, "scripts", "."))], ""))
     _write(repo, files)
@@ -260,11 +263,28 @@ def _change(repo: Path, folder: str, kind: str) -> None:
         run_git(["commit", "--quiet", "--message", "change"], cwd=repo)
 
 
-def _play(root: Path, play: Play) -> None:
+def _forget_base(repo: Path, folder: str) -> None:
     from repo_suites.rt_common import run_git
 
+    _change(repo, folder, "committed")
+    unrelated = run_git(["commit-tree", "HEAD~1^{tree}", "-m", "unrelated"], cwd=repo).stdout.decode().strip()
+    run_git(["update-ref", "refs/remotes/origin/main", unrelated], cwd=repo)
+
+
+def _restore(repo: Path) -> None:
+    from repo_suites.rt_common import run_git
+
+    run_git(["reset", "--quiet", "--hard", "refs/remotes/origin/main"], cwd=repo)
+    run_git(["clean", "--quiet", "-d", "--force"], cwd=repo)
+
+
+def _play(root: Path, play: Play) -> None:
     play.change()
     code, log, left, output = _gate(root, play)
+    if play.refused:
+        assert code == 1 and play.refused in output and not log and not left, (play.name, code, log, left, output)
+        _restore(root / "repo")
+        return
     ran = sorted(line for line in log if not line.startswith(("uv", "tigerstyle ")))
     wanted = sorted(["repo_suites audit", f"repo_suites sim {play.options}", *(line for name in play.names for line in SIMULATIONS[name])])
     assert ran == wanted or (play.hang and set(ran) < set(wanted)), (play.name, {"ran": ran, "wanted": wanted}, output)
@@ -273,8 +293,7 @@ def _play(root: Path, play: Play) -> None:
     assert ("uv run --no-sync python scripts/gates/scope.py check" in log) == (play.options == "--full"), (play.name, log)
     expected = 128 + signal.SIGTERM if play.hang else 5 if play.fault else 0
     assert (code, left) == (expected, []), (play.name, {"code": code, "expected": expected, "left": left}, output)
-    run_git(["reset", "--quiet", "--hard", "refs/remotes/origin/main"], cwd=root / "repo")
-    run_git(["clean", "--quiet", "-d", "--force"], cwd=root / "repo")
+    _restore(root / "repo")
 
 
 def _check_gate(root: Path, rng: random.Random) -> int:
@@ -282,6 +301,7 @@ def _check_gate(root: Path, rng: random.Random) -> int:
     repo, every, fast = root / "repo", tuple(SIMULATIONS), f"{ALWAYS} sim --fast"
     kinds = ["changed", "staged", "untracked", "deleted", "committed"]
     broken, stuck = rng.sample(every, 2)
+    newcomer = rng.choice(NEWCOMERS)
     plays = [Play(f"{name} {kind}", partial(_change, repo, name, kind), users[name]) for name in users for kind in rng.sample(kinds, 1)]
     plays.extend([
         Play("a file at the top", partial(_change, repo, ".", "changed")),
@@ -289,6 +309,9 @@ def _check_gate(root: Path, rng: random.Random) -> int:
         Play("a suite", partial(_write, repo, {"repo_suites/suite_api_v2_checks.py": ""}), users[ALWAYS], "--fast --tasks second-task"),
         Play("an unknown suite", partial(_write, repo, {"repo_suites/suite_other.py": ""}), users[ALWAYS], "--full"),
         Play("a core module", partial(_write, repo, {"repo_suites/controls.py": ""}), users[ALWAYS], "--full"),
+        Play("a recorded seed", partial(_write, repo, {"repo_suites/sim_regressions.json": "[]\n"}), users[ALWAYS], "--full"),
+        Play("no common commit", partial(_forget_base, repo, broken), every, "--full"),
+        Play("an unlisted package", partial(_write, repo, {f"{newcomer}/__init__.py": ""}), refused=f"add {newcomer} to SIMULATIONS"),
         Play("the project file", partial(_write, repo, {"pyproject.toml": "[project]\n"}), every, "--full"),
         Play("the full gate", partial(_change, repo, ".", "untracked"), every, "--full", ("--full",)),
         Play(f"{broken} fails", partial(_change, repo, broken, "changed"), users[broken], fault=rng.choice(SIMULATIONS[broken])),
@@ -315,7 +338,7 @@ def check() -> int:
 def main(argv: Sequence[str]) -> int:
     command, rest = (argv[0], list(argv[1:])) if argv else ("", [])
     if command == "select" and rest in ([], ["--full"]):
-        paths = {line.strip('"') for line in sys.stdin.read().splitlines()}
+        paths = {os.fsdecode(path) for path in sys.stdin.buffer.read().split(b"\0") if path}
         print(suites(paths, bool(rest)), " ".join(packages(ROOT, paths, bool(rest))), sep="\n")
         return 0
     if command == "run" and len(rest) >= 2:

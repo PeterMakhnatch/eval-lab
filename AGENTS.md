@@ -18,8 +18,8 @@
 3. Run `make gate`. It looks at the files that differ from `origin/main` on your branch and in your working tree, and runs:
    - Always: ruff, ty and TigerStyle on `repo_suites/` and `scripts/gates/scope.py`, `python -m repo_suites audit`, and `python -m repo_suites sim --fast`: every module check, and seed 3 on 2 tasks and on the tasks whose `suite_*.py` files changed.
    - For each other package that the change reaches: ruff, ty and its simulation from the `SIMULATIONS` table in `scripts/gates/scope.py`. A change reaches a package when it touches a file of that package, or of a package that it imports or starts with `python -m`, directly or through other packages. The gate reads this from the source files.
-   - When a core module of `repo_suites/` changed (`SUITE_CORE` in the same file), or a suite file that belongs to no task: `sim` instead of `sim --fast` (all tasks, seeds 3 and 17 and every recorded seed), and the simulation of the gate itself.
-   - When `pyproject.toml`, `scripts/gate` or `scripts/gates/scope.py` changed, or with `scripts/gate --full`: all of this, for every package.
+   - When a core module or the recorded seeds of `repo_suites/` changed (`SUITE_CORE` in the same file), or a suite file that belongs to no task: `sim` instead of `sim --fast` (all tasks, seeds 3 and 17 and every recorded seed), and the simulation of the gate itself.
+   - When `pyproject.toml`, `scripts/gate` or `scripts/gates/scope.py` changed, when your branch and `origin/main` have no common commit in this checkout, or with `scripts/gate --full`: all of this, for every package.
 
    The gate does not check `src/`, `library/`, `research/`, `tools/` or the task families in `muster/tasks/`. `coordkit` and `worldwatch` read that folder by path: after a change there, run `scripts/gate --full` and the family checks below. To stop a gate, send SIGTERM, SIGHUP or SIGINT: it then ends its simulations and removes their temporary files. SIGKILL leaves both behind.
 4. Commit only your changes, push your branch, open a GitHub PR (`gh pr create`), and merge via `gh pr merge --squash --delete-branch` (or run `make land` for serialized direct main push).

@@ -13,11 +13,16 @@ if [[ $# -gt 0 ]]; then
     full="--full"
 fi
 
-base="$(git merge-base origin/main HEAD 2>/dev/null || echo HEAD)"
-committed="$(git diff --name-only --no-renames "$base" HEAD)"
-local_changes="$(git diff --name-only --no-renames HEAD)"
-untracked="$(git ls-files --others --exclude-standard)"
-plan="$(printf '%s\n' "$committed" "$local_changes" "$untracked" | uv run --no-sync python scripts/gates/scope.py select $full)"
+if ! base="$(git merge-base origin/main HEAD)"; then
+    echo "gate: found no common commit of HEAD and origin/main, so every package is checked" >&2
+    base=HEAD
+    full="--full"
+fi
+plan="$({
+    git diff -z --name-only --no-renames "$base" HEAD &&
+    git diff -z --name-only --no-renames HEAD &&
+    git ls-files -z --others --exclude-standard
+} | uv run --no-sync python scripts/gates/scope.py select $full)"
 { read -r suites; read -r packages || true; } <<< "$plan"
 
 uv run --no-sync ruff check repo_suites/ scripts/gates/scope.py $packages

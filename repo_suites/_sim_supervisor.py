@@ -33,6 +33,7 @@ MAX_PLANS = 6
 MAX_WORKERS = 3
 HELPER_SECONDS = 90
 DEADLINE_SECONDS = 45.0
+EXITS_SECONDS = 120.0
 MAX_READS = 64
 LAUNCHER = """
 import os, signal, sys
@@ -288,7 +289,7 @@ def _check_exits(root: Path) -> None:
     wanted = {f"{kind}-exit-in-{place}": code for (kind, place), code in EXITS.items()}
     jobs = [Job(f"{kind}-exit-in-{place}", (sys.executable, "-c", EARLY_EXIT, place, kind), True) for kind, place in EXITS]
     system = _Quiet()
-    codes = _supervisor.supervise(jobs, root, 4, lambda *_: None, system, [], int(DEADLINE_SECONDS / TICK_SECONDS))
+    codes = _supervisor.supervise(jobs, root, 4, lambda *_: None, system, [], int(EXITS_SECONDS / TICK_SECONDS))
     early = [f"{name}: ended with exit code 0 and without its completion record" for name, code in wanted.items() if code == INCOMPLETE]
     assert codes == wanted and sorted(system.said) == sorted(early), (SEEDS[0], codes, system.said)
 

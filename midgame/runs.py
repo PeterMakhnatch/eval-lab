@@ -16,7 +16,7 @@ DISK_SIGNS = (
     "enospc",
     "not enough free space",
     "don't have enough free space",
-    "invalid signature",
+    "invalid signature was encountered",
     "disk quota exceeded",
 )
 REASONS = ("disk", "missing", "exception", "reward_invalid", "no_reward")

@@ -1,0 +1,389 @@
+import json
+import random
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from midgame.screen_server import Places
+
+HOME = "/root/midgame"
+
+
+START = datetime(2026, 12, 24, 3, 0, tzinfo=UTC)
+
+
+ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+NAMES = (
+    "regex-log",
+    "regex-logx",
+    "regex",
+    "kv-store-grpc",
+    "kv-store",
+    "query-optimize",
+    "build-pmars",
+    "mailman",
+    "polyglot-c-py",
+    "polyglot-rust-c",
+    "write-compressor",
+    "path-tracing",
+    "path-tracing-reverse",
+    "tune-mjcf",
+    "financial-document-processor",
+    "merge-diff-arc-agi-task",
+    "sqlite-db-truncate",
+    "fix-ocaml-gc",
+    "bn-fit-modify",
+    "cancel-async-tasks",
+    "overfull-hbox",
+    "code-from-image",
+    "pypi-server",
+    "git-multibranch",
+    "largest-eigenval",
+    "constraints-scheduling",
+    "circuit-fibsqrt",
+    "sparql-university",
+)
+
+
+JOB_FAULTS = (
+    "raise",
+    "empty",
+    "hang",
+    "die",
+    "no_login",
+    "bad_results",
+    "exceptions",
+    "extra",
+    "disk_full",
+    "disk_full",
+)
+
+
+DISK_TEXTS = (
+    "write error: No space left on device",
+    "E: You don't have enough free space in /var",
+    "W: At least one INVALID SIGNATURE was encountered",
+    "Disk quota exceeded",
+    "write failed: ENOSPC",
+)
+
+
+@dataclass
+class Trial:
+    task: str
+    name: str
+    job: str
+    begin: datetime
+    end: datetime
+    steps: int
+    passed: bool
+    fault: str
+    began: bool = False
+    ended: bool = False
+    quota: float = 0.0
+
+
+@dataclass
+class Process:
+    job: str
+    begin: datetime
+    end: datetime
+    pid_at: datetime
+    trials: list[Trial]
+    alive: bool = True
+
+
+@dataclass
+class Truth:
+    launches: list[dict] = field(default_factory=list)
+    removed: set[str] = field(default_factory=set)
+    made: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    counts: Counter = field(default_factory=Counter)
+
+
+class World:
+    def __init__(self, seed: int):
+        self.rng = random.Random(seed)
+        self.places = Places(HOME, f"{HOME}/screen/allowlist.json")
+        self.clock = START
+        self.checks = 0
+        self.files: dict[str, str] = {}
+        self.dirs: dict[str, set[str]] = defaultdict(set)
+        self.processes: dict[str, Process] = {}
+        self.truth = Truth()
+        self.counted: tuple[str | None, dict[str, tuple[str, int]]] = (None, {})
+        self.calm = False
+        self.stop_at: datetime | None = None
+        self.lowest: dict[str, int] = {}
+        self.fill: tuple[datetime, datetime, int] = (START, START, 0)
+        self.quota_used = self.rng.choice((0.1, 0.4, 0.7))
+        self.quota_step = self.rng.choice((0.0002, 0.001, 0.002))
+        self.quota_since: datetime | None = None
+        self.fault_rate = self.rng.choice((0.0, 0.2, 0.6))
+        self.kill_rate = self.rng.choice((0.0, 0.002, 0.02))
+        self.broken_until = START
+        self.low: dict[str, tuple[datetime, datetime]] = {}
+        self.make_tasks()
+        self.make_strangers()
+
+    def sure(self, good: object, text: object) -> None:
+        self.checks += 1
+        assert good, text
+
+    def make_tasks(self) -> None:
+        self.tasks = self.rng.sample(NAMES, self.rng.choice((4, 9, 16, 28)))
+        kind = self.rng.choice(("mixed", "middle", "extreme"))
+        self.rates, self.lengths = ({}, {})
+        for task in self.tasks:
+            spread = {"mixed": (0.0, 1.0), "middle": (0.4, 0.6)}.get(kind)
+            self.rates[task] = (
+                self.rng.uniform(*spread)
+                if spread
+                else self.rng.choice((0.0, 0.05, 0.3, 0.95, 1.0))
+            )
+            self.lengths[task] = self.rng.choice((3, 6, 12, 24))
+            self.files[f"{HOME}/tasks/{task}/task.toml"] = (
+                f'docker_image = "alexgshaw/{task}:20251031"\n'
+            )
+        listing = {"screen_order": self.tasks, "waves_of": 4}
+        self.files[self.places.allowlist] = json.dumps(listing)
+        for path in ("venv/bin/harbor", "bridge.yaml", "tmp"):
+            self.files[f"{HOME}/{path}"] = ""
+
+    def make_strangers(self) -> None:
+        self.strangers = {
+            "postgres:16",
+            "evalfactory/web:latest",
+            "alexgshaw/chess-best-move:20251031",
+        }
+        for task in self.tasks:
+            self.strangers |= {f"midgame/{task}-ho22ti2:step-3", f"midgame/{task}x-ab12cd3:step-1"}
+            self.strangers |= {
+                f"midgame/{task}-pro-ab12cd3:step-2",
+                f"alexgshaw/{task}:latest",
+                f"alexgshaw/{task}x:20251031",
+            }
+        listed = {f"alexgshaw/{task}:20251031" for task in self.tasks}
+        self.strangers -= listed
+        self.images = set(self.strangers)
+        old = f"{HOME}/jobs/smoke1"
+        self.dirs[f"{HOME}/jobs"].add("smoke1")
+        self.dirs[old].add(f"{self.tasks[0]}__Ho22ti2")
+        self.files[f"{old}/{self.tasks[0]}__Ho22ti2/result.json"] = json.dumps(
+            self.result_of_stranger()
+        )
+
+    def result_of_stranger(self) -> dict:
+        when = (START - timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        return {"started_at": when, "agent_result": {"metadata": {"quota_used": 0.1}}}
+
+    def advance(self, seconds: float) -> None:
+        self.sure(seconds >= 0, "seconds >= 0")
+        self.clock += timedelta(seconds=seconds)
+        for process in self.processes.values():
+            if process.alive:
+                self.advance_process(process)
+
+    def advance_process(self, process: Process) -> None:
+        now = min(self.clock, process.end)
+        if self.clock >= process.pid_at:
+            self.files.setdefault(self.places.pid(process.job), "4242\n")
+        for trial in process.trials:
+            if not trial.began and trial.begin <= now:
+                self.begin(trial)
+            if trial.began and (not trial.ended) and (trial.end <= now):
+                self.end(trial)
+        process.alive = self.clock < process.end
+
+    def begin(self, trial: Trial) -> None:
+        trial.began = True
+        self.dirs[f"{HOME}/jobs"].add(trial.job)
+        self.dirs[f"{HOME}/jobs/{trial.job}"].add(trial.name)
+        self.images.add(f"alexgshaw/{trial.task}:20251031")
+        self.truth.made[trial.task].add(f"alexgshaw/{trial.task}:20251031")
+
+    def end(self, trial: Trial) -> None:
+        trial.ended = True
+        self.quota_used += self.quota_step
+        trial.quota = round(self.quota_used, 4)
+        if trial.quota >= 0.8 and trial.fault == "":
+            trial.fault = "quota"
+        place = f"{HOME}/jobs/{trial.job}/{trial.name}"
+        if trial.fault not in ("no_login", "no_record"):
+            steps = [
+                {"index": step, "reply": DISK_TEXTS[0], "observation": "Exit code: 0"}
+                for step in range(trial.steps)
+            ]
+            if trial.fault == "disk_record":
+                steps[self.rng.randrange(trial.steps)]["observation"] = (
+                    "Exit code: 1\n" + self.rng.choice(DISK_TEXTS)
+                )
+            record = {"outcome": "done", "steps": steps}
+            self.files[f"{place}/agent/midgame-record.json"] = json.dumps(record)
+        logs = {
+            "test-stdout.txt": "1 passed, invalid signature, there is enough free space",
+            "test-stderr.txt": "",
+        }
+        if trial.fault == "disk_verifier":
+            logs[sorted(logs)[trial.steps % 2]] = self.rng.choice(DISK_TEXTS)
+        self.files |= {f"{place}/verifier/{log}": text for log, text in logs.items()}
+        text = json.dumps(self.result(trial))
+        if trial.fault == "half":
+            text = text[: len(text) // 2]
+        if trial.fault != "missing":
+            self.files[f"{place}/result.json"] = text
+
+    def result(self, trial: Trial) -> dict:
+        metadata = {"outcome": "done", "calls": trial.steps + 1, "quota_used": trial.quota}
+        result: dict[str, Any] = {
+            "task_name": f"terminal-bench/{trial.task}",
+            "started_at": trial.begin.isoformat().replace("+00:00", "Z"),
+            "agent_result": {
+                "n_input_tokens": 9,
+                "n_cache_tokens": 5,
+                "n_output_tokens": 3,
+                "metadata": metadata,
+            },
+            "verifier_result": {"rewards": {"reward": float(trial.passed)}},
+            "exception_info": None,
+            "reward_valid": trial.fault != "reward_invalid",
+        }
+        if trial.fault in ("exception", "no_login", "quota"):
+            told = (
+                f"stopped at {trial.quota:.0%} of the weekly quota"
+                if trial.fault == "quota"
+                else "no reply in 300 s"
+            )
+            result["exception_info"] = {"exception_type": "ChatError", "exception_message": told}
+            result["agent_result"] = {**result["agent_result"], "metadata": None}
+        if trial.fault == "no_reward":
+            result["verifier_result"] = self.rng.choice(
+                (None, {"rewards": None}, {"rewards": {"reward": None}})
+            )
+        return result
+
+    def start_process(self, config: dict, fault: str) -> None:
+        job, now = (config["job_name"], self.clock)
+        length = timedelta(minutes=self.rng.uniform(20, 60))
+        trials = []
+        for path in [item["path"] for item in config["tasks"]]:
+            task = path.rsplit("/", 1)[1]
+            extra = 1 if fault == "extra" else 0
+            for _ in range(config["n_samples"] + extra):
+                trials.append(self.make_trial(task, job, fault))
+        self.rng.shuffle(trials)
+        for index, trial in enumerate(trials):
+            trial.begin = now + timedelta(seconds=5) + length * (index // 3 * 3 / len(trials))
+            trial.end = trial.begin + length * (2.9 / len(trials))
+        end = now + length + timedelta(minutes=3)
+        if fault == "hang":
+            end = now + timedelta(days=30)
+            for trial in trials[self.rng.randrange(len(trials)) :]:
+                trial.end = end
+                if trial.begin > now + length / 2:
+                    trial.begin = end
+        if fault == "die":
+            end = now + length * self.rng.random()
+        if fault == "empty":
+            trials, end = ([], now + timedelta(seconds=20))
+        if fault == "disk_full":
+            self.fill_disk(trials, now, length)
+        pid_at = now + timedelta(seconds=self.rng.choice((0, 0, 2, 5)))
+        self.processes[job] = Process(job, now, end, pid_at, trials)
+
+    def fill_disk(self, trials: list[Trial], now: datetime, length: timedelta) -> None:
+        begin = now + length * self.rng.uniform(0, 0.6)
+        end = begin + timedelta(minutes=self.rng.choice((2, 30, 90)))
+        self.fill = (begin, end, self.rng.choice((0, 5119, 5120, 9000)))
+        for trial in trials:
+            if (
+                trial.begin < end
+                and trial.end > begin
+                and trial.steps
+                and (self.rng.random() < 0.7)
+            ):
+                trial.fault, trial.passed = (
+                    self.rng.choice(("disk_record", "disk_verifier")),
+                    False,
+                )
+
+    def free_disk(self) -> int:
+        begin, end, free = self.fill
+        if begin <= self.clock < end:
+            return free
+        begin, end = self.low.get("disk", (START, START))
+        return 20479 if begin <= self.clock < end else 20480
+
+    def expected_reason(self, trial: Trial) -> str | None:
+        if not trial.ended or trial.fault in ("missing", "half"):
+            return "missing"
+        named = {
+            "disk_record": "disk",
+            "disk_verifier": "disk",
+            "reward_invalid": "reward_invalid",
+            "no_reward": "no_reward",
+        }
+        return named.get(
+            trial.fault, "exception" if trial.fault in ("exception", "no_login", "quota") else None
+        )
+
+    def make_trial(self, task: str, job: str, fault: str) -> Trial:
+        name = f"{task}__{''.join(self.rng.choice(ALPHABET) for _ in range(7))}"
+        steps = max(0, min(24, round(self.rng.gauss(self.lengths[task], 2))))
+        kind = ""
+        if fault == "no_login":
+            kind = "no_login"
+        elif fault == "bad_results" and self.rng.random() < 0.3:
+            kind = self.rng.choice(("missing", "half", "no_reward", "no_record", "reward_invalid"))
+        elif fault == "exceptions" and self.rng.random() < 0.3:
+            kind = "exception"
+        passed = self.rng.random() < self.rates[task]
+        return Trial(task, name, job, START, START, steps, passed, kind)
+
+    def trials(self) -> list[Trial]:
+        return [
+            trial for process in self.processes.values() for trial in process.trials if trial.began
+        ]
+
+    def real_grade(self, trial: Trial) -> bool:
+        return trial.ended and trial.fault in ("", "no_record")
+
+    def reboot(self) -> None:
+        for process in self.processes.values():
+            process.alive = False
+
+    def stop_text(self) -> str | None:
+        asked = self.stop_at is not None and self.clock >= self.stop_at
+        return self.files.get(self.places.stop, "" if asked else None)
+
+
+def recount(world: World, text: str) -> dict[str, tuple[str, int]]:
+    if world.counted[0] != text:
+        world.counted = (text, slow_recount(world, text))
+    return world.counted[1]
+
+
+def slow_recount(world: World, text: str) -> dict[str, tuple[str, int]]:
+    groups: dict[str, list[dict]] = {}
+    for line in text.splitlines():
+        row = json.loads(line)
+        groups.setdefault(row["task"], []).append(row)
+    answer = {}
+    for task in world.tasks:
+        good = bad = long = second = 0
+        for row in groups.get(task, []):
+            second += row["attempt"] == 2
+            if row["unmeasured_reason"] is None:
+                good += row["reward"] == 1.0
+                bad += row["reward"] != 1.0
+                long += (row["commands"] or 0) > 5
+        if task not in groups:
+            answer[task] = ("not run", 0)
+        elif good + bad != 8:
+            answer[task] = ("unmeasured" if second else "retry", good)
+        else:
+            answer[task] = ("in band" if good in (2, 3, 4, 5, 6) and long > 3 else "out", good)
+    return answer

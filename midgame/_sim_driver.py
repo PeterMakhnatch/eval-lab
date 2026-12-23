@@ -25,6 +25,7 @@ DISK_TEXTS = (
     "E: You don't have enough free space in /var",
     "Not enough free space",
     "Disk quota exceeded",
+    "W: At least one invalid signature was encountered.",
 )
 FOREIGN = ("midgame/other-abc1234:step-2", "postgres:16", "midgame/alpha-2-zzzzzzz:final")
 SECRETS = (
@@ -195,7 +196,7 @@ class Harbor:
         rng = self.rng
         replies = rng.choice((1, 2, 3, 5, 9)) if move == "pool" else rng.randint(1, 9)
         head = f"midgame/{place.name.lower().replace('__', '-')}"
-        observation, full = "There is enough free space", ""
+        observation, full = "There is enough free space. Error: invalid signature", ""
         if fault == "disk":
             where, sign = rng.choice(DISK_PLACES), rng.choice(DISK_TEXTS)
             full = where if where != "record" else ""

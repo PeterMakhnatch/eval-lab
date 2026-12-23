@@ -13,6 +13,7 @@ from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_rules import check_pilot, rules_world
+from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_verdict import verdict_world
@@ -25,7 +26,15 @@ REGRESSIONS_MAX = 100
 HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
-WORLDS = (agent_world, supervise_world, rules_world, freeze_world, keep_world, verdict_world)
+WORLDS = (
+    agent_world,
+    supervise_world,
+    rules_world,
+    freeze_world,
+    keep_world,
+    verdict_world,
+    screen_world,
+)
 SLOW_WORLDS = (driver_world,)
 SLOW_SEEDS = 5
 
@@ -121,7 +130,7 @@ def check() -> int:
         digests[seed] = digest(result)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, *JUDGE_FAULTS} - set(faults))
+    missing = sorted({*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS} - set(+faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_pilot(None))
     results.append(run_draws(saved["draws"]))
@@ -176,7 +185,13 @@ def main(argv: list[str]) -> int:
     commands.add_parser("replay", help="replay 1 seed").add_argument("seed", type=int)
     again = commands.add_parser("pilot", help="run the rules again on the 12 pilot states")
     again.add_argument("states", type=Path)
+    screen = commands.add_parser("screen", help=f"the long screen check, {len(SEEDS)} seeds")
+    screen.add_argument("--rounds", type=int, default=60, help="rounds for each seed")
     args = parser.parse_args(argv)
+    if args.command == "screen":
+        if not 1 <= args.rounds <= 1000:
+            parser.error("use --rounds from 1 to 1000")
+        return long_check(args.rounds)
     if args.command == "pilot":
         return pilot(args.states)
     if args.command == "hunt":

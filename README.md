@@ -4,6 +4,54 @@ Eval Lab is a flight recorder and referee for AI coding agents, single or multi-
 
 A team can earn full credit even when a seat times out or a verifier ignores a handoff. Start with the saved evidence. Then test which events the verifier actually requires.
 
+## Harbor Rescue Lab
+
+Can 2 agents pass every check and still disagree about the file format? Try this offline replay with Python 3.12 or newer.
+
+```sh
+python3 -m repo_suites.rescue_replay
+python3 -m repo_suites.rescue_replay --json
+```
+
+The replay runs only the 2 trusted reference designs in this checkout. It needs no model, Docker daemon or network.
+Both pass the original ledger checks. The JSON reader also accepts a correctly framed `[ ]`.
+The writer always produces `[]` for an empty ledger. Reading 83 bytes and writing back 82 exposes the mismatch.
+For every accepted frame, the extra check asks whether `dump(load(frame)) == frame`. It keeps the original score intact.
+The binary reference rejected the foreign frames in this sample. A finite sample cannot certify a parser.
+
+### Try a handoff intervention
+
+Use `python3 -m repo_suites.rescue --help` to choose one of 6 two-seat coding tasks.
+Give each prompt to a fresh agent with tools off. Save its JSON reply in a private file.
+Keep the same author answer across all 3 receiver runs. Use the same receiver model for the solo control.
+
+| Assignment | What the agent sees in addition to its instructions and seed files |
+| --- | --- |
+| `author` | The first seat chooses a design, writes its patch and sends one final note. |
+| `team` | The receiver sees the patch and note. |
+| `lost` | The receiver sees neither. The scorer still uses the original author's patch. |
+| `rescue` | The receiver sees just the note. |
+| `solo` | One agent receives both roles and writes both files from scratch. |
+
+```sh
+task=ledger-wire-agreement
+python3 -m repo_suites.rescue "$task" author
+python3 -m repo_suites.rescue "$task" rescue --author author.json
+python3 -m repo_suites.rescue "$task" rescue --author author.json --answer receiver.json > candidate.json
+python3 -m repo_suites.rescue_grade "$task" --controls
+python3 -m repo_suites.rescue_grade "$task" candidate.json
+```
+
+The last 2 commands require Docker with the exact local Python image shown by `rescue_grade --help`.
+The scorer uses a non-root container with no network and a read-only task directory. It never pulls images.
+Use a disposable host for outside submissions. A candidate runs in the same interpreter as the checks.
+Inspect `passed` for the original functional result and `diagnostic` for a separate ledger probe.
+A null result means the runner could not establish a score.
+
+These assignments use the coding problems from the Repo Suites Harbor packages. They model a break in communication after a patch.
+The offline runner does not start a Harbor trial, stop a live process, or award credit for Git actions.
+Compare several matched runs before drawing conclusions about the effect of the note.
+
 ## Inspect saved runs offline
 
 Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.

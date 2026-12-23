@@ -1,5 +1,6 @@
 import json
 import random
+import shutil
 import tempfile
 import tomllib
 from collections import defaultdict
@@ -46,6 +47,7 @@ class Lab:
         self.odds: dict[tuple[str, str], float] = {}
         self.grades: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
         self.trials = 0
+        self.keeps_one = self.rng.random() < 0.5
         for name in TASKS:
             folder = root / "tasks" / name
             (folder / "environment").mkdir(parents=True)
@@ -71,6 +73,7 @@ class Lab:
             self.odds[state.name, move] if move != "restart" else self.odds[task_name(state), move]
         )
         trial = Trial(name, rng, self.result, loop, self.images, container, STEPS_MAX, odds)
+        trial.keeps_one = record and self.keeps_one
         trial.fault, trial.fault_at = fault, 1 if fault == "wrong_tokens" else rng.randint(first, 3)
         return trial
 
@@ -88,7 +91,8 @@ async def drive(agent: MidgameAgent, trial: Trial, state: Path, context: AgentCo
 
 def run_trial(lab: Lab, job: Path, state: Path, config: dict, move: str) -> dict:
     loop = VirtualLoop()
-    trial = lab.new_trial(state, move, config["kwargs"].get("record", False), loop)
+    recorded = bool({"record", "record_one"} & set(config["kwargs"]))
+    trial = lab.new_trial(state, move, recorded, loop)
     folder, context, error = job / trial.name, AgentContext(), None
     (folder / "agent").mkdir(parents=True)
     with fake_services(trial, lab.home):
@@ -183,7 +187,8 @@ def run_job(lab: Lab, path: Path, moves: tuple[str, ...]) -> list[dict]:
 def make_pool(lab: Lab) -> list[dict]:
     states = [lab.root / "tasks" / name for name in TASKS]
     agent = {**points.move_agents(MODEL, STEPS_MAX, ("fresh",))[0]}
-    agent["kwargs"] = {**agent["kwargs"], "record": True}
+    mode = {"record_one": f"pool/{lab.result.seed}"} if lab.keeps_one else {"record": True}
+    agent["kwargs"] = {**agent["kwargs"], **mode}
     path = points.write_job(lab.root, "pool", states, [agent], runs=POOL_RUNS, at_once=1)
     job, rows = json.loads(path.read_text()), []
     for task in job["tasks"]:
@@ -191,6 +196,17 @@ def make_pool(lab: Lab) -> list[dict]:
             folder = Path(job["jobs_dir"]) / "pool"
             rows.append(run_trial(lab, folder, Path(task["path"]), job["agents"][0], "restart"))
     return rows
+
+
+def check_kept_only(lab: Lab, trial: Path, task: Path) -> int:
+    record, out = json.loads((trial / "agent" / RECORD_FILE).read_text()), lab.root / "never"
+    kept = record["kept_step"]
+    for step in range(len(record["steps"]) + 1):
+        if step != kept:
+            write = partial(points.write_state, trial, task, step, out)
+            good = refused(write, ValueError, f"kept only step {kept}") and not out.exists()
+            lab.result.require(trial.name, "only_the_kept_step_is_a_state", good, step)
+    return kept
 
 
 def freeze(lab: Lab, pool: list[dict]) -> tuple[list[dict], list[Path], list[Path]]:
@@ -204,6 +220,8 @@ def freeze(lab: Lab, pool: list[dict]) -> tuple[list[dict], list[Path], list[Pat
                 usable += [(trial, len(calls))] if len(calls) >= 2 else []
         for trial, calls in lab.rng.sample(usable, min(2, len(usable))):
             step = lab.rng.randint(1, calls - 1)
+            if lab.keeps_one:
+                step = check_kept_only(lab, trial, task)
             state = points.write_state(trial, task, step, out)
             commands = [
                 s["command"]
@@ -218,7 +236,10 @@ def freeze(lab: Lab, pool: list[dict]) -> tuple[list[dict], list[Path], list[Pat
             frozen.append({"point": state.name, "trial": trial.name})
             moved.append(state)
             if not any(task_name(start) == name for start in starts):
-                starts.append(points.write_state(trial, task, 0, out))
+                start = out / f"{state.name.rsplit('-', 1)[0]}-s0"
+                if lab.keeps_one:
+                    shutil.copytree(task, start)
+                starts.append(start if lab.keeps_one else points.write_state(trial, task, 0, out))
     return frozen, moved, starts
 
 

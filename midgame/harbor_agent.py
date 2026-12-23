@@ -10,6 +10,7 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, Branch, ChatError, ClaudeChat, session_file
+from midgame.keep_one import KeepOne
 from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE, SYSTEM, Record, first_message, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap, wrap
 
@@ -24,9 +25,11 @@ async def docker(*args: str) -> str:
     try:
         out, err = await asyncio.wait_for(process.communicate(), DOCKER_TIMEOUT_SEC)
     except TimeoutError as error:
-        process.kill()
-        await process.wait()
         raise RuntimeError(f"docker {args[0]} gave no answer in {DOCKER_TIMEOUT_SEC} s") from error
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
     if process.returncode != 0:
         raise RuntimeError(f"docker {args[0]} failed: {err.decode(errors='replace')[:300]}")
     return out.decode().strip()
@@ -40,12 +43,26 @@ class MidgameAgent(BaseAgent):
         steps_max: int = 24,
         record: bool = False,
         resume: bool = False,
+        record_one: str | None = None,
+        record_final: bool = False,
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
         self.steps_max = int(steps_max)
         self.record = bool(record)
         self.restore = bool(resume)
+        if record_one is not None and (record or resume):
+            raise ValueError("record_one works only without record and without resume")
+        if record_final and record_one is None:
+            raise ValueError("record_final works only with record_one")
+        self.record_final = bool(record_final)
+        trial = self.logs_dir.parent.name
+        self.run_tag = trial.lower().replace("__", "-")
+        self.keeper = (
+            None
+            if record_one is None
+            else KeepOne(self.run_tag, str(record_one), trial, docker, self.commit)
+        )
         self.baseline = ""
         self.container = ""
 
@@ -63,13 +80,28 @@ class MidgameAgent(BaseAgent):
         known = await docker("inspect", "--format", "{{.Id}}", self.container)
         assert known.startswith(self.container), "the host name is not the container id"
 
+    async def commit(self, image: str) -> None:
+        await docker("commit", "--change", KEEP_AFTER_COMPOSE_DOWN, self.container, image)
+
     async def snapshot(self, step: int) -> str:
+        if self.keeper is not None and step > 0:
+            return await self.keeper.after_step(step)
         if not self.record:
             return ""
-        run = self.logs_dir.parent.name.lower().replace("__", "-")
-        image = f"midgame/{run}:step-{step}"
-        await docker("commit", "--change", KEEP_AFTER_COMPOSE_DOWN, self.container, image)
+        image = f"midgame/{self.run_tag}:step-{step}"
+        await self.commit(image)
         return image
+
+    async def end(self, chat: ClaudeChat, record: Record, played: bool) -> None:
+        try:
+            await chat.close()
+            if self.keeper is not None:
+                await self.keeper.finish(len(record.calls), self.record_final and played)
+        finally:
+            images = self.keeper.as_dict() if self.keeper is not None else {}
+            (self.logs_dir / RECORD_FILE).write_text(
+                json.dumps(record.as_dict() | images, ensure_ascii=False)
+            )
 
     def begin(self, instruction: str, folder: Path) -> tuple[Record, Branch | None, int]:
         session = str(uuid.uuid4())
@@ -103,18 +135,19 @@ class MidgameAgent(BaseAgent):
 
         await self.snapshot(0)
         await chat.open()
+        played = False
         try:
             await play(chat, execute, self.snapshot, record, self.steps_max)
+            played = True
         finally:
-            await chat.close()
-            (self.logs_dir / RECORD_FILE).write_text(
-                json.dumps(record.as_dict(), ensure_ascii=False)
-            )
+            await self.end(chat, record, played)
+        if self.keeper is not None and self.keeper.problems:
+            raise RuntimeError(self.keeper.problems[0])
         if branch and record.calls[0].input_tokens != expected:
             raise ChatError(
                 f"the restored chat has {record.calls[0].input_tokens} tokens, not {expected}"
             )
-        if self.record:
+        if self.record or self.keeper is not None:
             shutil.copyfile(session_file(record.session), self.logs_dir / CHAT_FILE)
         context.n_input_tokens = record.tokens("input_tokens")
         context.n_cache_tokens = record.tokens("cached_tokens")

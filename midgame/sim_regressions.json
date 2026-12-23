@@ -29,6 +29,11 @@
    "seed": 1,
    "invariant": "no_process_is_left",
    "found_with": "planted bug: a silent chat process is not killed"
+  },
+  {
+   "seed": 1005,
+   "invariant": "only_the_kept_image_stays",
+   "found_with": "new seed: a final commit without an answer left its image"
   }
  ],
  "statistics": {
@@ -54,5 +59,20 @@
    "null_over_keep": -0.0007,
    "null_over_best_fixed": -0.026
   }
+ },
+ "draws": {
+  "commits_0_steps": 0.0,
+  "commits_1_steps": 1.0,
+  "commits_2_steps": 1.473,
+  "commits_3_steps": 1.847,
+  "commits_4_steps": 2.02,
+  "commits_5_steps": 2.307,
+  "commits_6_steps": 2.337,
+  "commits_7_steps": 2.61,
+  "commits_8_steps": 2.673,
+  "commits_9_steps": 2.89,
+  "commits_10_steps": 3.01,
+  "commits_11_steps": 2.893,
+  "commits_12_steps": 3.1
  }
 }

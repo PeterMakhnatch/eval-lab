@@ -34,6 +34,7 @@ SHELL_FAULTS = {"command_hangs": "Command timed out after", "container_lost": "N
 SNAPSHOT_FAULTS = {
     "snapshot_fails": "docker commit failed",
     "snapshot_hangs": "docker commit gave no answer",
+    "removal_fails": "docker image failed: image is in use",
 }
 FAULTS = {**CHAT_FAULTS, **SHELL_FAULTS, **SNAPSHOT_FAULTS}
 
@@ -112,6 +113,9 @@ class Trial:
     asked: int = 0
     executed: int = 0
     malformed: int = 0
+    commits: int = 0
+    images_most: int = 0
+    keeps_one: bool = False
     record: play.Record | None = None
     plan: list[str] = field(default_factory=list)
     processes: list["FakeProcess"] = field(default_factory=list)
@@ -139,6 +143,16 @@ class Trial:
         calls = len(record.calls) if record else 0
         self.result.require(step, "a_call_for_each_reply", calls == self.replies, calls)
         self.result.require(step, "asks_within_steps_max", self.asked <= self.steps_max)
+
+    def own_images(self) -> list[str]:
+        head = f"midgame/{self.name.lower().replace('__', '-')}:"
+        return sorted(name for name in self.images if name.startswith(head))
+
+    def check_images(self) -> None:
+        count = len(self.own_images())
+        self.images_most = max(self.images_most, count)
+        good = count <= 2 or not self.keeps_one
+        self.result.require(f"{self.name}.images", "at_most_2_images", good, count)
 
     def say(self) -> str:
         action = self.plan.pop(0) if self.plan else "TASK COMPLETE"
@@ -183,22 +197,49 @@ class FakeDocker(FakeProcess):
             assert self.args[-1] == container.name
             self.finish(0)
             return f"{container.name}{'0' * 52}\n".encode(), b""
+        if self.args[0] == "image":
+            return self.image(self.args[1], self.args[-1])
         assert self.args[0] == "commit" and self.args[-2] == container.name
         trial.check_step("commit")
         if container.lost:
             self.finish(1)
             return b"", b"No such container"
-        step = int(self.args[-1].rsplit("-", 1)[1])
+        name = self.args[-1].rsplit(":", 1)[1]
+        step = trial.steps_max if name == "final" else int(name.removeprefix("step-"))
         if trial.due("snapshot_hangs", step):
             trial.inject("snapshot_hangs")
+            if trial.rng.random() < 0.5:
+                trial.images[self.args[-1]] = list(container.log)
             await self.wait()
         if trial.due("snapshot_fails", step):
             trial.inject("snapshot_fails")
             self.finish(1)
             return b"", b"no space left on device"
         trial.images[self.args[-1]] = list(container.log)
+        trial.commits += 1
+        trial.check_images()
         self.finish(0)
         return b"sha256:0\n", b""
+
+    def image(self, action: str, name: str) -> tuple[bytes, bytes]:
+        trial = self.trial
+        own = name in trial.own_images()
+        if action == "ls":
+            assert self.args == ("image", "ls", "--quiet", name)
+            self.finish(0)
+            return b"0123456789ab\n" if own else b"", b""
+        assert action == "rm"
+        exact = self.args == ("image", "rm", name)
+        trial.result.require(
+            f"{trial.name}.images", "removal_is_exact_and_not_forced", exact and own
+        )
+        if trial.due("removal_fails", 3):
+            trial.inject("removal_fails")
+            self.finish(1)
+            return b"", b"image is in use"
+        trial.images.pop(name, None)
+        self.finish(0)
+        return b"Untagged\n", b""
 
 
 class FakeClaude(FakeProcess):

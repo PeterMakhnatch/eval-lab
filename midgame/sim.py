@@ -10,6 +10,7 @@ from pathlib import Path
 from midgame._sim_agent import agent_world
 from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
+from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
@@ -22,12 +23,12 @@ REGRESSIONS_MAX = 100
 HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
-WORLDS = (agent_world, supervise_world, rules_world, freeze_world)
+WORLDS = (agent_world, supervise_world, rules_world, freeze_world, keep_world)
 
 
 def read_regressions() -> dict:
     saved = json.loads(REGRESSIONS.read_text(encoding="utf-8"))
-    assert set(saved) == {"seeds", "statistics"} and len(saved["seeds"]) <= REGRESSIONS_MAX
+    assert set(saved) == {"seeds", "statistics", "draws"} and len(saved["seeds"]) <= REGRESSIONS_MAX
     for row in saved["seeds"]:
         assert set(row) == {"seed", "invariant", "found_with"}
         assert type(row["seed"]) is int and 0 <= row["seed"] <= SEED_MAX
@@ -73,6 +74,15 @@ def run_statistics(recorded: dict) -> Result:
     return result
 
 
+def run_draws(recorded: dict) -> Result:
+    result = Result(STATS_SEED)
+    table = measure_draws(STATS_SEED, result)
+    text = json.dumps(table)
+    result.require("draws", "measured_rates_are_the_recorded_rates", table == recorded, text)
+    print(f"One kept snapshot: {table['commits_12_steps']} commits for a run of 12 steps.")
+    return result
+
+
 def run_pilot(states: Path | None) -> Result:
     result = Result(0)
     try:
@@ -105,6 +115,7 @@ def check() -> int:
     missing = sorted({*FAULTS, *JUDGE_FAULTS} - set(faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_pilot(None))
+    results.append(run_draws(saved["draws"]))
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]
     for violation in violations:

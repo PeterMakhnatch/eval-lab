@@ -42,12 +42,22 @@ def refuse_excluded(folder: Path) -> None:
         raise ExcludedTaskError(f"{folder.name}: task {found[0]} is in {EXCLUDED_FILE.name}")
 
 
+def step_image(name: str, record: dict, step: int) -> str:
+    if "kept_step" not in record:
+        return record["steps"][0]["image"].rsplit("-", 1)[0] + f"-{step}"
+    if record["image_problems"]:
+        raise ValueError(f"{name}: its images are not in order: {record['image_problems'][0]}")
+    if record["kept_step"] != step:
+        raise ValueError(f"{name} kept only step {record['kept_step']}, not step {step}")
+    return record["kept_image"]
+
+
 def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
     refuse_excluded(task)
     record = json.loads((trial / "agent" / RECORD_FILE).read_text())
     assert record["first_step"] == 0, "a state comes from a run with its full history"
     assert 0 <= step <= len(record["steps"]), f"{trial.name} has no step {step}"
-    image = record["steps"][0]["image"].rsplit("-", 1)[0] + f"-{step}"
+    image = step_image(trial.name, record, step)
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
     shutil.copytree(task, state)
     text = (task / "task.toml").read_text()

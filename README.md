@@ -50,6 +50,9 @@ The last 2 commands require Docker with the exact local Python image shown by `r
 The scorer uses a non-root container with no network and a read-only task directory. It never pulls images.
 Use a disposable host for outside submissions. A candidate runs in the same interpreter as the checks.
 Inspect `passed` for the original functional result and `diagnostic` for a separate ledger probe.
+The ledger probe checks byte identity on accepted frames. It can pass when the reader rejects all 13 frames.
+Check `diagnostic.accepted` for coverage. Inspect `diagnostic.self_frames` to see whether the reader accepts its own writer’s two examples and reproduces their bytes.
+This second check fails on rejection or changed bytes. Neither check changes the original grade.
 If the visible smoke check passes but a hidden check fails, `attribution.acceptance_drift` is true.
 Read `attribution.failed_tests` for the names of tests that failed. The report separates timeouts from unmeasured checks.
 A null result means the runner could not establish a score. An absent or duplicate test summary cannot establish a pass.

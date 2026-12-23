@@ -64,6 +64,41 @@ def _probe(rng: random.Random) -> None:
     assert grade._diagnostic(0, "F" + "R" * (len(grade.PROBES) - 1))["accepted_noncanonical"] == ["empty_sha256_suffix"]
 
 
+def _self_frames(seed: int) -> None:
+    rng = random.Random(seed)
+    names = ["self_empty", "self_one"]
+    assert grade.PROBES[-2:] == names and len(grade.PROBES) == 13
+    prefix = "R" * 11
+    combinations = [left + right for left in "CRF?" for right in "CRF?"]
+    rng.shuffle(combinations)
+    for suffix in combinations:
+        result = grade._diagnostic(0, prefix + suffix)
+        own = result["self_frames"]
+        for code, group in (("C", "canonical"), ("F", "drifted"), ("R", "rejected"), ("?", "unmeasured")):
+            assert own[group] == [names[i] for i in range(2) if suffix[i] == code], (seed, suffix)
+        assert result["accepted"] == sum(token in "CF" for token in suffix)
+        assert result["accepted"] + result["rejected"] + result["unmeasured"] == result["probes"]
+        assert result["status"] == ("fail" if "F" in suffix else "unmeasured" if "?" in suffix else "pass")
+        expected = "pass" if suffix == "CC" else "unmeasured" if set(suffix) <= {"C", "?"} else "fail"
+        assert own["status"] == expected, (seed, suffix)
+    for outside in ("F", "?"):
+        result = grade._diagnostic(0, outside + prefix[1:] + "CC")
+        assert result["self_frames"]["status"] == "pass"
+        assert result["status"] == ("fail" if outside == "F" else "unmeasured")
+    malformed = [(0, ""), (0, prefix), (0, prefix + "CX"), (0, prefix + "CCC"), (124, prefix + "CC")]
+    for code, raw in malformed:
+        result = grade._diagnostic(code, raw)
+        assert result["status"] == result["self_frames"]["status"] == "unmeasured"
+        assert result["self_frames"]["unmeasured"] == names and result["unmeasured"] == len(grade.PROBES)
+        assert result["accepted"] == result["rejected"] == 0
+    fake = [(0, f"...\nRan {count} tests in 0.01s\n\nOK\n") for count in (8, 2)]
+    with patch.object(grade, "_run", side_effect=[*fake, (0, prefix + "RR")]) as run:
+        scored = grade.grade(grade.TASKS[grade.WIRE], {})
+    assert run.call_count == 3 and scored["passed"] is True
+    assert scored["diagnostic"]["status"] == "pass" and scored["diagnostic"]["accepted"] == 0
+    assert scored["diagnostic"]["self_frames"]["status"] == "fail"
+
+
 def _acceptance_drift(seed: int) -> None:
     rng = random.Random(seed)
     task = grade.TASKS["service-id-partition"]
@@ -112,6 +147,7 @@ def simulate(root: Path) -> None:
     for seed in SEEDS:
         rng = random.Random(seed)
         _probe(rng)
+        _self_frames(seed)
         _acceptance_drift(seed)
         for c in grade.TASKS.values():
             folder = root / str(seed) / c.name

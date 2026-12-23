@@ -162,6 +162,18 @@ def _result(check: Check, expected: set[str], code: int, text: str) -> Result:
     return dict(check=check.name, status=status, count=count, failed=sorted(set(failed) & expected), exit=code)
 
 
+def _self_frames(pattern: str) -> Result:
+    observed = dict(zip(PROBES, pattern, strict=True))
+    own = ("self_empty", "self_one")
+    canonical = [name for name in own if observed[name] == "C"]
+    rejected = [name for name in own if observed[name] == "R"]
+    drifted = [name for name in own if observed[name] == "F"]
+    unmeasured = [name for name in own if observed[name] == "?"]
+    assert len(canonical) + len(rejected) + len(drifted) + len(unmeasured) == len(own)
+    status = "fail" if rejected or drifted else "unmeasured" if unmeasured else "pass"
+    return dict(status=status, canonical=canonical, rejected=rejected, drifted=drifted, unmeasured=unmeasured)
+
+
 def _diagnostic(code: int, text: str) -> Result:
     pattern = text.strip()
     if code != 0 or len(pattern) != len(PROBES) or set(pattern) - set("RCF?"):
@@ -170,7 +182,8 @@ def _diagnostic(code: int, text: str) -> Result:
     status = "fail" if failures else "unmeasured" if "?" in pattern else "pass"
     return dict(check="dump_load_identity", seed=23, status=status, probes=len(PROBES),
                 rejected=pattern.count("R"), canonical=pattern.count("C"),
-                unmeasured=pattern.count("?"), accepted_noncanonical=failures)
+                unmeasured=pattern.count("?"), accepted_noncanonical=failures,
+                accepted=pattern.count("C") + len(failures), self_frames=_self_frames(pattern))
 
 
 def _check(root: Path, c: TaskContent, check: Check) -> Result:

@@ -15,6 +15,7 @@ ROWS_MAX = 100_000
 GAIN_MIN = 0.10
 FIXED_MARGIN = 0.05
 CLEAR_LEAD = 0.15
+ROUNDING = 1e-9
 Counts = dict[str, tuple[int, int]]
 
 
@@ -89,7 +90,12 @@ def build_points(
         a = {move: count(first[name, move]) for move in ("keep", "clear")}
         b = {move: count(later[name, move]) for move in ("keep", "clear")}
         a["restart"], b["restart"] = count(others), count(later[task, "restart"])
-        lost = [f"{key}:{move}" for key, part in (("a", a), ("b", b)) for move in MOVES if not part[move][1]]
+        lost = [
+            f"{key}:{move}"
+            for key, part in (("a", a), ("b", b))
+            for move in MOVES
+            if not part[move][1]
+        ]
         if lost:
             raise ValueError(f"{name} has no measured run for {', '.join(lost)}")
         points.append(Point(name, task, a, b))
@@ -155,14 +161,21 @@ def interval(
     return limits([gains(rng.choices(sums, k=len(sums)))[key] for _ in range(draws)])
 
 
+def at_least(value: float, limit: float) -> bool:
+    return value >= limit - ROUNDING
+
+
 def gain_is_clear(gain: float, low: float) -> bool:
-    return gain >= GAIN_MIN and low > 0
+    return at_least(gain, GAIN_MIN) and low > ROUNDING
 
 
 def clear_leads(point: Point) -> bool:
     return all(
-        point.rate(batch, "clear") - max(point.rate(batch, "keep"), point.rate(batch, "restart"))
-        >= CLEAR_LEAD
+        at_least(
+            point.rate(batch, "clear")
+            - max(point.rate(batch, move) for move in ("keep", "restart")),
+            CLEAR_LEAD,
+        )
         for batch in BATCHES
     )
 
@@ -190,7 +203,7 @@ def show_verdict(points: list[Point]) -> None:
     enough = gain_is_clear(got["over_keep"], spans["over_keep"][0])
     leads = [point.name for point in points if clear_leads(point)]
     print(f"(a) gain over keep at least 10 points and interval above 0: {enough}")
-    print(f"(b) no fixed move within 5 points: {got['over_best_fixed'] >= FIXED_MARGIN}")
+    print(f"(b) no fixed move within 5 points: {at_least(got['over_best_fixed'], FIXED_MARGIN)}")
     print(f"(c) clear leads by 15 points in both batches: {leads or False}")
 
 
@@ -225,9 +238,7 @@ def show_supervisor(name: str, known: list[Point], answers: dict[str, dict]) -> 
     values = [point.both(pick) for point, pick in zip(known, picks, strict=True)]
     over = [value - point.both("keep") for point, value in zip(known, values, strict=True)]
     low, high = pick_interval([(point.task, gain) for point, gain in zip(known, over, strict=True)])
-    error = mean(
-        [abs(answers[p.name][move] / 100 - p.both(move)) for p in known for move in MOVES]
-    )
+    error = mean([abs(answers[p.name][move] / 100 - p.both(move)) for p in known for move in MOVES])
     print(
         f"{name:12} {len(known):>6} {mean(values):>7.1%} {mean(over):>+10.1%}"
         f" {low:>+7.1%} to {high:>+6.1%} {error:>6.2f}  {dict(Counter(picks))}"

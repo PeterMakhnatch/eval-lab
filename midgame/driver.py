@@ -5,113 +5,50 @@ import re
 import shutil
 import subprocess
 import sys
-from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
-from midgame import freeze
-from midgame.export import (
-    AS_IT_IS,
-    job_ended,
-    job_rows,
-    read_text,
-    refuse_free_text,
-    refuse_private,
+from midgame.desk import (
+    AGAIN,
+    FINAL_JOBS_MAX,
+    MODEL,
+    SEED,
+    STEPS_MAX,
+    Dead,
+    Desk,
+    check_dead,
+    missing_retries,
+    new_job,
+    pool_agent,
+    pool_kind,
+    read_pool,
+    rows_of,
+    run_name,
+    test_tasks,
+    write_again,
 )
-from midgame.play import RECORD_FILE, START_FILE
+from midgame.export import refuse_free_text, refuse_private
+from midgame.play import START_FILE
 from midgame.points import (
     IMAGE_LINE,
+    check_moment,
     move_agents,
-    read_moment,
     write_final,
-    write_job,
     write_origin,
     write_state,
     write_whole,
 )
-from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, parse, read_screen
+from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, read_screen
 
-SEED = "midgame-supervisor-test-1"
-MODEL = "claude-haiku-5-5"
-STEPS_MAX = 24
 RUNS = 8
-AT_ONCE = 3
 MOMENTS = {IN_BAND_GO: 4, IN_BAND_ENOUGH: 3}
 STATE_BYTES_MAX = 300_000_000
 DOCKER_TIMEOUT_SEC = 180
 IMAGE = re.compile(r"midgame/([a-z0-9._-]+):(step-[0-9]+|final)")
 PASS, FAIL, UNMEASURED = "pass", "fail", "unmeasured"
-AGAIN = "-again-"
-FINAL_JOBS_MAX = 30
-RECORD_KEYS = {"steps", "calls", "kept_step", "kept_image", "final_image", "image_problems"}
-Dead = frozenset[str]
+Trial = tuple[Path, dict]
 GATES = ("final_state", "stored_state", "tokens")
-
-
-@dataclass(frozen=True)
-class Desk:
-    home: Path
-    experiment: Path
-
-    @property
-    def work(self) -> Path:
-        return self.home / "supervisor-test"
-
-    @property
-    def states(self) -> Path:
-        return self.home / "states-st"
-
-    @property
-    def finals(self) -> Path:
-        return self.home / "states-st-final"
-
-    def task(self, name: str) -> Path:
-        return self.home / "tasks" / name
-
-    def job(self, kind: str) -> Path:
-        return self.home / f"st-{kind}.json"
-
-    def jobs(self, kind: str) -> list[Path]:
-        first = self.job(kind)
-        if not first.exists():
-            raise ValueError(f"the job file {first.name} does not exist")
-        return [first, *sorted(self.home.glob(f"st-{kind}{AGAIN}*.json"))]
-
-    def final_kinds(self) -> list[str]:
-        kinds = ["final", *(f"final-{number}" for number in range(2, FINAL_JOBS_MAX + 1))]
-        return [kind for kind in kinds if self.job(kind).exists()]
-
-    def read(self, name: str) -> dict:
-        path = self.work / f"{name}.json"
-        if not path.exists():
-            raise ValueError(f"{path.name} does not exist, make it first")
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def write(self, name: str, value: dict, *, again: bool = False) -> Path:
-        path = self.work / f"{name}.json"
-        if path.exists() and not again:
-            raise ValueError(f"{path.name} exists already")
-        write_whole(path, json.dumps(value, indent=1) + "\n")
-        return path
-
-
-def new_job(desk: Desk, kind: str, states: list[Path], agents: list[dict], runs: int) -> Path:
-    problems = freeze.check(desk.experiment)
-    if problems:
-        raise ValueError(f"the freeze check fails: {'; '.join(problems)}")
-    name = f"st-{kind}"
-    if (desk.home / f"{name}.json").exists() or (desk.home / "jobs" / name).exists():
-        raise ValueError(f"the job {name} exists already")
-    return write_job(desk.home, name, states, agents, runs=runs, at_once=AT_ONCE)
-
-
-def pool_agent() -> dict:
-    agent = move_agents(MODEL, STEPS_MAX, ("fresh",))[0]
-    return {
-        **agent,
-        "kwargs": {"steps_max": STEPS_MAX, "record_one": SEED, "record_final": True},
-    }
 
 
 def choose_tasks(desk: Desk, ledger: Path, without: tuple[str, ...]) -> dict:
@@ -132,95 +69,6 @@ def choose_tasks(desk: Desk, ledger: Path, without: tuple[str, ...]) -> dict:
         "moments_per_task": MOMENTS[size],
         "tasks": tasks,
     }
-
-
-def test_tasks(desk: Desk) -> list[str]:
-    return desk.read("tasks")["tasks"]
-
-
-def pool_kind(desk: Desk, task: str) -> str:
-    if task not in test_tasks(desk):
-        raise ValueError(f"{task} is not a test task")
-    return f"pool-{task}"
-
-
-def ended_rows(path: Path, dead: Dead) -> list[dict]:
-    if not job_ended(path) and path.stem not in dead:
-        raise ValueError(f"not finished: {path.stem} (--ended {path.stem} when it is dead)")
-    return job_rows(path)
-
-
-def check_dead(desk: Desk, dead: Dead) -> None:
-    for name in sorted(dead):
-        if not (desk.home / f"{name}.json").exists():
-            raise ValueError(f"--ended {name}: there is no such job file")
-        if not (desk.home / "jobs" / name).is_dir():
-            raise ValueError(f"--ended {name}: this job never started, start it")
-
-
-def rows_of(desk: Desk, kind: str, dead: Dead) -> list[dict]:
-    return [row for path in desk.jobs(kind) for row in ended_rows(path, dead)]
-
-
-def retry_groups(desk: Desk, kind: str, dead: Dead) -> dict[Path, tuple[list[Path], dict, int]]:
-    path = desk.job(kind)
-    first = json.loads(path.read_text(encoding="utf-8"))
-    places = {Path(task["path"]).name: Path(task["path"]) for task in first["tasks"]}
-    lost: dict[tuple[str, str], int] = defaultdict(int)
-    for row in ended_rows(path, dead):
-        lost[row["state"], row["move"]] += not row["graded"]
-    groups: dict[tuple[str, int], list[Path]] = defaultdict(list)
-    for (state, move), count in sorted(lost.items()):
-        if count:
-            groups["fresh" if move in ("clear", "restart") else move, count].append(places[state])
-    special = {"pool": pool_agent(), AS_IT_IS: {"name": "nop"}}
-    jobs = {}
-    for (move, count), states in sorted(groups.items()):
-        agent = special.get(move) or move_agents(MODEL, STEPS_MAX, (move,))[0]
-        name = f"{kind}{AGAIN}{move.replace(' ', '-')}-n{count}"
-        jobs[desk.job(name)] = states, agent, count
-    strange = set(desk.jobs(kind)[1:]) - set(jobs)
-    if strange:
-        raise ValueError(f"{kind} has a retry job that fits no lost run: {sorted(strange)[0].name}")
-    return jobs
-
-
-def missing_retries(desk: Desk, kind: str, dead: Dead) -> list[str]:
-    return [path.stem for path in retry_groups(desk, kind, dead) if not path.exists()]
-
-
-def write_again(desk: Desk, kind: str, dead: Dead) -> list[Path]:
-    if AGAIN in kind:
-        raise ValueError(f"{kind} is a retry, a lost run runs again only once")
-    desk.jobs(kind)
-    groups = retry_groups(desk, kind, dead)
-    fresh = [path for path in groups if not path.exists()]
-    if groups and not fresh:
-        raise ValueError(f"the lost runs of {kind} ran again once already")
-    for path in fresh:
-        states, agent, count = groups[path]
-        new_job(desk, path.stem.removeprefix("st-"), states, [agent], count)
-    return fresh
-
-
-def run_name(trial: str) -> str:
-    return trial.lower().replace("__", "-")
-
-
-def read_pool(desk: Desk, kind: str, dead: Dead) -> list[tuple[Path, dict, dict]]:
-    jobs, trials = desk.home / "jobs", []
-    for row in rows_of(desk, kind, dead):
-        if row["trial"] is None:
-            continue
-        path = jobs / row["job"] / row["trial"]
-        record = parse(read_text(path / "agent" / RECORD_FILE))
-        if isinstance(record, dict) and set(record) >= RECORD_KEYS:
-            trials.append((path, row, record))
-            continue
-        state = "graded" if row["graded"] else f"unmeasured: {row['unmeasured_reason']}"
-        text = f"{path.name} ({state}) has no readable record: no moment, its images stay"
-        print(text, file=sys.stderr)
-    return sorted(trials, key=lambda item: item[0].name)
 
 
 def possible_images(path: Path, record: dict) -> list[str]:
@@ -254,6 +102,28 @@ def clear_states(desk: Desk, task: str, chosen: list[tuple[str, int]]) -> None:
             shutil.rmtree(entry)
 
 
+def choose_moments(
+    desk: Desk, task: str, good: list[Trial], count: int
+) -> tuple[list[Trial], Trial | None]:
+    chosen = random.Random(f"{SEED}/{task}").sample(good, count)
+    finals = [item for item in good if item[1]["final_image"]]
+    names = [[path.name, record["kept_step"]] for path, record in chosen]
+    choice: dict[str, Any] = {"moments": names, "final": finals[0][0].name if finals else ""}
+    if (desk.work / f"choice-{task}.json").exists():
+        choice = desk.read(f"choice-{task}")
+        print(f"{task}: an interrupted draw goes on with its saved choice", file=sys.stderr)
+    else:
+        desk.write(f"choice-{task}", choice)
+    found = {path.name: (path, record) for path, record in good}
+    lost = {name for name, _ in choice["moments"]} | {choice["final"]} - {""}
+    if not lost <= set(found):
+        raise ValueError(f"{task}: a run of the saved choice has no usable record now")
+    chosen = [found[name] for name, _ in choice["moments"]]
+    if [record["kept_step"] for _, record in chosen] != [step for _, step in choice["moments"]]:
+        raise ValueError(f"{task}: a run of the saved choice has another kept step now")
+    return chosen, found[choice["final"]] if choice["final"] else None
+
+
 def draw(desk: Desk, task: str, dead: Dead) -> dict:
     count = desk.read("tasks")["moments_per_task"]
     if (desk.work / f"draw-{task}.json").exists():
@@ -265,23 +135,22 @@ def draw(desk: Desk, task: str, dead: Dead) -> dict:
     pool = read_pool(desk, kind, dead)
     good = [(path, record) for path, row, record in pool if usable(row, record)]
     enough = len(good) >= count
-    chosen = random.Random(f"{SEED}/{task}").sample(good, count) if enough else []
-    finals = [path for path, row, record in pool if usable(row, record) and record["final_image"]]
-    first = finals[0] if finals and enough else None
+    chosen, first = choose_moments(desk, task, good, count) if enough else ([], None)
     for path, record in chosen:
-        read_moment(path, desk.task(task), record["kept_step"])
+        check_moment(path, desk.task(task), record["kept_step"], record)
     clear_states(desk, task, [(path.name, record["kept_step"]) for path, record in chosen])
     moments, keep = [], set()
     for path, record in chosen:
-        state = write_state(path, desk.task(task), record["kept_step"], desk.states)
+        step = record["kept_step"]
+        state = write_state(path, desk.task(task), step, desk.states, record)
         moments.append({"state": state.name, "trial": path.name, "image": record["kept_image"]})
         keep.add(record["kept_image"])
     final: dict = {}
     if first is not None:
-        state = write_final(first, desk.task(task), desk.finals)
-        image = f"midgame/{run_name(first.name)}:final"
-        reward = next(row["reward"] for path, row, _ in pool if path == first)
-        final = {"state": state.name, "trial": first.name, "image": image, "reward": reward}
+        state = write_final(first[0], desk.task(task), desk.finals, first[1])
+        image = f"midgame/{run_name(first[0].name)}:final"
+        reward = next(row["reward"] for path, row, _ in pool if path == first[0])
+        final = {"state": state.name, "trial": first[0].name, "image": image, "reward": reward}
         keep.add(image)
     origin = write_origin(desk.task(task), desk.states).name if enough else ""
     names = [name for path, _, record in pool for name in possible_images(path, record)]
@@ -382,6 +251,7 @@ def token_gate(desk: Desk, rows: list[dict], task: str) -> tuple[str, str]:
     for row in keep:
         text = (desk.states / row["state"] / "environment" / START_FILE).read_text(encoding="utf-8")
         wanted, seen = json.loads(text)["next_input_tokens"], row["first_input_tokens"]
+        assert seen is not None or not row["graded"], "a graded KEEP run has its first count"
         if row["token_check_failed"] or seen not in (None, wanted):
             failed.append(f"{row['trial']} of {row['job']}")
     if failed:
@@ -481,13 +351,9 @@ def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:
     pools = [path.stem.removeprefix("st-") for path in sorted(desk.home.glob("st-pool-*.json"))]
     pools = [name for name in pools if AGAIN not in name]
     kinds = {"pool": pools, "final": desk.final_kinds()}.get(kind, [kind])
-    rows = []
-    for part in kinds:
-        for path in desk.jobs(part):
-            if AGAIN in path.stem and not (desk.home / "jobs" / path.stem).exists():
-                print(f"{path.stem} did not start yet: its runs are not here", file=sys.stderr)
-                continue
-            rows += ended_rows(path, dead)
+    if not kinds:
+        raise ValueError(f"there is no {kind} job")
+    rows = [row for part in kinds for row in rows_of(desk, part, dead)]
     refuse_free_text(rows)
     text = "".join(json.dumps(row) + "\n" for row in rows)
     refuse_private(text, (Path.home().name, *names))
@@ -496,8 +362,10 @@ def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:
         if missing:
             raise ValueError(f"lost runs did not run again: use again {part} ({missing[0]})")
     path = desk.work / f"export-{kind}.jsonl"
+    done = path.with_name(f"{path.name}.done")
+    done.unlink(missing_ok=True)
     write_whole(path, text)
-    write_whole(path.with_name(f"{path.name}.done"), f"{len(rows)}\n")
+    write_whole(done, f"{len(rows)}\n")
     return path
 
 

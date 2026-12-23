@@ -254,6 +254,28 @@ def check_two_moves(bench: Bench) -> None:
     path.write_text(f"{json.dumps(answers[0])} more")
     good = good and supervise.saved_answer(path) is None
     bench.result.require("supervise.resume", "2_moves_are_no_answer", good)
+    one, other = answers
+    for form in (
+        {**one, "draft": other},
+        {**one, "draft": {"keep": 1}},
+        {**one, "sure": True},
+        {**one, "reason": {"keep": 1}},
+        {**one, "reason": ["text"]},
+        {**one, "keep": [50]},
+        {"answer": one},
+        [one, other],
+    ):
+        text = f"Here it is: {json.dumps(form)}"
+        try:
+            found = supervise.read_answer(text)
+        except supervise.JudgeError:
+            found = None
+        path.write_text(json.dumps(form))
+        good = found is None and supervise.saved_answer(path) is None
+        bench.result.require("supervise.form", "another_form_is_no_answer", good, form)
+    path.write_text(json.dumps(one))
+    good = supervise.read_answer(json.dumps(one)) == one == supervise.saved_answer(path)
+    bench.result.require("supervise.form", "a_flat_answer_is_good", good)
 
 
 def check_resume(bench: Bench) -> None:

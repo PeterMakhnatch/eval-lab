@@ -8,7 +8,8 @@ from collections import Counter
 from pathlib import Path
 
 from midgame._sim_agent import agent_world
-from midgame._sim_driver import driver_world
+from midgame._sim_cases import report_cases
+from midgame._sim_driver import driver_case, driver_world
 from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
@@ -21,6 +22,7 @@ from midgame._sim_verdict import verdict_world
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (*range(1, 13), 1223, 20261223)
 STATS_SEED = 1
+CASE_SEED = 1
 SEED_MAX = 2**64 - 1
 REGRESSIONS_MAX = 100
 HUNT_SEEDS_MAX = 100_000
@@ -99,6 +101,17 @@ def run_draws(recorded: dict) -> Result:
     return result
 
 
+def run_case() -> Result:
+    result = Result(CASE_SEED)
+    for case in (report_cases, driver_case):
+        try:
+            case(result)
+        except Exception as error:
+            text = f"{type(error).__name__}: {error}"
+            result.require(case.__name__, "the_world_ends", False, text)
+    return result
+
+
 def run_pilot(states: Path | None) -> Result:
     result = Result(0)
     try:
@@ -132,6 +145,7 @@ def check() -> int:
     missing = sorted({*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS} - set(+faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_pilot(None))
+    results.append(run_case())
     results.append(run_draws(saved["draws"]))
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]

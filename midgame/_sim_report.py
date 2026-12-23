@@ -102,8 +102,37 @@ def check_no_tasks(home: Path, experiment: Path, ledger: Path, require: Require)
     extra.write_text(json.dumps({**json.loads(rows[0]), "job": "restart-check"}) + "\n")
     code, text = decide(home, experiment, ledger, "--more-runs", str(extra))
     require("more_runs_have_their_cost", f"for {len(rows) + 1} runs (limit" in text, text)
-    good = code == 0 and re.search(r"^VERDICT: stop \(criteria .*5\)$", text, re.MULTILINE)
-    require("too_few_tasks_stop_the_test", bool(good), text)
+    good = code == 0 and text.endswith("\nVERDICT: stop (criteria 5)\n")
+    require("too_few_tasks_stop_the_test", good, text)
+
+
+def check_last_line(text: str, require: Require) -> None:
+    states = re.findall(r"^criterion (\d): (met|not met|unmeasured): ", text, re.MULTILINE)
+    named = {kind: ", ".join(n for n, state in states if state == kind) for _, kind in states}
+    wanted = "VERDICT: go (permits the larger test only)"
+    if "met" in named:
+        wanted = f"VERDICT: stop (criteria {named['met']})"
+    elif "unmeasured" in named:
+        wanted = f"VERDICT: none, criteria {named['unmeasured']} are unmeasured"
+    good = [n for n, _ in states] == list("12345") and text.splitlines()[-1] == wanted
+    require("the_last_line_is_the_verdict", good, text[-900:])
+
+
+def check_all_left(
+    home: Path, experiment: Path, ledger: Path, truth: list[dict], require: Require
+) -> None:
+    code, prompts = ask(str(home / "states-st"), *words_of(home, "answers"))
+    require("no_moment_is_asked", code == 1 and not prompts)
+    code, text = decide(home, experiment, ledger)
+    runs = len(truth) + len(ledger.read_text().splitlines())
+    good = code == 0 and f"for {runs} runs (limit" in text
+    require("runs_of_tasks_that_left_have_their_cost", good, (runs, text))
+    check_last_line(text, require)
+
+
+def words_of(home: Path, out: str) -> tuple[str, ...]:
+    data = str(home / "supervisor-test")
+    return "--data", data, "--out", str(home / out), "--names", "opus"
 
 
 def check_report(
@@ -115,17 +144,20 @@ def check_report(
     require: Require,
 ) -> None:
     states, data = home / "states-st", home / "supervisor-test"
-    folders = [path for path in states.iterdir() if not path.name.endswith("-s0")]
-    code, prompts = ask(str(states), "--out", str(home / "answers"), "--names", "opus")
+    if not stay:
+        check_all_left(home, experiment, ledger, truth, require)
+        return
+    moments = true_moments(truth, stay)
+    folders = [states / moment.name for moment in moments]
+    code, prompts = ask(str(states), *words_of(home, "answers"))
     wanted = Counter(build_prompt(folder) for folder in folders)
     require("each_moment_is_asked_once", code == 0 and Counter(prompts) == wanted, len(prompts))
-    moments = true_moments(truth, stay)
     require("the_true_counts", load_moments(data)[1] == moments, moments)
-    words = (str(states), "--out", str(home / "answers"), "--names", "opus", "--rates", str(data))
-    code, prompts = ask(*words)
+    code, prompts = ask(str(states), *words_of(home, "answers"), "--rates")
     require("the_true_base_rates", Counter(prompts) == true_prompts(states, moments), len(prompts))
     code, text = decide(home, experiment, ledger)
-    require("the_verdict_runs", code == 0 and "\nVERDICT: " in text, text)
+    require("the_verdict_runs", code == 0, text)
+    check_last_line(text, require)
     runs = len(truth) + len(ledger.read_text().splitlines())
     require("each_run_has_its_cost", f"for {runs} runs (limit" in text, (runs, text))
     require("the_second_entry_is_shown", "\nopus-rates " in text or not prompts, text)
@@ -139,7 +171,7 @@ def check_report(
     done.write_text(str(len(lines) + 1))
     code, text = decide(home, experiment, ledger)
     require("a_run_listed_twice_is_refused", code == 1 and "listed twice" in text, text)
-    code, prompts = ask(*(str(home / "other") if word == words[2] else word for word in words))
+    code, prompts = ask(str(states), *words_of(home, "other"), "--rates")
     require("no_base_rates_from_a_run_listed_twice", code == 1 and not prompts)
     path.write_text(saved)
     done.write_text(count)

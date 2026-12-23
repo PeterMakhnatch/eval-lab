@@ -10,18 +10,48 @@ from pathlib import Path
 from midgame import driver, export
 from midgame._sim_fakes import Result, patched
 from midgame._sim_harbor import FOREIGN, PLAN, SECRETS, Harbor
-from midgame._sim_report import Require, check_no_tasks, check_report
+from midgame._sim_report import Require, check_all_left, check_no_tasks, check_report
 from midgame.play import RECORD_FILE, START_FILE
+
+CASES = {
+    *("fail_reads again", "fail_reads draw", "fail_reads export", "interrupt_draw"),
+    *("retry pool", "retry a", "retry b", "check_gate_states", "check_first_count"),
+    "refresh_export",
+}
 
 
 def break_record(lab: Harbor, path: Path) -> None:
-    rows = [row for row in export.job_rows(path) if row["graded"] and row["trial"] not in lab.cut]
+    rows = [row for row in export.job_rows(path) if row["graded"]]
     if rows:
-        record = lab.home / "jobs" / path.stem / rows[-1]["trial"] / "agent" / RECORD_FILE
-        record.unlink()
-        record.mkdir()
         lab.broken = rows[-1]["trial"]
+        record = lab.home / "jobs" / path.stem / lab.broken / "agent" / RECORD_FILE
+        record.write_bytes(record.read_bytes().replace(b"text 0", b"text \xff", 1))
         lab.cut.add(lab.broken)
+        (row,) = (row for row in lab.truth if row.get("trial") == lab.broken)
+        row |= {"reason": "missing", "reward": None}
+
+
+def files_of(lab: Harbor) -> dict[Path, bytes]:
+    folders = [lab.home, lab.home / "supervisor-test"]
+    paths = [path for folder in folders if folder.is_dir() for path in folder.iterdir()]
+    return {path: path.read_bytes() for path in paths if path.is_file()}
+
+
+def fail_reads(lab: Harbor, job: str, words: tuple[str, ...], require: Require) -> None:
+    trials = sorted((lab.home / "jobs" / job).glob("*/result.json"))
+    before, real = files_of(lab), Path.read_bytes
+    for part in ("config.json", "result.json", f"agent/{RECORD_FILE}", "verifier/test-stdout.txt"):
+        target = trials[0].parent / part
+
+        def failing(path: Path, target: Path = target) -> bytes:
+            if path == target:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with patched((Path, "read_bytes", failing)):
+            lab.refuse(target.name, *words)
+    require("a_failed_read_writes_nothing", files_of(lab) == before)
+    lab.done.add(f"fail_reads {words[0]}")
 
 
 def write_retries(lab: Harbor, kind: str, lost: bool, require: Require) -> list[Path]:
@@ -35,25 +65,35 @@ def write_retries(lab: Harbor, kind: str, lost: bool, require: Require) -> list[
         lab.refuse("must run again before the draw", "draw", task, *dead)
     if lost and kind in ("a", "b"):
         lab.refuse("lost runs did not run again", "export", kind, *dead)
-    lab.expect("again", kind, *dead)
+    fail_reads(lab, name, ("again", kind, *dead), require)
+    code, _, err = lab.run("again", kind, *dead)
+    cut = [run for run in lab.cut if (ended.parent / run).is_dir()]
+    named = all(f"{run}/agent/{RECORD_FILE} cannot be decoded" in err for run in cut)
+    require("each_cut_record_is_named", code == 0 and named, err)
     jobs = sorted(lab.home.glob(f"{name}-again-*.json"))
     require("lost_runs_have_a_retry_job", bool(jobs) == lost)
     if jobs:
         texts = [job.read_text() for job in jobs]
         jobs[-1].unlink()
         if kind in ("a", "b"):
-            lab.refuse("lost runs did not run again", "export", kind, *dead)
+            left = f"not finished: {jobs[0].stem}" if jobs[1:] else "lost runs did not run again"
+            lab.refuse(left, "export", kind, *dead)
         lab.expect("again", kind, *dead)
         require("an_interrupted_again_goes_on", [job.read_text() for job in jobs] == texts)
         lab.refuse("ran again once already", "again", kind, *dead)
         lab.refuse("is a retry", "again", jobs[0].stem.removeprefix("st-"))
         lab.refuse("never started", "again", kind, "--ended", jobs[0].stem)
+        job = json.loads(texts[0])
+        jobs[0].write_text(json.dumps({**job, "n_samples": job["n_samples"] + 1}))
+        lab.refuse("is not its lost runs", "again", kind, *dead)
+        jobs[0].write_text(texts[0])
+        lab.done.add(f"retry {kind.split('-')[0]}")
     if jobs and kind.startswith("pool-"):
         lab.refuse(f"not finished: {jobs[0].stem}", "draw", task, *dead)
     if jobs and kind in ("a", "b"):
-        code, _, err = lab.run("export", kind, *dead)
-        good = code == 0 and err.count("did not start yet") == len(jobs)
-        require("a_retry_that_did_not_run_is_named", good, err)
+        lab.refuse(f"not finished: {jobs[0].stem}", "export", kind, *dead)
+        done = lab.home / "supervisor-test" / f"export-{kind}.jsonl.done"
+        require("an_incomplete_batch_is_not_done", not done.exists())
     ended.write_text(saved)
     return jobs
 
@@ -101,6 +141,8 @@ def interrupt_draw(
     record.write_text(json.dumps(changed))
     lab.refuse("has no input tokens", "draw", task)
     require("a_refused_draw_writes_no_state", not list(states.glob(f"{task}-*")))
+    choice = lab.home / "supervisor-test" / f"choice-{task}.json"
+    choice.unlink()
     record.write_text(saved)
 
     def full(*_args: object) -> None:
@@ -110,11 +152,20 @@ def interrupt_draw(
         lab.refuse("the disk is full", "draw", task)
     left = sorted(states.glob(f"{task}-*"))
     require("an_interrupted_draw_leaves_states", len(left) == count, left)
+    saved_choice = json.loads(choice.read_text())
+    named = [name for name, _ in saved_choice["moments"]]
+    require("the_choice_is_saved_first", trial in named and saved_choice["final"] == good[0][0])
     (left[0] / "environment" / START_FILE).unlink()
     other = states / f"{task}-zzzzzzz-s1"
     other.mkdir()
     lab.refuse("chose another moment", "draw", task)
     other.rmdir()
+    text = choice.read_text()
+    changed = {**saved_choice, "moments": [["gone__1234567", 1], *saved_choice["moments"][1:]]}
+    choice.write_text(json.dumps(changed))
+    lab.refuse("no usable record now", "draw", task)
+    choice.write_text(text)
+    lab.done.add("interrupt_draw")
 
 
 def check_draw(lab: Harbor, task: str, count: int, require: Require) -> dict:
@@ -126,6 +177,7 @@ def check_draw(lab: Harbor, task: str, count: int, require: Require) -> dict:
                 record = json.loads((place / "agent" / RECORD_FILE).read_text())
                 good.append((row["trial"], record["kept_step"], record["kept_image"]))
     if len(good) >= count:
+        fail_reads(lab, f"st-pool-{task}", ("draw", task), require)
         interrupt_draw(lab, task, sorted(good), count, require)
     code, _, err = lab.run("draw", task)
     mine = [name for name in lab.cut if name.startswith(f"{task}__")]
@@ -231,7 +283,8 @@ def check_private(lab: Harbor, require: Require) -> None:
         except ValueError:
             continue
         require("private_text_is_refused", False, secret)
-    export.refuse_private(text, ("someuser",))
+    for name in ("Zsk-abcdefghij012345678", "some-task__AbC1234", "Zhf-abcdefgh1234"):
+        export.refuse_private(text + json.dumps({"trial": name}), ("someuser",))
     folder = next(path for path in (lab.home / "jobs" / "st-a").iterdir() if path.is_dir())
     result = folder / "result.json"
     saved = result.read_text() if result.exists() else None
@@ -360,6 +413,25 @@ def check_first_count(lab: Harbor, task: str, require: Require) -> None:
     lab.expect("gates", "--sizes", str(lab.sizes()))
     table = json.loads((lab.home / "supervisor-test" / "gates.json").read_text())
     require("the_gate_compares_the_first_count", table[task]["tokens"][0] == "fail", table[task])
+    for count in (0, None):
+        changed["calls"][0]["input_tokens"] = count
+        path.write_text(json.dumps(changed))
+        rows = export.job_rows(lab.home / "st-a.json")
+        again = next(r for r in rows if r["trial"] == row["trial"])
+        good = again["unmeasured_reason"] == "missing" and not again["graded"]
+        require("a_keep_run_without_a_count_is_unmeasured", good, again)
+    result = path.parent.parent / "result.json"
+    told = result.read_text()
+    result.write_text(json.dumps({**json.loads(told), "agent_result": None}))
+    for calls in ([], changed["calls"]):
+        path.write_text(json.dumps({**changed, "calls": calls}))
+        spent = next(
+            r for r in export.job_rows(lab.home / "st-a.json") if r["trial"] == row["trial"]
+        )
+        good = spent["input_tokens"] is None and spent["output_tokens"] is None
+        require("unknown_tokens_are_not_0", good, spent)
+    result.write_text(told)
+    lab.done.add("check_first_count")
     path.write_text(saved)
 
 
@@ -372,6 +444,22 @@ def check_gate_states(lab: Harbor, task: str, fewer: bool) -> None:
         path.write_text(json.dumps(table))
         lab.refuse(f"gate {gate} is unmeasured", "batch", "a", *(["--fewer"] if fewer else []))
     path.write_text(saved)
+    lab.done.add("check_gate_states")
+
+
+def refresh_export(lab: Harbor, require: Require) -> None:
+    done = lab.home / "supervisor-test" / "export-a.jsonl.done"
+    real = driver.write_whole
+
+    def full(path: Path, text: str) -> None:
+        real(path, text)
+        raise OSError("the disk is full")
+
+    with patched((driver, "write_whole", full)):
+        lab.refuse("the disk is full", "export", "a")
+    require("an_interrupted_export_is_not_done", not done.exists())
+    lab.expect("export", "a")
+    lab.done.add("refresh_export")
 
 
 def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
@@ -394,6 +482,8 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     plan.write_text(PLAN.replace("Text", "Other text"))
     lab.refuse("the freeze check fails: plan.md", "pool", wanted[0])
     plan.write_text(PLAN)
+    for kind in ("pool", "final"):
+        lab.refuse(f"there is no {kind} job", "export", kind)
     drawn = make_pools(lab, wanted, count, require)
     check_removal(lab, drawn, require)
     lab.refuse("does not exist", "batch", "a")
@@ -401,15 +491,26 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     stay = [item for item in drawn if item["task"] not in gone]
     if not stay:
         lab.refuse("no task is left", "batch", "a", "--fewer")
+        lab.expect("export", "pool")
+        if any(item["final"] for item in drawn):
+            lab.expect("export", "final")
+        else:
+            lab.refuse("there is no final job", "export", "final")
+        check_all_left(lab.home, lab.experiment, ledger, lab.truth, require)
         return drawn, gone
     check_gate_states(lab, stay[-1]["task"], len(stay) != size)
     check_batches(lab, drawn, gone, len(stay) != size, require)
     for batch in ("a", "b"):
         finish(lab, batch, require)
         lab.expect("export", batch)
+    fail_reads(lab, "st-a", ("export", "a"), require)
     lab.expect("export", "pool")
     lab.expect("export", "final")
+    lines = (lab.home / "supervisor-test" / "export-final.jsonl").read_text().splitlines()
+    spent = [json.loads(line)[key] for line in lines for key in ("input_tokens", "output_tokens")]
+    require("a_final_check_costs_nothing", spent == [0] * len(spent), spent)
     check_private(lab, require)
+    refresh_export(lab, require)
     check_first_count(lab, stay[-1]["task"], require)
     _, _, err = lab.run("gates", "--sizes", str(lab.sizes()))
     said = {task for task in lab.tasks if f"{task} fails the token gate after batch a and b" in err}
@@ -420,6 +521,19 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     tasks = {item["task"]: item for item in stay if item["task"] not in late}
     check_report(lab.home, lab.experiment, ledger, lab.truth, tasks, require)
     return drawn, gone | late
+
+
+def driver_case(result: Result) -> None:
+    with (
+        tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw,
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        lab = Harbor(result, Path(raw).resolve(), 12)
+        lab.fault_rate = 0.1
+        driver_run(lab, 6)
+        missing = CASES - lab.done
+        result.require("driver.case", "each_directed_case_runs", not missing, missing)
+        result.scenarios += lab.runs
 
 
 def driver_world(result: Result) -> None:

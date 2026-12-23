@@ -2,11 +2,12 @@ import json
 import re
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from midgame.play import RECORD_FILE
-from midgame.runs import dig, has_disk_sign, moment, number, parse, reason_of, text_of
+from midgame.runs import dig, has_disk_sign, moment, number, reason_of, text_of
 
 TRIALS_MAX = 5000
 TOKEN_PROBLEM = "the restored chat has"
@@ -15,7 +16,8 @@ PRIVATE = (
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
     re.compile(r"[/\\](?:Users|home|root)(?![A-Za-z0-9])", re.IGNORECASE),
     re.compile(r"(?<![A-Za-z0-9])(?:sk|pk|rk|hf)[-_][A-Za-z0-9_-]{8,}"),
-    re.compile(r"(?:sk|pk|rk|hf)[-_][A-Za-z0-9]{20,}"),
+    re.compile(r"(?:sk|pk|rk|hf)-[A-Za-z0-9]{20,}"),
+    re.compile(r"(?:sk|pk|rk|hf)_[A-Za-z0-9][A-Za-z0-9_-]{7,}"),
     re.compile(r"(?:gh[pousr]_|github_pat_|xox[a-z]-|glpat-)[A-Za-z0-9_-]{8,}"),
     re.compile(r"(?:AKIA|ASIA|AIza)[A-Za-z0-9_-]{12,}"),
     re.compile(r"eyJ[A-Za-z0-9_-]{10,}"),
@@ -25,15 +27,36 @@ EXCEPTION_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
 VERIFIER_LOGS = ("test-stdout.txt", "test-stderr.txt")
 
 
-def read_text(path: Path) -> str | None:
+@dataclass(frozen=True)
+class Run:
+    path: Path | None
+    row: dict
+    record: Any
+
+
+def read_file(path: Path) -> bytes | None:
     try:
-        return path.read_bytes().decode("utf-8", errors="replace")
-    except (FileNotFoundError, NotADirectoryError):
+        return path.read_bytes()
+    except FileNotFoundError:
         return None
-    except OSError as error:
+
+
+def read_log(path: Path) -> str | None:
+    data = read_file(path)
+    return None if data is None else data.decode("utf-8", errors="replace")
+
+
+def read_json(path: Path) -> tuple[Any, bool, str | None]:
+    data = read_file(path)
+    if data is None:
+        return None, False, None
+    try:
+        text = data.decode("utf-8")
+        return json.loads(text), False, text
+    except ValueError:
         place = "/".join(path.parts[-3:])
-        print(f"{place} is not readable: {type(error).__name__}", file=sys.stderr)
-        return None
+        print(f"{place} cannot be decoded: the run is unmeasured (missing)", file=sys.stderr)
+        return None, True, data.decode("utf-8", errors="replace")
 
 
 def refuse_private(text: str, names: tuple[str, ...]) -> None:
@@ -67,29 +90,50 @@ def spent_tokens(result: Any, record: Any) -> list[int | None]:
     names = ("input_tokens", "cached_tokens", "output_tokens")
     keys = ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
     told = [number(dig(result, "agent_result", key)) for key in keys]
+    known = [int(value) for value in told if value is not None]
     calls = dig(record, "calls")
-    if None not in told or not isinstance(calls, list):
-        return [None if value is None else int(value) for value in told]
-    return [sum(int(number(dig(call, name)) or 0) for call in calls) for name in names]
+    if len(known) == len(keys):
+        return [*known]
+    counts = [
+        [number(dig(call, name)) for name in names]
+        for call in (calls if isinstance(calls, list) else [])
+    ]
+    if not counts or any(None in row for row in counts):
+        return [None] * len(names)
+    return [sum(int(value or 0) for value in column) for column in zip(*counts, strict=True)]
 
 
-def run_row(job: str, attempt: int, folder: Path | None, state: str, move: str) -> dict:
-    result = record = None
-    disk = False
-    if folder is not None:
-        notes = read_text(folder / "agent" / RECORD_FILE)
-        result, record = parse(read_text(folder / "result.json")), parse(notes)
-        disk = has_disk_sign(
-            notes, *(read_text(folder / "verifier" / log) for log in VERIFIER_LOGS)
-        )
+def first_count(record: Any) -> int | None:
+    calls = dig(record, "calls")
+    count = number(dig(calls[0], "input_tokens")) if isinstance(calls, list) and calls else None
+    return int(count) if count is not None and count > 0 else None
+
+
+def why_unmeasured(result: Any, record: Any, move: str, disk: bool, broken: bool) -> str | None:
+    if broken and not disk:
+        return "missing"
     reason = reason_of(result, disk)
+    return (
+        "missing" if reason is None and move == "keep" and first_count(record) is None else reason
+    )
+
+
+def read_run(job: str, attempt: int, folder: Path | None, state: str, move: str) -> Run:
+    result = record = None
+    disk = broken = False
+    if folder is not None:
+        result, bad, _ = read_json(folder / "result.json")
+        record, cut, notes = read_json(folder / "agent" / RECORD_FILE)
+        logs = [read_log(folder / "verifier" / log) for log in VERIFIER_LOGS]
+        disk, broken = has_disk_sign(notes, *logs), bad or cut
+    reason = why_unmeasured(result, record, move, disk, broken)
     when, steps = moment(dig(result, "started_at")), dig(record, "steps")
     calls = dig(record, "calls")
     message = str(dig(result, "exception_info", "exception_message") or "")
-    spent = spent_tokens(result, record) if move != AS_IT_IS or folder is None else [0, 0, 0]
+    spent = spent_tokens(result, record) if move != AS_IT_IS else [0, 0, 0]
     failed = dig(result, "exception_info") is not None
     kind = text_of(dig(result, "exception_info", "exception_type")) or "unnamed"
-    return {
+    row = {
         "job": job,
         "attempt": attempt,
         "trial": None if folder is None else folder.name,
@@ -104,13 +148,12 @@ def run_row(job: str, attempt: int, folder: Path | None, state: str, move: str) 
         "started_utc": when.isoformat() if when else None,
         "commands": len(steps) if isinstance(steps, list) else None,
         "replies": len(calls) if isinstance(calls, list) else None,
-        "first_input_tokens": number(dig(calls[0], "input_tokens"))
-        if isinstance(calls, list) and calls
-        else None,
+        "first_input_tokens": first_count(record),
         "input_tokens": spent[0],
         "cache_tokens": spent[1],
         "output_tokens": spent[2],
     }
+    return Run(folder, row, record)
 
 
 def expected_cells(job: dict) -> dict[tuple[str, str], int]:
@@ -122,19 +165,19 @@ def expected_cells(job: dict) -> dict[tuple[str, str], int]:
     return cells
 
 
-def job_rows(path: Path) -> list[dict]:
+def job_runs(path: Path) -> list[Run]:
     job = json.loads(path.read_text(encoding="utf-8"))
     name, folder = job["job_name"], Path(job["jobs_dir"]) / job["job_name"]
     attempt, cells = 2 if "-again-" in name else 1, expected_cells(job)
-    found: dict[tuple[str, str], list[dict]] = {cell: [] for cell in cells}
+    found: dict[tuple[str, str], list[Run]] = {cell: [] for cell in cells}
     paths = {Path(task["path"]).resolve() for task in job["tasks"]}
     entries = sorted(folder.iterdir()) if folder.is_dir() else []
     folders = [entry for entry in entries if entry.is_dir() and not entry.is_symlink()]
     assert len(folders) <= TRIALS_MAX
     for trial in folders:
-        config = parse(read_text(trial / "config.json"))
+        config, _, _ = read_json(trial / "config.json")
         if config is None:
-            config = dig(parse(read_text(trial / "result.json")), "config")
+            config = dig(read_json(trial / "result.json")[0], "config")
         place = text_of(dig(config, "task", "path"))
         if place is None:
             print(f"{name}/{trial.name}: no readable config, counted as missing", file=sys.stderr)
@@ -143,18 +186,22 @@ def job_rows(path: Path) -> list[dict]:
         cell = (state, move_of(state, dig(config, "agent")))
         if cell not in found or Path(place).resolve() not in paths:
             raise ValueError(f"{name}/{trial.name} belongs to no run of the job file")
-        found[cell].append(run_row(name, attempt, trial, *cell))
-    rows = []
+        found[cell].append(read_run(name, attempt, trial, *cell))
+    everything = []
     for cell, runs in found.items():
         if len(runs) > cells[cell]:
             raise ValueError(f"{name} has {len(runs)} runs of {cell}, not {cells[cell]}")
-        rows += runs
-        rows += [run_row(name, attempt, None, *cell) for _ in range(cells[cell] - len(runs))]
-    assert len(rows) == sum(cells.values())
-    return rows
+        everything += runs
+        everything += [read_run(name, attempt, None, *cell) for _ in range(cells[cell] - len(runs))]
+    assert len(everything) == sum(cells.values())
+    return everything
+
+
+def job_rows(path: Path) -> list[dict]:
+    return [run.row for run in job_runs(path)]
 
 
 def job_ended(path: Path) -> bool:
     job = json.loads(path.read_text(encoding="utf-8"))
-    result = parse(read_text(Path(job["jobs_dir"]) / job["job_name"] / "result.json"))
+    result, _, _ = read_json(Path(job["jobs_dir"]) / job["job_name"] / "result.json")
     return moment(dig(result, "finished_at")) is not None

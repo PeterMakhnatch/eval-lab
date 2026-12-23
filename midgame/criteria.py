@@ -140,13 +140,19 @@ def total_cost(rows: list[dict], design_tasks: int) -> Criterion:
     prices = [price(row) for row in rows]
     known = [value for value in prices if value is not None]
     unknown, spent, limit = len(prices) - len(known), sum(known), COST_MAX[design_tasks]
-    total = spent + unknown * max(known, default=limit)
-    good = total < limit * COST_SURE if unknown else total <= limit
     text = (
-        f"{spent / UNITS:.2f} USD-equivalent for {len(rows)} runs (limit {limit // UNITS}); {unknown} runs have"
-        f" no token count, with the highest known price for each of them {total / UNITS:.2f}"
-        f" (below {limit * COST_SURE / UNITS:.1f} is sure)"
+        f"{spent / UNITS:.2f} USD-equivalent for {len(rows)} runs (limit {limit // UNITS});"
+        f" {unknown} runs have no token count"
     )
+    if unknown and not known:
+        return Criterion(4, UNMEASURED, f"{text}, no run has a price: no estimate is possible")
+    total = spent + unknown * max(known, default=0)
+    good = total < limit * COST_SURE if unknown else total <= limit
+    if unknown:
+        text += (
+            f", with the highest known price for each of them {total / UNITS:.2f}"
+            f" (below {limit * COST_SURE / UNITS:.1f} is sure)"
+        )
     return Criterion(4, state_of(spent > limit, good), text)
 
 

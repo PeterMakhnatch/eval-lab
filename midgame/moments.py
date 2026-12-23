@@ -34,10 +34,6 @@ class Design:
     names: dict[str, str]
 
     @property
-    def tasks_named(self) -> bool:
-        return bool(self.names or self.leaves)
-
-    @property
     def moments(self) -> int:
         return self.tasks * DESIGNS[self.tasks]
 

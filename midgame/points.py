@@ -70,19 +70,23 @@ def step_image(name: str, record: dict, step: int) -> str:
     return record["kept_image"]
 
 
-def read_moment(trial: Path, task: Path, step: int) -> tuple[dict, str]:
+def read_record(trial: Path) -> dict:
+    return json.loads((trial / "agent" / RECORD_FILE).read_text(encoding="utf-8"))
+
+
+def check_moment(trial: Path, task: Path, step: int, record: dict) -> str:
     refuse_excluded(task)
-    record = json.loads((trial / "agent" / RECORD_FILE).read_text())
     assert record["first_step"] == 0, "a state comes from a run with its full history"
     assert 0 <= step <= len(record["steps"]), f"{trial.name} has no step {step}"
     image = step_image(trial.name, record, step)
     if 1 <= step < len(record["calls"]) and record["calls"][step]["input_tokens"] <= 0:
         raise ValueError(f"{trial.name} has no input tokens for the request after step {step}")
-    return record, image
+    return image
 
 
-def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
-    record, image = read_moment(trial, task, step)
+def write_state(trial: Path, task: Path, step: int, out: Path, record: dict | None = None) -> Path:
+    record = read_record(trial) if record is None else record
+    image = check_moment(trial, task, step, record)
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
     shutil.copytree(task, state)
     set_image(task, state, image)
@@ -108,9 +112,9 @@ def write_origin(task: Path, out: Path) -> Path:
     return state
 
 
-def write_final(trial: Path, task: Path, out: Path) -> Path:
+def write_final(trial: Path, task: Path, out: Path, record: dict | None = None) -> Path:
     refuse_excluded(task)
-    record = json.loads((trial / "agent" / RECORD_FILE).read_text())
+    record = read_record(trial) if record is None else record
     if not record.get("final_image") or record["image_problems"]:
         raise ValueError(f"{trial.name} has no usable final image")
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-final"

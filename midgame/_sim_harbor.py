@@ -33,7 +33,7 @@ SECRETS = (
     "AKIAABCDEFGHIJKL",
 )
 SECRETS += ("run__ghp_abcdefgh1234", "x=sk-abcdefgh12345", "C:\\Users\\x", "someuser__run")
-SECRETS += ("run__sk-abcdefgh12345", "Zsk-abcdefghij0123456789")
+SECRETS += ("Zhf_abcdefgh1234", "run__sk-abcdefgh12345", "Zsk-abcdefghij0123456789")
 SECRETS += ("ghp_abcdefgh1234", "0123456789abcdef0123456789abcdef01234567", "someuser")
 TOKENS = (100_000, 60_000, 9_000)
 
@@ -52,6 +52,7 @@ class Harbor:
         self.bad_tokens: dict[str, str] = {}
         self.cut: set[str] = set()
         self.broken = ""
+        self.done: set[str] = set()
         self.runs = 0
         self.experiment.mkdir(parents=True)
         listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
@@ -174,9 +175,9 @@ class Harbor:
         if fault != "missing":
             (place / "result.json").write_text(json.dumps(result))
         reason = "exception" if failed_tokens and fault != "disk" else fault
-        if failed_tokens and fault == "missing":
+        if fault != "disk" and (place.name in self.cut or failed_tokens and fault == "missing"):
             reason = "missing"
-        self.truth.append(self.true_run(folder, state, move, reason, passed))
+        self.truth.append(self.true_run(folder, state, move, reason, passed) | {"trial": name})
 
     def first_count(self, job: str, state: Path, move: str) -> int:
         if move != "keep":
@@ -221,10 +222,13 @@ class Harbor:
         if move == export.AS_IT_IS and fault != "disk":
             return
         text = json.dumps(record)
-        if move == "pool" and fault != "disk" and rng.random() < self.fault_rate / 2:
+        data = text.encode()
+        if move != export.AS_IT_IS and rng.random() < self.fault_rate / 4:
             self.cut.add(place.name)
-            text = text[: len(text) // 3]
-        (place / "agent" / RECORD_FILE).write_text(text)
+            short = data[: len(data) // 3]
+            bad = data.replace(b"text 0", b"text \xff", 1)
+            data = bad if fault == "disk" else rng.choice((short, bad))
+        (place / "agent" / RECORD_FILE).write_bytes(data)
 
     def sizes(self) -> Path:
         path = self.root / "sizes.json"

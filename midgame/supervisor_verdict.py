@@ -74,26 +74,29 @@ def report(args: argparse.Namespace) -> None:
     listed = args.allowlist.read_text(encoding="utf-8")
     screen = read_screen(listed, args.ledger.read_text(encoding="utf-8"))
     more = [row for path in args.more_runs for row in read_rows(path)]
+    exports = [args.data / f"export-{kind}.jsonl" for kind in ("pool", "final", "a", "b")]
     chosen = read_design(args.data)
-    if not chosen.tasks_named:
-        check_rows([*screen[1], *more])
-        show_end(decide(chosen, [], {}, {}, screen, more))
+    for task, why in chosen.leaves.items():
+        print(f"{task} leaves the test: {why}")
+    if not chosen.names:
+        absent = [path.name for path in exports if not path.exists()]
+        paid = [row for path in exports if path.exists() for row in read_export(path)]
+        check_rows([*screen[1], *paid, *more])
+        print(f"no test task is left; exports that do not exist: {', '.join(absent) or 'none'}")
+        show_end(decide(chosen, [], {}, {}, screen, [*paid, *more]))
         return
     design, moments = load_moments(args.data)
+    assert moments, "a design with names has moments"
     folders = sorted(path for path in args.supervisors.iterdir() if path.is_dir())
     supervisors = {folder.name: read_picks(folder) for folder in folders}
     if MAIN not in supervisors:
         raise ValueError(f"{args.supervisors} has no folder {MAIN}")
     rules = rule_picks(read_histories(args.states, [moment.name for moment in moments]))
-    exports = [args.data / f"export-{kind}.jsonl" for kind in ("pool", "final", "a", "b")]
     runs = [*(row for path in exports for row in read_export(path)), *more]
     check_rows([*screen[1], *runs])
-    for task, why in design.leaves.items():
-        print(f"{task} leaves the test: {why}")
     print(f"validity gates: {len({m.task for m in moments})} tasks stay, {len(moments)} moments")
     show_unmeasured(moments, supervisors)
-    if moments:
-        show_table(moments, supervisors, rules)
+    show_table(moments, supervisors, rules)
     show_end(decide(design, moments, supervisors, rules, screen, runs))
 
 

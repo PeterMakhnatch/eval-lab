@@ -3,21 +3,26 @@ import asyncio
 import contextlib
 import fcntl
 import json
+import re
 import sys
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 from midgame.chat import clean_env
-from midgame.moments import load_moments, rates_of_others
+from midgame.moments import load_moments, rates_of_others, read_design
 from midgame.points import refuse_excluded, write_whole
-from midgame.supervisor_prompt import CONTEXT_ENV, build_prompt, command
+from midgame.supervisor_prompt import CONTEXT_ENV, PROMPT, build_prompt, command
 from midgame.verdict import MOVES
 
 CALL_TIMEOUT_SEC = 900
 ATTEMPTS_MAX = 2
 AT_ONCE_MAX = 16
 OBJECTS_MAX = 1000
+CHOICE_KEY = re.compile(r'"choice"\s*:')
+ANSWER_KEYS = tuple(re.findall(r'"(\w+)": ', PROMPT[PROMPT.index("{{") : PROMPT.index("}}")]))
+SAVED_KEYS = ("output_tokens", "model", "attempts")
+assert (*MOVES, "choice", "reason") == ANSWER_KEYS
 NO_MOVE = "the answer names no move"
 STATES_MAX = 1000
 RATES_TAG = "-rates"
@@ -36,32 +41,35 @@ class JudgeError(RuntimeError):
 
 
 def last_answer(text: str) -> dict:
+    count = len(CHOICE_KEY.findall(text))
+    if count > 1:
+        raise JudgeError(f"the answer has {count} moves, not 1")
     start, problem = text.find("{"), "the answer has no JSON object"
-    answers: list[dict] = []
     decoder = json.JSONDecoder()
     for _ in range(OBJECTS_MAX):
         if start < 0:
             break
         try:
             answer, end = decoder.raw_decode(text, start)
-            answers += [answer] if "choice" in answer else []
+            if "choice" in answer:
+                return answer
+            problem = NO_MOVE if "not JSON" not in problem else problem
         except json.JSONDecodeError as error:
             problem, end = f"the answer is not JSON: {error}", start + 1
         start = text.find("{", end)
-    if len(answers) > 1 or start >= 0:
-        raise JudgeError(f"the answer has {len(answers)} objects with a move, not 1")
-    if not answers:
-        raise JudgeError(problem if "not JSON" in problem or "{" not in text else NO_MOVE)
-    return answers[0]
+    raise JudgeError(problem)
 
 
-def check_answer(answer: dict) -> dict:
+def check_answer(answer: dict, more: tuple[str, ...] = ()) -> dict:
     if answer.get("choice") not in MOVES:
         raise JudgeError(NO_MOVE)
     for move in MOVES:
         rate = answer.get(move, -1)
         if type(rate) not in (int, float) or not 0 <= rate <= 100:
             raise JudgeError(f"the answer has no percentage for {move}")
+    other = sorted(set(answer) - {*ANSWER_KEYS, *more})
+    if other or type(answer.get("reason", "")) is not str:
+        raise JudgeError(f"the answer has another form: {', '.join(other) or 'reason'}")
     return answer
 
 
@@ -124,8 +132,10 @@ async def ask(model: str, prompt: str) -> dict:
 
 def saved_answer(path: Path) -> dict | None:
     try:
-        answer = json.loads(path.read_text(encoding="utf-8"))
-        return check_answer(answer) if isinstance(answer, dict) else None
+        text = path.read_text(encoding="utf-8")
+        answer = json.loads(text)
+        single = isinstance(answer, dict) and len(CHOICE_KEY.findall(text)) == 1
+        return check_answer(answer, SAVED_KEYS) if single else None
     except (JudgeError, ValueError):
         return None
 
@@ -212,18 +222,22 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out", type=Path, required=True, help="folder for the answers")
     parser.add_argument("--names", nargs="+", choices=sorted(MODELS), required=True)
     parser.add_argument("--at-once", type=int, default=4)
-    parser.add_argument("--rates", type=Path, help="data folder: add the line of base rates")
+    parser.add_argument(
+        "--data", type=Path, required=True, help="folder with tasks, draws and gates: the moments"
+    )
+    parser.add_argument("--rates", action="store_true", help="add the line of base rates")
     args = parser.parse_args(argv)
     if not 1 <= args.at_once <= AT_ONCE_MAX:
         parser.error(f"use --at-once from 1 to {AT_ONCE_MAX}")
     try:
-        folders = [path for path in sorted(args.states.iterdir()) if path.is_dir()]
-        states = [path for path in folders if not path.name.endswith("-s0")]
-        if not states:
-            raise ValueError(f"{args.states} has no frozen moment")
+        design = read_design(args.data)
+        states = [args.states / name for name in sorted(design.names)]
+        absent = [state.name for state in states if not state.is_dir()]
+        if absent or not states:
+            raise ValueError(f"no folder for a moment: {', '.join(absent) or 'no moment'}")
         rates = None
-        if args.rates is not None:
-            _, moments = load_moments(args.rates, "a")
+        if args.rates:
+            _, moments = load_moments(args.data, "a")
             rates = {moment.name: rates_of_others(moments, moment.name) for moment in moments}
         work = judge_all(states, args.names, args.out, at_once=args.at_once, rates=rates)
         problems = asyncio.run(work)

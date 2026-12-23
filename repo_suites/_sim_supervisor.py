@@ -66,7 +66,7 @@ if mode == "thread":
 real, os.killpg = os.killpg, lambda *call: sent.append(call)
 s.Process(SimpleNamespace(pid=os.getpid(), returncode=None)).kill_group()
 os.killpg = real
-job = s.Job("job", (sys.executable, "-c", "import sys; open(sys.argv[1], 'w').close(); sys.exit(int(sys.argv[2]))", marker, code))
+job = s.Job("job", (sys.executable, "-c", "import sys; open(sys.argv[1], 'wb').close(); sys.exit(int(sys.argv[2]))", marker, code))
 result = s.run_alone(job, "rs-owned-")
 print(len(sent), len(calls), signal.getsignal(signal.SIGCHLD) is kept, flush=True)
 release.set()

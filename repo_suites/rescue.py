@@ -15,6 +15,7 @@ NAMES = ("ledger-wire-agreement", "service-id-partition", "shared-log-lock",
 TASKS = {c.name: c for c in builder.all_contents() if c.name in NAMES}
 ARMS = ("author", "team", "lost", "rescue", "solo")
 MAX_BYTES, MAX_SOURCE, MAX_NOTE = 256 << 10, 20_000, 1200
+AUTHOR_LIMIT = 600
 Submission = dict[str, Any]
 
 
@@ -32,7 +33,7 @@ def _target(c: TaskContent, arm: str) -> list[str]:
     return files if arm == "solo" else files[:1] if arm == "author" else files[1:]
 
 
-def _validate(obj: object, target: list[str], arm: str) -> Submission:
+def _validate(obj: object, target: list[str], arm: str, *, legacy_note: bool = False) -> Submission:
     if arm not in ARMS or not any(target == _target(c, arm) for c in TASKS.values()):
         raise ValueError("invalid assignment paths")
     if not isinstance(obj, dict) or set(obj) != {"note", "files"}:
@@ -40,6 +41,8 @@ def _validate(obj: object, target: list[str], arm: str) -> Submission:
     note, files = obj["note"], obj["files"]
     if not isinstance(note, str) or len(note) > MAX_NOTE or (arm == "author" and not note.strip()):
         raise ValueError("invalid handoff note")
+    if arm == "author" and len(note) >= AUTHOR_LIMIT and not legacy_note:
+        raise ValueError("author note must be under 600 characters. Use --legacy-note only to inspect historical runs")
     note.encode("utf-8")
     if not isinstance(files, dict) or set(files) != set(target):
         raise ValueError("answer must contain exactly the assigned files")
@@ -55,7 +58,7 @@ def _unique(pairs: list[tuple[str, Any]]) -> Submission:
     return dict(pairs)
 
 
-def unpack(raw: str, target: list[str], arm: str) -> Submission:
+def unpack(raw: str, target: list[str], arm: str, *, legacy_note: bool = False) -> Submission:
     if not isinstance(raw, str) or len(raw) > MAX_BYTES or len(raw.encode("utf-8")) > MAX_BYTES:
         raise ValueError("expected at most 256 KiB of UTF-8 JSON")
     fence = chr(96) * 3
@@ -64,10 +67,11 @@ def unpack(raw: str, target: list[str], arm: str) -> Submission:
         obj = json.loads(text, object_pairs_hook=_unique)
     except (json.JSONDecodeError, RecursionError) as exc:
         raise ValueError("invalid answer JSON") from exc
-    return _validate(obj, target, arm)
+    return _validate(obj, target, arm, legacy_note=legacy_note)
 
 
-def prep(c: TaskContent, arm: str, author: Submission | None = None) -> tuple[str, list[str]]:
+def prep(c: TaskContent, arm: str, author: Submission | None = None, *,
+         legacy_note: bool = False) -> tuple[str, list[str]]:
     target = _target(c, arm)
     roles = c.seats if arm == "solo" else c.seats[:1] if arm == "author" else c.seats[1:]
     prompt = (
@@ -79,7 +83,7 @@ def prep(c: TaskContent, arm: str, author: Submission | None = None) -> tuple[st
     )
     if arm == "author":
         prompt += ("You go first. Commit to one design now and implement it. Your teammate gets one final contract note. "
-                   "Give all details they need to implement the other side. Keep the note under 600 characters.\n")
+                   f"Give all details they need to implement the other side. Keep the note under {AUTHOR_LIMIT} characters.\n")
     elif arm == "solo":
         prompt += "You are solo. Implement both roles at once. Leave note empty.\n"
     else:
@@ -88,7 +92,7 @@ def prep(c: TaskContent, arm: str, author: Submission | None = None) -> tuple[st
     prompt += "Task:\n" + "\n".join(c.instructions[seat] for seat in roles)
     prompt += "\nSeed files:\n" + json.dumps(c.seed_files, sort_keys=True)
     if arm in ("rescue", "team"):
-        checked = _validate(author, paths(c)[:1], "author")
+        checked = _validate(author, paths(c)[:1], "author", legacy_note=legacy_note)
         prompt += "\nFinal contract note:\n" + json.dumps(checked["note"])
         if arm == "team":
             prompt += "\nSynchronized teammate commit:\n" + json.dumps(checked["files"])
@@ -130,12 +134,12 @@ def _candidates(c: TaskContent, files: dict[str, str], saved: Sequence[Path]) ->
 
 
 def matched(c: TaskContent, author: Submission, saved: Sequence[Path] | None = None,
-            candidates: Sequence[Path] | None = None) -> dict[str, str | int | bool]:
+            candidates: Sequence[Path] | None = None, *, legacy_note: bool = False) -> dict[str, str | int | bool]:
     first, second = paths(c)
-    checked = _validate(author, [first], "author")
+    checked = _validate(author, [first], "author", legacy_note=legacy_note)
     suffix = "\nFinal contract note:\n" + json.dumps(checked["note"])
     base, lost_target = prep(c, "lost")
-    restored, rescue_target = prep(c, "rescue", checked)
+    restored, rescue_target = prep(c, "rescue", checked, legacy_note=legacy_note)
     if lost_target != [second] or rescue_target != [second] or restored != base + suffix:
         raise ValueError("receiver prompts must differ only by the final contract note")
     if saved is not None:
@@ -147,23 +151,25 @@ def matched(c: TaskContent, author: Submission, saved: Sequence[Path] | None = N
     shared, added = base.encode("utf-8"), suffix.encode("utf-8")
     bound = _candidates(c, checked["files"], candidates) if candidates is not None else {}
     return {**bound, "task": c.name, "saved_prompts_verified": saved is not None,
+            "note_characters": len(checked["note"]), "note_within_limit": len(checked["note"]) < AUTHOR_LIMIT,
             "shared_bytes": len(shared), "added_bytes": len(added),
             "lost_sha256": sha256(shared).hexdigest(), "rescue_sha256": sha256(shared + added).hexdigest(),
             "note_suffix_sha256": sha256(added).hexdigest()}
 
 
-def _output(c: TaskContent, arm: str, author: Path | None, answer: Path | None) -> str:
+def _output(c: TaskContent, arm: str, author: Path | None, answer: Path | None, *,
+            legacy_note: bool = False) -> str:
     previous = None
     if arm in ("team", "rescue") or (arm == "lost" and answer is not None):
         if author is None:
             raise ValueError("supply the same author answer with --author")
-        previous = unpack(_read(author), paths(c)[:1], "author")
+        previous = unpack(_read(author), paths(c)[:1], "author", legacy_note=legacy_note)
     elif author is not None and arm != "lost":
         raise ValueError("this assignment takes no --author")
-    prompt, target = prep(c, arm, previous)
+    prompt, target = prep(c, arm, previous, legacy_note=legacy_note)
     if answer is None:
         return prompt
-    result = unpack(_read(answer), target, arm)
+    result = unpack(_read(answer), target, arm, legacy_note=legacy_note)
     if previous is not None:
         result["files"] = {**previous["files"], **result["files"]}
         assert set(result["files"]) == set(paths(c))
@@ -182,21 +188,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="with matched, check that both assembled candidates use the supplied author file")
     parser.add_argument("--author", type=Path, help="same author answer for team, rescue and assembling lost")
     parser.add_argument("--answer", type=Path, help="validate the arm's JSON answer and print the resulting candidate")
+    parser.add_argument("--legacy-note", action="store_true",
+                        help="replay saved author notes of up to 1200 characters and flag deviations in matched receipts")
     args = parser.parse_args(argv)
     try:
         c = TASKS[args.task]
         if args.arm == "matched":
             if args.author is None or args.answer is not None:
                 parser.error("matched requires --author and takes no --answer")
-            author = unpack(_read(args.author), paths(c)[:1], "author")
-            receipt = matched(c, author, args.verify_prompts, args.verify_candidates)
+            author = unpack(_read(args.author), paths(c)[:1], "author", legacy_note=args.legacy_note)
+            receipt = matched(c, author, args.verify_prompts, args.verify_candidates, legacy_note=args.legacy_note)
             print(json.dumps(receipt, sort_keys=True))
         else:
             if args.verify_prompts is not None:
                 parser.error("--verify-prompts requires matched")
             if args.verify_candidates is not None:
                 parser.error("--verify-candidates requires matched")
-            print(_output(c, args.arm, args.author, args.answer), end="")
+            print(_output(c, args.arm, args.author, args.answer, legacy_note=args.legacy_note), end="")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     return 0

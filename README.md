@@ -64,6 +64,9 @@ Compare several matched runs before drawing conclusions about the effect of the 
 ### Check the handoff and swap teammates
 
 Save two receiver prompts for the same author. Verify that the only addition is the JSON-encoded contract note.
+The author prompt requires fewer than 600 characters. The parser counts Unicode code points before JSON escaping.
+For older records, `--legacy-note` allows up to 1,200 characters without rewriting the note.
+Check `note_characters` and `note_within_limit` in the matched receipt before comparing runs.
 
 ```sh
 python3 -m repo_suites.rescue "$task" lost > lost.txt

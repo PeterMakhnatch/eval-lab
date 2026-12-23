@@ -101,6 +101,7 @@ def _matched(c: TaskContent, root: Path, rng: random.Random) -> None:
     saved = [root / "lost", root / "rescue"]
     receipt = rescue.matched(c, author)
     assert receipt == {"task": c.name, "saved_prompts_verified": False,
+                       "note_characters": len(author["note"]), "note_within_limit": True,
                        "shared_bytes": len(lost.encode()), "added_bytes": len(suffix.encode()),
                        "lost_sha256": sha256(lost.encode()).hexdigest(),
                        "rescue_sha256": sha256(restored.encode()).hexdigest(),
@@ -216,6 +217,43 @@ def _bound_candidates(c: TaskContent, root: Path, rng: random.Random) -> None:
         _candidate_cli(missing, markers, None)
 
 
+def _note_boundaries(c: TaskContent, root: Path, rng: random.Random) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    first = rescue.paths(c)[0]
+    path = root / "author.json"
+    source = rng.randbytes(16).hex()
+    assert "Keep the note under 600 characters." in rescue.prep(c, "author")[0]
+    for length in rng.sample([1, 599, 600, 601, 616, 1200, 1201], 7):
+        note = "Å" * length
+        author = {"note": note, "files": {first: source}}
+        path.write_text(json.dumps(author), encoding="utf-8")
+        original = path.read_bytes()
+        for legacy in (False, True):
+            allowed = length <= 1200 if legacy else length < 600
+            args = [c.name, "matched", "--author", str(path)] + (["--legacy-note"] if legacy else [])
+            if allowed:
+                receipt = rescue.matched(c, author, legacy_note=legacy)
+                assert receipt["note_characters"] == length and receipt["note_within_limit"] is (length < 600)
+                assert json.loads(rescue._output(c, "author", None, path, legacy_note=legacy)) == author
+                assert json.dumps(note) in rescue.prep(c, "team", author, legacy_note=legacy)[0]
+                assert rescue._output(c, "rescue", path, None, legacy_note=legacy).endswith(json.dumps(note))
+                _candidate_cli(args, [source, note], receipt)
+            else:
+                _candidate_cli(args, [source, note], None)
+                for arm in ("author", "rescue", "team", "matched"):
+                    try:
+                        if arm == "author":
+                            rescue._output(c, arm, None, path, legacy_note=legacy)
+                        elif arm == "matched":
+                            rescue.matched(c, author, legacy_note=legacy)
+                        else:
+                            rescue.prep(c, arm, author, legacy_note=legacy)
+                    except ValueError:
+                        continue
+                    raise AssertionError((arm, length, legacy))
+            assert path.read_bytes() == original
+
+
 def simulate(root: Path) -> None:
     assert set(rescue.TASKS) == set(rescue.NAMES) and len(rescue.TASKS) == 6
     _cli(rescue.TASKS["ledger-wire-agreement"])
@@ -225,4 +263,5 @@ def simulate(root: Path) -> None:
             _controls(task, root, rng)
             _faults(task, rng)
             _matched(task, root, random.Random(seed))
+            _note_boundaries(task, root / "notes", random.Random(seed))
             _bound_candidates(task, root / f"binding-{seed}-{task.name}", random.Random(seed))

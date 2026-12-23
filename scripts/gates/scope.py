@@ -29,6 +29,7 @@ SIMULATIONS: dict[str, tuple[str, ...]] = {
     "coordkit": ("coordkit.sim check",),
     "seatcore": ("seatcore.sim check",),
     "asyncode_harbor": ("asyncode_harbor.cli sim",),
+    "midgame": ("midgame.sim check",),
 }
 ALWAYS = "repo_suites"
 KNOWN = (ALWAYS, *SIMULATIONS)

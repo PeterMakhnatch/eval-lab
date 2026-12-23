@@ -18,6 +18,7 @@ START_SECONDS = 180.0
 STOP_SECONDS = 60.0
 GONE_ROUNDS = 100
 MAX_DEPTH = 3
+GATE_CHECK = str(Path(__file__).parents[1] / "scripts/gates/scope.py")
 LAUNCHER = """
 import os, signal, sys
 for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
@@ -81,6 +82,7 @@ def _cases(rng: random.Random) -> list[Case]:
         Case("failure", (*host, LEAVER), 3),
         Case("crash", (*host, LEAVER, "crash"), 128 + signal.SIGKILL),
         Case("simulation", (sys.executable, "-m", "repo_suites", "sim", "--fast"), 128 + signal.SIGTERM, (signal.SIGTERM,), 3),
+        Case("gate", (sys.executable, GATE_CHECK, "check"), 128 + signal.SIGTERM, (signal.SIGTERM,), 3),
     ]
     cases.extend(Case(f"exit in {place}", (sys.executable, "-c", EARLY_EXIT, place), 1) for place in ("generation", "seed", "check", "import"))
     cases.append(Case("no exit", (sys.executable, "-c", EARLY_EXIT, "nowhere"), 0))

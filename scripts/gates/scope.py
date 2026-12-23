@@ -113,6 +113,8 @@ def simulate(names: Sequence[str], options: Sequence[str]) -> int:
     assert set(names) <= set(SIMULATIONS) and options, (names, options)
     commands = [f"{ALWAYS} sim {' '.join(options)}", *(command for name in names for command in SIMULATIONS[name])]
     jobs = [_supervisor.Job(command.split()[0], (sys.executable, "-m", *command.split())) for command in commands]
+    if "--full" in options:
+        jobs.append(_supervisor.Job("scope.py", ("uv", "run", "--no-sync", "python", "scripts/gates/scope.py", "check")))
     workers = max(2, (os.cpu_count() or 4) // 2)
     print(f"gate: simulations (at most {workers} at the same time): {', '.join(job.name for job in jobs)}", flush=True)
     codes = _supervisor.run(jobs, "rs-gate-", workers, _report)
@@ -344,7 +346,7 @@ def main(argv: Sequence[str]) -> int:
     if command == "run" and len(rest) >= 2:
         return simulate(rest[0].split(), rest[1:])
     if argv == ["check"]:
-        return check()
+        return check() if _supervisor.active() else _supervisor.run_alone("scope.py", (sys.executable, __file__, "check"), "rs-gate-")
     print(USAGE, file=sys.stderr)
     return 2
 

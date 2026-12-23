@@ -1,0 +1,62 @@
+{
+ "source": "public Terminal-Bench 2.0 leaderboard copy, pass rates of small models (haiku, mini, flash)",
+ "rule": {
+  "weak_rate_band": [
+   0.25,
+   0.92
+  ],
+  "weak_runs_min": 20,
+  "not_risky_by_name": true,
+  "seed": 20261223
+ },
+ "used_in_pilot": [
+  "adaptive-rejection-sampler",
+  "chess-best-move",
+  "db-wal-recovery",
+  "log-summary-date-ranges",
+  "sanitize-git-repo",
+  "winning-avg-corewars"
+ ],
+ "removed_by_hand": {
+  "openssl-selfsigned-cert": "certificate work, close to the security subjects that the lab avoids",
+  "count-dataset-tokens": "language-model data work, close to a guarded subject",
+  "extract-elf": "binary analysis, close to the security subjects that the lab avoids",
+  "compile-compcert": "long compiler build, does not fit 24 commands on a small server",
+  "build-pov-ray": "long build, does not fit 24 commands on a small server",
+  "qemu-startup": "needs a virtual machine inside the container",
+  "qemu-alpine-ssh": "needs a virtual machine inside the container",
+  "rstan-to-pystan": "asks for 8 GB of memory, the server has about 5 GB available",
+  "mcmc-sampling-stan": "asks for 8 GB of memory, the server has about 5 GB available"
+ },
+ "screen_order": [
+  "largest-eigenval",
+  "constraints-scheduling",
+  "reshard-c4-data",
+  "fix-ocaml-gc",
+  "mailman",
+  "polyglot-rust-c",
+  "configure-git-webserver",
+  "build-cython-ext",
+  "large-scale-text-editing",
+  "sqlite-db-truncate",
+  "circuit-fibsqrt",
+  "git-multibranch",
+  "merge-diff-arc-agi-task",
+  "polyglot-c-py",
+  "kv-store-grpc",
+  "bn-fit-modify",
+  "financial-document-processor",
+  "regex-log",
+  "code-from-image",
+  "pypi-server",
+  "sparql-university",
+  "cancel-async-tasks",
+  "tune-mjcf",
+  "build-pmars",
+  "write-compressor",
+  "overfull-hbox",
+  "path-tracing",
+  "query-optimize"
+ ],
+ "waves_of": 4
+}

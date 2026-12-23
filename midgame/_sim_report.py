@@ -129,16 +129,20 @@ def check_report(
     runs = len(truth) + len(ledger.read_text().splitlines())
     require("each_run_has_its_cost", f"for {runs} runs (limit" in text, (runs, text))
     require("the_second_entry_is_shown", "\nopus-rates " in text or not prompts, text)
-    path = data / "export-a.jsonl"
-    saved = path.read_text()
-    path.write_text(
-        saved + next(line for line in saved.splitlines(True) if '"trial": null' not in line)
-    )
+    path, done = data / "export-a.jsonl", data / "export-a.jsonl.done"
+    saved, count = path.read_text(), done.read_text()
+    lines = saved.splitlines(keepends=True)
+    path.write_text("".join(lines[:-1]))
+    code, text = decide(home, experiment, ledger)
+    require("a_cut_export_is_refused", code == 1 and "is not complete" in text, text)
+    path.write_text(saved + next(line for line in lines if '"trial": null' not in line))
+    done.write_text(str(len(lines) + 1))
     code, text = decide(home, experiment, ledger)
     require("a_run_listed_twice_is_refused", code == 1 and "listed twice" in text, text)
     code, prompts = ask(*(str(home / "other") if word == words[2] else word for word in words))
     require("no_base_rates_from_a_run_listed_twice", code == 1 and not prompts)
     path.write_text(saved)
+    done.write_text(count)
     path = home / "answers" / "opus" / f"{folders[0].name}.json"
     saved = path.read_text()
     path.write_text(json.dumps({**json.loads(saved), "model": "other"}))

@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import tomllib
@@ -42,6 +43,16 @@ def refuse_excluded(folder: Path) -> None:
         raise ExcludedTaskError(f"{folder.name}: task {found[0]} is in {EXCLUDED_FILE.name}")
 
 
+def write_whole(path: Path, text: str) -> None:
+    fresh = path.with_name(f"{path.name}.new")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with fresh.open("w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    fresh.replace(path)
+
+
 def set_image(task: Path, state: Path, image: str) -> None:
     text = (task / "task.toml").read_text()
     config, changed = IMAGE_LINE.subn(f'docker_image = "{image}"', text)
@@ -59,7 +70,7 @@ def step_image(name: str, record: dict, step: int) -> str:
     return record["kept_image"]
 
 
-def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
+def read_moment(trial: Path, task: Path, step: int) -> tuple[dict, str]:
     refuse_excluded(task)
     record = json.loads((trial / "agent" / RECORD_FILE).read_text())
     assert record["first_step"] == 0, "a state comes from a run with its full history"
@@ -67,6 +78,11 @@ def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
     image = step_image(trial.name, record, step)
     if 1 <= step < len(record["calls"]) and record["calls"][step]["input_tokens"] <= 0:
         raise ValueError(f"{trial.name} has no input tokens for the request after step {step}")
+    return record, image
+
+
+def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
+    record, image = read_moment(trial, task, step)
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
     shutil.copytree(task, state)
     set_image(task, state, image)
@@ -134,5 +150,5 @@ def write_job(
         "tasks": [{"path": str(state)} for state in states],
     }
     path = folder / f"{name}.json"
-    path.write_text(json.dumps(job, indent=1))
+    write_whole(path, json.dumps(job, indent=1))
     return path

@@ -1,262 +1,79 @@
-import contextlib
-import io
 import json
 import random
 import shutil
-import subprocess
 import tempfile
 from collections import Counter
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from midgame import driver, export, freeze
+from midgame import driver, export
 from midgame._sim_fakes import Result, patched
+from midgame._sim_harbor import FOREIGN, PLAN, SECRETS, Harbor
 from midgame._sim_report import Require, check_no_tasks, check_report
-from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE
-from midgame.runs import LONG_COMMANDS, ROW_KEYS, RUNS_PER_TASK, WAVE_SIZE, Job, next_job
-
-START = datetime(2026, 12, 24, 3, 0, tzinfo=UTC)
-PLAN = "# Plan\n\n## Frozen criteria\n\nText.\n\n## Notes\n"
-RUN_FAULTS = ("disk", "missing", "exception", "reward_invalid", "no_reward")
-DISK_PLACES = ("record", "test-stdout.txt", "test-stderr.txt")
-DISK_TEXTS = (
-    "tar: No space left on device",
-    "write failed: ENOSPC",
-    "E: You don't have enough free space in /var",
-    "Not enough free space",
-    "Disk quota exceeded",
-    "W: At least one invalid signature was encountered.",
-)
-FOREIGN = ("midgame/other-abc1234:step-2", "postgres:16", "midgame/alpha-2-zzzzzzz:final")
-SECRETS = (
-    "a.b@mail.example",
-    "/Users/x/y",
-    "/root/midgame",
-    "sk-abcdefgh12345",
-    "AKIAABCDEFGHIJKL",
-)
-SECRETS += ("run__ghp_abcdefgh1234", "x=sk-abcdefgh12345", "C:\\Users\\x", "someuser__run")
-SECRETS += ("ghp_abcdefgh1234", "0123456789abcdef0123456789abcdef01234567", "someuser")
-TOKENS = (100_000, 60_000, 9_000)
+from midgame.play import RECORD_FILE, START_FILE
 
 
-class Harbor:
-    def __init__(self, result: Result, root: Path, tasks: int) -> None:
-        self.result, self.root = result, root
-        self.rng = random.Random(f"midgame-driver/{result.seed}")
-        self.home, self.experiment = root / "home", root / "experiment"
-        self.tasks = [f"task-{number:02d}" for number in range(tasks)]
-        self.images: dict[str, int] = dict.fromkeys(FOREIGN, 5)
-        self.odds: dict[tuple[str, str], float] = {}
-        self.exact: dict[tuple[str, str, str], list[bool]] = {}
-        self.truth: list[dict] = []
-        self.fault_rate = self.rng.choice((0.0, 0.1, 0.25))
-        self.bad_tokens: dict[str, str] = {}
-        self.cut: set[str] = set()
-        self.runs = 0
-        self.experiment.mkdir()
-        listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
-        (self.experiment / "allowlist.json").write_text(json.dumps(listing))
-        (self.experiment / "plan.md").write_text(PLAN)
-        assert freeze.write(self.experiment) == []
-        for name in self.tasks:
-            folder = self.home / "tasks" / name
-            (folder / "environment").mkdir(parents=True)
-            image = f"base/{name}:1"
-            (folder / "task.toml").write_text(f'[environment]\ndocker_image = "{image}"\n')
-            self.images[image] = 1_000_000_000
+def break_record(lab: Harbor, path: Path) -> None:
+    rows = [row for row in export.job_rows(path) if row["graded"] and row["trial"] not in lab.cut]
+    if rows:
+        record = lab.home / "jobs" / path.stem / rows[-1]["trial"] / "agent" / RECORD_FILE
+        record.unlink()
+        record.mkdir()
+        lab.broken = rows[-1]["trial"]
+        lab.cut.add(lab.broken)
 
-    def run(self, *words: str) -> tuple[int, str, str]:
-        out, err = io.StringIO(), io.StringIO()
-        argv = ["--home", str(self.home), "--experiment", str(self.experiment), *words]
-        with (
-            patched((driver, "docker", self.docker)),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            return driver.main(argv), out.getvalue(), err.getvalue()
 
-    def docker(self, *words: str) -> subprocess.CompletedProcess:
-        assert words[:2] in (("image", "ls"), ("image", "rm")) and "-f" not in words
-        name = words[-1]
-        if words[1] == "ls":
-            return subprocess.CompletedProcess(words, 0, "abc\n" if name in self.images else "", "")
-        self.result.require("driver.remove", "only_a_present_image", name in self.images, name)
-        del self.images[name]
-        return subprocess.CompletedProcess(words, 0, "", "")
-
-    def expect(self, *words: str) -> str:
-        code, out, err = self.run(*words)
-        self.result.require(f"driver.{' '.join(words)}", "the_command_works", code == 0, err)
-        return out
-
-    def refuse(self, text: str, *words: str) -> None:
-        code, _, err = self.run(*words)
-        good = code == 1 and text in err
-        self.result.require(f"driver.{' '.join(words)}", "the_command_refuses", good, err)
-
-    def screen(self, band: int) -> Path:
-        chosen, rows, plans = set(self.rng.sample(self.tasks, band)), [], {}
-        for task in self.tasks:
-            cases = ((0, 8), (1, 8), (7, 8), (8, 8), (4, 3), (4, 0), (2, 3), (6, 3))
-            inside = (self.rng.randint(2, 6), self.rng.randint(4, 8))
-            passes, long_runs = inside if task in chosen else self.rng.choice(cases)
-            plans[task] = [(run < passes, run < long_runs) for run in range(RUNS_PER_TASK)]
-        for _ in range(4 * len(self.tasks)):
-            job = next_job(tuple(self.tasks), rows)
-            if job is None:
-                break
-            for task in job.tasks:
-                rows += self.screen_rows(job, task, plans[task])
-        path = self.root / "ledger.jsonl"
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-        played = {row["task"] for row in rows}
-        self.band = [task for task in self.tasks if task in chosen & played and not plans[task]]
-        return path
-
-    def screen_rows(self, job: Job, task: str, plan: list[tuple[bool, bool]]) -> list[dict]:
-        rows = []
-        for run in range(job.samples):
-            lost = self.rng.random() < (0.05 if job.attempt == 1 else 0.02)
-            passed, long_run = (True, True) if lost else plan.pop()
-            commands = LONG_COMMANDS if long_run else LONG_COMMANDS - 1
-            values = (job.wave, task, f"{task}__scr{run:04d}", job.name, job.attempt, None, None)
-            values += (float(passed), "done", commands, *TOKENS, 0.4, None)
-            values += ("disk" if lost else None, not lost)
-            rows.append(dict(zip(ROW_KEYS, values, strict=True)))
-        return rows
-
-    def play(self, path: Path, fault_rate: float | None = None) -> None:
-        job = json.loads(path.read_text())
-        folder = Path(job["jobs_dir"]) / job["job_name"]
-        rate = self.fault_rate if fault_rate is None else fault_rate
-        for task in job["tasks"]:
-            for agent in job["agents"]:
-                for _ in range(job["n_samples"]):
-                    self.trial(folder, Path(task["path"]), agent, rate)
-        (folder / "config.json").write_text("{}")
-        (folder / "result.json").write_text(json.dumps({"finished_at": START.isoformat()}))
-
-    def trial(self, folder: Path, state: Path, agent: dict, rate: float) -> None:
-        rng, move = self.rng, export.move_of(state.name, agent)
-        self.runs += 1
-        fault = rng.choice(RUN_FAULTS) if rng.random() < rate else ""
-        if fault == "missing" and rng.random() < 0.5:
-            self.truth.append(self.true_run(folder, state, move, "missing", None))
-            return
-        name = f"{state.name[:26].rstrip('-_')}__{rng.choice('AbCd')}{self.runs:06d}"
-        place = folder / name
-        (place / "agent").mkdir(parents=True)
-        config = {"task": {"path": str(state)}, "agent": {"name": None, **agent}}
-        (place / "config.json").write_text(json.dumps(config))
-        queue = self.exact.get((folder.name.split("-again-")[0], state.name, move), [])
-        chance = self.odds.get((state.name, move), 0.5)
-        passed = queue.pop() if queue and not fault else rng.random() < chance
-        failed_tokens = self.wrong_count(folder.name, state, move)
-        error = {"exception_type": "ChatError", "exception_message": "no reply"}
-        if failed_tokens:
-            error["exception_message"] = "the restored chat has 9 tokens, not 8"
-        spent = dict(
-            zip(("n_input_tokens", "n_cache_tokens", "n_output_tokens"), TOKENS, strict=True)
-        )
-        broken = failed_tokens or fault == "exception"
-        self.write_record(place, move, fault, broken)
-        rewards = {} if fault == "no_reward" else {"reward": float(passed)}
-        started = START + timedelta(seconds=self.runs)
-        result = {
-            "config": config,
-            "agent_result": None if broken or move == export.AS_IT_IS else spent,
-            "verifier_result": {"rewards": rewards},
-            "exception_info": error if broken else None,
-            "started_at": started.isoformat(),
-            "reward_valid": fault != "reward_invalid",
-        }
-        if fault != "missing":
-            (place / "result.json").write_text(json.dumps(result))
-        reason = "exception" if failed_tokens and fault != "disk" else fault
-        if failed_tokens and fault == "missing":
-            reason = "missing"
-        self.truth.append(self.true_run(folder, state, move, reason, passed))
-
-    def wrong_count(self, job: str, state: Path, move: str) -> bool:
-        if move != "keep":
-            return False
-        start = json.loads((state / "environment" / START_FILE).read_text())
-        asked = TOKENS[0] + (self.bad_tokens.get(state.name) == job)
-        return asked != start["next_input_tokens"]
-
-    def true_run(
-        self, folder: Path, state: Path, move: str, reason: str, passed: bool | None
-    ) -> dict:
-        job = folder.name.split("-again-")[0]
-        reward = None if reason else float(bool(passed))
-        return {"job": job, "state": state.name, "move": move, "reason": reason, "reward": reward}
-
-    def write_record(self, place: Path, move: str, fault: str, broken: bool) -> None:
-        rng = self.rng
-        replies = rng.choice((1, 2, 3, 5, 9)) if move == "pool" else rng.randint(1, 9)
-        head = f"midgame/{place.name.lower().replace('__', '-')}"
-        observation, full = "There is enough free space. Error: invalid signature", ""
-        if fault == "disk":
-            where, sign = rng.choice(DISK_PLACES), rng.choice(DISK_TEXTS)
-            full = where if where != "record" else ""
-            observation = sign if where == "record" else observation
-            (place / "verifier").mkdir()
-            (place / "verifier" / (full or DISK_PLACES[1])).write_text(sign if full else "ok")
-        step = {"observation": observation, "image": "", "command": "ls"}
-        call = dict(zip(("input_tokens", "cached_tokens", "output_tokens"), TOKENS, strict=True))
-        calls = [{"message": f"m{part}", **call} for part in range(replies)]
-        steps = [dict(step) for _ in range(max(1, replies - 1))]
-        record: dict = {"first_step": 0, "session": "s", "steps": steps, "calls": calls}
-        record["history"] = [f"text {part}" for part in range(2 * replies)]
-        if move == "pool":
-            kept = rng.randint(1, replies - 1) if replies > 1 else None
-            record |= {"kept_step": kept, "kept_image": f"{head}:step-{kept}" if kept else ""}
-            record |= {"final_image": "" if broken else f"{head}:final", "image_problems": []}
-            names = [record["kept_image"], record["final_image"]]
-            self.images |= {name: 1_100_000_000 for name in names if name}
-            if not broken:
-                (place / "agent" / CHAT_FILE).write_text("{}")
-        if move == export.AS_IT_IS and fault != "disk":
-            return
-        text = json.dumps(record)
-        if move == "pool" and fault != "disk" and rng.random() < self.fault_rate / 2:
-            self.cut.add(place.name)
-            text = text[: len(text) // 3]
-        (place / "agent" / RECORD_FILE).write_text(text)
-
-    def sizes(self) -> Path:
-        path = self.root / "sizes.json"
-        rows = [{"RepoTags": [name], "Size": size} for name, size in self.images.items()]
-        path.write_text(json.dumps(rows))
-        return path
-
-    def true_counts(self, job: str) -> Counter:
-        rows = [row for row in self.truth if row["job"] == job]
-        return Counter((row["state"], row["move"], row["reason"], row["reward"]) for row in rows)
+def write_retries(lab: Harbor, kind: str, lost: bool, require: Require) -> list[Path]:
+    name, task = f"st-{kind}", kind.removeprefix("pool-")
+    ended = lab.home / "jobs" / name / "result.json"
+    saved = ended.read_text()
+    ended.unlink()
+    lab.refuse(f"not finished: {name}", "again", kind)
+    dead = ("--ended", name)
+    if lost and kind.startswith("pool-"):
+        lab.refuse("must run again before the draw", "draw", task, *dead)
+    if lost and kind in ("a", "b"):
+        lab.refuse("lost runs did not run again", "export", kind, *dead)
+    lab.expect("again", kind, *dead)
+    jobs = sorted(lab.home.glob(f"{name}-again-*.json"))
+    require("lost_runs_have_a_retry_job", bool(jobs) == lost)
+    if jobs:
+        texts = [job.read_text() for job in jobs]
+        jobs[-1].unlink()
+        if kind in ("a", "b"):
+            lab.refuse("lost runs did not run again", "export", kind, *dead)
+        lab.expect("again", kind, *dead)
+        require("an_interrupted_again_goes_on", [job.read_text() for job in jobs] == texts)
+        lab.refuse("ran again once already", "again", kind, *dead)
+        lab.refuse("is a retry", "again", jobs[0].stem.removeprefix("st-"))
+        lab.refuse("never started", "again", kind, "--ended", jobs[0].stem)
+    if jobs and kind.startswith("pool-"):
+        lab.refuse(f"not finished: {jobs[0].stem}", "draw", task, *dead)
+    if jobs and kind in ("a", "b"):
+        code, _, err = lab.run("export", kind, *dead)
+        good = code == 0 and err.count("did not start yet") == len(jobs)
+        require("a_retry_that_did_not_run_is_named", good, err)
+    ended.write_text(saved)
+    return jobs
 
 
 def finish(lab: Harbor, kind: str, require: Require) -> None:
     lab.refuse("does not exist", "again", "nothing")
     path = lab.home / f"st-{kind}.json"
     lab.refuse("not finished", "again", kind)
+    lab.refuse("never started", "again", kind, "--ended", path.stem)
     lab.play(path)
+    if kind.startswith("pool-") and not lab.broken:
+        break_record(lab, path)
     base = Counter()
     for row in lab.truth:
         if row["job"] == f"st-{kind}" and row["reason"]:
             base[row["state"], row["move"]] += 1
-    if kind.startswith("pool-") and base:
-        lab.refuse("must run again before the draw", "draw", kind.removeprefix("pool-"))
-    lab.expect("again", kind)
-    jobs = sorted(lab.home.glob(f"st-{kind}-again-*.json"))
+    jobs = write_retries(lab, kind, bool(base), require)
     cells = Counter()
     for job in jobs:
         cells.update(export.expected_cells(json.loads(job.read_text())))
         lab.play(job, 0.05)
     require("only_lost_runs_run_again", cells == base, (cells, base))
-    if jobs:
-        lab.refuse("ran again once already", "again", kind)
-        lab.refuse("is a retry", "again", jobs[0].stem.removeprefix("st-"))
     rows = [row for job in (path, *jobs) for row in export.job_rows(job)]
     seen = Counter(
         (
@@ -270,6 +87,34 @@ def finish(lab: Harbor, kind: str, require: Require) -> None:
     require("each_run_is_exported_once", seen == lab.true_counts(f"st-{kind}"), seen)
 
 
+def interrupt_draw(
+    lab: Harbor, task: str, good: list[tuple[str, int, str]], count: int, require: Require
+) -> None:
+    trial, step, _ = random.Random(f"midgame-supervisor-test-1/{task}").sample(good, count)[1]
+    states = lab.home / "states-st"
+    (record,) = lab.home.glob(f"jobs/st-pool-{task}*/{trial}/agent/{RECORD_FILE}")
+    saved = record.read_text()
+    changed = json.loads(saved)
+    changed["calls"][step]["input_tokens"] = 0
+    record.write_text(json.dumps(changed))
+    lab.refuse("has no input tokens", "draw", task)
+    require("a_refused_draw_writes_no_state", not list(states.glob(f"{task}-*")))
+    record.write_text(saved)
+
+    def full(*_args: object) -> None:
+        raise OSError("the disk is full")
+
+    with patched((driver, "write_final", full)):
+        lab.refuse("the disk is full", "draw", task)
+    left = sorted(states.glob(f"{task}-*"))
+    require("an_interrupted_draw_leaves_states", len(left) == count, left)
+    (left[0] / "environment" / START_FILE).unlink()
+    other = states / f"{task}-zzzzzzz-s1"
+    other.mkdir()
+    lab.refuse("chose another moment", "draw", task)
+    other.rmdir()
+
+
 def check_draw(lab: Harbor, task: str, count: int, require: Require) -> dict:
     good = []
     for job in sorted(lab.home.glob(f"st-pool-{task}*.json")):
@@ -278,7 +123,12 @@ def check_draw(lab: Harbor, task: str, count: int, require: Require) -> dict:
                 place = lab.home / "jobs" / job.stem / row["trial"]
                 record = json.loads((place / "agent" / RECORD_FILE).read_text())
                 good.append((row["trial"], record["kept_step"], record["kept_image"]))
-    lab.expect("draw", task)
+    if len(good) >= count:
+        interrupt_draw(lab, task, sorted(good), count, require)
+    code, _, err = lab.run("draw", task)
+    mine = [name for name in lab.cut if name.startswith(f"{task}__")]
+    named = all(f"{name} (graded) has no readable" in err or f"{name} (unm" in err for name in mine)
+    require("the_draw_names_each_broken_record", code == 0 and named, err)
     lab.refuse("drawn already", "draw", task)
     drawn = json.loads((lab.home / "supervisor-test" / f"draw-{task}.json").read_text())
     require("too_few_runs_leave", bool(drawn["leaves"]) == (len(good) < count), drawn["leaves"])
@@ -386,6 +236,7 @@ def check_private(lab: Harbor, require: Require) -> None:
     for kind, text in (
         ("ghp_abcdefgh1234", "private text"),
         ("run__ghp_abcdefgh1234", "private text"),
+        ("Zghp_abcdefgh1234", "private text"),
         ("The agent said no", "not a plain name"),
         ("E" * 81, "not a plain name"),
         ("E." * 41, "not a plain name"),
@@ -496,6 +347,31 @@ def settle(
     raise AssertionError("the replacement of tasks does not end")
 
 
+def check_first_count(lab: Harbor, task: str, require: Require) -> None:
+    rows = export.job_rows(lab.home / "st-a.json")
+    row = next(r for r in rows if r["task"] == task and r["move"] == "keep" and r["graded"])
+    path = lab.home / "jobs" / "st-a" / row["trial"] / "agent" / RECORD_FILE
+    saved = path.read_text()
+    changed = json.loads(saved)
+    changed["calls"][0]["input_tokens"] += 1
+    path.write_text(json.dumps(changed))
+    lab.expect("gates", "--sizes", str(lab.sizes()))
+    table = json.loads((lab.home / "supervisor-test" / "gates.json").read_text())
+    require("the_gate_compares_the_first_count", table[task]["tokens"][0] == "fail", table[task])
+    path.write_text(saved)
+
+
+def check_gate_states(lab: Harbor, task: str, fewer: bool) -> None:
+    path = lab.home / "supervisor-test" / "gates.json"
+    saved = path.read_text()
+    for gate in ("final_state", "stored_state"):
+        table = json.loads(saved)
+        table[task][gate] = ["unmeasured", ""]
+        path.write_text(json.dumps(table))
+        lab.refuse(f"gate {gate} is unmeasured", "batch", "a", *(["--fewer"] if fewer else []))
+    path.write_text(saved)
+
+
 def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     def require(invariant: str, good: bool, detail: object = "") -> None:
         lab.result.require("driver", invariant, good, detail)
@@ -524,6 +400,7 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     if not stay:
         lab.refuse("no task is left", "batch", "a", "--fewer")
         return drawn, gone
+    check_gate_states(lab, stay[-1]["task"], len(stay) != size)
     check_batches(lab, drawn, gone, len(stay) != size, require)
     for batch in ("a", "b"):
         finish(lab, batch, require)
@@ -531,7 +408,10 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
     lab.expect("export", "pool")
     lab.expect("export", "final")
     check_private(lab, require)
-    lab.expect("gates", "--sizes", str(lab.sizes()))
+    check_first_count(lab, stay[-1]["task"], require)
+    _, _, err = lab.run("gates", "--sizes", str(lab.sizes()))
+    said = {task for task in lab.tasks if f"{task} fails the token gate after batch a and b" in err}
+    require("a_late_gate_failure_is_said", said == late, err)
     table = json.loads((lab.home / "supervisor-test" / "gates.json").read_text())
     left = {task for task, row in table.items() if row["leaves"]}
     require("the_gates_find_each_bad_task", left == late, (left, gone, late))
@@ -543,7 +423,9 @@ def driver_run(lab: Harbor, band: int) -> tuple[list[dict], set[str]]:
 def driver_world(result: Result) -> None:
     rng = random.Random(f"midgame-driver-size/{result.seed}")
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
-        lab = Harbor(result, Path(raw).resolve(), 12)
-        driver_run(lab, rng.choice((3, 5, 6, 8, 9)))
+        few = Harbor(result, Path(raw).resolve() / "few", 12)
+        driver_run(few, rng.randint(0, 4))
+        lab = Harbor(result, Path(raw).resolve() / "all", 12)
+        driver_run(lab, rng.choice((5, 6, 8, 9)))
         result.scenarios += lab.runs
         result.events.append([lab.runs, len(lab.images)])

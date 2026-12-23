@@ -289,8 +289,8 @@ def check_resume(bench: Bench) -> None:
         raise OSError("disk full")
 
     target.unlink()
-    with patched((supervise.os, "fsync", full)), contextlib.suppress(OSError):
-        supervise.save(target, "text")
+    with patched((points.os, "fsync", full)), contextlib.suppress(OSError):
+        points.write_whole(target, "text")
     require("a_failed_save_leaves_no_answer", not target.exists())
 
 

@@ -1,14 +1,13 @@
 import argparse
 import asyncio
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
 
 from midgame.chat import clean_env
 from midgame.moments import load_moments, rates_of_others
-from midgame.points import refuse_excluded
+from midgame.points import refuse_excluded, write_whole
 from midgame.supervisor_prompt import CONTEXT_ENV, build_prompt, command
 from midgame.verdict import MOVES
 
@@ -122,16 +121,6 @@ def saved_answer(path: Path) -> dict | None:
         return None
 
 
-def save(path: Path, text: str) -> None:
-    fresh = path.with_name(f"{path.name}.new")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with fresh.open("w", encoding="utf-8") as file:
-        file.write(text)
-        file.flush()
-        os.fsync(file.fileno())
-    fresh.replace(path)
-
-
 def calls_made(path: Path) -> int:
     if not path.exists():
         return 0
@@ -157,14 +146,14 @@ async def judge(state: Path, name: str, out: Path, rates: Rates | None) -> str:
     if made >= ATTEMPTS_MAX:
         return f"{folder} {state.name}: {made} calls gave no valid answer, no more calls"
     for attempt in range(made + 1, ATTEMPTS_MAX + 1):
-        save(counter, f"{attempt}\n")
+        write_whole(counter, f"{attempt}\n")
         try:
             answer = await ask(MODELS[name], prompt)
         except (JudgeError, OSError) as error:
             problem = f"{folder} {state.name} attempt {attempt}: {str(error)[:300]}"
             print(problem, file=sys.stderr, flush=True)
             continue
-        save(target, json.dumps({**answer, "attempts": attempt}))
+        write_whole(target, json.dumps({**answer, "attempts": attempt}))
         shown = " ".join(f"{answer[move]:>3}" for move in MOVES)
         print(f"{folder:12} {state.name:44} {answer['choice']:8} {shown}", flush=True)
         return ""

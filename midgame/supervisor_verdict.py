@@ -14,7 +14,7 @@ from midgame.criteria import (
     screen_result,
     total_cost,
 )
-from midgame.moments import Design, Moment, load_moments, read_design
+from midgame.moments import Design, Moment, load_moments, read_design, read_export
 from midgame.runs import check_rows, read_screen
 from midgame.supervise import MODELS, RATES_TAG, saved_answer
 from midgame.verdict import DRAWS, MOVES, limits, read_histories, read_rows, rule_picks
@@ -159,7 +159,7 @@ def report(args: argparse.Namespace) -> None:
         raise ValueError(f"{args.supervisors} has no folder {MAIN}")
     rules = rule_picks(read_histories(args.states, [moment.name for moment in moments]))
     exports = [args.data / f"export-{kind}.jsonl" for kind in ("pool", "final", "a", "b")]
-    runs = [*(row for path in exports for row in read_rows(path)), *more]
+    runs = [*(row for path in exports for row in read_export(path)), *more]
     check_rows([*screen[1], *runs])
     for task, why in design.leaves.items():
         print(f"{task} leaves the test: {why}")

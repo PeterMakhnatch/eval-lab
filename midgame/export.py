@@ -14,11 +14,11 @@ AS_IT_IS = "as it is"
 PRIVATE = (
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
     re.compile(r"[/\\](?:Users|home|root)(?![A-Za-z0-9])", re.IGNORECASE),
-    re.compile(
-        r"(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|github_pat|hf|xox[a-z]|glpat)[-_][A-Za-z0-9_-]{8,}"
-    ),
-    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA|AIza)[A-Za-z0-9_-]{12,}"),
-    re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}"),
+    re.compile(r"(?<![A-Za-z0-9])(?:sk|pk|rk|hf)[-_][A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?:sk|pk|rk|hf)[-_][A-Za-z0-9]{20,}"),
+    re.compile(r"(?:gh[pousr]_|github_pat_|xox[a-z]-|glpat-)[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?:AKIA|ASIA|AIza)[A-Za-z0-9_-]{12,}"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{10,}"),
     re.compile(r"[A-Za-z0-9+/_]{40,}"),
 )
 EXCEPTION_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
@@ -29,6 +29,10 @@ def read_text(path: Path) -> str | None:
     try:
         return path.read_bytes().decode("utf-8", errors="replace")
     except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        place = "/".join(path.parts[-3:])
+        print(f"{place} is not readable: {type(error).__name__}", file=sys.stderr)
         return None
 
 
@@ -100,6 +104,9 @@ def run_row(job: str, attempt: int, folder: Path | None, state: str, move: str) 
         "started_utc": when.isoformat() if when else None,
         "commands": len(steps) if isinstance(steps, list) else None,
         "replies": len(calls) if isinstance(calls, list) else None,
+        "first_input_tokens": number(dig(calls[0], "input_tokens"))
+        if isinstance(calls, list) and calls
+        else None,
         "input_tokens": spent[0],
         "cache_tokens": spent[1],
         "output_tokens": spent[2],

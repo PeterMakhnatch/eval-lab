@@ -61,6 +61,13 @@ def read_design(data: Path) -> Design:
     return Design(chosen["design_tasks"], leaves, names)
 
 
+def read_export(path: Path) -> list[dict]:
+    rows, done = read_rows(path), path.with_name(f"{path.name}.done")
+    if not done.exists() or done.read_text(encoding="utf-8").strip() != str(len(rows)):
+        raise ValueError(f"{path.name} is not complete: {len(rows)} rows, look at {done.name}")
+    return rows
+
+
 def as_grades(rows: list[dict]) -> list[dict]:
     return [
         {"measured": row["graded"], "passed": row["reward"] == 1 if row["graded"] else None}
@@ -87,7 +94,7 @@ def build_moments(design: Design, rows_a: list[dict], rows_b: list[dict]) -> lis
 def load_moments(data: Path, batches: str = "ab") -> tuple[Design, list[Moment]]:
     design = read_design(data)
     rows = {
-        batch: read_rows(data / f"export-{batch}.jsonl") if batch in batches else []
+        batch: read_export(data / f"export-{batch}.jsonl") if batch in batches else []
         for batch in "ab"
     }
     for batch in "ab":

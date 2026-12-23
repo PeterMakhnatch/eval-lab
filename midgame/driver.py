@@ -2,6 +2,7 @@ import argparse
 import json
 import random
 import re
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -18,14 +19,16 @@ from midgame.export import (
     refuse_free_text,
     refuse_private,
 )
-from midgame.play import RECORD_FILE
+from midgame.play import RECORD_FILE, START_FILE
 from midgame.points import (
     IMAGE_LINE,
     move_agents,
+    read_moment,
     write_final,
     write_job,
     write_origin,
     write_state,
+    write_whole,
 )
 from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, parse, read_screen
 
@@ -42,6 +45,7 @@ PASS, FAIL, UNMEASURED = "pass", "fail", "unmeasured"
 AGAIN = "-again-"
 FINAL_JOBS_MAX = 30
 RECORD_KEYS = {"steps", "calls", "kept_step", "kept_image", "final_image", "image_problems"}
+Dead = frozenset[str]
 GATES = ("final_state", "stored_state", "tokens")
 
 
@@ -88,18 +92,15 @@ class Desk:
         path = self.work / f"{name}.json"
         if path.exists() and not again:
             raise ValueError(f"{path.name} exists already")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value, indent=1) + "\n", encoding="utf-8")
+        write_whole(path, json.dumps(value, indent=1) + "\n")
         return path
 
 
-def new_job(
-    desk: Desk, kind: str, states: list[Path], agents: list[dict], runs: int, tag: str = ""
-) -> Path:
+def new_job(desk: Desk, kind: str, states: list[Path], agents: list[dict], runs: int) -> Path:
     problems = freeze.check(desk.experiment)
     if problems:
         raise ValueError(f"the freeze check fails: {'; '.join(problems)}")
-    name = f"st-{kind}{tag}"
+    name = f"st-{kind}"
     if (desk.home / f"{name}.json").exists() or (desk.home / "jobs" / name).exists():
         raise ValueError(f"the job {name} exists already")
     return write_job(desk.home, name, states, agents, runs=runs, at_once=AT_ONCE)
@@ -143,44 +144,72 @@ def pool_kind(desk: Desk, task: str) -> str:
     return f"pool-{task}"
 
 
-def rows_of(desk: Desk, kind: str, ended: bool) -> list[dict]:
-    paths = desk.jobs(kind)
-    running = [path.stem for path in paths if not job_ended(path)]
-    if running and not ended:
-        raise ValueError(f"not finished: {', '.join(running)} (--ended when it is dead)")
-    return [row for path in paths for row in job_rows(path)]
+def ended_rows(path: Path, dead: Dead) -> list[dict]:
+    if not job_ended(path) and path.stem not in dead:
+        raise ValueError(f"not finished: {path.stem} (--ended {path.stem} when it is dead)")
+    return job_rows(path)
 
 
-def write_again(desk: Desk, kind: str, ended: bool) -> list[Path]:
-    if AGAIN in kind:
-        raise ValueError(f"{kind} is a retry, a lost run runs again only once")
-    if len(desk.jobs(kind)) > 1:
-        raise ValueError(f"the lost runs of {kind} ran again once already")
-    first = json.loads(desk.job(kind).read_text(encoding="utf-8"))
+def check_dead(desk: Desk, dead: Dead) -> None:
+    for name in sorted(dead):
+        if not (desk.home / f"{name}.json").exists():
+            raise ValueError(f"--ended {name}: there is no such job file")
+        if not (desk.home / "jobs" / name).is_dir():
+            raise ValueError(f"--ended {name}: this job never started, start it")
+
+
+def rows_of(desk: Desk, kind: str, dead: Dead) -> list[dict]:
+    return [row for path in desk.jobs(kind) for row in ended_rows(path, dead)]
+
+
+def retry_groups(desk: Desk, kind: str, dead: Dead) -> dict[Path, tuple[list[Path], dict, int]]:
+    path = desk.job(kind)
+    first = json.loads(path.read_text(encoding="utf-8"))
     places = {Path(task["path"]).name: Path(task["path"]) for task in first["tasks"]}
     lost: dict[tuple[str, str], int] = defaultdict(int)
-    for row in rows_of(desk, kind, ended):
+    for row in ended_rows(path, dead):
         lost[row["state"], row["move"]] += not row["graded"]
     groups: dict[tuple[str, int], list[Path]] = defaultdict(list)
     for (state, move), count in sorted(lost.items()):
         if count:
             groups["fresh" if move in ("clear", "restart") else move, count].append(places[state])
-    paths = []
+    special = {"pool": pool_agent(), AS_IT_IS: {"name": "nop"}}
+    jobs = {}
     for (move, count), states in sorted(groups.items()):
-        special = {"pool": pool_agent(), AS_IT_IS: {"name": "nop"}}
         agent = special.get(move) or move_agents(MODEL, STEPS_MAX, (move,))[0]
-        tag = f"{AGAIN}{move.replace(' ', '-')}-n{count}"
-        paths.append(new_job(desk, kind, states, [agent], count, tag))
-    return paths
+        name = f"{kind}{AGAIN}{move.replace(' ', '-')}-n{count}"
+        jobs[desk.job(name)] = states, agent, count
+    strange = set(desk.jobs(kind)[1:]) - set(jobs)
+    if strange:
+        raise ValueError(f"{kind} has a retry job that fits no lost run: {sorted(strange)[0].name}")
+    return jobs
+
+
+def missing_retries(desk: Desk, kind: str, dead: Dead) -> list[str]:
+    return [path.stem for path in retry_groups(desk, kind, dead) if not path.exists()]
+
+
+def write_again(desk: Desk, kind: str, dead: Dead) -> list[Path]:
+    if AGAIN in kind:
+        raise ValueError(f"{kind} is a retry, a lost run runs again only once")
+    desk.jobs(kind)
+    groups = retry_groups(desk, kind, dead)
+    fresh = [path for path in groups if not path.exists()]
+    if groups and not fresh:
+        raise ValueError(f"the lost runs of {kind} ran again once already")
+    for path in fresh:
+        states, agent, count = groups[path]
+        new_job(desk, path.stem.removeprefix("st-"), states, [agent], count)
+    return fresh
 
 
 def run_name(trial: str) -> str:
     return trial.lower().replace("__", "-")
 
 
-def read_pool(desk: Desk, kind: str, ended: bool) -> list[tuple[Path, dict, dict]]:
+def read_pool(desk: Desk, kind: str, dead: Dead) -> list[tuple[Path, dict, dict]]:
     jobs, trials = desk.home / "jobs", []
-    for row in rows_of(desk, kind, ended):
+    for row in rows_of(desk, kind, dead):
         if row["trial"] is None:
             continue
         path = jobs / row["job"] / row["trial"]
@@ -210,20 +239,38 @@ def usable(row: dict, record: dict) -> bool:
     return good
 
 
-def draw(desk: Desk, task: str, ended: bool) -> dict:
+def clear_states(desk: Desk, task: str, chosen: list[tuple[str, int]]) -> None:
+    form = re.compile(rf"{re.escape(task)}-(?:[a-z0-9]+-s[0-9]+|[a-z0-9]+-final)")
+    wanted = {f"{task}-{trial.rsplit('__', 1)[-1].lower()}-s{step}" for trial, step in chosen}
+    wanted |= {f"{task}-origin-s0"} if chosen else set()
+    for folder in (desk.states, desk.finals):
+        entries = sorted(folder.iterdir()) if folder.is_dir() else []
+        found = [entry for entry in entries if form.fullmatch(entry.name)]
+        strange = [entry.name for entry in found if entry.name not in wanted]
+        if strange and folder == desk.states:
+            raise ValueError(f"an earlier draw of {task} chose another moment: {strange[0]}")
+        for entry in found:
+            print(f"{entry.name}: left by an interrupted draw, made again", file=sys.stderr)
+            shutil.rmtree(entry)
+
+
+def draw(desk: Desk, task: str, dead: Dead) -> dict:
     count = desk.read("tasks")["moments_per_task"]
     if (desk.work / f"draw-{task}.json").exists():
         raise ValueError(f"the moments of {task} are drawn already")
     kind = pool_kind(desk, task)
-    lost = [row for row in rows_of(desk, kind, ended) if not row["graded"]]
-    if lost and len(desk.jobs(kind)) == 1:
-        raise ValueError(f"{len(lost)} lost runs of {kind} must run again before the draw")
-    pool = read_pool(desk, kind, ended)
+    missing = missing_retries(desk, kind, dead)
+    if missing:
+        raise ValueError(f"lost runs of {kind} must run again before the draw: {missing[0]}")
+    pool = read_pool(desk, kind, dead)
     good = [(path, record) for path, row, record in pool if usable(row, record)]
     enough = len(good) >= count
     chosen = random.Random(f"{SEED}/{task}").sample(good, count) if enough else []
     finals = [path for path, row, record in pool if usable(row, record) and record["final_image"]]
     first = finals[0] if finals and enough else None
+    for path, record in chosen:
+        read_moment(path, desk.task(task), record["kept_step"])
+    clear_states(desk, task, [(path.name, record["kept_step"]) for path, record in chosen])
     moments, keep = [], set()
     for path, record in chosen:
         state = write_state(path, desk.task(task), record["kept_step"], desk.states)
@@ -271,7 +318,8 @@ def own_images(desk: Desk) -> list[str]:
         drawn = json.loads(path.read_text(encoding="utf-8"))
         kept |= {moment["image"] for moment in drawn["moments"]}
         kept |= {drawn["final"]["image"]} if drawn["final"] else set()
-        pool = read_pool(desk, f"pool-{drawn['task']}", True)
+        kind = f"pool-{drawn['task']}"
+        pool = read_pool(desk, kind, frozenset(job.stem for job in desk.jobs(kind)))
         own = {name for trial, _, record in pool for name in possible_images(trial, record)}
         for name in drawn["remove"]:
             if not IMAGE.fullmatch(name) or name not in own:
@@ -328,9 +376,14 @@ def size_gate(sizes: dict[str, int], base: str, images: list[str]) -> tuple[str,
     return (PASS if good else FAIL), f"largest {extra[largest] / 1e6:.0f} MB: {largest}"
 
 
-def token_gate(rows: list[dict], task: str) -> tuple[str, str]:
+def token_gate(desk: Desk, rows: list[dict], task: str) -> tuple[str, str]:
     keep = [row for row in rows if row["task"] == task and row["move"] == "keep"]
-    failed = [row["trial"] for row in keep if row["token_check_failed"]]
+    failed = []
+    for row in keep:
+        text = (desk.states / row["state"] / "environment" / START_FILE).read_text(encoding="utf-8")
+        wanted, seen = json.loads(text)["next_input_tokens"], row["first_input_tokens"]
+        if row["token_check_failed"] or seen not in (None, wanted):
+            failed.append(f"{row['trial']} of {row['job']}")
     if failed:
         return FAIL, f"wrong number of tokens in {', '.join(failed)}"
     asked = [row for row in keep if row["graded"]]
@@ -345,11 +398,11 @@ def read_sizes(path: Path) -> dict[str, int]:
     return sizes
 
 
-def gates(desk: Desk, sizes: Path, ended: bool) -> dict:
+def gates(desk: Desk, sizes: Path, dead: Dead) -> dict:
     measured = read_sizes(sizes)
-    finals = [row for kind in desk.final_kinds() for row in rows_of(desk, kind, ended)]
+    finals = [row for kind in desk.final_kinds() for row in rows_of(desk, kind, dead)]
     batches = [kind for kind in ("a", "b") if desk.job(kind).exists()]
-    batch = [row for kind in batches for row in rows_of(desk, kind, ended)]
+    batch = [row for kind in batches for row in rows_of(desk, kind, dead)]
     table: dict[str, dict] = {}
     for task, drawn in draws(desk).items():
         if drawn["leaves"]:
@@ -359,9 +412,12 @@ def gates(desk: Desk, sizes: Path, ended: bool) -> dict:
         found = {
             "final_state": final_gate(finals, drawn["final"]),
             "stored_state": size_gate(measured, base_image(desk, task), images),
-            "tokens": token_gate(batch, task),
+            "tokens": token_gate(desk, batch, task),
         }
         failed = [name for name in GATES if found[name][0] == FAIL]
+        if found["tokens"][0] == FAIL:
+            text = f"{task} fails the token gate after batch {' and '.join(batches)}"
+            print(f"{text}; no automatic replacement after batch a", file=sys.stderr)
         table[task] = {name: list(value) for name, value in found.items()}
         table[task]["leaves"] = f"gate failed: {', '.join(failed)}" if failed else ""
     desk.write("gates", table, again=True)
@@ -421,21 +477,27 @@ def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
     return new_job(desk, "a", moved + starts, agents, RUNS)
 
 
-def export(desk: Desk, kind: str, ended: bool, names: tuple[str, ...]) -> Path:
+def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:
     pools = [path.stem.removeprefix("st-") for path in sorted(desk.home.glob("st-pool-*.json"))]
     pools = [name for name in pools if AGAIN not in name]
     kinds = {"pool": pools, "final": desk.final_kinds()}.get(kind, [kind])
-    rows = [row for part in kinds for row in rows_of(desk, part, ended)]
+    rows = []
     for part in kinds:
-        lost = sum(not row["graded"] for row in rows if row["job"] == f"st-{part}")
-        if lost and len(desk.jobs(part)) == 1:
-            print(f"{part}: {lost} lost runs did not run again yet", file=sys.stderr)
+        for path in desk.jobs(part):
+            if AGAIN in path.stem and not (desk.home / "jobs" / path.stem).exists():
+                print(f"{path.stem} did not start yet: its runs are not here", file=sys.stderr)
+                continue
+            rows += ended_rows(path, dead)
     refuse_free_text(rows)
     text = "".join(json.dumps(row) + "\n" for row in rows)
     refuse_private(text, (Path.home().name, *names))
+    for part in kinds:
+        missing = missing_retries(desk, part, dead)
+        if missing:
+            raise ValueError(f"lost runs did not run again: use again {part} ({missing[0]})")
     path = desk.work / f"export-{kind}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    write_whole(path, text)
+    write_whole(path.with_name(f"{path.name}.done"), f"{len(rows)}\n")
     return path
 
 
@@ -457,14 +519,18 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
     actions: dict[str, Callable[[], int]] = {
         "tasks": tasks,
         "pool": pool,
-        "again": lambda: show([str(path) for path in write_again(desk, args.kind, args.ended)]),
-        "draw": lambda: show(draw(desk, args.task, args.ended)),
+        "again": lambda: show(
+            [str(path) for path in write_again(desk, args.kind, frozenset(args.ended))]
+        ),
+        "draw": lambda: show(draw(desk, args.task, frozenset(args.ended))),
         "final": lambda: show(write_finals(desk)),
-        "gates": lambda: show(gates(desk, args.sizes, args.ended)),
+        "gates": lambda: show(gates(desk, args.sizes, frozenset(args.ended))),
         "batch": lambda: show(write_batch(desk, args.batch, args.fewer)),
-        "export": lambda: show(export(desk, args.kind, args.ended, tuple(args.forbid))),
+        "export": lambda: show(export(desk, args.kind, frozenset(args.ended), tuple(args.forbid))),
         "remove": lambda: int(remove_images(desk, args.really) > 0),
     }
+    if "ended" in args:
+        check_dead(desk, frozenset(args.ended))
     return actions[args.command]()
 
 
@@ -491,7 +557,8 @@ def parser() -> argparse.ArgumentParser:
     rows.add_argument("kind", choices=("pool", "final", "a", "b"))
     rows.add_argument("--forbid", nargs="+", default=[], help="more names that must not occur")
     for command in (again, one, gate, rows):
-        command.add_argument("--ended", action="store_true", help="the job is dead, count it")
+        text = "names of dead jobs (st-...): count the trials that they finished"
+        command.add_argument("--ended", nargs="+", default=[], metavar="JOB", help=text)
     remove = commands.add_parser("remove", help="print the images that are not used")
     remove.add_argument("--really", action="store_true", help="remove them")
     return top

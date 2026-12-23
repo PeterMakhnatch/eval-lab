@@ -13,12 +13,16 @@ TOKEN_PROBLEM = "the restored chat has"
 AS_IT_IS = "as it is"
 PRIVATE = (
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
-    re.compile(r"/(?:Users|home|root)\b"),
-    re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|hf|xox[a-z]|glpat)[-_][A-Za-z0-9_-]{8,}"),
-    re.compile(r"\b(?:AKIA|ASIA|AIza)[A-Za-z0-9_-]{12,}"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}"),
+    re.compile(r"[/\\](?:Users|home|root)(?![A-Za-z0-9])", re.IGNORECASE),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:sk|pk|rk|ghp|gho|ghs|github_pat|hf|xox[a-z]|glpat)[-_][A-Za-z0-9_-]{8,}"
+    ),
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA|AIza)[A-Za-z0-9_-]{12,}"),
+    re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{10,}"),
     re.compile(r"[A-Za-z0-9+/_]{40,}"),
 )
+EXCEPTION_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
+VERIFIER_LOGS = ("test-stdout.txt", "test-stderr.txt")
 
 
 def read_text(path: Path) -> str | None:
@@ -33,8 +37,16 @@ def refuse_private(text: str, names: tuple[str, ...]) -> None:
         if pattern.search(text):
             raise ValueError(f"private text in the export, pattern {pattern.pattern[:24]!r}")
     for name in names:
-        if len(name) >= 3 and re.search(rf"\b{re.escape(name)}\b", text, re.IGNORECASE):
+        whole = rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])"
+        if len(name) >= 3 and re.search(whole, text, re.IGNORECASE):
             raise ValueError("private text in the export: a user name")
+
+
+def refuse_free_text(rows: list[dict]) -> None:
+    for row in rows:
+        kind = row["exception_type"]
+        if kind is not None and not EXCEPTION_TYPE.fullmatch(kind):
+            raise ValueError(f"{row['job']}/{row['trial']}: the exception type is not a plain name")
 
 
 def move_of(state: str, agent: Any) -> str:
@@ -63,7 +75,9 @@ def run_row(job: str, attempt: int, folder: Path | None, state: str, move: str) 
     if folder is not None:
         notes = read_text(folder / "agent" / RECORD_FILE)
         result, record = parse(read_text(folder / "result.json")), parse(notes)
-        disk = has_disk_sign(notes, read_text(folder / "verifier" / "test-stdout.txt"))
+        disk = has_disk_sign(
+            notes, *(read_text(folder / "verifier" / log) for log in VERIFIER_LOGS)
+        )
     reason = reason_of(result, disk)
     when, steps = moment(dig(result, "started_at")), dig(record, "steps")
     calls = dig(record, "calls")
@@ -106,9 +120,9 @@ def job_rows(path: Path) -> list[dict]:
     name, folder = job["job_name"], Path(job["jobs_dir"]) / job["job_name"]
     attempt, cells = 2 if "-again-" in name else 1, expected_cells(job)
     found: dict[tuple[str, str], list[dict]] = {cell: [] for cell in cells}
-    folders = (
-        sorted(entry for entry in folder.iterdir() if entry.is_dir()) if folder.is_dir() else []
-    )
+    paths = {Path(task["path"]).resolve() for task in job["tasks"]}
+    entries = sorted(folder.iterdir()) if folder.is_dir() else []
+    folders = [entry for entry in entries if entry.is_dir() and not entry.is_symlink()]
     assert len(folders) <= TRIALS_MAX
     for trial in folders:
         config = parse(read_text(trial / "config.json"))
@@ -120,7 +134,7 @@ def job_rows(path: Path) -> list[dict]:
             continue
         state = Path(place).name
         cell = (state, move_of(state, dig(config, "agent")))
-        if cell not in found:
+        if cell not in found or Path(place).resolve() not in paths:
             raise ValueError(f"{name}/{trial.name} belongs to no run of the job file")
         found[cell].append(run_row(name, attempt, trial, *cell))
     rows = []

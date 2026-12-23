@@ -13,7 +13,9 @@ IN_BAND_ENOUGH, IN_BAND_GO = 8, 5
 TASKS_MAX = 100
 DISK_SIGNS = (
     "no space left on device",
-    "enough free space",
+    "enospc",
+    "not enough free space",
+    "don't have enough free space",
     "invalid signature",
     "disk quota exceeded",
 )
@@ -78,14 +80,15 @@ def parse(text: str | None) -> Any:
         return None
 
 
-def has_disk_sign(record_text: str | None, verifier_text: str | None) -> bool:
+def has_disk_sign(record_text: str | None, *verifier_texts: str | None) -> bool:
     record = parse(record_text)
     steps = dig(record, "steps")
     if isinstance(steps, list):
         seen = [str(dig(step, "observation") or "") for step in steps]
     else:
         seen = [record_text or ""]
-    return any(sign in text.lower() for text in [*seen, verifier_text or ""] for sign in DISK_SIGNS)
+    texts = [text.lower() for text in (*seen, *verifier_texts) if text]
+    return any(sign in text for text in texts for sign in DISK_SIGNS)
 
 
 def reason_of(result: Any, disk: bool) -> str | None:
@@ -142,6 +145,21 @@ def next_job(tasks: tuple[str, ...], rows: list[dict]) -> Job | None:
     return None
 
 
+def check_rows(rows: list[dict]) -> None:
+    seen = set()
+    for row in rows:
+        place, reason = f"{row['job']}/{row['trial']}", row["unmeasured_reason"]
+        if row["trial"] is not None and place in seen:
+            raise ValueError(f"the run {place} is listed twice")
+        seen.add(place)
+        if row["graded"] != (reason is None) or reason not in (None, *REASONS):
+            raise ValueError(f"the run {place} has a grade that its reason does not allow")
+        if row["graded"] and row["exception_type"] is not None:
+            raise ValueError(f"the run {place} is graded and has an exception")
+        if row["graded"] and number(row["reward"]) is None:
+            raise ValueError(f"the run {place} is graded without a reward")
+
+
 def read_screen(allowlist: str, ledger: str) -> tuple[tuple[str, ...], list[dict]]:
     listing = parse(allowlist)
     order = dig(listing, "screen_order")
@@ -151,12 +169,9 @@ def read_screen(allowlist: str, ledger: str) -> tuple[tuple[str, ...], list[dict
         raise ValueError(f"the allowlist repeats a task or has other waves than {WAVE_SIZE}")
     rows = [parse(line) for line in ledger.splitlines()]
     for row in rows:
-        good = isinstance(row, dict) and tuple(row) == ROW_KEYS and row["task"] in order
-        reason = row["unmeasured_reason"] if good else None
-        if not good or row["graded"] != (reason is None) or reason not in (None, *REASONS):
+        if not isinstance(row, dict) or tuple(row) != ROW_KEYS or row["task"] not in order:
             raise ValueError("the screen ledger has a line that the screen tool did not write")
-        if row["graded"] and number(row["reward"]) is None:
-            raise ValueError("the screen ledger has a graded run without a reward")
+    check_rows(rows)
     return tuple(order), rows
 
 

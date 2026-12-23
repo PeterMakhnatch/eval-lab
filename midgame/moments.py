@@ -2,6 +2,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from midgame.runs import check_rows
 from midgame.verdict import MOVES, Counts, count, mean, read_rows
 
 GRADED_MIN = 6
@@ -89,6 +90,8 @@ def load_moments(data: Path, batches: str = "ab") -> tuple[Design, list[Moment]]
         batch: read_rows(data / f"export-{batch}.jsonl") if batch in batches else []
         for batch in "ab"
     }
+    for batch in "ab":
+        check_rows(rows[batch])
     return design, build_moments(design, rows["a"], rows["b"])
 
 

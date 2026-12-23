@@ -10,7 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from midgame import freeze
-from midgame.export import AS_IT_IS, job_ended, job_rows, refuse_private
+from midgame.export import (
+    AS_IT_IS,
+    job_ended,
+    job_rows,
+    read_text,
+    refuse_free_text,
+    refuse_private,
+)
 from midgame.play import RECORD_FILE
 from midgame.points import (
     IMAGE_LINE,
@@ -20,7 +27,7 @@ from midgame.points import (
     write_origin,
     write_state,
 )
-from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, read_screen
+from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, parse, read_screen
 
 SEED = "midgame-supervisor-test-1"
 MODEL = "claude-haiku-5-5"
@@ -32,6 +39,9 @@ STATE_BYTES_MAX = 300_000_000
 DOCKER_TIMEOUT_SEC = 180
 IMAGE = re.compile(r"midgame/([a-z0-9._-]+):(step-[0-9]+|final)")
 PASS, FAIL, UNMEASURED = "pass", "fail", "unmeasured"
+AGAIN = "-again-"
+FINAL_JOBS_MAX = 30
+RECORD_KEYS = {"steps", "calls", "kept_step", "kept_image", "final_image", "image_problems"}
 GATES = ("final_state", "stored_state", "tokens")
 
 
@@ -62,7 +72,11 @@ class Desk:
         first = self.job(kind)
         if not first.exists():
             raise ValueError(f"the job file {first.name} does not exist")
-        return [first, *sorted(self.home.glob(f"st-{kind}-again-*.json"))]
+        return [first, *sorted(self.home.glob(f"st-{kind}{AGAIN}*.json"))]
+
+    def final_kinds(self) -> list[str]:
+        kinds = ["final", *(f"final-{number}" for number in range(2, FINAL_JOBS_MAX + 1))]
+        return [kind for kind in kinds if self.job(kind).exists()]
 
     def read(self, name: str) -> dict:
         path = self.work / f"{name}.json"
@@ -138,6 +152,8 @@ def rows_of(desk: Desk, kind: str, ended: bool) -> list[dict]:
 
 
 def write_again(desk: Desk, kind: str, ended: bool) -> list[Path]:
+    if AGAIN in kind:
+        raise ValueError(f"{kind} is a retry, a lost run runs again only once")
     if len(desk.jobs(kind)) > 1:
         raise ValueError(f"the lost runs of {kind} ran again once already")
     first = json.loads(desk.job(kind).read_text(encoding="utf-8"))
@@ -153,7 +169,7 @@ def write_again(desk: Desk, kind: str, ended: bool) -> list[Path]:
     for (move, count), states in sorted(groups.items()):
         special = {"pool": pool_agent(), AS_IT_IS: {"name": "nop"}}
         agent = special.get(move) or move_agents(MODEL, STEPS_MAX, (move,))[0]
-        tag = f"-again-{move.replace(' ', '-')}-n{count}"
+        tag = f"{AGAIN}{move.replace(' ', '-')}-n{count}"
         paths.append(new_job(desk, kind, states, [agent], count, tag))
     return paths
 
@@ -162,13 +178,19 @@ def run_name(trial: str) -> str:
     return trial.lower().replace("__", "-")
 
 
-def read_pool(desk: Desk, task: str, ended: bool) -> list[tuple[Path, dict, dict]]:
+def read_pool(desk: Desk, kind: str, ended: bool) -> list[tuple[Path, dict, dict]]:
     jobs, trials = desk.home / "jobs", []
-    for row in rows_of(desk, pool_kind(desk, task), ended):
-        path = None if row["trial"] is None else jobs / row["job"] / row["trial"]
-        if path is not None and (path / "agent" / RECORD_FILE).exists():
-            record = json.loads((path / "agent" / RECORD_FILE).read_text(encoding="utf-8"))
+    for row in rows_of(desk, kind, ended):
+        if row["trial"] is None:
+            continue
+        path = jobs / row["job"] / row["trial"]
+        record = parse(read_text(path / "agent" / RECORD_FILE))
+        if isinstance(record, dict) and set(record) >= RECORD_KEYS:
             trials.append((path, row, record))
+            continue
+        state = "graded" if row["graded"] else f"unmeasured: {row['unmeasured_reason']}"
+        text = f"{path.name} ({state}) has no readable record: no moment, its images stay"
+        print(text, file=sys.stderr)
     return sorted(trials, key=lambda item: item[0].name)
 
 
@@ -192,7 +214,11 @@ def draw(desk: Desk, task: str, ended: bool) -> dict:
     count = desk.read("tasks")["moments_per_task"]
     if (desk.work / f"draw-{task}.json").exists():
         raise ValueError(f"the moments of {task} are drawn already")
-    pool = read_pool(desk, task, ended)
+    kind = pool_kind(desk, task)
+    lost = [row for row in rows_of(desk, kind, ended) if not row["graded"]]
+    if lost and len(desk.jobs(kind)) == 1:
+        raise ValueError(f"{len(lost)} lost runs of {kind} must run again before the draw")
+    pool = read_pool(desk, kind, ended)
     good = [(path, record) for path, row, record in pool if usable(row, record)]
     enough = len(good) >= count
     chosen = random.Random(f"{SEED}/{task}").sample(good, count) if enough else []
@@ -245,15 +271,10 @@ def own_images(desk: Desk) -> list[str]:
         drawn = json.loads(path.read_text(encoding="utf-8"))
         kept |= {moment["image"] for moment in drawn["moments"]}
         kept |= {drawn["final"]["image"]} if drawn["final"] else set()
-        runs = {
-            run_name(trial.name)
-            for job in desk.jobs(f"pool-{drawn['task']}")
-            for trial in (desk.home / "jobs" / job.stem).iterdir()
-            if trial.is_dir()
-        }
+        pool = read_pool(desk, f"pool-{drawn['task']}", True)
+        own = {name for trial, _, record in pool for name in possible_images(trial, record)}
         for name in drawn["remove"]:
-            found = IMAGE.fullmatch(name)
-            if not found or found[1] not in runs:
+            if not IMAGE.fullmatch(name) or name not in own:
                 raise ValueError(f"{name} belongs to no pool run of {drawn['task']}")
             names.append(name)
     if kept & set(names):
@@ -326,8 +347,9 @@ def read_sizes(path: Path) -> dict[str, int]:
 
 def gates(desk: Desk, sizes: Path, ended: bool) -> dict:
     measured = read_sizes(sizes)
-    finals = rows_of(desk, "final", ended) if desk.job("final").exists() else []
-    batch = rows_of(desk, "a", ended) if desk.job("a").exists() else []
+    finals = [row for kind in desk.final_kinds() for row in rows_of(desk, kind, ended)]
+    batches = [kind for kind in ("a", "b") if desk.job(kind).exists()]
+    batch = [row for kind in batches for row in rows_of(desk, kind, ended)]
     table: dict[str, dict] = {}
     for task, drawn in draws(desk).items():
         if drawn["leaves"]:
@@ -347,13 +369,36 @@ def gates(desk: Desk, sizes: Path, ended: bool) -> dict:
 
 
 def write_finals(desk: Desk) -> Path:
-    finals = [drawn["final"]["state"] for drawn in draws(desk).values() if drawn["final"]]
+    kinds = desk.final_kinds()
+    jobs = [json.loads(desk.job(kind).read_text(encoding="utf-8")) for kind in kinds]
+    played = {Path(task["path"]).name for job in jobs for task in job["tasks"]}
+    states = [drawn["final"]["state"] for drawn in draws(desk).values() if drawn["final"]]
+    finals = [desk.finals / name for name in states if name not in played]
     if not finals:
-        raise ValueError("no task has a final state")
-    return new_job(desk, "final", [desk.finals / name for name in finals], [{"name": "nop"}], 1)
+        raise ValueError("no task has a final state without a replay job")
+    assert len(kinds) < FINAL_JOBS_MAX
+    kind = f"final-{len(kinds) + 1}" if kinds else "final"
+    return new_job(desk, kind, finals, [{"name": "nop"}], 1)
 
 
-def write_batch(desk: Desk, batch: str) -> Path:
+def check_design(desk: Desk, table: dict, fewer: bool) -> None:
+    chosen = desk.read("tasks")
+    if not set(chosen["tasks"]) <= set(table):
+        raise ValueError("gates.json does not have each test task, make it again")
+    leaving = [task for task in chosen["tasks"] if table[task]["leaves"]]
+    stay, size = len(chosen["tasks"]) - len(leaving), chosen["design_tasks"]
+    if stay == size:
+        return
+    text = f"{stay} of {size} test tasks stay, {', '.join(leaving) or 'no task'} leaves"
+    spare = set(chosen["in_band"]) - set(chosen["tasks"]) - set(chosen["without"])
+    if spare:
+        raise ValueError(f"{text}: replace with tasks --without, {len(spare)} in band are left")
+    if not fewer:
+        raise ValueError(f"{text} and no task in band is left: --fewer goes on")
+    print(f"FEWER TASKS: {text}")
+
+
+def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
     assert batch in ("a", "b")
     agents = move_agents(MODEL, STEPS_MAX, ("keep", "fresh"))
     if batch == "b":
@@ -361,6 +406,7 @@ def write_batch(desk: Desk, batch: str) -> Path:
         assert first["agents"] == agents and first["n_samples"] == RUNS
         return new_job(desk, "b", [Path(task["path"]) for task in first["tasks"]], agents, RUNS)
     table, moved, starts = desk.read("gates"), [], []
+    check_design(desk, table, fewer)
     for task, drawn in draws(desk).items():
         if table[task]["leaves"]:
             print(f"{task} leaves the test: {table[task]['leaves']}")
@@ -377,8 +423,14 @@ def write_batch(desk: Desk, batch: str) -> Path:
 
 def export(desk: Desk, kind: str, ended: bool, names: tuple[str, ...]) -> Path:
     pools = [path.stem.removeprefix("st-") for path in sorted(desk.home.glob("st-pool-*.json"))]
-    kinds = [name for name in pools if "-again-" not in name] if kind == "pool" else [kind]
+    pools = [name for name in pools if AGAIN not in name]
+    kinds = {"pool": pools, "final": desk.final_kinds()}.get(kind, [kind])
     rows = [row for part in kinds for row in rows_of(desk, part, ended)]
+    for part in kinds:
+        lost = sum(not row["graded"] for row in rows if row["job"] == f"st-{part}")
+        if lost and len(desk.jobs(part)) == 1:
+            print(f"{part}: {lost} lost runs did not run again yet", file=sys.stderr)
+    refuse_free_text(rows)
     text = "".join(json.dumps(row) + "\n" for row in rows)
     refuse_private(text, (Path.home().name, *names))
     path = desk.work / f"export-{kind}.jsonl"
@@ -409,7 +461,7 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
         "draw": lambda: show(draw(desk, args.task, args.ended)),
         "final": lambda: show(write_finals(desk)),
         "gates": lambda: show(gates(desk, args.sizes, args.ended)),
-        "batch": lambda: show(write_batch(desk, args.batch)),
+        "batch": lambda: show(write_batch(desk, args.batch, args.fewer)),
         "export": lambda: show(export(desk, args.kind, args.ended, tuple(args.forbid))),
         "remove": lambda: int(remove_images(desk, args.really) > 0),
     }
@@ -426,13 +478,15 @@ def parser() -> argparse.ArgumentParser:
     tasks.add_argument("--without", nargs="+", default=[], help="tasks that left the test")
     commands.add_parser("pool", help="write the pool job of 1 task").add_argument("task")
     again = commands.add_parser("again", help="write the jobs that run the lost runs again once")
-    again.add_argument("kind", help="pool-TASK, final, a or b")
+    again.add_argument("kind", help="pool-TASK, final, final-2, a or b")
     one = commands.add_parser("draw", help="draw the moments of 1 task and write its states")
     one.add_argument("task")
     commands.add_parser("final", help="write the job that grades the final states again")
     gate = commands.add_parser("gates", help="write gates.json")
     gate.add_argument("--sizes", type=Path, required=True, help="docker image inspect output")
-    commands.add_parser("batch").add_argument("batch", choices=("a", "b"))
+    batch = commands.add_parser("batch", help="write the job of batch a or b")
+    batch.add_argument("batch", choices=("a", "b"))
+    batch.add_argument("--fewer", action="store_true", help="go on when no task in band is left")
     rows = commands.add_parser("export", help="write 1 line for each run, without chat text")
     rows.add_argument("kind", choices=("pool", "final", "a", "b"))
     rows.add_argument("--forbid", nargs="+", default=[], help="more names that must not occur")

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from midgame.moments import Design, Moment, load_moments, read_design
-from midgame.runs import IN_BAND_GO, in_band, next_job, read_screen
+from midgame.runs import IN_BAND_GO, check_rows, in_band, next_job, read_screen
 from midgame.supervise import MODELS, RATES_TAG
 from midgame.verdict import (
     DRAWS,
@@ -284,6 +284,7 @@ def report(args: argparse.Namespace) -> None:
     rules = rule_picks(read_histories(args.states, [moment.name for moment in moments]))
     exports = [args.data / f"export-{kind}.jsonl" for kind in ("pool", "final", "a", "b")]
     runs = [row for path in [*exports, *args.more_runs] for row in read_rows(path)]
+    check_rows([*screen[1], *runs])
     for task, why in design.leaves.items():
         print(f"{task} leaves the test: {why}")
     print(f"validity gates: {len({m.task for m in moments})} tasks stay, {len(moments)} moments")

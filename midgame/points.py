@@ -65,6 +65,8 @@ def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
     assert record["first_step"] == 0, "a state comes from a run with its full history"
     assert 0 <= step <= len(record["steps"]), f"{trial.name} has no step {step}"
     image = step_image(trial.name, record, step)
+    if 1 <= step < len(record["calls"]) and record["calls"][step]["input_tokens"] <= 0:
+        raise ValueError(f"{trial.name} has no input tokens for the request after step {step}")
     state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
     shutil.copytree(task, state)
     set_image(task, state, image)

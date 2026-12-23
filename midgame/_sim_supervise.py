@@ -223,6 +223,23 @@ def check_rates(bench: Bench) -> None:
         bench.result.require("supervise.rates", "only_the_line_is_added", good)
 
 
+def check_no_count(bench: Bench) -> None:
+    trial, step = bench.root / "task0__run0", bench.steps[0]
+    path = trial / "agent" / RECORD_FILE
+    saved = path.read_text()
+    record = json.loads(saved)
+    record["calls"][step]["input_tokens"] = 0
+    path.write_text(json.dumps(record))
+    out, refused = bench.root / "no-count", False
+    try:
+        points.write_state(trial, bench.root / "task0", step, out)
+    except ValueError as error:
+        refused = "has no input tokens" in str(error)
+    path.write_text(saved)
+    good = refused and not out.exists()
+    bench.result.require("supervise.state0", "a_moment_without_a_count_is_refused", good)
+
+
 def check_asked_rates(bench: Bench) -> None:
     names = [state.name for state in bench.states]
     unmeasured = bench.rng.choice(names)
@@ -264,6 +281,7 @@ def supervise_world(result: Result) -> None:
         check_rates(bench)
         problems, log = run_judges(bench, out)
         check_answers(bench, out, problems, log)
+        check_no_count(bench)
         check_asked_rates(bench)
         saved = set(bench.good)
         bench.attempts.clear()

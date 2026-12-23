@@ -125,6 +125,16 @@ def check_report(
     runs = len(truth) + len(ledger.read_text().splitlines())
     require("each_run_has_its_cost", f"for {runs} runs (limit" in text, (runs, text))
     require("the_second_entry_is_shown", "\nopus-rates " in text or not prompts, text)
+    path = data / "export-a.jsonl"
+    saved = path.read_text()
+    path.write_text(
+        saved + next(line for line in saved.splitlines(True) if '"trial": null' not in line)
+    )
+    code, text = decide(home, experiment, ledger)
+    require("a_run_listed_twice_is_refused", code == 1 and "listed twice" in text, text)
+    code, prompts = ask(*(str(home / "other") if word == words[2] else word for word in words))
+    require("no_base_rates_from_a_run_listed_twice", code == 1 and not prompts)
+    path.write_text(saved)
     path = home / "answers" / "opus" / f"{folders[0].name}.json"
     saved = path.read_text()
     path.write_text(json.dumps({**json.loads(saved), "model": "other"}))

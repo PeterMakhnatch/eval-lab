@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import random
 from pathlib import Path
+from unittest.mock import patch
 
 from . import rescue_grade as grade
 from .spec import TaskContent
@@ -63,11 +64,55 @@ def _probe(rng: random.Random) -> None:
     assert grade._diagnostic(0, "F" + "R" * (len(grade.PROBES) - 1))["accepted_noncanonical"] == ["empty_sha256_suffix"]
 
 
+def _acceptance_drift(seed: int) -> None:
+    rng = random.Random(seed)
+    task = grade.TASKS["service-id-partition"]
+    ids, unit = task.checks
+    assert (ids.name, unit.name) == ("ids", "unit")
+    good = (0, ".....\nRan 5 tests in 0.012s\n\nOK\n")
+    smoke = (0, ".\nRan 1 test in 0.001s\n\nOK\n")
+    rejected = (1, "FAIL: test_full_bursts (suite)\nRan 5 tests in 0.01s\n\nFAILED (failures=1)\n")
+    smoke_fail = (1, "ERROR: test_two_services (suite)\nRan 1 test in 0.01s\n\nFAILED (errors=1)\n")
+    faults = [
+        (good, smoke, True, True, False),
+        (rejected, smoke, False, True, True),
+        (rejected, smoke_fail, False, False, False),
+        (rejected, (124, ""), None, None, None),
+        (rejected, (125, ""), None, None, None),
+        ((-1, ""), smoke, None, True, None),
+        ((0, good[1] * 2), smoke, None, True, None),
+        ((0, good[1].replace("5 tests", "2 tests")), smoke, None, True, None),
+        ((124, rejected[1]), smoke, None, True, None),
+    ]
+    rng.shuffle(faults)
+    for index, (hidden, visible, score, smoke_pass, drift) in enumerate(faults):
+        with patch.object(grade, "_run", side_effect=[hidden, visible]) as run:
+            result = grade.grade(task, {})
+        assert run.call_count == 2 and result["diagnostic"] is None
+        assert result["passed"] is score, (seed, index)
+        checks = result["checks"]
+        assert [row["check"] for row in checks] == ["ids", "unit"]
+        before = json.dumps(checks)
+        rng.shuffle(checks)
+        data = result["attribution"]
+        assert data == grade._attribution(checks) and data["smoke_pass"] is smoke_pass
+        assert data["acceptance_drift"] is drift, (seed, index)
+        assert json.dumps(sorted(checks, key=lambda row: row["check"])) == before
+        assert data["failed_tests"].get("ids") == (["test_full_bursts"] if hidden == rejected else None)
+        assert data["failed_tests"].get("unit") == (["test_two_services"] if visible == smoke_fail else None)
+        assert data["timeout"] == [row["check"] for row in checks if row["exit"] == 124]
+        assert data["unmeasured"] == [row["check"] for row in checks if row["status"] == "unmeasured"]
+        missing = [row["check"] for row in checks if row["exit"] in (-1, 125) or hidden[1] == good[1] * 2
+                   and row["check"] == "ids"]
+        assert data["missing_or_ambiguous_summary"] == missing, (seed, index)
+
+
 def simulate(root: Path) -> None:
     assert len(grade.TASKS) == len(grade.NAMES) == 6
     for seed in SEEDS:
         rng = random.Random(seed)
         _probe(rng)
+        _acceptance_drift(seed)
         for c in grade.TASKS.values():
             folder = root / str(seed) / c.name
             folder.mkdir(parents=True)

@@ -182,6 +182,27 @@ def _check(root: Path, c: TaskContent, check: Check) -> Result:
     return _result(check, tests, *_run(root, check.argv))
 
 
+def _attribution(checks: list[Result]) -> Result:
+    assert len(checks) <= 128
+    smoke = [item["status"] for item in checks if item["check"] == "unit"]
+    smoke_pass = smoke == ["pass"] if smoke in (["pass"], ["fail"]) else None
+    acceptance = [item["status"] for item in checks if item["check"] != "unit"]
+    drift = None
+    if smoke_pass is False:
+        drift = False
+    elif smoke_pass and acceptance:
+        if "fail" in acceptance:
+            drift = True
+        elif all(status == "pass" for status in acceptance):
+            drift = False
+    failures = {item["check"]: list(item["failed"]) for item in checks if item["status"] == "fail"}
+    unmeasured = [item for item in checks if item["status"] == "unmeasured"]
+    return dict(smoke_pass=smoke_pass, acceptance_drift=drift, failed_tests=failures,
+                timeout=[item["check"] for item in checks if item["status"] == "timeout"],
+                unmeasured=[item["check"] for item in unmeasured],
+                missing_or_ambiguous_summary=[item["check"] for item in unmeasured if item["count"] is None])
+
+
 def grade(c: TaskContent, patch: dict[str, str]) -> Result:
     if patch:
         _validate_files(c, patch)
@@ -204,6 +225,7 @@ def grade(c: TaskContent, patch: dict[str, str]) -> Result:
     statuses = {check["status"] for check in checks}
     passed = None if statuses - {"pass", "fail"} else statuses == {"pass"}
     return dict(task=c.name, image=IMAGE, checks=checks, passed=passed, diagnostic=diagnostic,
+                attribution=_attribution(checks),
                 patch=hashlib.sha256(json.dumps(patch, sort_keys=True).encode()).hexdigest())
 
 

@@ -308,20 +308,20 @@ def _parse_tasks(raw: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((API, QUEUE, *names)))
 
 
-def _options(args: Sequence[str]) -> tuple[tuple[int, ...], tuple[str, ...], bool]:
+def _options(args: Sequence[str]) -> tuple[tuple[int, ...], tuple[str, ...]]:
     rest = list(args)
     if "--fast" not in rest:
         if "--full" in rest:
             rest.remove("--full")
-        return _seeds(rest), tuple(SCENARIOS), False
+        return _seeds(rest), tuple(SCENARIOS)
     if rest[:1] == ["check"]:
         rest.pop(0)
     rest.remove("--fast")
     if not rest:
-        return FIXED_SEEDS[:1], (API, QUEUE), True
+        return FIXED_SEEDS[:1], (API, QUEUE)
     if len(rest) != 2 or rest[0] != "--tasks":
         raise ValueError(USAGE)
-    return FIXED_SEEDS[:1], _parse_tasks(rest[1]), True
+    return FIXED_SEEDS[:1], _parse_tasks(rest[1])
 
 
 def _guard(label: str, check: Callable[[], None]) -> list[dict[str, Any]]:
@@ -536,16 +536,12 @@ def _check_static(root: Path, out: Path, modes: Sequence[Future[None]]) -> list[
     return failures
 
 
-def _check_patching_platform(root: Path, fast: bool) -> list[dict[str, Any]]:
-    failures = check_platform(root, _guard)
-    if fast:
-        failures.extend(_check_unregistered_platform(root / "unregistered"))
-    return failures
+def _check_patching_platform(root: Path) -> list[dict[str, Any]]:
+    return [*check_platform(root, _guard), *_check_unregistered_platform(root / "unregistered")]
 
 
 def _run(
-    pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int],
-    tasks: Sequence[str] | None = None, fast: bool = False,
+    pool: ThreadPoolExecutor, root: Path, seeds: Sequence[int], tasks: Sequence[str] | None = None,
 ) -> Outcome:
     selected = tuple(SCENARIOS) if tasks is None else tuple(tasks)
     try:
@@ -565,19 +561,19 @@ def _run(
         failures.extend(found)
         faults += count
     assert all(future.done() for future in (*modes, *pending))
-    failures.extend(_check_patching_platform(root, fast))
+    failures.extend(_check_patching_platform(root))
     return failures, faults
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    seeds, tasks, fast = _options(list(sys.argv[1:] if argv is None else argv))
+    seeds, tasks = _options(list(sys.argv[1:] if argv is None else argv))
     workers = min(8, os.cpu_count() or 4)
     with (
         tempfile.TemporaryDirectory(prefix="rs-sim-") as raw,
         ThreadPoolExecutor(max_workers=workers) as pool,
     ):
         try:
-            failures, faults = _run(pool, Path(raw).resolve(), seeds, tasks, fast)
+            failures, faults = _run(pool, Path(raw).resolve(), seeds, tasks)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
     if not failures and faults == 0:

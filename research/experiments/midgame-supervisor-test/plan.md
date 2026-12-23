@@ -123,5 +123,7 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     When no criterion is met and 1 or more is unmeasured, the verdict is "none". Missing data never gives "go".
   - Stop criterion 4 with runs that have no token count: such a run is estimated at the highest known price of a run of the test. The criterion is
     "not met" only when the total with these estimates is under 80% of the limit, and "met" when the known costs alone are above the limit.
+  - Stop criterion 1, second part, with a tie (added at 2:52 PM ET, same day, still before any run on a new task): when 2 or more tasks have the
+    same largest gain, the second part is met when it is met for any of them.
   - "The first pool run" is the first by trial name in byte order among the pool runs that can give a moment.
   - An exception of any type makes a run unmeasured, an agent timeout included. The 742 earlier trials of this agent had 0 agent timeouts.

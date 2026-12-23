@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT)
 OWNED = "REPO_SUITES_OWNED_TMPDIR"
+WITH_ENVIRONMENT = ("-A", "-E", "-ww") if sys.platform == "darwin" else ("axeww",)
 MAX_JOBS = 64
 MAX_SECONDS = 24 * 3600
 TICK_SECONDS = 0.05
@@ -68,16 +69,21 @@ def _owned_folder(prefix: str) -> Iterator[Path]:
             _say(f"{folder.name}: could not be removed")
 
 
-def family(roots: Iterable[int]) -> dict[int, int]:
-    groups = {pid: pid for pid in roots}
-    if not groups:
-        return groups
+def _processes(options: Sequence[str], columns: str) -> list[str]:
     try:
-        listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], stdin=subprocess.DEVNULL, capture_output=True,
-                                 text=True, timeout=PS_SECONDS, check=True).stdout
-        rows = [[int(field) for field in line.split()] for line in listing.splitlines()]
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return groups
+        return subprocess.run(["ps", *options, "-o", columns], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                              errors="replace", timeout=PS_SECONDS, check=True).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def family(roots: Iterable[int], owned: Path | None = None) -> dict[int, int]:
+    groups = {pid: pid for pid in roots}
+    if owned is not None:
+        mark = f" {OWNED}={owned}/"
+        marked = [line.split(None, 2) for line in _processes(WITH_ENVIRONMENT, "pid=,pgid=,args=") if mark in line]
+        groups.update({int(pid): int(group) for pid, group, _ in marked})
+    rows = [[int(field) for field in line.split()] for line in _processes(("-A",), "pid=,ppid=,pgid=")] if groups else []
     for _ in rows:
         found = {pid: group for pid, parent, group in rows if parent in groups and pid not in groups}
         if not found:
@@ -94,10 +100,10 @@ def signal_groups(groups: Iterable[int], number: signal.Signals) -> None:
             os.killpg(group, number)
 
 
-def freeze(roots: Sequence[int]) -> list[int]:
+def freeze(roots: Sequence[int], owned: Path | None = None) -> list[int]:
     frozen: list[int] = []
     for _ in range(FREEZE_ROUNDS):
-        fresh = [group for group in dict.fromkeys(family(roots).values()) if group not in frozen]
+        fresh = [group for group in dict.fromkeys(family(roots, owned).values()) if group not in frozen]
         if not fresh:
             break
         signal_groups(fresh, signal.SIGSTOP)
@@ -105,8 +111,8 @@ def freeze(roots: Sequence[int]) -> list[int]:
     return frozen
 
 
-def stop(children: Sequence[subprocess.Popen[bytes]]) -> None:
-    frozen = freeze([child.pid for child in children if child.poll() is None])
+def stop(children: Sequence[subprocess.Popen[bytes]], owned: Path) -> None:
+    frozen = freeze([child.pid for child in children if child.poll() is None], owned)
     signal_groups(reversed(frozen), signal.SIGKILL)
     for child in children:
         child.wait(timeout=PS_SECONDS)
@@ -142,7 +148,7 @@ def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | Non
                     live[job.name] = (job, _start(job, root, finished is not None), time.monotonic())
                 time.sleep(TICK_SECONDS)
         finally:
-            stop([child for _, child, _ in live.values()])
+            stop([child for _, child, _ in live.values()], root)
     cut = 128 + received[0] if received else TIMED_OUT
     codes.update({job.name: cut for job in (*waiting, *(job for job, _, _ in live.values()))})
     assert set(codes) == {job.name for job in jobs}

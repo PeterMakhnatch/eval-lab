@@ -227,7 +227,7 @@ def _gate(root: Path, play: Play) -> tuple[int, list[str], list[str], str]:
     temp.mkdir(exist_ok=True)
     log.write_text("", encoding="utf-8")
     env = {**git_env("gate", "gate@example.invalid"), "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(temp),
-           "GATE_LOG": str(log), "GATE_PYTHON": sys.executable, "GATE_FAULT": play.fault, "GATE_HANG": play.hang}
+           _supervisor.OWNED: str(root / "host"), "GATE_LOG": str(log), "GATE_PYTHON": sys.executable, "GATE_FAULT": play.fault, "GATE_HANG": play.hang}
     with output.open("wb") as stream:
         gate = subprocess.Popen(["bash", "scripts/gate", *play.args], cwd=root / "repo", env=env, stdin=subprocess.DEVNULL,
                                 stdout=stream, stderr=stream, start_new_session=True)
@@ -241,8 +241,7 @@ def _gate(root: Path, play: Play) -> tuple[int, list[str], list[str], str]:
             time.sleep(TICK_SECONDS)
         code = gate.wait(timeout=GATE_SECONDS)
     finally:
-        _supervisor.stop([gate])
-        _supervisor.signal_groups([gate.pid], signal.SIGTERM)
+        _supervisor.stop([gate], root)
     left = sorted(path.name for path in temp.iterdir())
     return code, log.read_text(encoding="utf-8").splitlines(), left, output.read_text(encoding="utf-8")[-2000:]
 

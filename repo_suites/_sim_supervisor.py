@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import os
 import random
 import signal
@@ -27,7 +26,7 @@ os.execv(sys.argv[2], sys.argv[2:])
 """
 HOST = "import sys; from repo_suites import _supervisor as s; sys.exit(s.run_alone('job', sys.argv[1:], 'rs-owned-'))"
 WRITER = """
-import os, signal, subprocess, sys
+import contextlib, os, signal, subprocess, sys
 from pathlib import Path
 for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
     signal.signal(number, signal.SIG_IGN)
@@ -35,7 +34,8 @@ code, depth = sys.argv[1], int(sys.argv[2])
 if depth > 1:
     subprocess.Popen([sys.executable, "-c", code, code, str(depth - 1)], start_new_session=True)
 for count in range(10**9):
-    (Path(os.environ["TMPDIR"]) / str(depth) / str(count % 50)).mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        (Path(os.environ["TMPDIR"]) / str(depth) / str(count % 50)).mkdir(parents=True, exist_ok=True)
 """
 LEAVER = """
 import os, signal, sys, tempfile
@@ -54,6 +54,7 @@ class Case:
     sent: tuple[signal.Signals, ...] = ()
     groups: int = 0
     ignored: str = ""
+    crash: bool = False
 
 
 def _cases(rng: random.Random) -> list[Case]:
@@ -68,6 +69,8 @@ def _cases(rng: random.Random) -> list[Case]:
         cases.append(Case(number.name, (*host, WRITER, WRITER, str(depth)), 128 + number, (number,), depth + 1))
     nohup = (signal.SIGHUP, signal.SIGTERM)
     cases.append(Case("nohup", (*host, WRITER, WRITER, "1"), 128 + signal.SIGTERM, nohup, 2, signal.SIGHUP.name))
+    depth = rng.randint(2, MAX_DEPTH)
+    cases.append(Case("orphans", (*host, WRITER, WRITER, str(depth)), 128 + signal.SIGKILL, (signal.SIGKILL,), depth + 1, crash=True))
     return rng.sample(cases, len(cases))
 
 
@@ -85,8 +88,9 @@ def _interrupt(host: subprocess.Popen[bytes], case: Case, log: Path) -> dict[int
         raise AssertionError((SEED, case.name, f"fewer than {case.groups} process groups in {START_SECONDS} s"))
     frozen = _supervisor.freeze([host.pid])
     family = _supervisor.family([host.pid])
+    target = list(family)[1] if case.crash else host.pid
     for number in case.sent:
-        os.kill(host.pid, number)
+        os.kill(target, number)
     _supervisor.signal_groups(frozen, signal.SIGCONT)
     return family
 
@@ -109,12 +113,13 @@ def _survivors(pids: Iterable[int]) -> list[int]:
 
 
 def _play(root: Path, case: Case) -> None:
-    temp, log = root / case.name / "tmp", root / case.name / "log"
+    owned = root / case.name
+    temp, log = owned / "tmp", owned / "log"
     temp.mkdir(parents=True)
+    env = {**os.environ, "TMPDIR": str(temp), _supervisor.OWNED: str(owned / "host")}
     argv = (sys.executable, "-c", LAUNCHER, case.ignored, *case.argv)
     with log.open("wb") as stream:
-        host = subprocess.Popen(argv, env={**os.environ, "TMPDIR": str(temp)}, stdin=subprocess.DEVNULL,
-                                stdout=stream, stderr=stream, start_new_session=True)
+        host = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream, start_new_session=True)
     family: dict[int, int] = {}
     try:
         if case.sent:
@@ -123,12 +128,21 @@ def _play(root: Path, case: Case) -> None:
         seen = {"code": code, "folders": sorted(path.name for path in temp.iterdir()), "processes": _survivors(family)}
         assert seen == {"code": case.code, "folders": [], "processes": []}, (SEED, case.name, seen, _tail(log))
     finally:
-        _supervisor.stop([host])
-        for pid in _alive(family):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+        _supervisor.stop([host], owned)
+
+
+def _check_reused_number(root: Path) -> None:
+    env = {**os.environ, _supervisor.OWNED: f"{root}-other/job"}
+    stranger = subprocess.Popen([sys.executable, "-c", "input()"], env=env, stdin=subprocess.PIPE, start_new_session=True)
+    ended = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL, start_new_session=True)
+    assert ended.wait(timeout=STOP_SECONDS) == 0
+    ended.pid = stranger.pid
+    _supervisor.stop([ended], root)
+    stranger.communicate(b"\n", timeout=STOP_SECONDS)
+    assert stranger.returncode == 0, (SEED, "a process with the number of an ended child was stopped", stranger.returncode)
 
 
 def run_dst(root: Path) -> None:
+    _check_reused_number(root)
     for case in _cases(random.Random(SEED)):
         _play(root, case)

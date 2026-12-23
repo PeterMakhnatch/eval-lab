@@ -9,12 +9,9 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, Branch, ChatError, ClaudeChat, session_file
-from midgame.play import SYSTEM, Record, first_message, play
+from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE, SYSTEM, Record, first_message, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap, wrap
 
-START_FILE = "midgame.json"
-CHAT_FILE = "midgame-chat.jsonl"
-RECORD_FILE = "midgame-record.json"
 KEEP_AFTER_COMPOSE_DOWN = "LABEL com.docker.compose.project=midgame-snapshot"
 
 

@@ -7,6 +7,9 @@ from midgame.chat import Reply
 from midgame.shell import Outcome, render
 
 STEPS_MAX = 200
+START_FILE = "midgame.json"
+CHAT_FILE = "midgame-chat.jsonl"
+RECORD_FILE = "midgame-record.json"
 LAST_LINES = {"TASK COMPLETE": "done", "CANNOT COMPLETE": "quit"}
 BLOCK = re.compile(r"^```(?:bash|sh|shell)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
 

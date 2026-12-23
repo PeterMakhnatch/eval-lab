@@ -3,7 +3,7 @@ import re
 import shutil
 from pathlib import Path
 
-from midgame.harbor_agent import CHAT_FILE, RECORD_FILE, START_FILE
+from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE
 
 IMAGE_LINE = re.compile(r'^docker_image\s*=\s*".*"$', re.MULTILINE)
 PLUGIN = "midgame.harbor_agent:MidgameAgent"

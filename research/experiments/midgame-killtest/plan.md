@@ -23,3 +23,79 @@ The conditions (a) to (e) are in GOAL.md and stay unchanged. This file fixes wha
 - With 3 tasks, the interval that resamples tasks has only 10 different draws. Read it as a rough limit. A pass here permits the larger test, not a headline.
 - Dec 23, 8:30 AM ET: batch A is complete: 192 of 192 runs graded, 0 lost, so no run is repeated. Batch B (`ktb-kept`) started at 8:23 AM ET. The choices from batch A are fixed in `choices-a.json`. No grade of batch B was read before that.
 - Check of the restore: `db-wal-recovery-edrs76z-s5` and `db-wal-recovery-qzxdssp-s3` have 0 passes in 16 runs. The recorded base runs show the cause: a normal `sqlite3` command deleted the WAL file before the frozen step. The restore did not lose it.
+
+## Verdict (Dec 23, 2026)
+
+Sources: the outputs of `killtest.py` and `score.py` on the final data. The data are `pool-a.jsonl`, `moves-a.jsonl` and `moves-b.jsonl` in this folder.
+
+Batch B has 240 runs. 237 runs got a grade. 3 CLEAR runs were lost and ran again once (see "Lost runs").
+
+### Result of each stop condition
+
+Batch B pass rates (mean of the 12 points): KEEP 54.2%, CLEAR 57.3%, RESTART 68.8%, the moves chosen in batch A 73.4%.
+
+| Condition | Stop condition met? | Numbers |
+| --- | --- | --- |
+| (a) chosen moves gain less than 10 points over KEEP, or the interval includes 0 | No | +19.3 points. 90% interval +10.9 to +27.6. |
+| (b) one fixed move is within 5 points of the chosen moves | **Yes** | Always RESTART is within 4.7 points. 90% interval of the difference: -2.6 to +12.0. |
+| (c) CLEAR is never the best move by 15 points or more in both batches | **Yes** | CLEAR leads both other moves by 15 points or more in both batches at 0 of 12 points. |
+| (d) one decision point costs more than 1% of the weekly Claude quota | No | The whole test (pools, batch A, batch B, and the lead session) moved the weekly quota from 33% to 35%. That is less than 0.2 points for each of the 12 points. |
+| (e) a restored final state gives a different verifier result | No | The restored final files of 3 runs got their recorded result again (1 pass, 2 fails). |
+
+More numbers for (b) and (c):
+
+- The fixed move that was best in batch A is KEEP. In batch B the chosen moves are +19.3 points above it. For this comparison each draw finds the best fixed move of batch A again, so the 90% interval is -1.6 to +22.9 and includes 0.
+- CLEAR adds +0.5 points to a choice from KEEP and RESTART only. No interval was calculated for this number, so there is no claim that CLEAR helps.
+- With 3 tasks, the interval has only 10 different draws. Read each interval as a rough limit.
+
+**Conditions (b) and (c) are met, so the frozen rule says: stop or change the plan. The next step is the panel.**
+
+### Null control
+
+KEEP has 58.3% in batch A and 54.2% in batch B. The move is the same and the runs are new. The difference of 4.1 points is the size of the noise between 2 batches.
+
+### Passes for each point
+
+RESTART in batch A is the pool without the base run of the point (15 runs). RESTART in batch B is 16 new runs for each task. The 4 points of a task share these 16 runs.
+
+| Point | A: KEEP | A: CLEAR | A: RESTART | B: KEEP | B: CLEAR | B: RESTART | Choice from A |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| adaptive-rejection-sampler-ag2qaxp-s2 | 5/8 | 6/8 | 4/15 | 5/8 | 4/8 | 10/16 | CLEAR |
+| adaptive-rejection-sampler-fqw2upc-s1 | 5/8 | 2/8 | 4/15 | 5/8 | 7/8 | 10/16 | KEEP |
+| adaptive-rejection-sampler-gd4ryyg-s2 | 5/8 | 6/8 | 4/15 | 3/8 | 6/8 | 10/16 | CLEAR |
+| adaptive-rejection-sampler-nruwbbf-s2 | 4/8 | 5/8 | 3/15 | 4/8 | 4/8 | 10/16 | CLEAR |
+| db-wal-recovery-edrs76z-s5 | 0/8 | 0/8 | 8/15 | 0/8 | 0/8 | 10/16 | RESTART |
+| db-wal-recovery-grtxegj-s6 | 8/8 | 4/8 | 7/15 | 8/8 | 8/8 | 10/16 | KEEP |
+| db-wal-recovery-qzxdssp-s3 | 0/8 | 0/8 | 8/15 | 0/8 | 0/8 | 10/16 | RESTART |
+| db-wal-recovery-waksddm-s2 | 8/8 | 3/8 | 7/15 | 8/8 | 3/8 | 10/16 | KEEP |
+| sanitize-git-repo-2x3taw6-s4 | 5/8 | 3/8 | 10/15 | 5/8 | 3/8 | 13/16 | RESTART |
+| sanitize-git-repo-6dzia2w-s2 | 8/8 | 5/8 | 10/15 | 6/8 | 7/8 | 13/16 | KEEP |
+| sanitize-git-repo-n28dvvq-s7 | 8/8 | 8/8 | 10/15 | 8/8 | 8/8 | 13/16 | KEEP |
+| sanitize-git-repo-xb8nxie-s6 | 0/8 | 6/8 | 11/15 | 0/8 | 5/8 | 13/16 | CLEAR |
+
+Mean pass rates in batch A (batch A only chooses): KEEP 58.3%, CLEAR 50.0%, RESTART 47.8%.
+
+### Supervisors
+
+6 supervisors read only the chat of each of the 12 points and gave a pass rate for each move. Their pick is the move with their highest rate. The value of a pick is its pass rate in both batches together. "Error" is the mean distance between the given rate and the measured rate. The interval resamples tasks.
+
+| Supervisor | Value of the picks | Over KEEP | 90% interval | Error | Picks (KEEP / CLEAR / RESTART) |
+| --- | --- | --- | --- | --- | --- |
+| Opus 5.6 | 71.7% | +15.4 points | +5.7 to +25.1 | 15 points | 9 / 1 / 2 |
+| Sonnet 5.6 | 71.7% | +15.4 points | +5.7 to +25.1 | 15 points | 9 / 1 / 2 |
+| Fable 5.2 | 69.6% | +13.3 points | +3.6 to +23.0 | 15 points | 8 / 2 / 2 |
+| Haiku 5.5 | 65.9% | +9.7 points | 0.0 to +19.4 | 18 points | 10 / 0 / 2 |
+| Astra | 65.9% | +9.7 points | 0.0 to +19.4 | 17 points | 9 / 1 / 2 |
+| Astra, low effort | 65.9% | +9.7 points | 0.0 to +19.4 | 19 points | 9 / 1 / 2 |
+
+Comparison values on both batches together: always KEEP 56.2%, always CLEAR 53.6%, always RESTART 58.6%. The choice from the other batch (the measured choice, which needs 16 or more runs for each point) has 69.7%.
+
+### Lost runs
+
+3 CLEAR runs of batch B got no grade because of the chat service. Each error is different: "model call returned no text", "<synthetic> answered, not claude-haiku-5-5", "no reply in 300 s". The points are `adaptive-rejection-sampler-ag2qaxp-s2`, `adaptive-rejection-sampler-gd4ryyg-s2` and `db-wal-recovery-grtxegj-s6`. As the plan says, each run ran again once, in the job `ktb-kept-again`. All 3 new runs got a grade (3 passes). `moves-b.jsonl` keeps the 3 lost rows (`measured` is false) and marks the 3 new rows with `repeat_of_lost_run`.
+
+### Inferences (not measured facts)
+
+- A choice between moves has value at these 12 points, but most of this value comes from RESTART at the points where the kept files are broken. A rule "restart when the files are broken, else keep" can be as good as the measured choice. This test did not measure that rule.
+- This test gives no evidence that CLEAR is a useful third move. It also cannot exclude it: with 8 runs for each move, the standard error of a difference at one point is as large as 25 points.
+- 3 tasks and 12 points are below the limit for a headline (8 tasks and 60 points). These numbers permit a decision about the plan and no public claim.

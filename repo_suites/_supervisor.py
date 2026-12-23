@@ -28,6 +28,7 @@ TIMED_OUT = 124
 NOT_STARTED = 125
 NOT_STOPPED = 126
 NOT_REMOVED = 127
+REFUSED = "the supervisor started no job: its process must have 1 thread and the default SIGCHLD handling"
 
 
 @dataclass(frozen=True)
@@ -154,10 +155,6 @@ def recorded_signals() -> Iterator[list[int]]:
     assert threading.current_thread() is threading.main_thread()
     received: list[int] = []
     with contextlib.ExitStack() as restore:
-        earlier = signal.getsignal(signal.SIGCHLD)
-        assert earlier is not None, "the SIGCHLD handling was not set from Python, so it cannot be restored"
-        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
-        restore.callback(signal.signal, signal.SIGCHLD, earlier)
         for number in STOP_SIGNALS:
             if signal.getsignal(number) is not signal.SIG_IGN:
                 restore.callback(signal.signal, number, signal.signal(number, lambda got, _frame: _record(received, got)))
@@ -265,7 +262,14 @@ def overall(codes: Mapping[str, int], received: Sequence[int]) -> int:
     return max([*codes.values(), *(128 + number for number in received[:1])])
 
 
+def reaps_alone() -> bool:
+    return threading.active_count() == 1 and signal.getsignal(signal.SIGCHLD) is signal.SIG_DFL
+
+
 def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | None = None) -> tuple[dict[str, int], int]:
+    if not reaps_alone():
+        REAL.say(REFUSED)
+        return {job.name: NOT_STARTED for job in jobs}, NOT_STARTED
     with recorded_signals() as received:
         folder = TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
         try:

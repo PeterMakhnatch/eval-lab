@@ -1,0 +1,120 @@
+import asyncio
+import json
+import shutil
+import uuid
+from pathlib import Path
+
+from harbor.agents.base import BaseAgent
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+
+from midgame.chat import QUOTA_STOP, Branch, ChatError, ClaudeChat, session_file
+from midgame.play import SYSTEM, Record, first_message, play
+from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap, wrap
+
+START_FILE = "midgame.json"
+CHAT_FILE = "midgame-chat.jsonl"
+RECORD_FILE = "midgame-record.json"
+KEEP_AFTER_COMPOSE_DOWN = "LABEL com.docker.compose.project=midgame-snapshot"
+
+
+async def docker(*args: str) -> str:
+    process = await asyncio.create_subprocess_exec(
+        "docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    out, err = await asyncio.wait_for(process.communicate(), 300)
+    if process.returncode != 0:
+        raise RuntimeError(f"docker {args[0]} failed: {err.decode(errors='replace')[:300]}")
+    return out.decode().strip()
+
+
+class MidgameAgent(BaseAgent):
+    def __init__(
+        self,
+        logs_dir: Path,
+        *args,
+        steps_max: int = 24,
+        record: bool = False,
+        resume: bool = False,
+        **kwargs,
+    ):
+        super().__init__(logs_dir, *args, **kwargs)
+        self.steps_max = int(steps_max)
+        self.record = bool(record)
+        self.resume = bool(resume)
+        self.baseline = ""
+        self.container = ""
+
+    @staticmethod
+    def name() -> str:
+        return "midgame"
+
+    def version(self) -> str:
+        return "0.1.0"
+
+    async def setup(self, environment: BaseEnvironment) -> None:
+        self.baseline = ((await environment.exec(BASELINE)).stdout or "").strip()
+        self.container = ((await environment.exec("cat /etc/hostname")).stdout or "").strip()
+        assert self.baseline.startswith("1"), f"unexpected process list: {self.baseline!r}"
+        known = await docker("inspect", "--format", "{{.Id}}", self.container)
+        assert known.startswith(self.container), "the host name is not the container id"
+
+    async def snapshot(self, step: int) -> str:
+        if not self.record:
+            return ""
+        run = self.logs_dir.parent.name.lower().replace("__", "-")
+        image = f"midgame/{run}:step-{step}"
+        await docker("commit", "--change", KEEP_AFTER_COMPOSE_DOWN, self.container, image)
+        return image
+
+    def begin(self, instruction: str, folder: Path) -> tuple[Record, Branch | None, int]:
+        session = str(uuid.uuid4())
+        if not self.resume:
+            return Record(session, [first_message(instruction)], 0), None, 0
+        start = json.loads((folder / START_FILE).read_text())
+        assert start["history"][0] == first_message(instruction), "the saved chat has another task"
+        saved = session_file(start["session"])
+        if not saved.exists():
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(folder / CHAT_FILE, saved)
+        branch = Branch(start["session"], start["message"])
+        return Record(session, start["history"], start["step"]), branch, start["next_input_tokens"]
+
+    async def run(
+        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+    ) -> None:
+        record, branch, expected = self.begin(instruction, environment.environment_dir)
+        assert self.model_name, "the agent needs a model name"
+        model = self.model_name.split("/")[-1]
+        chat = ClaudeChat(model, SYSTEM, session=record.session, branch=branch)
+
+        async def execute(command: str) -> Outcome:
+            if chat.quota_used >= QUOTA_STOP:
+                raise ChatError(f"stopped at {chat.quota_used:.0%} of the weekly quota")
+            limit = COMMAND_TIMEOUT_SEC + 60
+            result = await environment.exec(wrap(command, self.baseline), timeout_sec=limit)
+            return unwrap((result.stdout or "") + (result.stderr or ""), result.return_code)
+
+        await self.snapshot(0)
+        await chat.open()
+        try:
+            await play(chat, execute, self.snapshot, record, self.steps_max)
+        finally:
+            await chat.close()
+            (self.logs_dir / RECORD_FILE).write_text(
+                json.dumps(record.as_dict(), ensure_ascii=False)
+            )
+        if expected and record.calls[0].input_tokens != expected:
+            raise ChatError(
+                f"the restored chat has {record.calls[0].input_tokens} tokens, not {expected}"
+            )
+        if self.record:
+            shutil.copyfile(session_file(record.session), self.logs_dir / CHAT_FILE)
+        context.n_input_tokens = record.tokens("input_tokens")
+        context.n_cache_tokens = record.tokens("cached_tokens")
+        context.n_output_tokens = record.tokens("output_tokens")
+        context.metadata = {
+            "outcome": record.outcome,
+            "calls": len(record.calls),
+            "quota_used": chat.quota_used,
+        }

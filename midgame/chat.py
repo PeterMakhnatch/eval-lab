@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +12,10 @@ REPLY_TIMEOUT_SEC = 300
 EVENTS_PER_REPLY_MAX = 2000
 QUOTA_STOP = 0.80
 EMPTY_DIR = Path("/tmp/midgame-empty")
+CLI = shlex.split(
+    "claude -p --tools '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --setting-sources ''"
+    " --input-format stream-json --output-format stream-json --verbose"
+)
 PARENT_KEYS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
 SAME_CONTEXT_ON_EVERY_MACHINE = {
     "CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO": "1",
@@ -84,27 +89,7 @@ class ClaudeChat:
         if self.branch:
             start = ["--resume", self.branch.session, "--fork-session", "--no-session-persistence"]
             start += ["--resume-session-at", self.branch.message]
-        return [
-            "claude",
-            "-p",
-            "--model",
-            self.model,
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-            '{"mcpServers":{}}',
-            "--setting-sources",
-            "",
-            "--system-prompt",
-            self.system,
-            *start,
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-        ]
+        return [*CLI, "--model", self.model, "--system-prompt", self.system, *start]
 
     async def open(self) -> None:
         assert self.process is None, "a chat opens once"

@@ -6,30 +6,61 @@ from pathlib import Path
 from midgame.harbor_agent import CHAT_FILE, RECORD_FILE, START_FILE
 
 IMAGE_LINE = re.compile(r'^docker_image\s*=\s*".*"$', re.MULTILINE)
+PLUGIN = "midgame.harbor_agent:MidgameAgent"
 
 
-def write_point(trial: Path, task: Path, step: int, out: Path) -> Path:
+def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
     record = json.loads((trial / "agent" / RECORD_FILE).read_text())
-    assert record["first_step"] == 0, "a decision point comes from a run with its full history"
-    assert 1 <= step < len(record["calls"]), f"step {step} has no next call to compare with"
-    taken = record["steps"][step - 1]
-    assert taken["index"] == step and taken["image"], "the step has no snapshot"
-    point = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
-    shutil.copytree(task, point)
-    config, changed = IMAGE_LINE.subn(
-        f'docker_image = "{taken["image"]}"', (task / "task.toml").read_text()
-    )
+    assert record["first_step"] == 0, "a state comes from a run with its full history"
+    assert 0 <= step <= len(record["steps"]), f"{trial.name} has no step {step}"
+    image = record["steps"][0]["image"].rsplit("-", 1)[0] + f"-{step}"
+    state = out / f"{task.name}-{trial.name.rsplit('__', 1)[-1].lower()}-s{step}"
+    shutil.copytree(task, state)
+    text = (task / "task.toml").read_text()
+    config, changed = IMAGE_LINE.subn(f'docker_image = "{image}"', text)
     assert changed == 1, f"{task.name} needs exactly one docker_image line"
-    (point / "task.toml").write_text(config)
-    start = {
-        "task": task.name,
-        "trial": trial.name,
-        "step": step,
-        "session": record["session"],
-        "message": record["calls"][step - 1]["message"],
-        "next_input_tokens": record["calls"][step]["input_tokens"],
-        "history": record["history"][: 2 * step + 1],
+    (state / "task.toml").write_text(config)
+    if 1 <= step < len(record["calls"]):
+        start = {
+            "step": step,
+            "session": record["session"],
+            "message": record["calls"][step - 1]["message"],
+            "next_input_tokens": record["calls"][step]["input_tokens"],
+            "history": record["history"][: 2 * step + 1],
+        }
+        (state / "environment" / START_FILE).write_text(json.dumps(start, ensure_ascii=False))
+        shutil.copyfile(trial / "agent" / CHAT_FILE, state / "environment" / CHAT_FILE)
+    return state
+
+
+def move_agents(model: str, steps_max: int, moves: tuple[str, ...]) -> list[dict]:
+    assert moves and set(moves) <= {"keep", "fresh"}
+    return [
+        {
+            "import_path": PLUGIN,
+            "model_name": model,
+            "kwargs": {"steps_max": steps_max, "resume": move == "keep"},
+        }
+        for move in moves
+    ]
+
+
+def write_job(
+    folder: Path, name: str, states: list[Path], agents: list[dict], *, runs: int, at_once: int
+) -> Path:
+    assert states and agents and 1 <= runs <= 64 and 1 <= at_once <= 8
+    overlay = folder / "bridge.yaml"
+    overlay.write_text("services:\n  main:\n    network_mode: bridge\n")
+    job = {
+        "schema_version": 2,
+        "job_name": name,
+        "jobs_dir": str(folder / "jobs"),
+        "n_samples": runs,
+        "n_concurrent_trials": at_once,
+        "environment": {"type": "docker", "extra_docker_compose": [str(overlay)]},
+        "agents": agents,
+        "tasks": [{"path": str(state)} for state in states],
     }
-    (point / "environment" / START_FILE).write_text(json.dumps(start, ensure_ascii=False, indent=1))
-    shutil.copyfile(trial / "agent" / CHAT_FILE, point / "environment" / CHAT_FILE)
-    return point
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps(job, indent=1))
+    return path

@@ -1,0 +1,9 @@
+{
+ "schema_version": 1,
+ "sha256": {
+  "midgame/rules.py": "b87e98bc95e751127e830db29b8c2bc822fe99d281d91cded2720533b4f0cc44",
+  "midgame/supervisor_prompt.py": "3f1c66561eb6811f38d2bbe0f1de1d3f0267bb04216c2f5acb477c7130b39443",
+  "allowlist.json": "71ae68b3ca1ef32f2014de14f9010b7b437adee7b23a596c0d666d2db22a2c4c",
+  "plan.md: Frozen criteria": "e785ea63939e0e074c81a714eb58e97cab7c7688d20d3fd30f7846b477aa1b9e"
+ }
+}

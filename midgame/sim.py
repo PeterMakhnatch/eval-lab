@@ -1,0 +1,146 @@
+import argparse
+import hashlib
+import json
+import random
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+from midgame._sim_agent import agent_world
+from midgame._sim_fakes import FAULTS, Result
+from midgame._sim_stats import measure
+
+REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
+FIXED_SEEDS = tuple(range(1, 11))
+STATS_SEED = 1
+SEED_MAX = 2**64 - 1
+REGRESSIONS_MAX = 100
+HUNT_SEEDS_MAX = 100_000
+FALSE_ALARM_MAX = 0.05
+COVERAGE_WANTED = 0.90
+
+
+def read_regressions() -> dict:
+    saved = json.loads(REGRESSIONS.read_text(encoding="utf-8"))
+    assert set(saved) == {"seeds", "statistics"} and len(saved["seeds"]) <= REGRESSIONS_MAX
+    for row in saved["seeds"]:
+        assert set(row) == {"seed", "invariant", "found_with"}
+        assert type(row["seed"]) is int and 0 <= row["seed"] <= SEED_MAX
+        assert row["invariant"] and row["found_with"]
+    return saved
+
+
+def run_seed(seed: int) -> Result:
+    assert 0 <= seed <= SEED_MAX
+    result = Result(seed)
+    try:
+        agent_world(result)
+    except Exception as error:
+        result.require("agent_world", "the_world_ends", False, f"{type(error).__name__}: {error}")
+    return result
+
+
+def digest(result: Result) -> str:
+    text = json.dumps([result.events, result.scenarios, result.checks], sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def run_statistics(recorded: dict) -> Result:
+    result = Result(STATS_SEED)
+    table = measure(STATS_SEED, result)
+    good = table == recorded
+    result.require("statistics", "measured_rates_are_the_recorded_rates", good, json.dumps(table))
+    for shape, row in table.items():
+        alarm, cover = row["false_alarms"] / row["worlds"], row["covered"] / row["worlds"]
+        print(
+            f"Shape {shape} (tasks x points x runs): false alarms {alarm:.1%} (limit {FALSE_ALARM_MAX:.0%});"
+            f" 90% interval covers the planted gain in {cover:.1%} of {row['worlds']} worlds;"
+            f" with equal odds the gain over the best fixed move of batch A is"
+            f" {row['null_over_fixed_from_a']:+.3f}, of batch B {row['null_over_best_fixed']:+.3f}."
+        )
+        margin = 3 * (COVERAGE_WANTED * (1 - COVERAGE_WANTED) / row["worlds"]) ** 0.5
+        if cover < COVERAGE_WANTED - margin:
+            print(f"Finding: the 90% interval is too narrow for shape {shape}.")
+        if alarm > FALSE_ALARM_MAX:
+            print(f"Finding: the gain condition fires too often for shape {shape}.")
+    return result
+
+
+def check() -> int:
+    started, saved, digests, faults = time.monotonic(), read_regressions(), {}, Counter()
+    seeds = list(dict.fromkeys((*(row["seed"] for row in saved["seeds"]), *FIXED_SEEDS)))
+    results = []
+    for seed in [*seeds, seeds[0]]:
+        result = run_seed(seed)
+        if seed in digests:
+            same = digests[seed] == digest(result)
+            result.require("runner", "a_seed_repeats_exactly", same)
+        digests[seed] = digest(result)
+        faults.update(result.faults)
+        results.append(result)
+    missing = sorted(set(FAULTS) - set(faults))
+    results[-1].require("runner", "each_fault_is_injected", not missing, missing)
+    results.append(run_statistics(saved["statistics"]))
+    violations = [violation for result in results for violation in result.violations]
+    for violation in violations:
+        print(f"Failure: {violation.format()}", file=sys.stderr)
+    print(
+        f"Seeds run: {len(seeds)} (+1 replay). Scenarios: {sum(r.scenarios for r in results)}."
+        f" Faults injected: {faults.total()}. Invariants checked: {sum(r.checks for r in results)}."
+        f" Unexpected violations: {len(violations)}. Time: {time.monotonic() - started:.2f} s."
+    )
+    return int(bool(violations))
+
+
+def hunt(seconds: int, start: int) -> int:
+    started, chooser, explored = time.monotonic(), random.Random(start), 0
+    while explored < HUNT_SEEDS_MAX:
+        explored += 1
+        result = run_seed(chooser.getrandbits(64))
+        if result.violations:
+            saved, first = read_regressions(), result.violations[0]
+            row = {"seed": result.seed, "invariant": first.invariant, "found_with": "hunt"}
+            saved["seeds"].append(row)
+            REGRESSIONS.write_text(json.dumps(saved, indent=1) + "\n", encoding="utf-8")
+            print(f"Failure: {first.format()}. The seed is recorded.", file=sys.stderr)
+            return 1
+        if time.monotonic() - started >= seconds:
+            break
+    print(f"Seeds explored: {explored}. No violation. Start seed: {start}.")
+    return 0
+
+
+def replay(seed: int) -> int:
+    result = run_seed(seed)
+    for violation in result.violations:
+        print(f"Failure: {violation.format()}", file=sys.stderr)
+    print(
+        f"Seed: {seed}. Scenarios: {result.scenarios}. Invariants checked: {result.checks}."
+        f" Violations: {len(result.violations)}. Digest: {digest(result)}."
+    )
+    return int(bool(result.violations))
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="python -m midgame.sim")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("check", help="replay the fixed and the recorded seeds (the default)")
+    search = commands.add_parser("hunt", help="search new seeds and record a failing one")
+    search.add_argument("--seconds", type=int, required=True)
+    search.add_argument("--start-seed", type=int, default=0)
+    commands.add_parser("replay", help="replay 1 seed").add_argument("seed", type=int)
+    args = parser.parse_args(argv)
+    if args.command == "hunt":
+        if not (1 <= args.seconds <= 86_400 and 0 <= args.start_seed <= SEED_MAX):
+            parser.error("use --seconds from 1 to 86400 and an unsigned 64-bit seed")
+        return hunt(args.seconds, args.start_seed)
+    if args.command == "replay":
+        if not 0 <= args.seed <= SEED_MAX:
+            parser.error("use an unsigned 64-bit seed")
+        return replay(args.seed)
+    return check()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

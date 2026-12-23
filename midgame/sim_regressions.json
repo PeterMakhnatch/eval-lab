@@ -1,0 +1,58 @@
+{
+ "seeds": [
+  {
+   "seed": 1,
+   "invariant": "a_fault_is_not_measured",
+   "found_with": "planted bug: the token check is skipped"
+  },
+  {
+   "seed": 1,
+   "invariant": "commands_within_steps_max",
+   "found_with": "planted bug: one command more than steps_max"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_empty_cell_stops_the_count",
+   "found_with": "planted bug: an unmeasured row counts as a failure"
+  },
+  {
+   "seed": 2,
+   "invariant": "counts_are_the_true_grades",
+   "found_with": "planted bug: the pool keeps the base run of the point"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_job_of_an_excluded_task",
+   "found_with": "planted bug: write_job accepts an excluded task"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_process_is_left",
+   "found_with": "planted bug: a silent chat process is not killed"
+  }
+ ],
+ "statistics": {
+  "3x4x8": {
+   "worlds": 1000,
+   "false_alarms": 35,
+   "covered": 749,
+   "covered_mean_gain": 618,
+   "covered_equal_odds": 627,
+   "best_fixed_error": -0.0208,
+   "null_over_fixed_from_a": -0.003,
+   "null_over_keep": -0.0013,
+   "null_over_best_fixed": -0.0503
+  },
+  "8x8x8": {
+   "worlds": 400,
+   "false_alarms": 1,
+   "covered": 366,
+   "covered_mean_gain": 332,
+   "covered_equal_odds": 334,
+   "best_fixed_error": -0.0131,
+   "null_over_fixed_from_a": 0.0015,
+   "null_over_keep": -0.0007,
+   "null_over_best_fixed": -0.026
+  }
+ }
+}

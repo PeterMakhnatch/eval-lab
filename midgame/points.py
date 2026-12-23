@@ -1,15 +1,49 @@
 import json
 import re
 import shutil
+import tomllib
 from pathlib import Path
 
 from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE
 
 IMAGE_LINE = re.compile(r'^docker_image\s*=\s*".*"$', re.MULTILINE)
 PLUGIN = "midgame.harbor_agent:MidgameAgent"
+EXCLUDED_FILE = Path(__file__).with_name("excluded.txt")
+EXCLUDED_MAX = 1000
+TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+STATE_NAME = re.compile(r"(.+)-[a-z0-9]+-s[0-9]+")
+
+
+class ExcludedTaskError(ValueError):
+    pass
+
+
+def excluded_tasks(path: Path) -> frozenset[str]:
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    names = [line for line in lines if line]
+    assert len(names) <= EXCLUDED_MAX
+    for name in names:
+        if not TASK_ID.fullmatch(name):
+            raise ValueError(f"{path.name}: {name!r} is not a task ID")
+    return frozenset(name.lower() for name in names)
+
+
+def refuse_excluded(folder: Path) -> None:
+    names = {folder.name}
+    state = STATE_NAME.fullmatch(folder.name)
+    if state:
+        names.add(state[1])
+    config = folder / "task.toml"
+    if config.exists():
+        task = tomllib.loads(config.read_text(encoding="utf-8")).get("task") or {}
+        names.add(str(task.get("name") or folder.name).rsplit("/", 1)[-1])
+    found = sorted({name.lower() for name in names} & excluded_tasks(EXCLUDED_FILE))
+    if found:
+        raise ExcludedTaskError(f"{folder.name}: task {found[0]} is in {EXCLUDED_FILE.name}")
 
 
 def write_state(trial: Path, task: Path, step: int, out: Path) -> Path:
+    refuse_excluded(task)
     record = json.loads((trial / "agent" / RECORD_FILE).read_text())
     assert record["first_step"] == 0, "a state comes from a run with its full history"
     assert 0 <= step <= len(record["steps"]), f"{trial.name} has no step {step}"
@@ -50,6 +84,8 @@ def write_job(
     folder: Path, name: str, states: list[Path], agents: list[dict], *, runs: int, at_once: int
 ) -> Path:
     assert states and agents and 1 <= runs <= 64 and 1 <= at_once <= 8
+    for state in states:
+        refuse_excluded(state)
     overlay = folder / "bridge.yaml"
     overlay.write_text("services:\n  main:\n    network_mode: bridge\n")
     job = {

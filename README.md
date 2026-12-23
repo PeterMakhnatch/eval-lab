@@ -10,6 +10,7 @@ Can 2 agents pass every check and still disagree about the file format? Try this
 
 ```sh
 python3 -m repo_suites.rescue_replay
+python3 -m repo_suites.rescue_replay --extended
 python3 -m repo_suites.rescue_replay --json
 ```
 
@@ -17,6 +18,9 @@ The replay runs only the 2 trusted reference designs in this checkout. It needs 
 Both pass the original ledger checks. The JSON reader also accepts a correctly framed `[ ]`.
 The writer always produces `[]` for an empty ledger. Reading 83 bytes and writing back 82 exposes the mismatch.
 For every accepted frame, the extra check asks whether `dump(load(frame)) == frame`. It keeps the original score intact.
+Use `--extended` to test an entry with a zero amount and the memo “café”. The JSON reader accepts both `\u00E9` and `\u00e9`.
+The writer emits only the lowercase spelling. Both frames have the same length, so a size check misses this change.
+The replay also tests a negative zero, an escaped account name and an invalid Boolean amount.
 The binary reference rejected the foreign frames in this sample. A finite sample cannot certify a parser.
 
 ### Try a handoff intervention

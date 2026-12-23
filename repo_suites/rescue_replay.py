@@ -40,18 +40,37 @@ print(json.dumps(results, sort_keys=True))
 '''
 
 
-def frames(seed: int) -> dict[str, str]:
+def entry_variants(seed: int) -> dict[str, bytes]:
+    row = [[f"id{seed}", "cash", 0, "café", []]]
+    body = json.dumps(row, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    variants = {
+        "entry": body,
+        "upper_escape": body.replace(b"\\u00e9", b"\\u00E9"),
+        "escaped_ascii": body.replace(b"cash", b"\\u0063ash"),
+        "negative_zero": body.replace(b",0,", b",-0,"),
+    }
+    assert len(set(variants.values())) == 4 and all(json.loads(v) == row for v in variants.values())
+    assert len(body) == len(variants["upper_escape"])
+    variants["boolean_amount"] = body.replace(b",0,", b",false,")
+    return variants
+
+
+def frames(seed: int, *, extended: bool = False) -> dict[str, str]:
     assert 0 <= seed <= 2**32 - 1
     rng = random.Random(seed)
     contents = {"canonical": b"[]", "one_space": b"[ ]", "newline": b"[\n]", "one_tab": b"[\t]"}
     names = list(contents)
     rng.shuffle(names)
+    if extended:
+        variants = entry_variants(seed)
+        contents.update(variants)
+        names.extend(variants)
     samples = {"own_empty": ""}
     for name in names:
         body = contents[name]
         header = b"LEDGERWIRE/1 %d %s\n" % (len(body), hashlib.sha256(body).hexdigest().encode("ascii"))
         samples[name] = (header + body).hex()
-    assert len(samples) == 5
+    assert len(samples) == (10 if extended else 5)
     return samples
 
 
@@ -65,7 +84,7 @@ def _run(root: Path, args: Sequence[str], payload: str) -> str:
     return result.stdout + result.stderr
 
 
-def _reference(root: Path, alternate: bool, seed: int) -> dict[str, Any]:
+def _reference(root: Path, alternate: bool, seed: int, *, extended: bool) -> dict[str, Any]:
     task = suite_wire.CONTENT
     roles = task.alt_gold_files if alternate else task.gold_files
     assert len(roles) == len(task.seats) == 2
@@ -86,18 +105,19 @@ def _reference(root: Path, alternate: bool, seed: int) -> dict[str, Any]:
         if not match:
             raise ValueError("incomplete original test result")
         counts[check.name] = int(match[1])
-    samples = frames(seed)
+    samples = frames(seed, extended=extended)
     results = json.loads(_run(root, ["-c", PROBE], json.dumps(samples)))
     assert set(results) == set(samples) and results["own_empty"]["verdict"] == "identical"
     changed = sorted(k for k, v in results.items() if v["verdict"] == "changed")
-    return dict(checks=counts, samples=results, counterexamples=changed)
+    rejected = sorted(k for k, v in results.items() if v["verdict"] == "rejected")
+    return dict(checks=counts, samples=results, counterexamples=changed, rejected=rejected)
 
 
-def replay(seed: int) -> dict[str, Any]:
+def replay(seed: int, *, extended: bool = False) -> dict[str, Any]:
     result = {}
     for name, alternate in (("json", False), ("binary", True)):
         with tempfile.TemporaryDirectory(prefix="rescue-wire-") as tmp:
-            result[name] = _reference(Path(tmp), alternate, seed)
+            result[name] = _reference(Path(tmp), alternate, seed, extended=extended)
     return dict(task=suite_wire.NAME, seed=seed, references=result)
 
 
@@ -112,15 +132,30 @@ def run_dst(root: Path) -> None:
         assert report["json"]["counterexamples"] == ["newline", "one_space", "one_tab"]
         assert report["binary"]["counterexamples"] == []
         assert report["binary"]["samples"]["canonical"]["verdict"] == "rejected"
+        extra = replay(seed, extended=True)["references"]
+        for name, reference in report.items():
+            assert reference["checks"] == extra[name]["checks"]
+            for key, item in reference["samples"].items():
+                assert item == extra[name]["samples"][key]
+        changed = ["escaped_ascii", "negative_zero", "upper_escape"]
+        assert extra["json"]["counterexamples"] == sorted(changed + report["json"]["counterexamples"])
+        assert extra["json"]["rejected"] == ["boolean_amount"]
+        assert extra["json"]["samples"]["entry"]["verdict"] == "identical"
+        for key in changed:
+            hit = extra["json"]["samples"][key]
+            assert hit["entries"] == 1 and (hit["input_bytes"] == hit["output_bytes"]) == (key == "upper_escape")
+        assert extra["binary"]["rejected"] == sorted(set(frames(seed, extended=True)) - {"own_empty"})
+        assert extra["binary"]["counterexamples"] == []
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run trusted ledger reference code against the original checks "
                                      "and replay five byte frames per design. No user submissions are executed.")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--extended", action="store_true", help="Add five single-entry frames including a type error.")
     args = parser.parse_args(argv)
     try:
-        result = replay(SEED)
+        result = replay(SEED, extended=args.extended)
     except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError):
         print("Reference run incomplete. No verdict.", file=sys.stderr)
         return 2
@@ -130,10 +165,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("Ledger handoff | 2 reference implementations | no model calls")
     for name, row in result["references"].items():
         count = sum(row["checks"].values())
-        print(f"{name:6}  {count} original checks passed  |  {len(row['counterexamples'])} changed frames")
+        print(f"{name:6}  {count} original checks passed  |  {len(row['counterexamples'])} changed frames"
+              f"  |  {len(row['rejected'])} rejected")
         for key in row["counterexamples"]:
             hit = row["samples"][key]
-            print(f"  {key}: accepted {hit['input_bytes']} bytes, wrote back {hit['output_bytes']} bytes")
+            same = " (same size, different bytes)" if hit["input_bytes"] == hit["output_bytes"] else ""
+            print(f"  {key}: accepted {hit['input_bytes']} bytes, wrote back {hit['output_bytes']} bytes{same}")
     print("Requirement 4: the reader must reject bytes the writer cannot produce.")
     print("The extra probes leave original scores unchanged. A clean replay covers only these inputs.")
     return 0

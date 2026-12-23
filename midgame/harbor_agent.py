@@ -3,6 +3,7 @@ import json
 import shutil
 import uuid
 from pathlib import Path
+from typing import Any
 
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
@@ -12,6 +13,7 @@ from midgame.chat import QUOTA_STOP, Branch, ChatError, ClaudeChat, session_file
 from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE, SYSTEM, Record, first_message, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap, wrap
 
+DOCKER_TIMEOUT_SEC = 300
 KEEP_AFTER_COMPOSE_DOWN = "LABEL com.docker.compose.project=midgame-snapshot"
 
 
@@ -19,7 +21,12 @@ async def docker(*args: str) -> str:
     process = await asyncio.create_subprocess_exec(
         "docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
     )
-    out, err = await asyncio.wait_for(process.communicate(), 300)
+    try:
+        out, err = await asyncio.wait_for(process.communicate(), DOCKER_TIMEOUT_SEC)
+    except TimeoutError as error:
+        process.kill()
+        await process.wait()
+        raise RuntimeError(f"docker {args[0]} gave no answer in {DOCKER_TIMEOUT_SEC} s") from error
     if process.returncode != 0:
         raise RuntimeError(f"docker {args[0]} failed: {err.decode(errors='replace')[:300]}")
     return out.decode().strip()
@@ -38,7 +45,7 @@ class MidgameAgent(BaseAgent):
         super().__init__(logs_dir, *args, **kwargs)
         self.steps_max = int(steps_max)
         self.record = bool(record)
-        self.resume = bool(resume)
+        self.restore = bool(resume)
         self.baseline = ""
         self.container = ""
 
@@ -66,7 +73,9 @@ class MidgameAgent(BaseAgent):
 
     def begin(self, instruction: str, folder: Path) -> tuple[Record, Branch | None, int]:
         session = str(uuid.uuid4())
-        start = json.loads((folder / START_FILE).read_text()) if self.resume else {"step": 0}
+        start: dict[str, Any] = (
+            json.loads((folder / START_FILE).read_text()) if self.restore else {"step": 0}
+        )
         if start["step"] == 0:
             return Record(session, [first_message(instruction)], 0), None, 0
         assert start["history"][0] == first_message(instruction), "the saved chat has another task"
@@ -101,7 +110,7 @@ class MidgameAgent(BaseAgent):
             (self.logs_dir / RECORD_FILE).write_text(
                 json.dumps(record.as_dict(), ensure_ascii=False)
             )
-        if expected and record.calls[0].input_tokens != expected:
+        if branch and record.calls[0].input_tokens != expected:
             raise ChatError(
                 f"the restored chat has {record.calls[0].input_tokens} tokens, not {expected}"
             )

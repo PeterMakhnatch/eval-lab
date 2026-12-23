@@ -16,6 +16,7 @@ CLI = shlex.split(
     "claude -p --tools '' --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --setting-sources ''"
     " --input-format stream-json --output-format stream-json --verbose"
 )
+MEASURED_SETTINGS = json.dumps({"switchModelsOnFlag": False}, separators=(",", ":"))
 PARENT_KEYS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT")
 SAME_CONTEXT_ON_EVERY_MACHINE = {
     "CLAUDE_CODE_DISABLE_ENVIRONMENT_INFO": "1",
@@ -89,7 +90,8 @@ class ClaudeChat:
         if self.branch:
             start = ["--resume", self.branch.session, "--fork-session", "--no-session-persistence"]
             start += ["--resume-session-at", self.branch.message]
-        return [*CLI, "--model", self.model, "--system-prompt", self.system, *start]
+        fixed = ["--settings", MEASURED_SETTINGS, "--model", self.model]
+        return [*CLI, *fixed, "--system-prompt", self.system, *start]
 
     async def open(self) -> None:
         assert self.process is None, "a chat opens once"
@@ -114,6 +116,13 @@ class ClaudeChat:
         except TimeoutError as error:
             raise ChatError(f"no reply in {REPLY_TIMEOUT_SEC} s") from error
 
+    def check_model(self, event: dict) -> str:
+        assert event.get("type") == "assistant"
+        answered = (event.get("message") or {}).get("model") or "an unnamed model"
+        if answered != self.model:
+            raise ChatError(f"{answered} answered, not {self.model}")
+        return str(event.get("uuid") or "")
+
     async def next_reply(self) -> Reply:
         assert self.process is not None and self.process.stdout is not None
         message = ""
@@ -123,9 +132,7 @@ class ClaudeChat:
                 raise ChatError("the model process ended before its reply")
             event = json.loads(line)
             if event.get("type") == "assistant":
-                message = event["uuid"]
-                if event["message"]["model"] != self.model:
-                    raise ChatError(f"{event['message']['model']} answered, not {self.model}")
+                message = self.check_model(event)
             if event.get("type") == "rate_limit_event":
                 windows = event["rate_limit_info"].get("unifiedWindows") or {}
                 self.quota_used = float((windows.get("seven_day") or {}).get("utilization") or 0)

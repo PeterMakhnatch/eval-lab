@@ -5,7 +5,6 @@ import io
 import json
 import shutil
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -279,10 +278,6 @@ def _check_probe_agreement(root: Path) -> None:
     probe_agreement.run_dst(root)
 
 
-PROCESS_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
-    ("temp_folder", _sim_temp_folder.run_dst),
-    ("supervisor", _sim_supervisor.run_dst),
-)
 PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("trace_audit", _check_trace_audit),
     ("monitor", _check_monitor),
@@ -330,15 +325,13 @@ PLATFORM_CHECKS: tuple[tuple[str, Callable[[Path], None]], ...] = (
     ("retention_plan", retention_plan.run_dst),
     ("eval_snapshot", eval_snapshot.run_dst),
     ("suite_linter", suite_linter.run_dst),
+    ("temp_folder", _sim_temp_folder.run_dst),
+    ("supervisor", _sim_supervisor.run_dst),
 )
 
 
-def start_checks(pool: ThreadPoolExecutor, root: Path, guard: Guard) -> list[Future[tuple[list[dict[str, Any]], int]]]:
-    return [pool.submit(lambda label=label, check=check: (guard(label, lambda: check(root / label)), 0)) for label, check in PROCESS_CHECKS]
-
-
 def check_platform(root: Path, guard: Guard) -> list[dict[str, Any]]:
-    labels = [label for label, _ in (*PROCESS_CHECKS, *PLATFORM_CHECKS)]
+    labels = [label for label, _ in PLATFORM_CHECKS]
     assert len(set(labels)) == len(labels), labels
     failures: list[dict[str, Any]] = []
     for label, check in PLATFORM_CHECKS:

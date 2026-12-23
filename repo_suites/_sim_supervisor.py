@@ -74,7 +74,6 @@ if place != "first-import":
     sim._check_generation = leave if place == "generation" else lambda root: root
     sim._check_modes = sim._check_static = lambda *_: []
     sim._check_seed = lambda pool, *_: [pool.submit(leave) if place == "seed" else done]
-    sim.start_checks = lambda *_: []
     sim.check_platform = lambda root, guard: guard("platform", leave) if place == "check" else []
     sim.PLATFORM_CHECKS = ()
     sim.importlib = SimpleNamespace(import_module=leave if place == "import" else lambda *_: None)

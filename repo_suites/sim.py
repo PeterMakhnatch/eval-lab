@@ -28,7 +28,7 @@ from . import (
     spec,
 )
 from ._sim_agreement import AGREEMENT_SCENARIOS, AGREEMENT_TASKS, WIRE
-from ._sim_platform import PLATFORM_CHECKS, check_platform, start_checks, synth_bundle, synth_wal
+from ._sim_platform import PLATFORM_CHECKS, check_platform, synth_bundle, synth_wal
 from ._sim_policies_ext import (
     CRDT,
     CRDT_SCENARIO,
@@ -550,7 +550,7 @@ def _run(
         future
         for index, seed in enumerate(seeds)
         for future in _check_seed(pool, out, root / f"seed-{seed}", seed, index == 0, selected)
-    ] + start_checks(pool, root, _guard)
+    ]
     failures = _check_static(root, out, modes)
     faults = 0
     for future in pending:

@@ -17,6 +17,7 @@ from . import _supervisor
 from ._supervisor import (
     COMPLETED,
     INCOMPLETE,
+    MAX_SIGNALS,
     NOT_REMOVED,
     NOT_STARTED,
     NOT_STOPPED,
@@ -357,6 +358,18 @@ def _check_hidden(case: tuple[int, int], rng: random.Random) -> None:
     assert (lists, environment) == kept, (case, "the completion record stayed visible")
 
 
+def _check_signal_bound(seed: int, rng: random.Random, count: int) -> None:
+    sent = [rng.choice(STOP_SIGNALS) for _ in range(count)]
+    heard: list[int] = []
+    with _supervisor.recorded_signals() as received:
+        for number in sent:
+            handler = signal.getsignal(number)
+            if handler is not None and not isinstance(handler, int):
+                handler(number, None)
+                heard.append(number)
+        assert received == heard[:MAX_SIGNALS], (seed, count, len(received), "the list of stop signals has no bound")
+
+
 def _check_removal(root: Path, case: tuple[int, int], rng: random.Random) -> None:
     names = [f"job-{index}" for index in range(rng.randint(1, MAX_PLANS))]
     kept = {name: rng.sample(PARTS, rng.choice((0, 0, 1, 2, 3))) for name in names}
@@ -457,6 +470,8 @@ def run_dst(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     for seed in SEEDS:
         rng = random.Random(seed)
+        for count in (0, 1, MAX_SIGNALS - 1, MAX_SIGNALS, MAX_SIGNALS + 1, 3 * MAX_SIGNALS):
+            _check_signal_bound(seed, rng, count)
         for index in range(WORLDS):
             _check_world(root, (seed, index), rng)
             _check_removal(root, (seed, index), rng)

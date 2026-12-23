@@ -21,6 +21,7 @@ TICK_SECONDS = 0.05
 MAX_TICKS = int(24 * 3600 / TICK_SECONDS)
 STOP_SECONDS = 10.0
 REMOVE_ROUNDS = 100
+MAX_SIGNALS = 64
 COMPLETED = b"completed\n"
 INCOMPLETE = 123
 TIMED_OUT = 124
@@ -142,8 +143,14 @@ def completed(record: Path) -> bool:
         return False
 
 
+def _record(received: list[int], number: int) -> None:
+    if len(received) < MAX_SIGNALS:
+        received.append(number)
+    assert len(received) <= MAX_SIGNALS, "the list of received stop signals is over its bound"
+
+
 @contextlib.contextmanager
-def _recorded_signals() -> Iterator[list[int]]:
+def recorded_signals() -> Iterator[list[int]]:
     assert threading.current_thread() is threading.main_thread()
     received: list[int] = []
     with contextlib.ExitStack() as restore:
@@ -153,7 +160,7 @@ def _recorded_signals() -> Iterator[list[int]]:
         restore.callback(signal.signal, signal.SIGCHLD, earlier)
         for number in STOP_SIGNALS:
             if signal.getsignal(number) is not signal.SIG_IGN:
-                restore.callback(signal.signal, number, signal.signal(number, lambda got, _frame: received.append(got)))
+                restore.callback(signal.signal, number, signal.signal(number, lambda got, _frame: _record(received, got)))
         yield received
 
 
@@ -254,12 +261,12 @@ def unremoved(codes: dict[str, int], left: Sequence[str]) -> dict[str, int]:
 
 
 def overall(codes: Mapping[str, int], received: Sequence[int]) -> int:
-    assert codes and all(0 <= code <= 255 for code in codes.values()), codes
+    assert codes and len(received) <= MAX_SIGNALS and all(0 <= code <= 255 for code in codes.values()), codes
     return max([*codes.values(), *(128 + number for number in received[:1])])
 
 
 def run(jobs: Sequence[Job], prefix: str, workers: int, finished: Finished | None = None) -> tuple[dict[str, int], int]:
-    with _recorded_signals() as received:
+    with recorded_signals() as received:
         folder = TemporaryDirectory(prefix=prefix, ignore_cleanup_errors=True)
         try:
             codes = supervise(jobs, Path(folder.name).resolve(), workers, finished, REAL, received)

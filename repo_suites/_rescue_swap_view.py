@@ -36,6 +36,8 @@ footer{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 @media(max-width:790px){.layout{grid-template-columns:1fr}.layout,.stats{gap:9px}
 main{padding:20px 14px}.stats div{padding:10px}.stats b{font-size:20px}.stats small{font-size:12px}
 article,.panel{padding:15px}.grid{gap:3px}.grid a,.grid span{font-size:13px}}
+.repeats{margin-bottom:16px}.repeats a{color:var(--green)}.repeats summary{cursor:pointer;font-weight:600}
+.repeats ul{padding-left:20px}.repeats li{margin:8px 0;overflow-wrap:anywhere}
 @media print{article,.records:not(:has(:target)) article{display:block;break-inside:avoid;margin:10px 0}
 .layout{display:block}.panel{break-inside:avoid}}
 """
@@ -113,6 +115,30 @@ def _statistics(report: grader.Result) -> str:
     return '<div class="stats">' + "".join(items) + "</div>"
 
 
+def _replays(report: grader.Result) -> str:
+    from ._rescue_swap_repeats import inspect_repeats
+
+    audit = inspect_repeats(report)
+    if not audit["repeated_patches"]:
+        return ""
+    links = []
+    for group in audit["groups"]:
+        cells = []
+        for name, label in (("passing", "Pass"), ("failing", "Fail"), ("unknown", "Unknown")):
+            for i, j in group[name]:
+                cells.append(f'<a href="#p{i}-{j}">{label} {i} → {j}</a>')
+        links.append(f'<li><code>{group["patch"][:12]}</code> · {" · ".join(cells)}</li>')
+    heading = ("Same code, different verdicts" if audit["opposite_verdicts"] else "Repeated code")
+    caution = ("Check these replays before attributing a failure to a teammate. "
+               "The report cannot explain why identical code received different grades."
+               if audit["opposite_verdicts"] else "Each repeated patch counts once in the list below.")
+    return (f'<section class="panel repeats"><h2>{heading}</h2>'
+            f'<p>{audit["distinct_patches"]} distinct patches across {audit["replays"]} replays. '
+            f'{audit["repeated_patches"]} repeated. {audit["opposite_verdicts"]} have both a pass and a failure. '
+            f'{audit["incomplete"]} include an unknown grade.</p><p>{caution}</p>'
+            f'<details><summary>Compare repeated patches</summary><ul>{"".join(links)}</ul></details></section>')
+
+
 def render(path: Path) -> str:
     from ._rescue_swap_record import read_report
 
@@ -140,6 +166,7 @@ def render(path: Path) -> str:
 <p>Keep one receiver’s file fixed and replace its teammate’s file. Each column follows the same receiver.
 A receiver loses a pass if the original pair passed and at least one substitute failed.</p>
 {_statistics(report)}
+{_replays(report)}
 <div class="layout"><div class="panel"><h2>Choose a pairing</h2>
 <p>Author rows ↓ · Receiver columns →</p>{_grid(matrix)}
 <div class="legend"><span class="pass">✓ Pass</span><span class="fail">× Fail</span>

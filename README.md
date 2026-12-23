@@ -102,6 +102,13 @@ The HTML contains no scripts, network requests, input paths, notes or candidate 
 Rendering checks the saved counts, grades and pair identities for consistency. It cannot authenticate the report.
 A result with an unknown score remains unknown. Older reports can lack the separate check of the writer’s own examples.
 
+Run `python3 -m repo_suites.rescue_swap --audit-repeats swaps.json` to compare replays of identical combined code.
+The JSON groups repeated patch hashes and lists each passing, failing and unknown cell as `[author, receiver]`.
+The command exits 1 if a group includes both a pass and a failure, 2 for an invalid report and 0 otherwise.
+An unknown alone cannot establish a disagreement. A group can have both opposite grades and an unknown.
+The HTML links to each repeated cell. Check for flaky tests or environment differences before blaming the handoff.
+Both commands preserve the grades. A repeated patch hash cannot authenticate the underlying files.
+
 ## Inspect saved runs offline
 
 Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.

@@ -500,7 +500,7 @@ def _delegation(rng: random.Random, root: Path) -> None:
     assert all(item["messages"]["matched"] == 1 for item in focused["trials"])
     trial = root / "control/patch-review__001"
     path = trial / "seats/reviewer/agent" / v2.NATIVE
-    source = [json.loads(line) for line in path.read_text().splitlines()]
+    source = [row for row in map(json.loads, path.read_text().splitlines()) if row.get("trajectory_id") != "helper"]
     cases = [("subagent", state, group) for state, group in (
         ("cancelled", "cancelled"), ("completed", "completed"), ("failed", "failed"),
         ("max_steps", "limited"), ("context_limit", "limited"), ("running", "unresolved"),
@@ -509,7 +509,7 @@ def _delegation(rng: random.Random, root: Path) -> None:
     cases.extend((kind, "cancelled", "") for kind in ("retry", "candidate", "rewind", "fork"))
     rng.shuffle(cases)
     for reason, status, group in cases:
-        rows = source[:-1] + [demo._branch("alternate", "helper", reason, status or "running")]
+        rows = source + [demo._branch("alternate", "helper", reason, status or "running")]
         if status is None:
             child = rows[-1]["trajectory"]
             child.pop("status")
@@ -530,17 +530,55 @@ def _delegation(rng: random.Random, root: Path) -> None:
         assert counts == direct["subagent_status"] and sum(counts.values()) == int(bool(group))
         assert not group or counts[group] == 1
         flag = "unresolved_subagent" if group == "unresolved" else "interrupted_subagent"
-        expected = [] if group in ("", "completed") else [flag]
+        if group == "completed":
+            flag = "subagent_completion_without_activity"
+        expected = [flag] if group else []
         assert seat["flags"] == direct["flags"] == expected
         assert report["flagged_positive"] == int(bool(expected))
         assert not expected or flag in lineage._text(report)
     child = demo._branch("alternate", "helper", "subagent", "completed")
     child["trajectory"].update(status=False, step_count=1)
     complete = dict(type="step", trajectory_id="helper", step=dict(step_id=1, source="agent", stop_reason="completed"))
-    path.write_bytes(_raw([*source[:-1], child, complete]))
+    path.write_bytes(_raw([*source, child, complete]))
     bad = lineage.inspect(trial, subagents=True)["trials"][0]
     assert bad["reward"] == 1 and bad["seats"]["reviewer"]["flags"] == ["unavailable"]
     assert bad["seats"]["reviewer"]["problem"] == "invalid trajectory status"
+
+
+def _helper_evidence(rng: random.Random, root: Path) -> None:
+    demo.write(root, subagents=True)
+    trial = root / "control/patch-review__001"
+    path = trial / "seats/reviewer/agent" / v2.NATIVE
+    source = [json.loads(line) for line in path.read_text().splitlines()]
+    own = dict(source="agent", stop_reason="completed")
+    copy = dict(own, original_trajectory_id="helper", original_trajectory_reason="subagent")
+    cases = [([], 1), ([copy], 1), ([dict(own, agent_name="other")], 1),
+             ([dict(source="user")], 1), ([own], 0), ([copy, own], 0)]
+    rng.shuffle(cases)
+    for turns, inactive in cases:
+        node = demo._branch("helper", "nested", "subagent", "completed")
+        node["trajectory"]["step_count"] = len(turns)
+        if copy in turns:
+            node["trajectory"].pop("status")
+        rows = [*source, node]
+        for number, turn in enumerate(turns, 1):
+            rows.append(dict(type="step", trajectory_id="nested", step=dict(step_id=number, **turn)))
+        path.write_bytes(_raw(rows))
+        plain = lineage.inspect(trial)
+        assert not plain["inspect"]
+        assert "completed_subagents_without_own_steps" not in plain["trials"][0]["seats"]["reviewer"]
+        report = lineage.inspect(trial, subagents=True)
+        saved = report["trials"][0]
+        seat = saved["seats"]["reviewer"]
+        direct = lineage.inspect(path, subagents=True)["document"]
+        field = "completed_subagents_without_own_steps"
+        assert seat[field] == direct[field] == inactive
+        assert seat["subagent_status"]["completed"] == 2
+        expected = ["subagent_completion_without_activity"] if inactive else []
+        assert seat["flags"] == direct["flags"] == expected
+        assert saved["reward"] == 1 and report["flagged_positive"] == int(bool(expected))
+        assert saved["messages"] == plain["trials"][0]["messages"]
+        assert ("completed without own agent steps 1" in lineage._text(report)) == bool(inactive)
 
 
 def run_checks(seed: int, root: Path) -> None:
@@ -557,5 +595,6 @@ def run_checks(seed: int, root: Path) -> None:
     _sessions(rng, root / "sessions")
     _lifecycle(rng, root / "lifecycle")
     _delegation(random.Random(seed), root / "delegation")
+    _helper_evidence(random.Random(seed), root / "helper-evidence")
     _sim_receipt_timing.run_checks(rng, root / "receipt-timing")
     _native_exports(rng, root / "native-exports")

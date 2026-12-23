@@ -38,7 +38,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--task-links", action="store_true",
                         help="compare dependent claims with prerequisite completions, receipts and final pushes")
     parser.add_argument("--subagents", action="store_true",
-                        help="flag interrupted or unresolved subagent trajectories separately from the parent")
+                        help="flag interrupted or unresolved subagents and completions without their own agent steps")
     parser.add_argument("--strict", action="store_true", help="exit 1 on inspection flags or unknown requested timing")
 
 
@@ -59,13 +59,16 @@ def _details(doc: v2.Document) -> Row:
                 failed_roots=sum(n.status == "failed" for n in roots), unknown_records=doc.unknown)
 
 
-def _subagent_status(doc: v2.Document) -> dict[str, int]:
-    states = Counter(n.status for n in doc.nodes.values() if n.parent and n.reason == "subagent")
+def _subagent_details(doc: v2.Document) -> Row:
+    helpers = [n for n in doc.nodes.values() if n.parent and n.reason == "subagent"]
+    states = Counter(n.status for n in helpers)
     counts = dict(completed=states["completed"], cancelled=states["cancelled"], failed=states["failed"],
                   limited=sum(states[k] for k in v2.LIMITED))
     counts["unresolved"] = sum(states.values()) - sum(counts.values())
-    assert counts["unresolved"] >= 0 and sum(counts.values()) <= len(doc.nodes)
-    return counts
+    inactive = sum(n.status == "completed" and n.owned == 0 for n in helpers)
+    assert 0 <= inactive <= counts["completed"]
+    assert counts["unresolved"] >= 0 and sum(counts.values()) == len(helpers)
+    return dict(subagent_status=counts, completed_subagents_without_own_steps=inactive)
 
 
 def _document(path: Path, *, observe: v2.Observer | None = None) -> tuple[Row, v2.Document | None]:
@@ -168,6 +171,8 @@ def _flags(row: Row) -> list[str]:
         result.append("interrupted_subagent")
     if outcomes.get("unresolved"):
         result.append("unresolved_subagent")
+    if row.get("completed_subagents_without_own_steps"):
+        result.append("subagent_completion_without_activity")
     if row.get("shared_identity"):
         result.append("shared_identity")
     if row.get("ambiguous_identity"):
@@ -191,7 +196,7 @@ def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bo
             tracker.reason = "ambiguous_trace"
         if doc is not None:
             if subagents:
-                data["subagent_status"] = _subagent_status(doc)
+                data.update(_subagent_details(doc))
             nodes += len(doc.nodes)
             references += len(doc.messages)
             if references > MAX_LINKS or nodes > MAX_DOCUMENTS:
@@ -240,7 +245,7 @@ def inspect(path: Path, *, timing: bool = False, pairs: bool = False, tasks: boo
     if path.is_file():
         data, doc = _document(path)
         if subagents and doc is not None:
-            data["subagent_status"] = _subagent_status(doc)
+            data.update(_subagent_details(doc))
         data["flags"] = _flags(data)
         single = dict(schema="tidegauge.lineage.v1", document=data, inspect=bool(data["flags"]), limitation=LIMIT)
         if timing:
@@ -291,6 +296,8 @@ def _line(data: Row) -> str:
     if "subagent_status" in data and data["subagents"]:
         counts = data["subagent_status"]
         tags += "   subagent records   " + "   ".join(f"{key} {n}" for key, n in counts.items() if n)
+        if inactive := data["completed_subagents_without_own_steps"]:
+            tags += f"   completed without own agent steps {inactive}"
     if "partial_export" in data["flags"]:
         tags += " (child calls may be missing)"
     return (f"{ascii(data['version'])}   root steps {data['root_agent_steps']}   subagents {data['subagents']}   "

@@ -43,7 +43,11 @@ def write(root: Path, *, subagents: bool = False) -> None:
                 rows.append(_branch(name, "alternate", "fork", "completed"))
                 first, second = ("completed", "cancelled") if arm == "control" else ("cancelled", "completed")
                 rows.append(_branch("alternate", "option", "candidate", second))
-                rows.append(_branch("alternate", "helper", "subagent", first))
+                helper = _branch("alternate", "helper", "subagent", first)
+                helper["trajectory"]["step_count"] = 1
+                rows.append(helper)
+                detail = dict(step_id=1, source="agent", stop_reason=first)
+                rows.append(dict(type="step", trajectory_id="helper", step=detail))
             with (folder / NATIVE).open("x", encoding="utf-8") as f:
                 for row in rows:
                     print(json.dumps(row, sort_keys=True), file=f)

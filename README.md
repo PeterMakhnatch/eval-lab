@@ -85,9 +85,13 @@ Only the second case reports `interrupted_subagent`.
 Replace `--demo` with a job, trial or v2 file. Use `--json` for `subagent_status` in each v2 document.
 The reader counts each trajectory with `parent_reason=subagent` at any depth. It skips retries, candidates and other branches.
 A failed, cancelled or limited subagent triggers `interrupted_subagent`. A running or unknown status triggers `unresolved_subagent`.
-When the status is absent, the reader uses the last step's stop reason. With `--strict`, either flag causes exit 1.
+When the status is absent, the reader uses the last step's stop reason.
+A helper can appear completed even when its only step came from another trajectory.
+The reader keeps the completed status and flags `subagent_completion_without_activity` when the helper has no recorded agent step of its own.
+The JSON field `completed_subagents_without_own_steps` counts these helpers. Copied steps and named delegates do not count as the helper's work.
 Counts are local to a document. Copies across seats can repeat the same helper.
-A cancellation can be deliberate. Neither flag changes the parent's status, the seat roster or the saved reward.
+A cancellation can be deliberate. Missing steps can reflect limited logging.
+With `--strict`, any flag causes exit 1. The parent's status, seat roster and saved reward stay unchanged.
 
 ### Did a message arrive before the last push?
 

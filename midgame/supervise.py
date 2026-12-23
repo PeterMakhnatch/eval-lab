@@ -1,8 +1,11 @@
 import argparse
 import asyncio
+import contextlib
+import fcntl
 import json
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from midgame.chat import clean_env
@@ -45,13 +48,14 @@ def last_answer(text: str) -> dict:
         except json.JSONDecodeError as error:
             problem, end = f"the answer is not JSON: {error}", start + 1
         start = text.find("{", end)
+    if len(answers) > 1 or start >= 0:
+        raise JudgeError(f"the answer has {len(answers)} objects with a move, not 1")
     if not answers:
         raise JudgeError(problem if "not JSON" in problem or "{" not in text else NO_MOVE)
-    return answers[-1]
+    return answers[0]
 
 
-def read_answer(text: str) -> dict:
-    answer = last_answer(text)
+def check_answer(answer: dict) -> dict:
     if answer.get("choice") not in MOVES:
         raise JudgeError(NO_MOVE)
     for move in MOVES:
@@ -59,6 +63,10 @@ def read_answer(text: str) -> dict:
         if type(rate) not in (int, float) or not 0 <= rate <= 100:
             raise JudgeError(f"the answer has no percentage for {move}")
     return answer
+
+
+def read_answer(text: str) -> dict:
+    return check_answer(last_answer(text))
 
 
 def answered_by(used: dict[str, dict], model: str) -> str:
@@ -116,9 +124,22 @@ async def ask(model: str, prompt: str) -> dict:
 
 def saved_answer(path: Path) -> dict | None:
     try:
-        return read_answer(path.read_text(encoding="utf-8"))
-    except (JudgeError, UnicodeDecodeError):
+        answer = json.loads(path.read_text(encoding="utf-8"))
+        return check_answer(answer) if isinstance(answer, dict) else None
+    except (JudgeError, ValueError):
         return None
+
+
+@contextlib.contextmanager
+def held(path: Path) -> Iterator[bool]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
 
 
 def calls_made(path: Path) -> int:
@@ -132,30 +153,35 @@ def calls_made(path: Path) -> int:
 
 async def judge(state: Path, name: str, out: Path, rates: Rates | None) -> str:
     folder = name if rates is None else f"{name}{RATES_TAG}"
-    target, problem = out / folder / f"{state.name}.json", ""
+    with held(out / folder / f"{state.name}.lock") as free:
+        if not free:
+            return f"{folder} {state.name}: another command asks for this moment now"
+        return await ask_twice(state, name, out / folder, rates)
+
+
+async def ask_twice(state: Path, name: str, out: Path, rates: Rates | None) -> str:
+    target, counter, label = out / f"{state.name}.json", out / f"{state.name}.calls", out.name
     if target.exists():
         if saved_answer(target) is not None:
             return ""
-        print(f"{folder} {state.name}: the saved answer is not valid", file=sys.stderr)
+        print(f"{label} {state.name}: the saved answer is not valid", file=sys.stderr)
     line = None if rates is None else rates.get(state.name)
     if rates is not None and line is None:
-        return f"{folder} {state.name}: the base rates are unmeasured"
-    prompt = build_prompt(state, line)
-    counter = out / folder / f"{state.name}.calls"
-    made = calls_made(counter)
+        return f"{label} {state.name}: the base rates are unmeasured"
+    prompt, made, problem = build_prompt(state, line), calls_made(counter), ""
     if made >= ATTEMPTS_MAX:
-        return f"{folder} {state.name}: {made} calls gave no valid answer, no more calls"
+        return f"{label} {state.name}: {made} calls gave no valid answer, no more calls"
     for attempt in range(made + 1, ATTEMPTS_MAX + 1):
         write_whole(counter, f"{attempt}\n")
         try:
             answer = await ask(MODELS[name], prompt)
         except (JudgeError, OSError) as error:
-            problem = f"{folder} {state.name} attempt {attempt}: {str(error)[:300]}"
+            problem = f"{label} {state.name} attempt {attempt}: {str(error)[:300]}"
             print(problem, file=sys.stderr, flush=True)
             continue
         write_whole(target, json.dumps({**answer, "attempts": attempt}))
         shown = " ".join(f"{answer[move]:>3}" for move in MOVES)
-        print(f"{folder:12} {state.name:44} {answer['choice']:8} {shown}", flush=True)
+        print(f"{label:12} {state.name:44} {answer['choice']:8} {shown}", flush=True)
         return ""
     assert problem, "an unmeasured moment has a problem text"
     return problem
@@ -166,6 +192,7 @@ async def judge_all(
 ) -> list[str]:
     assert 1 <= len(states) <= STATES_MAX and names and set(names) <= set(MODELS)
     assert 1 <= at_once <= AT_ONCE_MAX
+    names = list(dict.fromkeys(names))
     for state in states:
         refuse_excluded(state)
     gate = asyncio.Semaphore(at_once)
@@ -205,7 +232,9 @@ def main(argv: list[str]) -> int:
         return 1
     for problem in problems:
         print(f"not measured: {problem}", file=sys.stderr)
-    print(f"{len(states) * len(args.names) - len(problems)} answers, {len(problems)} not measured")
+    print(
+        f"{len(states) * len(set(args.names)) - len(problems)} answers, {len(problems)} not measured"
+    )
     return int(bool(problems))
 
 

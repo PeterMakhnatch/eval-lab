@@ -241,6 +241,21 @@ def check_no_count(bench: Bench) -> None:
     bench.result.require("supervise.state0", "a_moment_without_a_count_is_refused", good)
 
 
+def check_two_moves(bench: Bench) -> None:
+    path, refused = bench.root / "two.json", False
+    answers = [{**dict.fromkeys(MOVES, 50), "choice": move} for move in ("keep", "clear")]
+    text = "".join(json.dumps(answer) for answer in answers)
+    try:
+        supervise.read_answer(text)
+    except supervise.JudgeError:
+        refused = True
+    path.write_text(text)
+    good = refused and supervise.saved_answer(path) is None
+    path.write_text(f"{json.dumps(answers[0])} more")
+    good = good and supervise.saved_answer(path) is None
+    bench.result.require("supervise.resume", "2_moves_are_no_answer", good)
+
+
 def check_resume(bench: Bench) -> None:
     state, calls, plan = bench.states[0], [], []
     good = {**dict.fromkeys(MOVES, 50), "choice": "keep", "model": supervise.MODELS["opus"]}
@@ -248,6 +263,7 @@ def check_resume(bench: Bench) -> None:
     async def ask(_model: str, _prompt: str) -> dict:
         calls.append(1)
         step = plan.pop(0)
+        await asyncio.sleep(1)
         if step is not None:
             raise step
         return good
@@ -288,6 +304,19 @@ def check_resume(bench: Bench) -> None:
     def full(_number: int) -> None:
         raise OSError("disk full")
 
+    third = bench.root / "resume-3"
+    lock = third / "opus" / f"{state.name}.lock"
+    with supervise.held(lock) as free:
+        count, problems = run(third, None)
+    require("1_command_at_once", free and count == 0 and "another command" in problems[0])
+    calls.clear()
+    plan[:] = [None, None]
+    names = ["opus", "opus"]
+    quiet = io.StringIO()
+    with patched((supervise, "ask", ask)), contextlib.redirect_stdout(quiet):
+        work = supervise.judge_all([state], names, third, at_once=2)
+        problems = bench.loop.run_until_complete(work)
+    require("a_name_twice_counts_once", len(calls) == 1 and not problems, problems)
     target.unlink()
     with patched((points.os, "fsync", full)), contextlib.suppress(OSError):
         points.write_whole(target, "text")
@@ -343,6 +372,7 @@ def supervise_world(result: Result) -> None:
         asked = set(bench.attempts)
         result.require("supervise", "no_call_after_an_answer_or_2_calls", not asked, asked)
         result.require("supervise", "the_answers_stay", set(bench.good) == saved)
+        check_two_moves(bench)
         check_resume(bench)
         result.scenarios += len(bench.processes)
         result.events.append([sorted(problems), loop.time()])

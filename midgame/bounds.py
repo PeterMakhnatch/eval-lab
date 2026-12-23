@@ -1,12 +1,13 @@
 from collections.abc import Callable
-from functools import partial
+from fractions import Fraction
 
-from midgame.moments import Moment
-from midgame.verdict import MOVES, ROUNDING, mean
+from midgame.moments import Moment, mean
+from midgame.verdict import MOVES
 
-Span = tuple[float, float]
+Span = tuple[Fraction, Fraction]
 Picks = dict[str, str]
-ANY: Span = (0.0, 1.0)
+ZERO: Span = (Fraction(0), Fraction(0))
+ANY: Span = (Fraction(0), Fraction(1))
 
 
 def rate_span(moment: Moment, batch: str, move: str) -> Span:
@@ -15,7 +16,7 @@ def rate_span(moment: Moment, batch: str, move: str) -> Span:
 
 
 def lead_span(moment: Moment, batch: str, pick: str | None, other: str | None) -> Span:
-    leads = [(0.0, 0.0)] if pick is None or other is None or pick == other else []
+    leads = [ZERO] if pick is None or other is None or pick == other else []
     for mine in MOVES if pick is None else (pick,):
         for theirs in MOVES if other is None else (other,):
             if mine != theirs:
@@ -55,8 +56,8 @@ def score_span(moments: list[Moment], batch: str, picks: Picks) -> Span:
 def possible_best(names: list[str], lead: Callable[[str, str], Span]) -> list[str]:
     found = []
     for place, name in enumerate(names):
-        earlier = any(lead(other, name)[0] >= -ROUNDING for other in names[:place])
-        later = any(lead(other, name)[0] > ROUNDING for other in names[place + 1 :])
+        earlier = any(lead(other, name)[0] >= 0 for other in names[:place])
+        later = any(lead(other, name)[0] > 0 for other in names[place + 1 :])
         if not earlier and not later:
             found.append(name)
     assert found, "at least 1 name can be the best"
@@ -77,17 +78,24 @@ def possible_rules(moments: list[Moment], batch: str, rules: dict[str, Picks]) -
     return possible_best(sorted(rules), lead)
 
 
-def possible_largest(moments: list[Moment], batch: str, picks: Picks) -> list[str]:
+def largest_tasks(
+    moments: list[Moment], batch: str, picks: Picks
+) -> tuple[dict[str, Span], set[str]]:
     tasks = {
         task: [moment for moment in moments if moment.task == task]
         for task in sorted({moment.task for moment in moments})
     }
-    found = set()
+    possible, sure = set(), set(tasks)
     for best in possible_fixed(moments, batch):
         spans = {task: mean_lead(mine, batch, picks, best) for task, mine in tasks.items()}
-        found |= set(possible_best(list(tasks), partial(lead_of_spans, spans)))
-    return sorted(found)
-
-
-def lead_of_spans(spans: dict[str, Span], name: str, other: str) -> Span:
-    return spans[name][0] - spans[other][1], spans[name][1] - spans[other][0]
+        most_low = max(low for low, _ in spans.values())
+        possible |= {task for task, (_, high) in spans.items() if high >= most_low}
+        for task, (low, _) in spans.items():
+            if any(high > low for other, (_, high) in spans.items() if other != task):
+                sure.discard(task)
+    assert possible and sure <= possible
+    rests = {
+        task: gain_span([moment for moment in moments if moment.task != task], batch, picks)
+        for task in sorted(possible)
+    }
+    return rests, sure

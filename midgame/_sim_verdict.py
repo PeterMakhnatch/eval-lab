@@ -2,7 +2,9 @@ import random
 from dataclasses import dataclass
 from fractions import Fraction
 
-from midgame._sim_fakes import Result
+from midgame import scores
+from midgame._sim_fakes import Result, patched
+from midgame.bounds import Span
 from midgame.criteria import (
     Criterion,
     clear_wins,
@@ -14,8 +16,9 @@ from midgame.criteria import (
 from midgame.moments import DESIGNS, Design, Moment, rates_of_others
 from midgame.rules import RULES
 from midgame.runs import ROW_KEYS
-from midgame.supervisor_verdict import decide, known_gains, task_sums
-from midgame.verdict import MOVES, Counts, gains
+from midgame.scores import intervals, numbers, task_sums
+from midgame.supervisor_verdict import decide
+from midgame.verdict import MOVES, Counts
 
 WORLDS = 40
 FILLS = 10
@@ -151,9 +154,13 @@ def plain_first(whole: Whole) -> bool:
         task: total(whole, mine, "b", whole.opus) - total(whole, mine, "b", best)
         for task, mine in whole.tasks.items()
     }
-    largest = min(gains, key=lambda task: (-gains[task], task))
-    rest = [name for name in names if name not in whole.tasks[largest]]
-    return ahead(whole, names) < Fraction(1, 20) or ahead(whole, rest) <= 0
+    top = max(gains.values())
+    rests = [
+        ahead(whole, [name for name in names if name not in whole.tasks[task]])
+        for task in gains
+        if gains[task] == top
+    ]
+    return ahead(whole, names) < Fraction(1, 20) or min(rests) <= 0
 
 
 def plain_second(whole: Whole) -> bool:
@@ -183,11 +190,13 @@ def plain_wins(whole: Whole) -> int:
     return count
 
 
+def has_unknown(world: Planted) -> bool:
+    cells = [rates(moment, batch) for moment in world.moments for batch in "ab"]
+    return any(None in row.values() for row in cells) or len(world.opus) < len(world.moments)
+
+
 def check_three(result: Result, world: Planted, found: list[Criterion]) -> None:
-    unknown = any(
-        None in rates(moment, batch).values() for moment in world.moments for batch in "ab"
-    )
-    unknown = unknown or len(world.opus) < len(world.moments)
+    unknown = has_unknown(world)
     gone = (20 if world.size == 5 else 24) - len(world.moments)
     limit = 4 if world.size == 5 else 5
     for turn in range(FILLS if unknown else 1):
@@ -224,8 +233,9 @@ def check_rates(result: Result, world: Planted) -> None:
         others = [m for m in world.moments if m.task == moment.task and m.name != moment.name]
         wanted = []
         for move in ("keep", "clear"):
-            seen = [rate for m in others if (rate := rates(m, "a")[move]) is not None]
-            wanted.append(sum(seen, Fraction(0)) / len(seen) if seen else None)
+            seen = [rates(m, "a")[move] for m in others]
+            known = [rate for rate in seen if rate is not None]
+            wanted.append(sum(known, Fraction(0)) / len(known) if known == seen else None)
         wanted.append(rates(moment, "a")["restart"])
         found = rates_of_others(world.moments, moment.name)
         if None in wanted:
@@ -236,34 +246,46 @@ def check_rates(result: Result, world: Planted) -> None:
         result.require("verdict.rates", "base_rates_come_from_other_moments", good, found)
 
 
-def check_table(result: Result, world: Planted) -> None:
-    def hide(counts: Counts) -> Counts:
-        return {**counts, "clear": (0, 5)}
+def within(span: Span, value: Fraction) -> bool:
+    return span[0] <= value <= span[1]
 
-    moments, picks = world.moments, {m.name: "keep" for m in world.moments} | world.opus
-    got = known_gains(task_sums(moments, picks))
-    other = [
-        Moment(m.name, m.task, hide(m.a) if n % 2 else m.a, m.b) for n, m in enumerate(moments)
+
+def check_table(result: Result, world: Planted) -> None:
+    def require(invariant: str, good: bool, detail: object = "") -> None:
+        result.require("verdict.table", invariant, good, detail)
+
+    moments = world.moments
+    got = numbers(task_sums(moments, world.opus))
+    for turn in range(FILLS):
+        whole = fill(world, turn)
+        names = [name for mine in whole.tasks.values() for name in mine]
+        score = total(whole, names, "b", whole.opus)
+        first = score - total(whole, names, "b", top_move(whole, names, "a"))
+        good = within(got[0], score) and within(got[1], ahead(whole, names))
+        require("the_range_has_each_possible_value", good and within(got[2], first), got)
+        if not has_unknown(world):
+            exact = (score, ahead(whole, names), first)
+            require("whole_data_has_1_value", got == tuple((value, value) for value in exact), got)
+    hidden = [
+        Moment(m.name, m.task, {**m.a, "clear": (0, 5)} if n % 2 else m.a, m.b)
+        for n, m in enumerate(moments)
     ]
-    late = known_gains(task_sums(other, picks))
-    good = got is not None and late is not None and got[:2] == late[:2]
-    result.require("verdict.table", "batch_a_never_changes_batch_b", good, (got, late))
-    cells = [[m.rate(batch, move) for batch in "ba" for move in MOVES] for m in moments]
-    chosen = [m.rate("b", picks[m.name]) for m in moments]
-    rows = [(*row, pick, 1.0) for row, pick in zip(cells, chosen, strict=True)]
-    if not any(None in row for row in rows):
-        plain = gains([tuple(float(value or 0) for value in row) for row in rows])
-        wanted = [plain[key] for key in ("chosen", "over_best_fixed", "over_fixed_from_a")]
-        good = got is not None and all(abs(a - b) < 1e-9 for a, b in zip(got, wanted, strict=True))
-        result.require("verdict.table", "whole_data_gives_the_plain_numbers", good, (got, wanted))
+    late = numbers(task_sums(hidden, world.opus))
+    require("batch_a_never_changes_batch_b", got[:2] == late[:2], (got, late))
+    with patched((scores, "DRAWS", 20)):
+        early, later = (intervals(task_sums(m, world.opus))[:2] for m in (moments, hidden))
+    require("batch_a_never_changes_an_interval_of_b", early == later, (early, later))
 
 
 def check_final(result: Result, states: tuple[str, ...], line: str) -> None:
     met = [str(place) for place, state in enumerate(states, 1) if state == "met"]
     open_ones = [str(place) for place, state in enumerate(states, 1) if state == "unmeasured"]
-    wanted = f"VERDICT: stop (criteria {', '.join(met)})" if met else "VERDICT: go"
-    wanted = "VERDICT: none" if open_ones and not met else wanted
-    result.require("verdict", "the_final_line", line.startswith(wanted), (line, states))
+    wanted = "VERDICT: go (permits the larger test only)"
+    if met:
+        wanted = f"VERDICT: stop (criteria {', '.join(met)})"
+    elif open_ones:
+        wanted = f"VERDICT: none, criteria {', '.join(open_ones)} are unmeasured"
+    result.require("verdict", "the_final_line", line == wanted, (line, states))
 
 
 def flat(cells: list[tuple[str, dict[str, int]]]) -> list[Moment]:
@@ -350,8 +372,39 @@ def check_missing(result: Result) -> None:
     require("a_rule_that_is_surely_better", rule_gap(unknown, named, two), "met")
 
 
+def check_ties(result: Result) -> None:
+    tie = [[4, 4, 4, 4], [8, 4, 4, 4]]
+    late = [[4, 8, 8, 8], [-1, 0, 0, 0]]
+    others = [[4, 4, 4, 4], [7, 4, 4, 4]]
+    for cell, state in ((-1, "unmeasured"), (8, "met"), (7, "not met")):
+        late[1][0] = cell
+        moments = table_of([[*row, *row] for row in (tie, late, others, others, others)])
+        picks = {m.name: "clear" if m.name.endswith("-0") else "keep" for m in moments}
+        found = main_gain(moments, picks)
+        result.require("verdict.ties", "any_tied_task_counts", found.state == state, found.text)
+    keep = [4] * 4
+    clear = ([8, 8, 0, 0], [-1, -1, -1, 0], [0, 0, 0, 0])
+    moments = table_of([[keep, row, keep, row] for row in clear])
+    picks = {m.name: "keep" if m.name[-1] == "3" or m.name == "m0-2" else "clear" for m in moments}
+    found = main_gain(moments, picks)
+    result.require("verdict.ties", "each_possible_task_gives_met", found.state == "met", found.text)
+    rows = [(136_230, 0, 5_000)] * 742 + [(158_670, 0, 5_000)] + [(0, 0, 0)] * 5
+    names = ("input_tokens", "cache_tokens", "output_tokens")
+    runs = [dict(zip(names, (*row,), strict=True)) for row in rows]
+    unknown: dict[str, int | None] = dict.fromkeys(names)
+    found = total_cost([*runs, unknown], 5)
+    result.require("verdict.ties", "exactly_80_percent", found.state == "unmeasured", found.text)
+    moments = table_of(
+        [[[8] * 4, [0] * 4, [8] * 4, [0] * 4]] * 4 + [[[8] * 4, [0] * 4, [8, 8, 8, 0], [0] * 4]]
+    )
+    got = numbers(task_sums(moments, {m.name: "keep" for m in moments[:-1]}))
+    want = ((Fraction(19, 20), Fraction(19, 20)), (Fraction(0), Fraction(0)))
+    result.require("verdict.ties", "the_table_keeps_each_moment", got[:2] == want, got)
+
+
 def verdict_world(result: Result) -> None:
     check_edges(result)
+    check_ties(result)
     check_missing(result)
     rng = random.Random(f"midgame-verdict/{result.seed}")
     seen = []

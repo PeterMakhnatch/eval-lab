@@ -1,7 +1,5 @@
 import argparse
-import random
 import sys
-from collections import Counter, defaultdict
 from pathlib import Path
 
 from midgame.bounds import Picks
@@ -16,60 +14,11 @@ from midgame.criteria import (
 )
 from midgame.moments import Design, Moment, load_moments, read_design, read_export
 from midgame.runs import check_rows, read_screen
+from midgame.scores import show_table
 from midgame.supervise import MODELS, RATES_TAG, saved_answer
-from midgame.verdict import DRAWS, MOVES, limits, read_histories, read_rows, rule_picks
+from midgame.verdict import read_histories, read_rows, rule_picks
 
-SEED = "midgame-supervisor-test-1/interval"
 MAIN = "opus"
-CELLS = (*(f"b {move}" for move in MOVES), *(f"a {move}" for move in MOVES), "pick")
-Sums = dict[str, tuple[float, int]]
-
-
-def task_sums(moments: list[Moment], picks: Picks) -> list[Sums]:
-    groups: dict[str, dict[str, list[float]]] = defaultdict(lambda: {cell: [] for cell in CELLS})
-    for moment in moments:
-        cells = {f"{batch} {move}": moment.rate(batch, move) for batch in "ab" for move in MOVES}
-        pick = picks.get(moment.name)
-        cells["pick"] = None if pick is None else cells[f"b {pick}"]
-        for cell, rate in cells.items():
-            groups[moment.task][cell] += [] if rate is None else [rate]
-    return [
-        {cell: (sum(rates), len(rates)) for cell, rates in groups[task].items()}
-        for task in sorted(groups)
-    ]
-
-
-def known_gains(sums: list[Sums]) -> tuple[float, float, float] | None:
-    means = {}
-    for cell in CELLS:
-        total, size = (sum(part) for part in zip(*(task[cell] for task in sums), strict=True))
-        means[cell] = total / size if size else None
-    fixed = [(rate, move) for move in MOVES if (rate := means[f"b {move}"]) is not None]
-    first = [(rate, move) for move in MOVES if (rate := means[f"a {move}"]) is not None]
-    chosen = means["pick"]
-    if chosen is None or not first:
-        return None
-    best = next(move for rate, move in first if rate == max(rate for rate, _ in first))
-    later = means[f"b {best}"]
-    if later is None:
-        return None
-    return chosen, chosen - max(rate for rate, _ in fixed), chosen - later
-
-
-def show_row(name: str, moments: list[Moment], picks: Picks) -> None:
-    rng, sums = random.Random(SEED), task_sums(moments, picks)
-    got, known = known_gains(sums), sum(task["pick"][1] for task in sums)
-    size = f"{known}/{len(moments)}"
-    if got is None:
-        print(f"{name:24} {size:>7}  no measured value")
-        return
-    drawn = (known_gains(rng.choices(sums, k=len(sums))) for _ in range(DRAWS))
-    draws, cells = [draw for draw in drawn if draw is not None], []
-    for part in (1, 2):
-        low, high = limits([draw[part] for draw in draws])
-        cells.append(f"{100 * got[part]:+6.1f} ({100 * low:+.1f} to {100 * high:+.1f})")
-    count = dict(Counter(picks[moment.name] for moment in moments if moment.name in picks))
-    print(f"{name:24} {size:>7} {got[0]:>7.1%} {cells[0]:>25} {cells[1]:>25}  {count}")
 
 
 def read_picks(folder: Path) -> Picks:
@@ -87,23 +36,6 @@ def read_picks(folder: Path) -> Picks:
     return picks
 
 
-def first_choice(moment: Moment) -> str | None:
-    rates = {move: rate for move in MOVES if (rate := moment.rate("a", move)) is not None}
-    return max(rates, key=lambda move: rates[move]) if rates else None
-
-
-def show_table(
-    moments: list[Moment], supervisors: dict[str, Picks], rules: dict[str, Picks]
-) -> None:
-    fixed = {f"always {move}": {m.name: move for m in moments} for move in MOVES}
-    chosen = {m.name: move for m in moments if (move := first_choice(m)) is not None}
-    print(
-        f"{'batch B':24} {'known':>7} {'score':>7} {'over best fixed of B':>25} {'over fixed best in A':>25}  picks"
-    )
-    for name, picks in {**supervisors, **rules, **fixed, "selected by batch A": chosen}.items():
-        show_row(name, moments, picks)
-
-
 def show_unmeasured(moments: list[Moment], supervisors: dict[str, Picks]) -> None:
     for moment in moments:
         cells = [text for batch in "ab" for text in moment.unmeasured(batch)]
@@ -112,11 +44,6 @@ def show_unmeasured(moments: list[Moment], supervisors: dict[str, Picks]) -> Non
         for name, picks in supervisors.items():
             if moment.name not in picks:
                 print(f"unmeasured: {moment.name}: no answer of {name}")
-    print(
-        "No moment is left out of a criterion. An unmeasured cell counts as 0% to 100%, a missing"
-        " answer as each of the 3 moves. The table uses the measured cells only; 'known' is the"
-        " number of moments with a measured pick."
-    )
 
 
 def decide(

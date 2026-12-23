@@ -9,7 +9,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any
 
-from midgame import supervise, supervisor_verdict
+from midgame import scores, supervise, supervisor_verdict
 from midgame._sim_fakes import FakeProcess, patched
 from midgame.moments import Moment, load_moments
 from midgame.supervisor_prompt import base_rates, build_prompt
@@ -72,12 +72,12 @@ def true_moments(truth: list[dict], stay: dict[str, dict]) -> list[Moment]:
 def true_prompts(states: Path, moments: list[Moment]) -> Counter[str]:
     prompts: Counter[str] = Counter()
     for moment in moments:
-        rates = []
+        rates, count = [], sum(m.task == moment.task for m in moments) - 1
         for move in ("keep", "clear"):
             others = [m.a[move] for m in moments if m.task == moment.task and m is not moment]
             rates.append([passed / runs for passed, runs in others if runs >= 6])
         passed, runs = moment.a["restart"]
-        if all(rates) and runs >= 6:
+        if all(len(column) == count for column in rates) and count and runs >= 6:
             line = (fmean(rates[0]), fmean(rates[1]), passed / runs)
             assert base_rates(*line)
             prompts[build_prompt(states / moment.name, line)] += 1
@@ -89,7 +89,7 @@ def decide(home: Path, experiment: Path, ledger: Path, *more: str) -> tuple[int,
     argv = [str(data), "--allowlist", str(experiment / "allowlist.json"), "--ledger", str(ledger)]
     argv += ["--supervisors", str(home / "answers"), "--states", str(home / "states-st"), *more]
     with (
-        patched((supervisor_verdict, "DRAWS", 40)),
+        patched((scores, "DRAWS", 40)),
         contextlib.redirect_stdout(out),
         contextlib.redirect_stderr(out),
     ):

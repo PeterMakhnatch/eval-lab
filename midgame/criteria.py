@@ -1,27 +1,30 @@
 from dataclasses import dataclass
+from fractions import Fraction
 
 from midgame.bounds import (
+    ZERO,
     Picks,
     Span,
     gain_span,
+    largest_tasks,
     lead_span,
     mean_lead,
     possible_fixed,
-    possible_largest,
     possible_rules,
     score_span,
 )
 from midgame.moments import Design, Moment
 from midgame.runs import IN_BAND_GO, in_band, next_job
-from midgame.verdict import MOVES, ROUNDING, at_least
+from midgame.verdict import MOVES
 
-GAIN_MIN = 0.05
-RULE_MARGIN = 0.03
-WIN_MARGIN = 0.15
+GAIN_MIN = Fraction(5, 100)
+RULE_MARGIN = Fraction(3, 100)
+WIN_MARGIN = Fraction(15, 100)
 WINS_MIN = {5: 4, 8: 5}
-COST_MAX = {5: 15.0, 8: 21.0}
-COST_SURE = 0.8
-PRICES = {"input": 0.10, "cache": 0.01, "output": 0.50}
+UNITS = 100_000_000
+COST_MAX = {5: 15 * UNITS, 8: 21 * UNITS}
+COST_SURE = Fraction(80, 100)
+PRICES = {"input": 10, "cache": 1, "output": 50}
 MET, NOT_MET, UNMEASURED = "met", "not met", "unmeasured"
 
 
@@ -34,12 +37,12 @@ class Criterion:
 
 def points(span: Span) -> str:
     low, high = (100 * value for value in span)
-    return f"{low:+.1f}" if high - low < 100 * ROUNDING else f"{low:+.1f} to {high:+.1f}"
+    return f"{low:+.1f}" if high == low else f"{low:+.1f} to {high:+.1f}"
 
 
 def share(span: Span) -> str:
     low, high = span
-    return f"{low:.1%}" if high - low < ROUNDING else f"{low:.1%} to {high:.1%}"
+    return f"{low:.1%}" if high == low else f"{low:.1%} to {high:.1%}"
 
 
 def state_of(surely: bool, surely_not: bool) -> str:
@@ -51,13 +54,10 @@ def main_gain(moments: list[Moment], picks: Picks) -> Criterion:
     if len({moment.task for moment in moments}) < 2:
         return Criterion(1, UNMEASURED, "fewer than 2 tasks have moments")
     low, high = gain_span(moments, "b", picks)
-    rests = {
-        task: gain_span([moment for moment in moments if moment.task != task], "b", picks)
-        for task in possible_largest(moments, "b", picks)
-    }
-    small = not at_least(high, GAIN_MIN)
-    gone = all(most <= ROUNDING for _, most in rests.values())
-    good = at_least(low, GAIN_MIN) and all(least > ROUNDING for least, _ in rests.values())
+    rests, sure = largest_tasks(moments, "b", picks)
+    small = high < GAIN_MIN
+    gone = all(most <= 0 for _, most in rests.values()) or any(rests[t][1] <= 0 for t in sure)
+    good = low >= GAIN_MIN and all(least > 0 for least, _ in rests.values())
     parts = [f"without {task} {points(span)}" for task, span in rests.items()]
     text = (
         f"Opus gains {points((low, high))} points over the best fixed move of batch B"
@@ -75,8 +75,8 @@ def rule_gap(moments: list[Moment], picks: Picks, rules: dict[str, Picks]) -> Cr
         name: mean_lead(moments, "b", picks, rules[name])
         for name in possible_rules(moments, "a", rules)
     }
-    near = all(high <= RULE_MARGIN + ROUNDING for _, high in gaps.values())
-    far = all(low > RULE_MARGIN + ROUNDING for low, _ in gaps.values())
+    near = all(high <= RULE_MARGIN for _, high in gaps.values())
+    far = all(low > RULE_MARGIN for low, _ in gaps.values())
     parts = [
         f"{name} (batch A {share(first[name])}, batch B {share(score_span(moments, 'b', rules[name]))},"
         f" Opus ahead by {points(gap)} points)"
@@ -93,11 +93,11 @@ def wins(moment: Moment, move: str, best: dict[str, list[str]]) -> tuple[bool, b
     surely = possibly = True
     for batch in "ab":
         leads = [
-            (0.0, 0.0) if move == fixed else lead_span(moment, batch, move, fixed)
+            ZERO if move == fixed else lead_span(moment, batch, move, fixed)
             for fixed in best[batch]
         ]
-        surely = surely and all(at_least(low, WIN_MARGIN) for low, _ in leads)
-        possibly = possibly and any(at_least(high, WIN_MARGIN) for _, high in leads)
+        surely = surely and all(low >= WIN_MARGIN for low, _ in leads)
+        possibly = possibly and any(high >= WIN_MARGIN for _, high in leads)
     assert possibly or not surely
     return surely, possibly
 
@@ -124,15 +124,16 @@ def clear_wins(moments: list[Moment], design: Design) -> Criterion:
     return Criterion(3, state_of(most < limit, len(sure) >= limit), text)
 
 
-def price(row: dict) -> float | None:
+def price(row: dict) -> int | None:
     parts = [row[f"{name}_tokens"] for name in ("input", "cache", "output")]
     if None in parts:
         return None
     tokens, cached, output = parts
     assert 0 <= cached <= tokens and output >= 0, "the input tokens include the cache tokens"
+    assert all(type(part) is int for part in parts), "a token count is a whole number"
     return (
         (tokens - cached) * PRICES["input"] + cached * PRICES["cache"] + output * PRICES["output"]
-    ) / 1e6
+    )
 
 
 def total_cost(rows: list[dict], design_tasks: int) -> Criterion:
@@ -140,14 +141,13 @@ def total_cost(rows: list[dict], design_tasks: int) -> Criterion:
     known = [value for value in prices if value is not None]
     unknown, spent, limit = len(prices) - len(known), sum(known), COST_MAX[design_tasks]
     total = spent + unknown * max(known, default=limit)
-    most = limit * COST_SURE if unknown else limit + ROUNDING
-    good = total < most if unknown else total <= most
+    good = total < limit * COST_SURE if unknown else total <= limit
     text = (
-        f"{spent:.2f} USD-equivalent for {len(rows)} runs (limit {limit:.0f}); {unknown} runs have"
-        f" no token count, with the highest known price for each of them {total:.2f}"
-        f" (below {limit * COST_SURE:.1f} is sure)"
+        f"{spent / UNITS:.2f} USD-equivalent for {len(rows)} runs (limit {limit // UNITS}); {unknown} runs have"
+        f" no token count, with the highest known price for each of them {total / UNITS:.2f}"
+        f" (below {limit * COST_SURE / UNITS:.1f} is sure)"
     )
-    return Criterion(4, state_of(spent > limit + ROUNDING, good), text)
+    return Criterion(4, state_of(spent > limit, good), text)
 
 
 def screen_result(tasks: tuple[str, ...], rows: list[dict]) -> Criterion:

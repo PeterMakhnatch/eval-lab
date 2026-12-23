@@ -1,9 +1,10 @@
 import json
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from midgame.runs import check_rows
-from midgame.verdict import MOVES, Counts, count, mean, read_rows
+from midgame.verdict import MOVES, Counts, count, read_rows
 
 GRADED_MIN = 6
 DESIGNS = {5: 4, 8: 3}
@@ -16,16 +17,11 @@ class Moment:
     a: Counts
     b: Counts
 
-    def rate(self, batch: str, move: str) -> float | None:
+    def rate(self, batch: str, move: str) -> Fraction | None:
         assert batch in ("a", "b") and move in MOVES
         passed, graded = getattr(self, batch)[move]
         assert 0 <= passed <= graded, f"{self.name} {batch} {move}: {passed}/{graded}"
-        return passed / graded if graded >= GRADED_MIN else None
-
-    def sure(self, batch: str, move: str) -> float:
-        rate = self.rate(batch, move)
-        assert rate is not None, f"{self.name}: {move} is unmeasured in batch {batch}"
-        return rate
+        return Fraction(passed, graded) if graded >= GRADED_MIN else None
 
     def unmeasured(self, batch: str) -> list[str]:
         return [f"{move} in {batch.upper()}" for move in MOVES if self.rate(batch, move) is None]
@@ -102,14 +98,17 @@ def load_moments(data: Path, batches: str = "ab") -> tuple[Design, list[Moment]]
     return design, build_moments(design, rows["a"], rows["b"])
 
 
+def mean(values: list[Fraction]) -> Fraction:
+    assert values, "a mean needs a value"
+    return sum(values, Fraction(0)) / len(values)
+
+
 def rates_of_others(moments: list[Moment], name: str) -> tuple[float, float, float] | None:
     own = next(moment for moment in moments if moment.name == name)
     others = [moment for moment in moments if moment.task == own.task and moment.name != name]
-    means = []
-    for move in ("keep", "clear"):
-        rates = [rate for moment in others if (rate := moment.rate("a", move)) is not None]
-        if not rates:
-            return None
-        means.append(mean(rates))
+    rates = [[moment.rate("a", move) for moment in others] for move in ("keep", "clear")]
+    keep, clear = ([rate for rate in column if rate is not None] for column in rates)
     restart = own.rate("a", "restart")
-    return None if restart is None else (means[0], means[1], restart)
+    if not others or restart is None or len(keep) != len(others) or len(clear) != len(others):
+        return None
+    return float(mean(keep)), float(mean(clear)), float(restart)

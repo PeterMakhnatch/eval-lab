@@ -53,6 +53,8 @@ class System(Protocol):
 
     def say(self, text: str) -> None: ...
 
+    def lstat(self, path: str) -> object: ...
+
 
 class Folder(Protocol):
     name: str
@@ -104,6 +106,9 @@ class Real:
     def say(self, text: str) -> None:
         with contextlib.suppress(OSError):
             print(text, file=sys.stderr)
+
+    def lstat(self, path: str) -> object:
+        return os.lstat(path)
 
 
 REAL = Real()
@@ -215,13 +220,24 @@ def supervise(jobs: Sequence[Job], root: Path, workers: int, finished: Finished 
     return codes
 
 
+def _gone(path: str, system: System) -> bool:
+    try:
+        system.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def remove(folder: Folder, names: Sequence[str], system: System) -> list[str]:
     for _ in range(REMOVE_ROUNDS):
         folder.cleanup()
-        if not os.path.lexists(folder.name):
+        if _gone(folder.name, system):
             return []
         system.sleep(TICK_SECONDS)
-    left = [name for name in names if os.path.lexists(os.path.join(folder.name, name))] or list(names)
+    parts = {name: [os.path.join(folder.name, name + part) for part in ("", ".log", ".done")] for name in names}
+    left = [name for name in names if not all(_gone(path, system) for path in parts[name])] or list(names)
     system.say(f"{folder.name}: could not be removed, it holds the temporary files of: {', '.join(left)}")
     return left
 

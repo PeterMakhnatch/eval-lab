@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import random
 import select
@@ -82,6 +83,7 @@ sys.exit(_job.main(["repo_suites.sim", "replay", "--fast", record]))
 EXITS = {("soft", "generation"): 1, ("soft", "seed"): 1, ("soft", "check"): 1, ("soft", "import"): 1, ("soft", "nowhere"): 0,
          ("soft", "options"): INCOMPLETE, ("soft", "first-import"): INCOMPLETE, ("abrupt", "check"): INCOMPLETE, ("abrupt", "seed"): INCOMPLETE}
 Trace = list[tuple[str, str, float]]
+PARTS = ("", ".log", ".done")
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,7 @@ class _World:
         self.children: dict[str, _Fake] = {}
         self.said: list[str] = []
         self.trace: Trace = []
+        self.blind: dict[str, OSError] = {}
 
     def now(self) -> float:
         return self.clock
@@ -168,6 +171,11 @@ class _World:
     def say(self, text: str) -> None:
         self.said.append(text)
 
+    def lstat(self, path: str) -> object:
+        if path in self.blind:
+            raise self.blind[path]
+        return os.lstat(path)
+
 
 class _Folder:
     def __init__(self, path: Path, rounds: int | None) -> None:
@@ -176,7 +184,7 @@ class _Folder:
     def cleanup(self) -> None:
         self.calls += 1
         if self.rounds is not None and self.calls >= self.rounds:
-            shutil.rmtree(self.name)
+            shutil.rmtree(self.name, ignore_errors=True)
 
 
 def _plans(rng: random.Random) -> list[Plan]:
@@ -295,18 +303,27 @@ def _check_exits(root: Path) -> None:
 
 def _check_removal(root: Path, case: tuple[int, int], rng: random.Random) -> None:
     names = [f"job-{index}" for index in range(rng.randint(1, MAX_PLANS))]
-    kept = rng.sample(names, rng.randint(0, len(names)))
+    kept = {name: rng.sample(PARTS, rng.choice((0, 0, 1, 2, 3))) for name in names}
     rounds = rng.choice((1, 2, REMOVE_ROUNDS, REMOVE_ROUNDS + 1, None))
     path = root / f"folder-{case[0]}-{case[1]}"
-    for name in ("", *kept):
-        (path / name).mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True)
+    for held in (path / f"{name}{part}" for name in names for part in kept[name]):
+        if held.suffix:
+            held.write_bytes(b"")
+        else:
+            held.mkdir()
     folder, world = _Folder(path, rounds), _World([], 1, {})
+    hidden = rng.choice((None, None, str(path), str(path / f"{rng.choice(names)}{rng.choice(PARTS)}")))
+    if hidden is not None:
+        world.blind[hidden] = rng.choice((PermissionError(errno.EACCES, "refused"), OSError(errno.EIO, "failed")))
     left = _supervisor.remove(folder, names, world)
     removed = rounds is not None and rounds <= REMOVE_ROUNDS
-    assert left == ([] if removed else [name for name in names if name in kept] or names), (case, left, kept)
+    proven = removed and hidden != str(path)
+    unproven = [name for name in names if not removed and (kept[name] or hidden in [str(path / f"{name}{part}") for part in PARTS])]
+    assert left == ([] if proven else unproven or names), (case, left, kept, hidden)
     message = f"{path}: could not be removed, it holds the temporary files of: {', '.join(left)}"
-    assert path.exists() != removed and folder.calls == (rounds if removed else REMOVE_ROUNDS), (case, folder.calls)
-    assert world.said == ([] if removed else [message]), (case, world.said)
+    assert path.exists() != removed and folder.calls == (rounds if proven else REMOVE_ROUNDS), (case, folder.calls)
+    assert world.said == ([] if proven else [message]), (case, world.said)
     codes = {name: rng.choice((0, 0, 1, TIMED_OUT)) for name in names}
     marked = _supervisor.unremoved(codes, left)
     assert marked == {name: NOT_REMOVED if name in left and not code else code for name, code in codes.items()}, (case, marked)

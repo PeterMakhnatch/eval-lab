@@ -11,7 +11,7 @@ from subprocess import CompletedProcess
 
 from midgame import runner, screen
 from midgame._sim_fakes import Result, patched
-from midgame._sim_harbor import START, Harbor
+from midgame._sim_harbor import PLAN, START, Harbor
 from midgame._sim_runner_world import FakeRunServer, Killed, RunWorld, changes
 from midgame.runner_jobs import (
     DIED,
@@ -22,6 +22,7 @@ from midgame.runner_jobs import (
     RETRY_HELD,
     SAYS_STOP,
     TASK_LEFT,
+    Jobs,
     RunPlaces,
     time_limit,
 )
@@ -53,16 +54,25 @@ CASES: dict[str, set[int]] = {
     "write_error": {screen.SERVER},
     "fewer_twice": {TASK_LEFT},
     "kill_launch": set(),
+    "late_pid": set(),
+    "frozen": {screen.SETUP},
+    "late_stop": {screen.STOPPED},
+    "quota_reset": set(),
+    "stuck_image": set(),
+    "other_disk": {screen.SETUP},
     "login": {RETRY_HELD},
     "long_inside": set(),
     "long_over": {LONG},
 }
-BRIEF = ("permission", "not_final", "disk", "memory", "stranger", "lock")
+BRIEF = ("permission", "not_final", "disk", "memory", "stranger", "lock", "other_disk")
 STARTS_MAX = 120
 SCREENS_MAX = 50
 FAULTS = 0.15
-KILLS = 4
-LONG_ONLY = ("fewer", "size")
+KILLS = 2
+LONG_ONLY = (
+    *("fewer", "size", "late_fewer", "write_error", "login", "stop", "die_empty", "die_retry"),
+    *("short_wait", "long_inside", "tokens"),
+)
 Picture = dict[str, str]
 
 
@@ -142,15 +152,20 @@ class Test:
         elif code == LONG:
             begin, limit = world.began[text.split(": ", 1)[1].split()[0]]
             late = (world.clock - begin).total_seconds() / 60 - limit
+            world.advance(7200)
             world.sure(
                 "the_limit_is_5_minutes_for_a_run",
-                late >= 0 and (self.kills or late % limit <= 1),
+                late >= 0 and (self.kills or late <= 1),
                 late,
             )
         elif code in (TASK_LEFT, GATE_OPEN):
             self.replace(text)
         elif code == DIED:
             self.ended = [job for job, folder in world.died.items() if folder and job in text]
+        elif code == screen.SETUP:
+            wanted = "freeze check fails" if self.name == "frozen" else "is not on the filesystem"
+            world.sure("the_setup_stop_is_clear", wanted in text, text)
+            (self.lab.experiment / "plan.md").write_text(PLAN)
         elif code in (screen.STOPPED, screen.DISK_WATCH):
             Path(world.places.stop).unlink()
             world.advance(9000)
@@ -193,13 +208,19 @@ class Test:
         code: int | None = None
         for _ in range(STARTS_MAX):
             code = self.start()
+            if code == 0 and self.world.stuck:
+                left = self.world.output[-2].startswith("IMAGES LEFT: 1 ")
+                self.world.sure("images_left_are_said", left, self.world.output[-3:])
+                self.world.stuck, self.world.name = "", "plain"
+                continue
             if code == 0:
                 break
-            if code is None and self.world.brief:
+            if code is None and self.world.brief and self.world.launches:
                 self.world.sure("each_expected_stop_occurs", CASES[self.name] <= self.codes)
                 return {}
             if code is None:
-                self.world.advance(self.rng.choice((0, 1, 60, 7200)))
+                late = self.name == "late_pid"
+                self.world.advance(0 if late else self.rng.choice((0, 1, 60, 7200)))
                 continue
             known = code in CASES[self.name] | {RETRY_HELD, TASK_LEFT}
             self.world.sure("each_stop_has_its_reason", known, self.world.output[-3:])
@@ -257,12 +278,15 @@ def check_server(result: Result, root: Path) -> None:
         "13": ("grep", "harbor"),
         "14": (python, "venv/bin/harbor", "run", "-c", "st-a.json"),
         "15": (),
+        "17": (python, "-m", "harbor.cli.main", "run", "-c", f"{home}/other.json"),
+        "18": (python, "-m", "harbor", "run", "-c", f"{home}/last.json"),
+        "19": ("/usr/bin/python", "-m", "harbor.cli.main", "run", "-c", "/opt/y.json"),
     }.items():
         (root / "proc" / pid).mkdir(parents=True)
         (root / "proc" / pid / "cmdline").write_bytes("\0".join(words).encode() + b"\0")
     (root / "proc" / "16").mkdir()
-    runs = server.harbor_runs()
-    result.require("runner.server", "own_runs_are_seen", runs == ["restart-check-3", "st-a"], runs)
+    runs, wanted = server.harbor_runs(), ["restart-check-3", "st-a", "other", "last"]
+    result.require("runner.server", "own_runs_are_seen", runs == wanted, runs)
     for text in ("1\n", "2\n"):
         server.append(places.disk_log, text)
     good = server.read(places.disk_log) == "1\n2\n"
@@ -285,7 +309,20 @@ def check_server(result: Result, root: Path) -> None:
     result.require("runner.server", "a_docker_error_is_no_missing_image", good)
 
 
+def planted_freeze(result: Result) -> None:
+    def no_check(_jobs: Jobs, _job: str) -> None:
+        return None
+
+    planted = Result(result.seed)
+    with patched((Jobs, "check_freeze", no_check)):
+        one_test(planted, "frozen", brief=True)
+    seen = {violation.invariant for violation in planted.violations}
+    good = "the_freeze_check_passes_at_launch" in seen
+    result.require("runner.planted", "a_launch_without_a_freeze_check_is_caught", good, seen)
+
+
 def runner_cases(result: Result) -> None:
+    planted_freeze(result)
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         check_server(result, Path(raw).resolve())
     hours = [time_limit(runs) / 3600 for runs in (8, 36, 37, 512)]
@@ -300,6 +337,7 @@ def random_test(result: Result) -> None:
     rng = random.Random(f"midgame-runner-random/{result.seed}")
     name, faults = rng.choice(list(CASES)), rng.choice((0.0, 0.1, 0.25))
     kills = rng.choice((0.0, 0.01, 0.05))
+    kills = min(kills, 0.01) if name == "stuck_image" else kills
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         Test(result, Path(raw).resolve() / "run", name, faults, kills).play()
 

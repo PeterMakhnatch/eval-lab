@@ -46,6 +46,14 @@ def image_sizes(server: Server, names: list[str]) -> list[dict]:
         raise ServerError(f"docker gave no list of images: {type(error).__name__}") from error
 
 
+def docker_folder(server: Server) -> str:
+    done = server.docker("info", "--format", "{{.DockerRootDir}}")
+    folder = done.stdout.strip()
+    if done.returncode != 0 or not folder.startswith("/"):
+        raise ServerError(f"docker does not name its root folder: {done.stderr.strip()[:200]}")
+    return folder
+
+
 class Runner(Jobs):
     def accept(self, ended: list[str], fewer: bool) -> None:
         alive = [job for job in ended if self.alive(job)]
@@ -67,6 +75,11 @@ class Runner(Jobs):
         missing = [path for path in needed if not self.server.exists(path)]
         if missing:
             raise Stop(SETUP, f"missing: {', '.join(missing)}")
+        measured = self.server.device("/")
+        for path in (home, docker_folder(self.server)):
+            if self.server.device(path) != measured:
+                text = "is not on the filesystem of /, which the disk guard measures"
+                raise Stop(SETUP, f"{path} {text}")
 
     def choose(self) -> None:
         self.step("choose the test tasks")
@@ -125,7 +138,8 @@ class Runner(Jobs):
         tasks = [task for task in test_tasks(self.desk) if task not in self.state["removed"]]
         if not tasks:
             return
-        self.step("remove the images that no moment uses")
+        self.check_stop()
+        self.server.say("remove the images that no moment uses")
         for turn in range(REMOVE_TRIES):
             failed = driver.remove_images(self.desk, True)
             if not failed:
@@ -177,7 +191,9 @@ class Runner(Jobs):
         self.choose()
         if not self.desk.job("a").exists():
             self.moments()
-        elif not all(self.drawn(task) for task in test_tasks(self.desk)):
+        else:
+            self.remove()
+        if not all(self.drawn(task) for task in test_tasks(self.desk)):
             raise Stop(SETUP, "tasks.json has a task without a draw, but batch a exists")
         for batch in ("a", "b"):
             if not self.desk.job(batch).exists():
@@ -193,6 +209,7 @@ class Runner(Jobs):
         for kind in KINDS:
             assert (self.desk.work / f"export-{kind}.jsonl.done").exists(), f"no export of {kind}"
         self.step("ready")
+        self.remove()
         self.server.say(READY)
         return DONE
 
@@ -216,6 +233,7 @@ def progress(server: Server, places: RunPlaces, state: dict) -> list[str]:
     return [
         f"job in work: {job}, {word}",
         f"runs done: {len(done)} of {len(rows)}, graded {graded}, unmeasured {len(done) - graded}",
+        f"runs without a result yet: {len(rows) - len(done)}",
         f"minutes since its start: {minutes}, limit {time_limit(len(rows)) // 60}",
     ]
 

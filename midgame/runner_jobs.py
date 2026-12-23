@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from midgame import freeze
 from midgame.desk import Dead, Desk, missing_retries, write_again
 from midgame.export import expected_cells, job_ended
 from midgame.runs import moment, parse
@@ -51,6 +52,7 @@ CODES = {
 }
 LIMIT_MIN_SEC, RUN_LIMIT_SEC, AT_ONCE = 3 * 3600, 15 * 60, 3
 LOST_MIN = 8
+NEXT_START = "next start"
 EMPTY: dict[str, Any] = {
     "version": 1,
     "step": "",
@@ -189,15 +191,34 @@ class Jobs:
             self.server.sleep(LAUNCH_GRACE_SEC)
         return False
 
-    def launch(self, job: str) -> None:
+    def check_freeze(self, job: str) -> None:
+        problems = freeze.check(self.experiment)
+        if problems:
+            raise Stop(SETUP, f"{job} not started, the freeze check fails: {'; '.join(problems)}")
+
+    def found(self, path: Path) -> bool:
+        if not self.was_launched(path.stem) and not job_ended(path):
+            return False
+        self.server.say(f"{path.stem}: found again, not started")
+        return True
+
+    def launch(self, path: Path) -> None:
+        job = path.stem
         started = job in self.state["started"]
-        if self.appears(job) if started else self.was_launched(job):
-            self.server.say(f"{job}: found again after a restart")
+        if started:
+            self.appears(job)
+        if self.found(path):
             return
         self.wait_guards()
+        if self.found(path):
+            return
         self.state["started"][job] = self.server.now().isoformat()
         self.state["job"] = job
         self.save()
+        self.check_freeze(job)
+        self.check_stop()
+        if self.found(path):
+            return
         self.server.say(f"{job}: start")
         self.server.launch(job)
         if not self.appears(job):
@@ -224,6 +245,9 @@ class Jobs:
     def wait_end(self, path: Path) -> None:
         job, state = path.stem, self.state
         runs = sum(expected_cells(json.loads(path.read_text(encoding="utf-8"))).values())
+        if state["limit_from"].get(job) == NEXT_START:
+            state["limit_from"][job] = self.server.now().isoformat()
+            self.save()
         begin = moment(state["limit_from"].get(job) or state["started"][job])
         assert begin is not None
         limit = time_limit(runs)
@@ -234,7 +258,7 @@ class Jobs:
             if self.server.now() >= begin + timedelta(seconds=limit):
                 break
             self.server.sleep(POLL_SEC)
-        state["limit_from"][job] = self.server.now().isoformat()
+        state["limit_from"][job] = NEXT_START
         self.save()
         text = f"{job} is over its limit of {limit / 3600:.1f} hours for {runs} runs"
         raise Stop(LONG, f"{text}. It was NOT stopped. The next start waits 1 more limit for it")
@@ -254,7 +278,7 @@ class Jobs:
         job = path.stem
         if not job_ended(path) and job not in self.dead:
             self.step(f"run {job}")
-            self.launch(job)
+            self.launch(path)
             self.state["job"] = job
             self.state["started"].setdefault(job, self.server.now().isoformat())
             self.save()

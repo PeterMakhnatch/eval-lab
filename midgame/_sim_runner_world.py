@@ -11,8 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from midgame import driver, export, runner
-from midgame._sim_harbor import FOREIGN, START, Harbor
+from midgame import driver, export, freeze, runner
+from midgame._sim_harbor import FOREIGN, PLAN, START, Harbor
 from midgame.runner_jobs import RunPlaces
 from midgame.screen_server import Server, ServerError
 
@@ -54,6 +54,7 @@ class RunWorld:
         self.held: dict[str, bool] = {}
         self.allowed: set[str] = set()
         self.brief = False
+        self.stuck = ""
         self.began: dict[str, tuple[datetime, int]] = {}
 
     def sure(self, invariant: str, good: object, detail: object = "") -> None:
@@ -114,6 +115,9 @@ class RunWorld:
         self.sure("no_start_with_a_stop_file", not Path(self.places.stop).exists(), job)
         self.sure("no_start_over_the_quota", (self.lab.quota or 0) < 0.78, job)
         self.sure("no_start_without_permission", (work / "POOL-ALLOWED").exists(), job)
+        self.sure("the_freeze_check_passes_at_launch", freeze.check(self.lab.experiment) == [], job)
+        both = self.name != "other_disk" or {"home", "docker"} <= self.once
+        self.sure("each_folder_is_on_the_measured_disk", both, self.once)
         empty = self.died.get(job) is False
         self.sure("a_job_starts_once", not self.launches[job] or empty, job)
         ended = json.loads(Path(self.places.state).read_text())["ended"]
@@ -153,10 +157,11 @@ class RunWorld:
         self.launches[job] += 1
         cells = export.expected_cells(json.loads(path.read_text()))
         limit = max(180, 5 * sum(cells.values()))
-        long = {"long_inside": limit - 1, "long_over": limit + 90}.get(self.name)
+        long = {"long_inside": limit - 1, "long_over": 2 * limit + 90}.get(self.name)
+        long = 2 if self.name == "late_pid" else long if job == "st-a" else None
         minutes = timedelta(minutes=long or self.rng.randint(1, 90))
         self.began[job] = self.clock, limit
-        late = 5 if self.name == "kill_launch" else self.rng.choice((0, 5))
+        late = {"kill_launch": 5, "late_pid": 120}.get(self.name) or self.rng.choice((0, 5))
         empty = self.name == "die_empty" and job == "st-a" and self.first("die")
         count = None if empty else self.prepare(job, path, minutes)
 
@@ -187,6 +192,8 @@ class RunWorld:
             self.lab.bad_tokens[self.states_of(path)[0]] = "st-a"
         if self.name == "login" and job == "st-a":
             self.lab.login_from = self.lab.runs + self.rng.randint(1, 20)
+        if self.name == "quota_reset" and job == "st-a":
+            self.lab.quota, self.lab.quota_reset = 0.03, self.lab.runs + 10
         if self.name == "quota" and job == "st-a":
             self.lab.quota = 0.78
         if self.name == "fill" and job == "st-a":
@@ -206,6 +213,12 @@ class RunWorld:
             self.lab.exact[job.split("-again-")[0], state, export.AS_IT_IS] = [reward]
 
     def docker(self, *words: str) -> subprocess.CompletedProcess:
+        if words[0] == "info":
+            return subprocess.CompletedProcess(words, 0, "/docker\n", "")
+        if self.name == "stuck_image" and words[1] == "rm":
+            self.stuck = self.stuck or words[2]
+            if words[2] == self.stuck:
+                return subprocess.CompletedProcess(words, 1, "", "image is in use")
         if words[:2] != ("image", "inspect"):
             if self.name == "long_inside" and words[1] == "rm" and self.first("stuck"):
                 return subprocess.CompletedProcess(words, 1, "", "image is in use")
@@ -228,6 +241,10 @@ class RunWorld:
         text = "".join(f"Error response from daemon: No such image: {name}\n" for name in lost)
         return subprocess.CompletedProcess(words, int(bool(lost)), json.dumps(rows), text)
 
+    def began_runs(self, job: str) -> list[int]:
+        text = Path(self.places.config(job)).read_text()
+        return list(export.expected_cells(json.loads(text)).values())
+
     def check_status(self, server: Server) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -244,6 +261,7 @@ class RunWorld:
             "job in work: st-a, running\n",
             f"runs done: {len(done)} of ",
             f"graded {graded}, unmeasured {len(done) - graded}\n",
+            f"runs without a result yet: {sum(self.began_runs('st-a')) - len(done)}\n",
             f"minutes since its start: {minutes:.0f}, limit {self.began['st-a'][1]}\n",
         ):
             self.sure("the_status_is_true", code == 0 and text in out.getvalue(), out.getvalue())
@@ -333,6 +351,12 @@ class FakeRunServer(Server):
         self.world.alarm = free < 5120 and bool(self.world.alive_jobs())
         return free
 
+    def device(self, path: str) -> int:
+        world = self.world
+        other = {"home": str(world.lab.home), "docker": "/docker"}
+        name = next((name for name, place in other.items() if place == path), "")
+        return 2 if world.name == "other_disk" and name and world.first(name) else 1
+
     def memory_mb(self) -> int:
         return self.world.value("memory", 2000)
 
@@ -341,14 +365,24 @@ class FakeRunServer(Server):
         if world.name == "write_error" and world.launches["st-a"] and world.first("write"):
             raise ServerError(f"cannot write {path}")
         world.point(lambda: plain(path, text))
+        noted = path == world.places.state and "st-a" in json.loads(text)["started"]
+        if world.name == "late_stop" and noted and world.first("late stop"):
+            world.sure("the_stop_comes_before_the_launch", not world.launches["st-a"])
+            Path(world.places.stop).write_text("")
 
     def append(self, path: str, text: str) -> None:
         plain = super().append
         self.world.point(lambda: plain(path, text), 0.02)
 
     def launch(self, job: str) -> None:
-        self.world.point(lambda: self.world.launch(job))
-        if self.world.name == "kill_launch" and self.world.first(f"kill {job}"):
+        world = self.world
+        kinds = ("st-pool", "st-a-again") if world.name == "frozen" else ()
+        for kind in kinds:
+            if job.startswith(kind) and world.first(f"frozen {kind}"):
+                (world.lab.experiment / "plan.md").write_text(PLAN.replace("Text", "New text"))
+                raise Killed
+        world.point(lambda: world.launch(job))
+        if self.world.name in ("kill_launch", "late_pid") and self.world.first(f"kill {job}"):
             raise Killed
 
     def alive(self, job: str) -> bool:

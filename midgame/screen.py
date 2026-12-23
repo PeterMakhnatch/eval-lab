@@ -115,7 +115,7 @@ def newest_quota(server: Server, places: Places, since: datetime | None) -> floa
             if when and value is not None and (since is None or when >= since):
                 seen.append((when, value))
         if seen:
-            last = (max(when for when, _ in seen), max(value for _, value in seen))
+            last = max(seen)
             newest = last if newest is None else max(newest, last)
     return newest[1] if newest else None
 

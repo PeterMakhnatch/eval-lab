@@ -57,6 +57,7 @@ class Harbor:
         self.login_from: int | None = None
         self.short: set[str] = set()
         self.quota: float | None = None
+        self.quota_reset = 0
         self.runs = 0
         self.experiment.mkdir(parents=True)
         listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
@@ -184,7 +185,8 @@ class Harbor:
             zip(("n_input_tokens", "n_cache_tokens", "n_output_tokens"), TOKENS, strict=True)
         )
         if self.quota is not None:
-            spent["metadata"] = {"quota_used": self.quota}
+            early = self.runs <= self.quota_reset
+            spent["metadata"] = {"quota_used": 0.79 if early else self.quota}
         broken = failed_tokens or fault == "exception"
         self.write_record(place, move, fault, broken, first)
         rewards = {} if fault == "no_reward" else {"reward": float(passed)}

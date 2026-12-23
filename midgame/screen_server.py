@@ -98,6 +98,12 @@ class Server:
         except OSError as error:
             raise ServerError(f"cannot read the free disk space: {error}") from error
 
+    def device(self, path: str) -> int:
+        try:
+            return os.stat(path).st_dev
+        except OSError as error:
+            raise ServerError(f"cannot look at {path}: {error}") from error
+
     def memory_mb(self) -> int:
         text = self.read(str(self.proc / "meminfo")) or ""
         found = re.search(r"^MemAvailable:\s+(\d+) kB$", text, re.MULTILINE)
@@ -214,7 +220,8 @@ class Server:
                 raise ServerError(f"cannot look at process {name}: {error}") from error
             words = raw.decode("utf-8", errors="replace").split("\0")
             own = any(word.startswith(f"{self.places.home}/") for word in words)
-            if own and any(Path(word).name == "harbor" for word in words):
+            named = any(Path(word).name == "harbor" or word.startswith("harbor.") for word in words)
+            if own and named:
                 jobs = [Path(word).stem for word in words if word.endswith(".json")]
                 found.append(jobs[0] if jobs else f"process {name}")
         return found

@@ -99,3 +99,18 @@ Comparison values on both batches together: always KEEP 56.2%, always CLEAR 53.6
 - A choice between moves has value at these 12 points, but most of this value comes from RESTART at the points where the kept files are broken. A rule "restart when the files are broken, else keep" can be as good as the measured choice. This test did not measure that rule.
 - This test gives no evidence that CLEAR is a useful third move. It also cannot exclude it: with 8 runs for each move, the standard error of a difference at one point is as large as 25 points.
 - 3 tasks and 12 points are below the limit for a headline (8 tasks and 60 points). These numbers permit a decision about the plan and no public claim.
+
+## Note of Dec 23, 2026, 3:06 PM ET: the RESTART rate of batch A is too low
+
+RESTART in batch A came from pool A, the runs that made a snapshot after each command. RESTART in batch B came from new runs without snapshots.
+Two later checks on the same 3 tasks (148 graded runs, `restart-check-1` and `restart-check-2`) compare the 2 ways directly:
+with a snapshot after each command 52.1% pass (73 runs), without 65.3% (75 runs), the same direction in all 6 comparisons by task (z = 1.65).
+Starting from a step-0 snapshot image and not from the original image changes nothing (59.5% against 58.1%).
+
+What this means for the numbers above:
+- Batch A gave RESTART 47.8% and batch B gave it 68.8%. About 13 of these 21 points are the cost of the snapshots, so the choice in batch A was
+  biased against RESTART.
+- Every number of batch B is free of this: all 3 moves of batch B ran without snapshots. Conditions (b) and (c) use batch B for the fixed moves.
+- Numbers "on both batches together" (always RESTART 58.6%, and each gain of a supervisor over always RESTART on both batches) give RESTART too
+  little. Read the batch B column.
+- The verdict "stop" stays. The next test measures RESTART in the same job as the other moves, without snapshots, in both batches.

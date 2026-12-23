@@ -127,3 +127,23 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     same largest gain, the second part is met when it is met for any of them.
   - "The first pool run" is the first by trial name in byte order among the pool runs that can give a moment.
   - An exception of any type makes a run unmeasured, an agent timeout included. The 742 earlier trials of this agent had 0 agent timeouts.
+- RESTART check, read on Dec 23, 2026 at 3:06 PM ET. `restart-check-2`: 96 of 96 runs graded, lowest free disk 84 GB.
+  With the clean runs of `restart-check-1` there are 148 graded runs of the 3 pilot tasks.
+
+  | Factor | Check 2, by task (points) | Both checks, by task (points) | Both checks, all tasks |
+  | --- | --- | --- | --- |
+  | Snapshot image minus original image | -18.8, +25.0, 0.0 | -6.3, +12.5, -3.4 | 59.5% against 58.1% (74 runs each) |
+  | Record option minus no record option | -6.2, -12.5, -12.5 | -14.5, -12.5, -12.3 | 52.1% (73 runs) against 65.3% (75 runs) |
+
+  - The frozen rule applies as written: in check 2 the image path moves 2 tasks by more than 15 points, so the moment pool waits.
+  - What I found: the 2 gaps have opposite signs, each of them has the other sign in check 1, and all tasks together show 1.4 points.
+    With 16 runs for each image, a gap above 15 points appears by chance in about 4 of 10 comparisons. The 15-point limit of the rule was too
+    tight for this number of runs. I read the 2 gaps as chance, and I test this reading before the pool with `restart-check-3`:
+    the 2 tasks, original image and step-0 snapshot image, without the record option, 16 runs for each of the 4 cells (64 runs).
+    Rule, fixed now: for each of the 2 tasks, take all graded runs of the 3 checks (about 40 for each image). If the gap between the images of a
+    task is above 22 points (2 standard errors), the pool waits further and the cause is searched in the image contents. If not, the pool starts.
+  - The record option (a snapshot after each command) goes with a pass rate that is about 13 points lower, in the same direction in all 6
+    comparisons by task (z = 1.65 for all runs together; no task above 15 points in check 2). The recorded runs use the same number of commands
+    (7.0 against 7.1), have no command timeouts, and take 65 s longer. No mechanism was found.
+  - This test is built so that neither factor can favor a move: KEEP, CLEAR and RESTART of a batch run in 1 job without the record option, and
+    RESTART always starts from the original image. Pool runs make a few snapshots each; their own results are not part of any comparison.

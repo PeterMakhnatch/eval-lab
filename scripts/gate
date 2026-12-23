@@ -27,6 +27,6 @@ plan="$({
 
 uv run --no-sync ruff check repo_suites/ scripts/gates/scope.py $packages
 uvx ty@0.0.71 check repo_suites/ scripts/gates/scope.py $packages --exclude 'muster/tasks/**' --output-format=concise
-uv run --no-sync python tools/check_tigerstyle_multiagent.py repo_suites/*.py scripts/gates/scope.py
+uv run --no-sync python tools/check_tigerstyle_multiagent.py repo_suites/*.py scripts/gates/scope.py midgame/*.py
 uv run --no-sync python -m repo_suites audit
 exec uv run --no-sync python scripts/gates/scope.py run "$packages" $suites

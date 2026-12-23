@@ -9,18 +9,19 @@ from pathlib import Path
 
 from midgame._sim_agent import agent_world
 from midgame._sim_fakes import FAULTS, Result
+from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
-FIXED_SEEDS = tuple(range(1, 11))
+FIXED_SEEDS = (*range(1, 13), 1223, 20261223)
 STATS_SEED = 1
 SEED_MAX = 2**64 - 1
 REGRESSIONS_MAX = 100
 HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
-WORLDS = (agent_world, supervise_world)
+WORLDS = (agent_world, supervise_world, rules_world)
 
 
 def read_regressions() -> dict:
@@ -71,6 +72,23 @@ def run_statistics(recorded: dict) -> Result:
     return result
 
 
+def run_pilot(states: Path | None) -> Result:
+    result = Result(0)
+    try:
+        check_pilot(result, states)
+    except (OSError, ValueError, KeyError) as error:
+        result.require("pilot", "the_pilot_loads", False, f"{type(error).__name__}: {error}")
+    return result
+
+
+def pilot(states: Path) -> int:
+    result = run_pilot(states)
+    for violation in result.violations:
+        print(f"Failure: {violation.format()}", file=sys.stderr)
+    print(f"Pilot: invariants checked: {result.checks}. Violations: {len(result.violations)}.")
+    return int(bool(result.violations))
+
+
 def check() -> int:
     started, saved, digests, faults = time.monotonic(), read_regressions(), {}, Counter()
     seeds = list(dict.fromkeys((*(row["seed"] for row in saved["seeds"]), *FIXED_SEEDS)))
@@ -85,6 +103,7 @@ def check() -> int:
         results.append(result)
     missing = sorted({*FAULTS, *JUDGE_FAULTS} - set(faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
+    results.append(run_pilot(None))
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]
     for violation in violations:
@@ -134,7 +153,11 @@ def main(argv: list[str]) -> int:
     search.add_argument("--seconds", type=int, required=True)
     search.add_argument("--start-seed", type=int, default=0)
     commands.add_parser("replay", help="replay 1 seed").add_argument("seed", type=int)
+    again = commands.add_parser("pilot", help="run the rules again on the 12 pilot states")
+    again.add_argument("states", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "pilot":
+        return pilot(args.states)
     if args.command == "hunt":
         if not (1 <= args.seconds <= 86_400 and 0 <= args.start_seed <= SEED_MAX):
             parser.error("use --seconds from 1 to 86400 and an unsigned 64-bit seed")

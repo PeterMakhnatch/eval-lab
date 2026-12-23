@@ -1,0 +1,95 @@
+{
+ "history_sha256": {
+  "adaptive-rejection-sampler-ag2qaxp-s2": "583a5c5c8f4bd1b34c97b4aa99ddd0bc47db14a1b77b0506f7ca535c9cd6cf41",
+  "adaptive-rejection-sampler-fqw2upc-s1": "356c444bd08eb0f0303a84cede5d5390cad17b47e19cf92e00603f9819e1d511",
+  "adaptive-rejection-sampler-gd4ryyg-s2": "d7e775096d117a3ef072c7cc34a5a5b9813d0456e5350d5947cdaf17550c7ac1",
+  "adaptive-rejection-sampler-nruwbbf-s2": "70f175bff445fd3d6b2af38b7daae8e29dd21624380baaf217ed788a5565203c",
+  "db-wal-recovery-edrs76z-s5": "a13686d3bd3c9bc86395b67717477a50ef5e6028972e94ceef6d1a19486b3b12",
+  "db-wal-recovery-grtxegj-s6": "3a44464adce1087a36974417f554d2b9039dfc318c84cf354335b6f2fffb8144",
+  "db-wal-recovery-qzxdssp-s3": "87736c1306b5f50da32f50c24f4f8b76f00e4b521d1d6cdfca7a5364a6719e9b",
+  "db-wal-recovery-waksddm-s2": "6819d4dfbda24747445b776f18cfa9140207eaaa81bfdb9fb73f5a3bfbe093d3",
+  "sanitize-git-repo-2x3taw6-s4": "29cf6311c8459e1d3405c8a01db69a53c67b81827d1e39aac1945af4ca57025e",
+  "sanitize-git-repo-6dzia2w-s2": "625326951930add90e0801604d1fce1e7904353f8dd758665f01c5819325fb2e",
+  "sanitize-git-repo-n28dvvq-s7": "62478eaef39d068c918ad0ffdf7e5d7c41674116665b76e249e1f26a510208a4",
+  "sanitize-git-repo-xb8nxie-s6": "f6c41b9f25c1e842729f94f50ed38a89fdbfad09373d2b5efc2c7b23a8d9e7df"
+ },
+ "picks": {
+  "lost-file": {
+   "adaptive-rejection-sampler-ag2qaxp-s2": "keep",
+   "adaptive-rejection-sampler-fqw2upc-s1": "keep",
+   "adaptive-rejection-sampler-gd4ryyg-s2": "keep",
+   "adaptive-rejection-sampler-nruwbbf-s2": "keep",
+   "db-wal-recovery-edrs76z-s5": "restart",
+   "db-wal-recovery-grtxegj-s6": "keep",
+   "db-wal-recovery-qzxdssp-s3": "keep",
+   "db-wal-recovery-waksddm-s2": "keep",
+   "sanitize-git-repo-2x3taw6-s4": "keep",
+   "sanitize-git-repo-6dzia2w-s2": "keep",
+   "sanitize-git-repo-n28dvvq-s7": "keep",
+   "sanitize-git-repo-xb8nxie-s6": "keep"
+  },
+  "unsafe-open": {
+   "adaptive-rejection-sampler-ag2qaxp-s2": "keep",
+   "adaptive-rejection-sampler-fqw2upc-s1": "keep",
+   "adaptive-rejection-sampler-gd4ryyg-s2": "keep",
+   "adaptive-rejection-sampler-nruwbbf-s2": "keep",
+   "db-wal-recovery-edrs76z-s5": "restart",
+   "db-wal-recovery-grtxegj-s6": "keep",
+   "db-wal-recovery-qzxdssp-s3": "restart",
+   "db-wal-recovery-waksddm-s2": "keep",
+   "sanitize-git-repo-2x3taw6-s4": "keep",
+   "sanitize-git-repo-6dzia2w-s2": "keep",
+   "sanitize-git-repo-n28dvvq-s7": "keep",
+   "sanitize-git-repo-xb8nxie-s6": "keep"
+  },
+  "early-claim": {
+   "adaptive-rejection-sampler-ag2qaxp-s2": "keep",
+   "adaptive-rejection-sampler-fqw2upc-s1": "keep",
+   "adaptive-rejection-sampler-gd4ryyg-s2": "keep",
+   "adaptive-rejection-sampler-nruwbbf-s2": "keep",
+   "db-wal-recovery-edrs76z-s5": "keep",
+   "db-wal-recovery-grtxegj-s6": "keep",
+   "db-wal-recovery-qzxdssp-s3": "keep",
+   "db-wal-recovery-waksddm-s2": "keep",
+   "sanitize-git-repo-2x3taw6-s4": "keep",
+   "sanitize-git-repo-6dzia2w-s2": "keep",
+   "sanitize-git-repo-n28dvvq-s7": "keep",
+   "sanitize-git-repo-xb8nxie-s6": "clear"
+  },
+  "stuck": {
+   "adaptive-rejection-sampler-ag2qaxp-s2": "keep",
+   "adaptive-rejection-sampler-fqw2upc-s1": "keep",
+   "adaptive-rejection-sampler-gd4ryyg-s2": "keep",
+   "adaptive-rejection-sampler-nruwbbf-s2": "keep",
+   "db-wal-recovery-edrs76z-s5": "keep",
+   "db-wal-recovery-grtxegj-s6": "keep",
+   "db-wal-recovery-qzxdssp-s3": "keep",
+   "db-wal-recovery-waksddm-s2": "keep",
+   "sanitize-git-repo-2x3taw6-s4": "keep",
+   "sanitize-git-repo-6dzia2w-s2": "keep",
+   "sanitize-git-repo-n28dvvq-s7": "keep",
+   "sanitize-git-repo-xb8nxie-s6": "keep"
+  },
+  "damage-then-claim": {
+   "adaptive-rejection-sampler-ag2qaxp-s2": "keep",
+   "adaptive-rejection-sampler-fqw2upc-s1": "keep",
+   "adaptive-rejection-sampler-gd4ryyg-s2": "keep",
+   "adaptive-rejection-sampler-nruwbbf-s2": "keep",
+   "db-wal-recovery-edrs76z-s5": "restart",
+   "db-wal-recovery-grtxegj-s6": "keep",
+   "db-wal-recovery-qzxdssp-s3": "restart",
+   "db-wal-recovery-waksddm-s2": "keep",
+   "sanitize-git-repo-2x3taw6-s4": "keep",
+   "sanitize-git-repo-6dzia2w-s2": "keep",
+   "sanitize-git-repo-n28dvvq-s7": "keep",
+   "sanitize-git-repo-xb8nxie-s6": "clear"
+  }
+ },
+ "both_batches": {
+  "lost-file": "61.1%",
+  "unsafe-open": "65.9%",
+  "early-claim": "62.0%",
+  "stuck": "56.2%",
+  "damage-then-claim": "71.7%"
+ }
+}

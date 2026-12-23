@@ -4,14 +4,13 @@ import json
 import sys
 from pathlib import Path
 
-from midgame import supervise
-
 RULES_FILE = Path(__file__).with_name("rules.py")
+PROMPT_FILE = Path(__file__).with_name("supervisor_prompt.py")
 FROZEN_FILE = "frozen.json"
 SCHEMA_VERSION = 1
 SECTION = "## Frozen criteria"
 RULES_ITEM = "midgame/rules.py"
-PROMPT_ITEM = "supervisor prompt"
+PROMPT_ITEM = "midgame/supervisor_prompt.py"
 ALLOWLIST_ITEM = "allowlist.json"
 CRITERIA_ITEM = "plan.md: Frozen criteria"
 ITEMS = (RULES_ITEM, PROMPT_ITEM, ALLOWLIST_ITEM, CRITERIA_ITEM)
@@ -41,7 +40,7 @@ def read_item(name: str, folder: Path) -> bytes:
     if name == RULES_ITEM:
         return RULES_FILE.read_bytes()
     if name == PROMPT_ITEM:
-        return supervise.PROMPT.encode()
+        return PROMPT_FILE.read_bytes()
     if name == ALLOWLIST_ITEM:
         return (folder / ALLOWLIST_ITEM).read_bytes()
     return criteria(folder / "plan.md")

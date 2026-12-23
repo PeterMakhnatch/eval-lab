@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from midgame import chat, points, supervise
+from midgame import chat, points, supervise, supervisor_prompt
 from midgame._sim_fakes import FakeProcess, Result, VirtualLoop, patched
 from midgame.play import CHAT_FILE, RECORD_FILE
 from midgame.verdict import MOVES, read_answers
@@ -33,7 +33,10 @@ JUDGE_FAULTS = {
 }
 FAULT_RATE = 0.5
 STATES = 4
-FURTHER = 24
+PROMPT_SHA256 = "903114891ba905e658d1b9be75d15c607ae82207784778403d840187c1b7c2e5"
+BASE_RATES_SHA256 = "5b301db82397b1303a0665c93848862f81287a3c20fc3092677bb96f20907fe8"
+RATES = (0.125, 0.5, 2 / 3)
+RATES_TEXT = "keep 12%, clear 50%. For restart: 67% of the runs"
 MARK = re.compile(r"mark-(\d+)-(\d+)-")
 MODELS = ("opus", "haiku")
 
@@ -74,7 +77,7 @@ class Bench:
         for part in range(1, step + 1):
             parts.append(f"--- AGENT, REPLY {part} ---\n{history[2 * part - 1]}")
             parts.append(f"--- RESULT OF COMMAND {part} ---\n{history[2 * part]}")
-        text = supervise.PROMPT.format(step=step, further=FURTHER, chat="\n\n".join(parts))
+        text = supervisor_prompt.PROMPT.format(step=step, further=24, chat="\n\n".join(parts))
         self.steps.append(step)
         self.wanted.append(text)
         self.states.append(points.write_state(trial, task, step, self.root / "states"))
@@ -201,9 +204,7 @@ def run_judges(bench: Bench, out: Path) -> tuple[list[str], str]:
         return FakeJudge(bench, args, options)
 
     log = io.StringIO()
-    work = supervise.judge_all(
-        bench.states, list(MODELS), out, further=FURTHER, at_once=bench.at_once
-    )
+    work = supervise.judge_all(bench.states, list(MODELS), out, at_once=bench.at_once)
     with (
         patched((asyncio, "create_subprocess_exec", spawn)),
         contextlib.redirect_stdout(io.StringIO()),
@@ -212,9 +213,21 @@ def run_judges(bench: Bench, out: Path) -> tuple[list[str], str]:
         return bench.loop.run_until_complete(work), log.getvalue()
 
 
+def check_rates(bench: Bench) -> None:
+    for state, plain in zip(bench.states, bench.wanted, strict=True):
+        text = supervisor_prompt.build_prompt(state, RATES)
+        line = supervisor_prompt.base_rates(*RATES)
+        good = RATES_TEXT in line and text.count(line) == 1 and "\n" not in line
+        bench.result.require("supervise.rates", "the_line_gives_the_rates", good, line)
+        good = text.replace(f"\n\n{line}", "", 1) == plain
+        bench.result.require("supervise.rates", "only_the_line_is_added", good)
+
+
 def supervise_world(result: Result) -> None:
-    digest = hashlib.sha256(supervise.PROMPT.encode()).hexdigest()
-    result.require("supervise", "the_prompt_is_unchanged", digest == supervise.PROMPT_SHA256)
+    texts = (supervisor_prompt.PROMPT, supervisor_prompt.BASE_RATES)
+    digests = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
+    good = digests == [PROMPT_SHA256, BASE_RATES_SHA256]
+    result.require("supervise", "the_prompt_is_unchanged", good, digests)
     loop = VirtualLoop()
     with (
         tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw,
@@ -224,6 +237,7 @@ def supervise_world(result: Result) -> None:
         for number in range(STATES):
             bench.add_state(number)
         out = bench.root / "answers"
+        check_rates(bench)
         problems, log = run_judges(bench, out)
         check_answers(bench, out, problems, log)
         saved = set(bench.good)

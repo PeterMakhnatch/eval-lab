@@ -6,7 +6,7 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from midgame import freeze, supervise
+from midgame import freeze
 from midgame._sim_fakes import Result, patched
 
 PLAN = "# Plan\n\nText before.\n\n## Frozen criteria\n\n- (a) stop below {} points\n\n## Log\n\nText after.\n"
@@ -18,7 +18,9 @@ class Desk:
         self.rng = random.Random(f"midgame-freeze/{result.seed}")
         self.rules = root / "rules.py"
         self.folder.mkdir()
+        self.prompt = root / "supervisor_prompt.py"
         self.rules.write_bytes(freeze.RULES_FILE.read_bytes())
+        self.prompt.write_bytes(freeze.PROMPT_FILE.read_bytes())
         self.plan = self.folder / "plan.md"
         self.allowlist = self.folder / "allowlist.json"
         self.frozen = self.folder / freeze.FROZEN_FILE
@@ -28,7 +30,7 @@ class Desk:
     def run(self, action: str) -> tuple[int, str]:
         log = io.StringIO()
         with (
-            patched((freeze, "RULES_FILE", self.rules)),
+            patched((freeze, "RULES_FILE", self.rules), (freeze, "PROMPT_FILE", self.prompt)),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(log),
         ):
@@ -64,7 +66,8 @@ def flip(rng: random.Random, data: bytes, low: int, high: int) -> bytes:
 
 def check_missing(desk: Desk, action: str) -> None:
     plan = desk.plan.read_bytes()
-    items = {desk.rules: freeze.RULES_ITEM, desk.allowlist: freeze.ALLOWLIST_ITEM}
+    items = {desk.rules: freeze.RULES_ITEM, desk.prompt: freeze.PROMPT_ITEM}
+    items |= {desk.allowlist: freeze.ALLOWLIST_ITEM}
     for path, name in {**items, desk.plan: freeze.CRITERIA_ITEM}.items():
         with changed(path, None):
             desk.expect(f"{action}.missing_file", action, name)
@@ -87,6 +90,7 @@ def check_changes(desk: Desk) -> None:
     last = plan.index(b"## Log")
     parts = {
         freeze.RULES_ITEM: (desk.rules, 0, len(desk.rules.read_bytes())),
+        freeze.PROMPT_ITEM: (desk.prompt, 0, len(desk.prompt.read_bytes())),
         freeze.ALLOWLIST_ITEM: (desk.allowlist, 0, len(desk.allowlist.read_bytes())),
         freeze.CRITERIA_ITEM: (desk.plan, first + 1, last - 1),
     }
@@ -99,8 +103,6 @@ def check_changes(desk: Desk) -> None:
         desk.expect("text_outside_the_section", "check")
     with changed(desk.plan, plan.replace(b"\n", b"\r\n")):
         desk.expect("other_line_ends", "check", freeze.CRITERIA_ITEM)
-    with patched((supervise, "PROMPT", supervise.PROMPT + " ")):
-        desk.expect("changed_prompt", "check", freeze.PROMPT_ITEM)
 
 
 def check_frozen_file(desk: Desk) -> None:

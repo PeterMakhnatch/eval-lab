@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sys
 from collections import defaultdict
@@ -39,6 +40,14 @@ def read_file(path: Path) -> bytes | None:
         return path.read_bytes()
     except FileNotFoundError:
         return None
+
+
+def scan(folder: Path) -> list[Path]:
+    try:
+        with os.scandir(folder) as entries:
+            return sorted(folder / entry.name for entry in entries)
+    except FileNotFoundError:
+        return []
 
 
 def read_log(path: Path) -> str | None:
@@ -118,14 +127,16 @@ def why_unmeasured(result: Any, record: Any, move: str, disk: bool, broken: bool
     )
 
 
-def read_run(job: str, attempt: int, folder: Path | None, state: str, move: str) -> Run:
+def read_run(
+    job: str, attempt: int, folder: Path | None, state: str, move: str, *, broken: bool = False
+) -> Run:
     result = record = None
-    disk = broken = False
+    disk = False
     if folder is not None:
         result, bad, _ = read_json(folder / "result.json")
         record, cut, notes = read_json(folder / "agent" / RECORD_FILE)
         logs = [read_log(folder / "verifier" / log) for log in VERIFIER_LOGS]
-        disk, broken = has_disk_sign(notes, *logs), bad or cut
+        disk, broken = has_disk_sign(notes, *logs), broken or bad or cut
     reason = why_unmeasured(result, record, move, disk, broken)
     when, steps = moment(dig(result, "started_at")), dig(record, "steps")
     calls = dig(record, "calls")
@@ -171,11 +182,10 @@ def job_runs(path: Path) -> list[Run]:
     attempt, cells = 2 if "-again-" in name else 1, expected_cells(job)
     found: dict[tuple[str, str], list[Run]] = {cell: [] for cell in cells}
     paths = {Path(task["path"]).resolve() for task in job["tasks"]}
-    entries = sorted(folder.iterdir()) if folder.is_dir() else []
-    folders = [entry for entry in entries if entry.is_dir() and not entry.is_symlink()]
+    folders = [entry for entry in scan(folder) if entry.is_dir() and not entry.is_symlink()]
     assert len(folders) <= TRIALS_MAX
     for trial in folders:
-        config, _, _ = read_json(trial / "config.json")
+        config, bad, _ = read_json(trial / "config.json")
         if config is None:
             config = dig(read_json(trial / "result.json")[0], "config")
         place = text_of(dig(config, "task", "path"))
@@ -186,7 +196,7 @@ def job_runs(path: Path) -> list[Run]:
         cell = (state, move_of(state, dig(config, "agent")))
         if cell not in found or Path(place).resolve() not in paths:
             raise ValueError(f"{name}/{trial.name} belongs to no run of the job file")
-        found[cell].append(read_run(name, attempt, trial, *cell))
+        found[cell].append(read_run(name, attempt, trial, *cell, broken=bad))
     everything = []
     for cell, runs in found.items():
         if len(runs) > cells[cell]:

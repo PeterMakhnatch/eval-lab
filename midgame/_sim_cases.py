@@ -1,4 +1,7 @@
+import contextlib
+import io
 import json
+import os
 import random
 import re
 import tempfile
@@ -7,8 +10,9 @@ from fractions import Fraction
 from itertools import product
 from pathlib import Path
 
-from midgame import supervise, supervisor_verdict
+from midgame import export, supervise, supervisor_verdict
 from midgame._sim_fakes import Result, patched
+from midgame._sim_harbor import Harbor
 from midgame._sim_report import decide
 from midgame.criteria import total_cost
 from midgame.moments import Moment
@@ -167,6 +171,104 @@ def check_ambiguous(result: Result, case: Case) -> None:
         last_line(result, "2_choices_are_no_answer", case.report(rule), wanted)
 
 
+def check_open_jobs(result: Result, case: Case) -> None:
+    done = case.data / "export-pool.jsonl.done"
+    done.write_text("40\n")
+    for job, kind in (
+        *(("st-a", "a"), ("st-b-again-fresh-n1", "b"), ("st-pool-late", "pool")),
+        *(("st-pool-again-pool-n2", "pool"), ("st-final-2", "final")),
+    ):
+        path = case.root / f"{job}.json"
+        path.write_text("{}")
+        code, text = case.report({})
+        good = code == 1 and job in text and f"run export {kind}" in text
+        result.require("verdict.report", "a_job_without_an_export_is_named", good, text)
+        path.unlink()
+    last_line(result, "all_exports_are_finished", case.report({}), "VERDICT: stop (criteria 4)")
+
+
+def check_texts(result: Result, root: Path) -> None:
+    one, two = json.dumps(answer("keep")), json.dumps(answer("clear"))
+    escaped = two.replace('"choice"', '"cho\\u0069ce"')
+    path = root / "text.json"
+    for text, good in (
+        (f'My "choice": keep the {{chat}}. {one} The "choice": is final.', True),
+        (one.replace('"choice"', '"cho\\u0069ce"'), True),
+        (f"{one} {escaped}", False),
+        (f"{escaped}\n{one}", False),
+        (f"{one[:-1]}, {escaped[1:]}", False),
+        (one.replace('"text"', escaped), False),
+        (f"{one} {'{' * 1000}{two}", False),
+        ('{"a":' * 50_000 + one, False),
+    ):
+        try:
+            found = supervise.read_answer(text)["choice"] == "keep"
+        except supervise.JudgeError:
+            found = False
+        result.require("supervise.text", "1_decoded_answer", found == good, text[:200])
+    for text in (
+        f"{one[:-1]}, {escaped[1:]}",
+        saved_text("model", two),
+        saved_text("attempts", "[1]"),
+    ):
+        path.write_text(text)
+        good = supervise.saved_answer(path) is None
+        result.require("supervise.text", "a_saved_answer_is_flat", good, text)
+    path.write_text(json.dumps(saved("keep")))
+    result.require("supervise.text", "a_good_file", supervise.saved_answer(path) is not None)
+
+
+def saved_text(key: str, value: str) -> str:
+    return json.dumps({**saved("keep"), key: json.loads(value)})
+
+
+def refuse_scan(lab: Harbor, folder: Path, *words: str) -> None:
+    real = os.scandir
+
+    def failing(path: object) -> object:
+        if str(path) == str(folder):
+            raise OSError(5, "Input/output error", str(path))
+        return real(str(path))
+
+    before = {path: path.read_bytes() for path in lab.home.rglob("*") if path.is_file()}
+    with patched((os, "scandir", failing)):
+        lab.refuse("Input/output error", *words)
+    after = {path: path.read_bytes() for path in lab.home.rglob("*") if path.is_file()}
+    lab.result.require("driver.scan", "a_failed_scan_writes_nothing", before == after, words)
+
+
+def check_scans(result: Result, root: Path) -> None:
+    lab = Harbor(result, root, 12)
+    lab.fault_rate = 0.0
+    lab.expect("tasks", "--ledger", str(lab.screen(6)))
+    task, home = lab.band[0], lab.home
+    lab.expect("pool", task)
+    job = home / f"st-pool-{task}.json"
+    lab.play(job)
+    folder = home / "jobs" / job.stem
+    trials = [path.parent for path in sorted(folder.glob("*/config.json"))]
+    whole = (trials[0] / "config.json").read_bytes()
+    for place, data in enumerate((whole[:20], whole.replace(b"path", b"\xff"), b"\xff{}")):
+        (trials[place] / "config.json").write_bytes(data)
+    rows = {row["trial"]: row["unmeasured_reason"] for row in export.job_rows(job)}
+    lost = [name for name, reason in rows.items() if reason == "missing"]
+    good = len(rows) == 8 and lost == [trial.name for trial in trials[:3]]
+    result.require("driver.scan", "a_damaged_config_is_missing", good, rows)
+    refuse_scan(lab, folder, "again", f"pool-{task}")
+    refuse_scan(lab, home, "again", f"pool-{task}")
+    lab.expect("again", f"pool-{task}")
+    refuse_scan(lab, home, "export", "pool")
+    refuse_scan(lab, home, "draw", task)
+    lab.play(home / f"{job.stem}-again-pool-n3.json")
+    refuse_scan(lab, home, "draw", task)
+    lab.expect("draw", task)
+    for place in (home, folder, home / "supervisor-test"):
+        words = ("remove", "--really") if place.name == "supervisor-test" else ("export", "pool")
+        refuse_scan(lab, place, *words)
+    lab.expect("export", "pool")
+    result.scenarios += lab.runs
+
+
 def check_costs(result: Result, case: Case, table: Table) -> None:
     stop = "VERDICT: stop (criteria 4)"
     pools = [(task, task, "pool", 4, 8, 8) for task in case.tasks]
@@ -187,14 +289,24 @@ def check_costs(result: Result, case: Case, table: Table) -> None:
         code, text = case.report({})
         good = code == 1 and "export-pool.jsonl is not complete" in text
         result.require("verdict.report", "an_open_export_is_refused", good, text)
+    check_open_jobs(result, case)
     (case.data / "export-pool.jsonl").unlink()
+    (case.data / "export-pool.jsonl.done").unlink()
+    for ending in ("new", "done", "done.new"):
+        left = case.data / f"export-pool.jsonl.{ending}"
+        left.write_text("")
+        code, text = case.report({})
+        good = code == 1 and "run export pool" in text
+        result.require("verdict.report", "a_leftover_of_an_export_is_refused", good, text)
+        left.unlink()
     case.screen(UNKNOWN)
-    case.export("final", finals, UNKNOWN)
-    code, text = case.report({})
-    (line,) = (line for line in text.splitlines() if line.startswith("criterion 4: "))
-    good = "no estimate is possible" in line and len(re.findall(r"\d+\.\d+", line)) == 1
-    good = good and line.startswith("criterion 4: unmeasured: 0.00 USD")
-    result.require("verdict.report", "no_price_gives_no_estimate", good, line)
+    for spent, lost in ((UNKNOWN, 229), ((0, 0, 0), 224)):
+        case.export("final", finals, spent)
+        code, text = case.report({})
+        (line,) = (line for line in text.splitlines() if line.startswith("criterion 4: "))
+        wanted = f"criterion 4: unmeasured: {lost} of 229 runs have no token count"
+        good = line == f"{wanted} and no run has a price: no estimate is possible"
+        result.require("verdict.report", "no_price_gives_no_estimate", code == 0 and good, line)
     rows = [dict(zip(TOKEN_KEYS, tokens, strict=True)) for tokens in (CHEAP, UNKNOWN)]
     good = "highest known price for each of them 0.00" in total_cost(rows, 5).text
     result.require("verdict.report", "a_known_price_gives_an_estimate", good)
@@ -282,5 +394,8 @@ def report_cases(result: Result) -> None:
         case = Case(Path(raw).resolve())
         check_ambiguous(result, case)
         check_printed(result, case)
+        check_texts(result, case.root)
+        with contextlib.redirect_stderr(io.StringIO()):
+            check_scans(result, case.root / "scan")
         check_costs(result, case, make_table(case.tasks, lambda *_: (4, 8)))
         result.scenarios += 11

@@ -19,7 +19,7 @@ CALL_TIMEOUT_SEC = 900
 ATTEMPTS_MAX = 2
 AT_ONCE_MAX = 16
 OBJECTS_MAX = 1000
-CHOICE_KEY = re.compile(r'"choice"\s*:')
+REPEATED = "a repeated key"
 ANSWER_KEYS = tuple(re.findall(r'"(\w+)": ', PROMPT[PROMPT.index("{{") : PROMPT.index("}}")]))
 SAVED_KEYS = ("output_tokens", "model", "attempts")
 assert (*MOVES, "choice", "reason") == ANSWER_KEYS
@@ -40,24 +40,31 @@ class JudgeError(RuntimeError):
     pass
 
 
+def whole_object(pairs: list[tuple[str, object]]) -> dict:
+    found = dict(pairs)
+    return found if len(found) == len(pairs) else {**found, REPEATED: True}
+
+
 def last_answer(text: str) -> dict:
-    count = len(CHOICE_KEY.findall(text))
-    if count > 1:
-        raise JudgeError(f"the answer has {count} moves, not 1")
-    start, problem = text.find("{"), "the answer has no JSON object"
-    decoder = json.JSONDecoder()
+    start, problem, answers = text.find("{"), "the answer has no JSON object", []
+    decoder = json.JSONDecoder(object_pairs_hook=whole_object)
     for _ in range(OBJECTS_MAX):
         if start < 0:
             break
         try:
             answer, end = decoder.raw_decode(text, start)
-            if "choice" in answer:
-                return answer
+            answers += [answer] if "choice" in answer else []
             problem = NO_MOVE if "not JSON" not in problem else problem
-        except json.JSONDecodeError as error:
+        except (ValueError, RecursionError) as error:
             problem, end = f"the answer is not JSON: {error}", start + 1
         start = text.find("{", end)
-    raise JudgeError(problem)
+    if start >= 0:
+        raise JudgeError(f"the answer has more than {OBJECTS_MAX} braces")
+    if len(answers) > 1:
+        raise JudgeError(f"the answer has {len(answers)} moves, not 1")
+    if not answers:
+        raise JudgeError(problem)
+    return answers[0]
 
 
 def check_answer(answer: dict, more: tuple[str, ...] = ()) -> dict:
@@ -68,7 +75,8 @@ def check_answer(answer: dict, more: tuple[str, ...] = ()) -> dict:
         if type(rate) not in (int, float) or not 0 <= rate <= 100:
             raise JudgeError(f"the answer has no percentage for {move}")
     other = sorted(set(answer) - {*ANSWER_KEYS, *more})
-    if other or type(answer.get("reason", "")) is not str:
+    nested = any(isinstance(value, dict | list) for value in answer.values())
+    if other or nested or type(answer.get("reason", "")) is not str:
         raise JudgeError(f"the answer has another form: {', '.join(other) or 'reason'}")
     return answer
 
@@ -132,11 +140,9 @@ async def ask(model: str, prompt: str) -> dict:
 
 def saved_answer(path: Path) -> dict | None:
     try:
-        text = path.read_text(encoding="utf-8")
-        answer = json.loads(text)
-        single = isinstance(answer, dict) and len(CHOICE_KEY.findall(text)) == 1
-        return check_answer(answer, SAVED_KEYS) if single else None
-    except (JudgeError, ValueError):
+        answer = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=whole_object)
+        return check_answer(answer, SAVED_KEYS) if isinstance(answer, dict) else None
+    except (JudgeError, ValueError, RecursionError):
         return None
 
 

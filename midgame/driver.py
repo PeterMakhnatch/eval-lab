@@ -18,6 +18,7 @@ from midgame.desk import (
     Dead,
     Desk,
     check_dead,
+    files,
     missing_retries,
     new_job,
     pool_agent,
@@ -28,7 +29,7 @@ from midgame.desk import (
     test_tasks,
     write_again,
 )
-from midgame.export import refuse_free_text, refuse_private
+from midgame.export import refuse_free_text, refuse_private, scan
 from midgame.play import START_FILE
 from midgame.points import (
     IMAGE_LINE,
@@ -92,8 +93,7 @@ def clear_states(desk: Desk, task: str, chosen: list[tuple[str, int]]) -> None:
     wanted = {f"{task}-{trial.rsplit('__', 1)[-1].lower()}-s{step}" for trial, step in chosen}
     wanted |= {f"{task}-origin-s0"} if chosen else set()
     for folder in (desk.states, desk.finals):
-        entries = sorted(folder.iterdir()) if folder.is_dir() else []
-        found = [entry for entry in entries if form.fullmatch(entry.name)]
+        found = [entry for entry in scan(folder) if form.fullmatch(entry.name)]
         strange = [entry.name for entry in found if entry.name not in wanted]
         if strange and folder == desk.states:
             raise ValueError(f"an earlier draw of {task} chose another moment: {strange[0]}")
@@ -183,7 +183,7 @@ def docker(*args: str) -> subprocess.CompletedProcess:
 
 def own_images(desk: Desk) -> list[str]:
     names, kept = [], set()
-    for path in sorted(desk.work.glob("draw-*.json")):
+    for path in files(desk.work, "draw-"):
         drawn = json.loads(path.read_text(encoding="utf-8"))
         kept |= {moment["image"] for moment in drawn["moments"]}
         kept |= {drawn["final"]["image"]} if drawn["final"] else set()
@@ -348,7 +348,7 @@ def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
 
 
 def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:
-    pools = [path.stem.removeprefix("st-") for path in sorted(desk.home.glob("st-pool-*.json"))]
+    pools = [path.stem.removeprefix("st-") for path in files(desk.home, "st-pool-")]
     pools = [name for name in pools if AGAIN not in name]
     kinds = {"pool": pools, "final": desk.final_kinds()}.get(kind, [kind])
     if not kinds:

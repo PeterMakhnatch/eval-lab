@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from midgame import freeze
-from midgame.export import AS_IT_IS, Run, job_ended, job_runs
+from midgame.export import AS_IT_IS, Run, job_ended, job_runs, scan
 from midgame.points import move_agents, write_job, write_whole
 
 SEED = "midgame-supervisor-test-1"
@@ -16,6 +16,12 @@ AGAIN = "-again-"
 FINAL_JOBS_MAX = 30
 RECORD_KEYS = {"steps", "calls", "kept_step", "kept_image", "final_image", "image_problems"}
 Dead = frozenset[str]
+
+
+def files(folder: Path, head: str) -> list[Path]:
+    return [
+        path for path in scan(folder) if path.name.startswith(head) and path.name.endswith(".json")
+    ]
 
 
 @dataclass(frozen=True)
@@ -54,7 +60,7 @@ class Desk:
         first = self.job(kind)
         if not first.exists():
             raise ValueError(f"the job file {first.name} does not exist")
-        return [first, *sorted(self.home.glob(f"st-{kind}{AGAIN}*.json"))]
+        return [first, *files(self.home, f"st-{kind}{AGAIN}")]
 
     def final_kinds(self) -> list[str]:
         kinds = ["final", *(f"final-{number}" for number in range(2, FINAL_JOBS_MAX + 1))]

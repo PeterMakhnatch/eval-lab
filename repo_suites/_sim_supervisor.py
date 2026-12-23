@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import os
 import random
+import re
 import select
 import shutil
 import signal
@@ -37,6 +38,9 @@ HELPER_SECONDS = 90
 DEADLINE_SECONDS = 45.0
 EXITS_SECONDS = 120.0
 MAX_READS = 64
+LAND = Path(__file__).resolve().parents[1] / "scripts" / "land"
+FULL_GATE_SECONDS = 1269
+LANDINGS_AHEAD = 2
 LAUNCHER = """
 import os, signal, sys
 for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGCHLD):
@@ -370,6 +374,16 @@ def _check_signal_bound(seed: int, rng: random.Random, count: int) -> None:
         assert received == heard[:MAX_SIGNALS], (seed, count, len(received), "the list of stop signals has no bound")
 
 
+def _check_land_wait(seed: int, rng: random.Random) -> None:
+    text = LAND.read_text(encoding="utf-8")
+    waits = [int(found) for found in (*re.findall(r"flock -w (\d+) 9", text), *re.findall(r"\$waited -ge (\d+)", text))]
+    assert len(waits) == 2 and waits[0] == waits[1], (seed, waits, "scripts/land must hold 2 equal lock waits")
+    queues = [[FULL_GATE_SECONDS] * LANDINGS_AHEAD]
+    queues += [[rng.randint(1, FULL_GATE_SECONDS) for _ in range(LANDINGS_AHEAD)] for _ in range(WORLDS)]
+    for queue in queues:
+        assert sum(queue) <= waits[0], (seed, queue, waits, "a landing behind this queue gives up before it gets the lock")
+
+
 def _check_removal(root: Path, case: tuple[int, int], rng: random.Random) -> None:
     names = [f"job-{index}" for index in range(rng.randint(1, MAX_PLANS))]
     kept = {name: rng.sample(PARTS, rng.choice((0, 0, 1, 2, 3))) for name in names}
@@ -472,6 +486,7 @@ def run_dst(root: Path) -> None:
         rng = random.Random(seed)
         for count in (0, 1, MAX_SIGNALS - 1, MAX_SIGNALS, MAX_SIGNALS + 1, 3 * MAX_SIGNALS):
             _check_signal_bound(seed, rng, count)
+        _check_land_wait(seed, rng)
         for index in range(WORLDS):
             _check_world(root, (seed, index), rng)
             _check_removal(root, (seed, index), rng)

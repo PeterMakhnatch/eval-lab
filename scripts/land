@@ -17,7 +17,7 @@ lock="$HOME/.cache/evallab-land.lock"
 mkdir -p "$(dirname "$lock")"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$lock"
-  if ! flock -w 600 9; then
+  if ! flock -w 2400 9; then
     printf 'land: could not acquire %s\n' "$lock" >&2
     exit 1
   fi
@@ -31,7 +31,7 @@ else
       trap 'exit 129' HUP
       break
     fi
-    if [[ ! -d "$lock_dir" || $waited -ge 600 ]]; then
+    if [[ ! -d "$lock_dir" || $waited -ge 2400 ]]; then
       printf 'land: could not acquire %s\n' "$lock_dir" >&2
       exit 1
     fi

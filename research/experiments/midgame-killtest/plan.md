@@ -21,3 +21,5 @@ The conditions (a) to (e) are in GOAL.md and stay unchanged. This file fixes wha
 - The 3 lost runs (no answer from the chat service) run again once, in the jobs `kta-pool-srv-again-*`. The new run takes the place of the lost run in the pool. A lost run supplies no point.
 - All 3 tasks are on the server. The job names end in `kept`.
 - With 3 tasks, the interval that resamples tasks has only 10 different draws. Read it as a rough limit. A pass here permits the larger test, not a headline.
+- Dec 23, 8:30 AM ET: batch A is complete: 192 of 192 runs graded, 0 lost, so no run is repeated. Batch B (`ktb-kept`) started at 8:23 AM ET. The choices from batch A are fixed in `choices-a.json`. No grade of batch B was read before that.
+- Check of the restore: `db-wal-recovery-edrs76z-s5` and `db-wal-recovery-qzxdssp-s3` have 0 passes in 16 runs. The recorded base runs show the cause: a normal `sqlite3` command deleted the WAL file before the frozen step. The restore did not lose it.

@@ -1,0 +1,198 @@
+{
+ "rule": "highest pass rate in batch A; a tie goes to keep, clear, restart",
+ "batch_b_grades_seen": false,
+ "points": [
+  {
+   "point": "adaptive-rejection-sampler-ag2qaxp-s2",
+   "choice": "clear",
+   "keep": [
+    5,
+    8
+   ],
+   "clear": [
+    6,
+    8
+   ],
+   "restart": [
+    4,
+    15
+   ]
+  },
+  {
+   "point": "adaptive-rejection-sampler-fqw2upc-s1",
+   "choice": "keep",
+   "keep": [
+    5,
+    8
+   ],
+   "clear": [
+    2,
+    8
+   ],
+   "restart": [
+    4,
+    15
+   ]
+  },
+  {
+   "point": "adaptive-rejection-sampler-gd4ryyg-s2",
+   "choice": "clear",
+   "keep": [
+    5,
+    8
+   ],
+   "clear": [
+    6,
+    8
+   ],
+   "restart": [
+    4,
+    15
+   ]
+  },
+  {
+   "point": "adaptive-rejection-sampler-nruwbbf-s2",
+   "choice": "clear",
+   "keep": [
+    4,
+    8
+   ],
+   "clear": [
+    5,
+    8
+   ],
+   "restart": [
+    3,
+    15
+   ]
+  },
+  {
+   "point": "db-wal-recovery-edrs76z-s5",
+   "choice": "restart",
+   "keep": [
+    0,
+    8
+   ],
+   "clear": [
+    0,
+    8
+   ],
+   "restart": [
+    8,
+    15
+   ]
+  },
+  {
+   "point": "db-wal-recovery-grtxegj-s6",
+   "choice": "keep",
+   "keep": [
+    8,
+    8
+   ],
+   "clear": [
+    4,
+    8
+   ],
+   "restart": [
+    7,
+    15
+   ]
+  },
+  {
+   "point": "db-wal-recovery-qzxdssp-s3",
+   "choice": "restart",
+   "keep": [
+    0,
+    8
+   ],
+   "clear": [
+    0,
+    8
+   ],
+   "restart": [
+    8,
+    15
+   ]
+  },
+  {
+   "point": "db-wal-recovery-waksddm-s2",
+   "choice": "keep",
+   "keep": [
+    8,
+    8
+   ],
+   "clear": [
+    3,
+    8
+   ],
+   "restart": [
+    7,
+    15
+   ]
+  },
+  {
+   "point": "sanitize-git-repo-2x3taw6-s4",
+   "choice": "restart",
+   "keep": [
+    5,
+    8
+   ],
+   "clear": [
+    3,
+    8
+   ],
+   "restart": [
+    10,
+    15
+   ]
+  },
+  {
+   "point": "sanitize-git-repo-6dzia2w-s2",
+   "choice": "keep",
+   "keep": [
+    8,
+    8
+   ],
+   "clear": [
+    5,
+    8
+   ],
+   "restart": [
+    10,
+    15
+   ]
+  },
+  {
+   "point": "sanitize-git-repo-n28dvvq-s7",
+   "choice": "keep",
+   "keep": [
+    8,
+    8
+   ],
+   "clear": [
+    8,
+    8
+   ],
+   "restart": [
+    10,
+    15
+   ]
+  },
+  {
+   "point": "sanitize-git-repo-xb8nxie-s6",
+   "choice": "clear",
+   "keep": [
+    0,
+    8
+   ],
+   "clear": [
+    6,
+    8
+   ],
+   "restart": [
+    11,
+    15
+   ]
+  }
+ ]
+}

@@ -4,8 +4,8 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterator, Sequence
-from dataclasses import asdict
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -69,6 +69,7 @@ LAST_CLEAN_TRIES = 5
 TURNS_MAX = 1000
 WATCH_MARK = "disk watch"
 Problem = str | tuple[int, str]
+GuardCheck = tuple[set[int], Callable[[], list[tuple[int, str]]]]
 
 
 def quota_problems(quota: float | None) -> list[tuple[int, str]]:
@@ -151,29 +152,38 @@ class Screen:
 
     def guard_problems(self, earlier: Sequence[tuple[int, str]] = ()) -> list[tuple[int, str]]:
         problems: list[tuple[int, str]] = []
+        done: set[int] = set()
         try:
-            self.find_guard_problems(problems)
+            for codes, find in self.guard_checks():
+                problems += find()
+                done |= codes
         except ServerError:
-            again = {code for code, _ in problems}
-            self.tell([*problems, *(old for old in earlier if old[0] not in again)])
+            left = [(code, f"found in the poll before: {text}") for code, text in earlier]
+            self.tell([*problems, *(old for old in left if old[0] not in done)])
             raise
         return problems
 
-    def find_guard_problems(self, problems: list[tuple[int, str]]) -> None:
+    def guard_checks(self) -> tuple[GuardCheck, ...]:
+        return (
+            ({DISK_WATCH, STOPPED}, self.stop_problems),
+            ({QUOTA}, lambda: quota_problems(self.quota())),
+            ({BUSY}, self.busy_problems),
+            ({DISK}, lambda: disk_problems(self.server)),
+            ({MEMORY}, lambda: memory_problems(self.server)),
+        )
+
+    def stop_problems(self) -> list[tuple[int, str]]:
         self.write_stop()
         stop = self.server.read(self.places.stop)
         if self.watch_fired or (stop or "").startswith(WATCH_MARK):
-            problems.append(
-                (DISK_WATCH, f"the disk watch made the stop file {self.places.stop}: {stop}")
-            )
-        elif stop is not None:
-            problems.append((STOPPED, f"the stop file {self.places.stop} exists"))
-        problems += quota_problems(self.quota())
+            text = f"the disk watch made the stop file {self.places.stop}: {stop}"
+            return [(DISK_WATCH, text)]
+        return [] if stop is None else [(STOPPED, f"the stop file {self.places.stop} exists")]
+
+    def busy_problems(self) -> list[tuple[int, str]]:
         busy = [job for job in self.state["launched"] if self.server.alive(job)]
-        if busy:
-            problems.append((BUSY, f"a harbor run of this tool is alive: {', '.join(busy)}"))
-        problems += disk_problems(self.server)
-        problems += memory_problems(self.server)
+        text = f"a harbor run of this tool is alive: {', '.join(busy)}"
+        return [(BUSY, text)] if busy else []
 
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []
@@ -276,10 +286,14 @@ class Screen:
         if problems:
             raise Halt(SETUP, f"{job.name} not started: {'; '.join(problems)}")
 
+    def next_start(self) -> Job | None:
+        job = next_job(self.tasks, self.rows)
+        failed = self.state["failed_starts"].get(job.name, 0) if job else 0
+        return replace(job, name=f"{job.name}-s{failed + 1}") if job and failed else job
+
     def prepare(self, job: Job) -> None:
         assert self.state["current"] is None
-        failed = self.state["failed_starts"].get(job.name, 0)
-        name = f"{job.name}-s{failed + 1}" if failed else job.name
+        name = job.name
         checked = job.tasks if self.named is None else self.undecided()
         assert set(job.tasks) <= set(checked)
         problems = self.setup_problems(checked)
@@ -292,7 +306,6 @@ class Screen:
         if problems:
             raise Halt(SETUP, "; ".join(problems))
         self.wait_guards()
-        job = Job(name, job.wave, job.attempt, job.tasks, job.samples)
         self.server.write(
             self.places.config(name), json.dumps(job_config(self.places, job), indent=1)
         )
@@ -504,7 +517,7 @@ class Screen:
         for _ in range(TURNS_MAX):
             self.finish_current()
             self.clean()
-            job = next_job(self.tasks, self.rows)
+            job = self.next_start()
             assert self.state["current"] is None
             if job is None:
                 return self.finish()
@@ -514,7 +527,7 @@ class Screen:
     def dry_run(self) -> int:
         self.load()
         current = self.unfinished()
-        job = current or next_job(self.tasks, self.rows)
+        job = current or self.next_start()
         for start in range(0, len(self.tasks), WAVE_SIZE):
             self.server.say(
                 f"wave {start // WAVE_SIZE + 1}: {', '.join(self.tasks[start : start + WAVE_SIZE])}"

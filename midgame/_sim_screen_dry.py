@@ -55,9 +55,14 @@ GUARD_CASES = (
     *(("disk memory", 4, broken, (3, 4)) for broken in ("stop", "disk", "memory")),
     ("memory, disk 1 time", 3, "stop", (4,)),
     ("memory, disk 1 time", 3, "disk", (4,)),
+    ("disk 1 time", 2, "memory", ()),
+    ("disk 1 time", 2, "stop", (3,)),
+    ("disk 1 time", 2, "disk", (3,)),
     ("1 time", 2, "state", ()),
     ("1 time", 2, "config", ()),
 )
+UNCHECKED = {"stop": (3, 4), "disk": (3, 4), "memory": (4,)}
+OLD_MARK = "found in the poll before: "
 LOST_RUNS = (0, 1, 1, 2)
 
 
@@ -87,6 +92,20 @@ class PartialDyingServer(PartialServer):
         if "-a2" in job:
             raise Killed(job)
         super().launch(job)
+
+
+class RunlessServer(PartialServer):
+    def __init__(self, world: World, mark: str, starts: int):
+        super().__init__(world)
+        self.mark, self.starts = mark, starts
+
+    def do_launch(self, job: str) -> None:
+        if self.mark in job and self.starts == 0:
+            raise Killed(job)
+        super().do_launch(job)
+        if self.mark in job:
+            self.starts -= 1
+            self.world.processes[job].trials = []
 
 
 class BrokenServer(FakeServer):
@@ -186,17 +205,23 @@ def check_polls(result: Result) -> None:
         world = calm_world(result.seed * SEED_STEP, False)
         short, long = timedelta(seconds=30), timedelta(days=9)
         world.low["disk"] = (START, START + (short if "1 time" in trouble else long))
-        world.low["memory"] = (START, START + (short if trouble == "1 time" else long))
+        if trouble != "disk 1 time":
+            world.low["memory"] = (START, START + (short if trouble == "1 time" else long))
         server = LaterBrokenServer(world, broken, poll)
         code, lines = run_dry(world, server, False)
         told = [line for line in lines if line.startswith("PROBLEM ")]
-        heads = [f"PROBLEM (exit code {number}): " for number in wanted]
+        old = [number in UNCHECKED.get(broken, ()) for number in wanted]
+        heads = [
+            f"PROBLEM (exit code {number}): {OLD_MARK if marked else ''}"
+            for number, marked in zip(wanted, old, strict=True)
+        ]
         good = code == screen.SERVER and len(told) == len(heads) and server.polls == poll
         good = good and all(map(str.startswith, sorted(told), heads))
+        good = good and [OLD_MARK in line for line in sorted(told)] == old
         good = good and not world.truth.launches and lines[-1].startswith("EXIT 10: ")
         case = (trouble, poll, broken, code, lines[-5:])
         result.require("screen.dry", "the_last_poll_is_told_1_time", good, case)
-        if broken == "memory":
+        if broken == "memory" and told:
             newest = f"PROBLEM (exit code 3): {20479 - poll} MB of disk is free"
             result.require(
                 "screen.dry", "the_newest_value_is_told", told[0].startswith(newest), case
@@ -232,6 +257,27 @@ def check_retry(result: Result) -> None:
         result.require("screen.dry", "a_dry_run_shows_the_real_next_job", good, shown[:200])
         run_act(world, FakeServer(world))
         good = [json.loads(shown)] == world.truth.launches[1:2]
+        result.require("screen.dry", "the_next_start_runs_the_shown_job", good, case)
+        result.scenarios += 1
+
+
+def check_failed_starts(result: Result) -> None:
+    for mark, starts, mapped in itertools.product(("-a1", "-a2"), (1, 2, 3), (False, True)):
+        world = calm_world(result.seed * SEED_STEP, mapped)
+        code, _ = run_act(world, RunlessServer(world, mark, starts))
+        before, files = len(world.truth.launches), dict(world.files)
+        dry_code, lines = run_dry(world, FakeServer(world))
+        tasks = world.tasks[:4] if mark == "-a1" else world.tasks[1:3]
+        plain, runs = ("screen-w01-a1", 8) if mark == "-a1" else ("screen-w01-a2-n1", 1)
+        shown = preview_of(lines)
+        case = (mark, starts, mapped, code, shown[:120])
+        good = shown == expected_config(f"{plain}-s{starts + 1}", tasks, runs)
+        good = good and code == (screen.NO_START if starts == 3 else None)
+        good = good and ("in progress: None" in lines) == (starts == 3)
+        good = good and dry_code == screen.DONE and world.files == files
+        result.require("screen.dry", "a_failed_start_changes_the_shown_name", good, case)
+        run_act(world, FakeServer(world))
+        good = [json.loads(shown)] == world.truth.launches[before : before + 1]
         result.require("screen.dry", "the_next_start_runs_the_shown_job", good, case)
         result.scenarios += 1
 
@@ -284,6 +330,7 @@ def dry_world(result: Result) -> None:
     check_polls(result)
     check_notes(result)
     check_retry(result)
+    check_failed_starts(result)
 
 
 def tells_late(self: Any) -> int:
@@ -312,6 +359,25 @@ def forgets_the_last_poll(self: Any, earlier: Sequence[Any] = ()) -> list[tuple[
     return REAL_GUARDS(self)
 
 
+def tells_a_passed_check(self: Any, earlier: Sequence[Any] = ()) -> list[tuple[int, str]]:
+    try:
+        return REAL_GUARDS(self)
+    except ServerError:
+        self.tell([(code, f"{OLD_MARK}{text}") for code, text in earlier])
+        raise
+
+
+def check_names(result: Result) -> None:
+    try:
+        check_failed_starts(result)
+    except Exception as error:
+        result.require("screen.dry", "the_world_ends", False, f"{type(error).__name__}: {error}")
+
+
+def names_the_first_start(self: Any) -> Any:
+    return next_job(self.tasks, self.rows)
+
+
 def measure_dry(seed: int, result: Result) -> str:
     bugs = (
         ("dry_run", tells_late, check_told, "a_found_problem_is_told"),
@@ -320,6 +386,8 @@ def measure_dry(seed: int, result: Result) -> str:
         ("look_dry", notes_no_retry, check_retry, "a_retry_has_its_own_notes"),
         ("unfinished", screen.Screen.current, check_retry, "a_dry_run_shows_the_real_next_job"),
         ("guard_problems", forgets_the_last_poll, check_polls, "the_last_poll_is_told_1_time"),
+        ("guard_problems", tells_a_passed_check, check_polls, "the_last_poll_is_told_1_time"),
+        ("next_start", names_the_first_start, check_names, "a_failed_start_changes_the_shown_name"),
     )
     for name, bug, check, wanted in bugs:
         scratch = Result(seed)

@@ -309,6 +309,16 @@
    "seed": 1,
    "invariant": "a_deep_state_is_refused",
    "found_with": "review 3: without the optional keys a state file of 25000 opening brackets ended run and the dry run"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_failed_start_changes_the_shown_name",
+   "found_with": "review 3: after 3 starts without a run the dry run showed the job name without its start number"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_last_poll_is_told_1_time",
+   "found_with": "review 3: a disk problem that a newer check had cleared was told as a present problem"
   }
  ],
  "statistics": {

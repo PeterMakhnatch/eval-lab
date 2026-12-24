@@ -27,6 +27,7 @@ from midgame.runs import moment, next_job, read_screen
 from midgame.screen import BUSY, DONE, GUARD_WAIT_SEC, SERVER, SETUP
 from midgame.screen_rows import read_quota
 from midgame.screen_server import Server, ServerError
+from midgame.settings import BATCH_SIGN_KEY, recorded_settings, settings_lines
 
 READY = "READY: ask the supervisors, then run the verdict"
 REMOVE_TRIES = 3
@@ -63,7 +64,7 @@ class Runner(Jobs):
         alive = [job for job in ended if self.alive(job)]
         if alive:
             raise Stop(BUSY, f"--ended {alive[0]}: this job is alive")
-        before = self.check_limit(fewer, limit_mb)
+        settings, before = self.desk.settings, self.check_limit(fewer, limit_mb)
         check_dead(self.desk, frozenset(ended))
         self.setup()
         self.chosen = self.choice()
@@ -78,7 +79,7 @@ class Runner(Jobs):
         self.save()
         if limit_mb not in (None, before):
             self.server.say(f"size limit: changed from {before} MB to {limit_mb} MB")
-        for line in limit_lines(self.state):
+        for line in [*limit_lines(self.state), *settings_lines(settings)]:
             self.server.say(line)
 
     def check_limit(self, fewer: bool, limit_mb: int | None) -> int:
@@ -256,7 +257,8 @@ def progress(server: Server, places: RunPlaces, state: dict) -> list[str]:
     path = Path(places.config(job))
     if not job or not path.exists():
         return ["job in work: none"]
-    rows, folder = job_rows(path), f"{places.jobs}/{job}"
+    sign = recorded_settings(Path(places.home) / "supervisor-test").get(BATCH_SIGN_KEY)
+    rows, folder = job_rows(path, sign), f"{places.jobs}/{job}"
     done = [
         row
         for row in rows
@@ -287,6 +289,7 @@ def status(server: Server, places: RunPlaces, since: datetime | None) -> int:
         *progress(server, places, state),
         f"jobs declared dead: {', '.join(state['ended']) or 'none'}",
         *limit_lines(state),
+        *settings_lines(recorded_settings(path.parent)),
         f"free disk: {server.disk_mb()} MB, lowest {min(state['disk_min_mb'].values(), default='-')}",
         f"newest quota value: {'unknown' if quota.value is None else f'{quota.value:.1%}'}",
         *([quota.blind] if quota.blind else []),

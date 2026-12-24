@@ -7,6 +7,7 @@ from pathlib import Path
 from midgame import freeze
 from midgame.export import AS_IT_IS, Run, job_ended, job_runs, scan
 from midgame.points import move_agents, write_job, write_whole
+from midgame.settings import BATCH_SIGN_KEY, Settings, test_settings
 
 SEED = "midgame-supervisor-test-1"
 MODEL = "claude-haiku-5-5"
@@ -35,12 +36,16 @@ class Desk:
             if not job_ended(path) and path.stem not in dead:
                 name = path.stem
                 raise ValueError(f"not finished: {name} (--ended {name} when it is dead)")
-            self.seen[path] = job_runs(path)
+            self.seen[path] = job_runs(path, self.settings.get(BATCH_SIGN_KEY))
         return self.seen[path]
 
     @property
     def work(self) -> Path:
         return self.home / "supervisor-test"
+
+    @property
+    def settings(self) -> Settings:
+        return test_settings(self.experiment, self.work)
 
     @property
     def states(self) -> Path:
@@ -81,6 +86,7 @@ class Desk:
 
 
 def new_job(desk: Desk, kind: str, states: list[Path], agents: list[dict], runs: int) -> Path:
+    assert isinstance(desk.settings, dict)
     problems = freeze.check(desk.experiment)
     if problems:
         raise ValueError(f"the freeze check fails: {'; '.join(problems)}")

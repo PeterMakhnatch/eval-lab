@@ -1,12 +1,12 @@
 from typing import Any
 
-from midgame.export import VERIFIER_LOGS
 from midgame.runs import DISK_SIGNS
 
 SIGN_KEY = "verifier_start_sign"
 COUNT_KEY = "count_real_commands"
 SIGN_CHARS_MIN, SIGN_CHARS_MAX = 8, 120
 OUTPUT_LOG = "test-stdout.txt"
+VERIFIER_LOGS = (OUTPUT_LOG, "test-stderr.txt")
 SIGN_HELP = (
     f"The allow-list key {SIGN_KEY} is optional: with it, a run whose verifier/{OUTPUT_LOG} is"
     " absent, is unreadable or does not contain this text is unmeasured, also with reward 1;"
@@ -18,10 +18,9 @@ COUNT_HELP = (
     " its replies with a command that ran, a reply without a command does not count, and a run"
     " without a record has no count. Without the key each reply before the last counts."
 )
-assert OUTPUT_LOG in VERIFIER_LOGS
 
 
-def sign_problem(sign: Any) -> str:
+def sign_problem(sign: Any, key: str = SIGN_KEY) -> str:
     usable = (
         isinstance(sign, str)
         and SIGN_CHARS_MIN <= len(sign) <= SIGN_CHARS_MAX
@@ -32,13 +31,13 @@ def sign_problem(sign: Any) -> str:
     if usable:
         marks = [mark for mark in DISK_SIGNS if mark in sign.lower()]
         return (
-            f"{SIGN_KEY} is not usable: it contains {marks[0]!r}, which is the sign of a full disk,"
+            f"{key} is not usable: it contains {marks[0]!r}, which is the sign of a full disk,"
             " so each good run would be unmeasured with the reason disk"
             if marks
             else ""
         )
     return (
-        f"{SIGN_KEY} is not usable: it needs {SIGN_CHARS_MIN} to {SIGN_CHARS_MAX} printable ASCII"
+        f"{key} is not usable: it needs {SIGN_CHARS_MIN} to {SIGN_CHARS_MAX} printable ASCII"
         " characters in 1 line without a space at an end"
     )
 

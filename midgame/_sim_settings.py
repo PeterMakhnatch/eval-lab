@@ -1,0 +1,220 @@
+import contextlib
+import hashlib
+import io
+import json
+import tempfile
+from argparse import Namespace
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from midgame import desk, export, freeze, runner, screen, settings, supervisor_verdict, table
+from midgame._sim_fakes import Result, patched
+from midgame._sim_runner import FAULTS, Test
+from midgame._sim_runner_world import FakeRunServer, changes
+from midgame._sim_screen_sign import BAD_SIGNS
+from midgame._sim_table import AGENTS, put_trial, shown
+from midgame.moments import cells
+
+KEY = "batch_start_sign"
+SIGN = "Test session starts"
+LOST = "verifier_not_started"
+PLAIN_DIGESTS = {"plain": "77ca91b921511e43", "pool": "205d39b93e0f564c"}
+PLAIN_SEED = 1
+CHANGED = "is not the value that this test started with"
+
+
+class SettingsTest(Test):
+    def __init__(self, result: Result, root: Path, name: str, given: dict[str, Any]):
+        super().__init__(result, root, name, FAULTS)
+        self.lab.sign = given.get(KEY)
+        self.give(given)
+
+    def give(self, given: dict[str, Any]) -> None:
+        folder = self.lab.experiment
+        listing = {"screen_order": self.lab.tasks, "waves_of": 4}
+        (folder / "allowlist.json").write_text(json.dumps(listing | given))
+        (folder / "frozen.json").unlink()
+        assert freeze.write(folder) == []
+
+    def files(self) -> dict[Path, bytes]:
+        found = [path for path in self.lab.home.rglob("*") if path.is_file()]
+        return {path: path.read_bytes() for path in found}
+
+    def accept(self) -> tuple[int, str]:
+        world, said = self.world, len(self.world.output)
+        given = {"ended": [], "fewer": False, "quota_since": None, "state_mb_max": None}
+        options = Namespace(command="run", experiment=self.lab.experiment, **given)
+        server, quiet = FakeRunServer(world), io.StringIO()
+        with (
+            patched(*changes(world), (runner.Runner, "run", lambda _: screen.DONE)),
+            contextlib.redirect_stderr(quiet),
+        ):
+            code = runner.act(server, world.places, options)
+        if server.lock_file is not None:
+            server.lock_file.close()
+        return code, " | ".join(world.output[said:])
+
+    def refused(self, given: dict[str, Any], words: str, invariant: str) -> None:
+        self.give(given)
+        before, sizes = self.files(), self.world.places.sizes
+        code, told = self.accept()
+        good = code == screen.SETUP and words in told
+        self.world.sure(invariant, good, (given, code, told))
+        for command in (
+            ("export", "a"),
+            ("export", "b"),
+            ("gates", "--sizes", sizes),
+            ("batch", "b"),
+            ("again", "a"),
+            ("pool", self.lab.band[0]),
+        ):
+            with patched(*changes(self.world)):
+                code, _, told = self.lab.run(*command)
+            self.world.sure(invariant, code == 1 and words in told, (command, code, told))
+        self.world.sure("a_refusal_writes_nothing", self.files() == before, given)
+
+
+def rows_of(test: SettingsTest, kind: str) -> list[dict]:
+    path = test.lab.home / "supervisor-test" / f"export-{kind}.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def grades(rows: list[dict]) -> dict[tuple[str, str], tuple[int, int, int]]:
+    counts: dict[tuple[str, str], Counter] = {}
+    for row in rows:
+        count = counts.setdefault((row["state"], row["move"]), Counter())
+        count["graded" if row["graded"] else "lost"] += 1
+        count["passed"] += bool(row["graded"]) and row["reward"] == 1
+    return {cell: (c["passed"], c["graded"], c["lost"]) for cell, c in counts.items()}
+
+
+def check_rows(test: SettingsTest, given: dict[str, Any]) -> None:
+    sure, seen = test.world.sure, Counter()
+    for kind in ("pool", "final", "a", "b"):
+        rows = rows_of(test, kind)
+        seen += Counter(row["unmeasured_reason"] for row in rows)
+        named = all(row.get("settings") == given for row in rows)
+        sure("each_exported_run_names_the_settings", named, rows[0])
+    silent = sum(row["reason"] == LOST for row in test.lab.truth)
+    sure("each_silent_run_is_unmeasured", seen[LOST] == silent > 0, (seen, silent))
+    for batch in ("a", "b"):
+        jobs, home = [f"st-{batch}"], test.lab.home
+        rows = [row for row in rows_of(test, batch) if row["job"] == jobs[0]]
+        found = shown(home / "jobs" / jobs[0])[0]
+        sure("the_hand_table_agrees", found == grades(rows), (batch, found))
+        hidden = (home / f"{jobs[0]}.json").rename(home / "hidden")
+        present = grades([row for row in rows if row["trial"] is not None])
+        found = shown(home / "jobs" / jobs[0])[0]
+        hidden.rename(home / f"{jobs[0]}.json")
+        sure("the_hand_table_agrees", found == present, (batch, "no job file"))
+
+
+def check_verdict(test: SettingsTest, given: dict[str, Any], words: str) -> None:
+    lab, told = test.lab, io.StringIO()
+    allowlist = lab.root / "other.json"
+    allowlist.write_text(json.dumps({"screen_order": lab.tasks, "waves_of": 4} | given))
+    argv = [str(lab.home / "supervisor-test"), "--allowlist", str(allowlist)]
+    argv += ["--ledger", str(test.ledger), "--supervisors", str(lab.home), "--states", "x"]
+    with contextlib.redirect_stderr(told), contextlib.redirect_stdout(told):
+        code = supervisor_verdict.main(argv)
+    good = code == 1 and words in told.getvalue()
+    test.world.sure("the_verdict_reads_1_setting", good, (given, told.getvalue()[-300:]))
+
+
+def play_settings(result: Result, given: dict[str, Any], others: list[dict[str, Any]]) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        test = SettingsTest(result, Path(raw).resolve() / "run", "plain", given)
+        test.play()
+        sure, work = test.world.sure, test.lab.home / "supervisor-test"
+        kept = json.loads((work / "tasks.json").read_text()).get("settings")
+        sure("the_first_start_remembers_the_settings", kept == given, kept)
+        line = f"settings of the test: {json.dumps(given)}"
+        sure("each_start_tells_the_settings", line in test.world.output, test.world.output[:4])
+        with contextlib.redirect_stdout(io.StringIO()) as told:
+            runner.status(FakeRunServer(test.world), test.world.places, None)
+        sure("the_status_tells_the_settings", line in told.getvalue(), told.getvalue())
+        check_rows(test, given)
+        check_verdict(test, given, "has no folder opus")
+        for other in others:
+            check_verdict(test, other, "an export has other settings")
+            test.refused(other, CHANGED, "a_changed_setting_is_refused")
+        test.give(given)
+        sure("the_same_settings_go_on", test.accept()[0] == screen.DONE)
+        (work / "tasks.json").rename(work / "hidden")
+        test.refused(given, "tasks.json", "a_lost_record_is_refused")
+        result.scenarios += test.lab.runs
+
+
+def check_plain(result: Result) -> None:
+    for name, wanted in PLAIN_DIGESTS.items():
+        with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+            root = Path(raw).resolve() / "run"
+            test = Test(Result(PLAIN_SEED), root, name, FAULTS)
+            found = test.play()
+            home, root_text = test.lab.home, str(test.lab.root)
+            found["state"] = Path(test.world.places.state).read_text()
+            found["table"] = json.dumps(sorted(map(str, shown(home / "jobs/st-a"))))
+            found["said"] = "\n".join(test.world.output).replace(root_text, "")
+        digest = hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()[:16]
+        good = digest == wanted and "settings" not in found["supervisor-test/tasks.json"]
+        result.require("settings", "a_test_without_a_key_has_the_same_bytes", good, (name, digest))
+
+
+def check_late(result: Result, given: dict[str, Any]) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        test = SettingsTest(result, Path(raw).resolve() / "run", "plain", {})
+        test.play()
+        test.refused(given, CHANGED, "a_late_setting_is_refused")
+        result.scenarios += test.lab.runs
+
+
+def check_cell(result: Result) -> None:
+    state, home_name = "alpha-abc1234-s3", "st-a"
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        home = Path(raw).resolve()
+        for run in range(8):
+            put_trial(home, home_name, state, "clear", "pass" if run < 5 else "fail", run)
+        folder = home / "jobs" / home_name
+        for run, trial in enumerate(sorted(folder.iterdir())):
+            text = f"== {SIGN} ==\n5 passed" if run < 5 else "uvx: command not found"
+            (trial / "verifier" / "test-stdout.txt").write_text(text)
+        job = {"job_name": home_name, "jobs_dir": str(home / "jobs"), "n_samples": 8}
+        path = home / f"{home_name}.json"
+        tasks = [{"path": str(home / "states" / state)}]
+        path.write_text(json.dumps({**job, "agents": [AGENTS["clear"]], "tasks": tasks}))
+        for sign, wanted in ((None, (5, 8)), (SIGN, (5, 5)), (SIGN.upper(), (5, 5))):
+            rows = export.job_rows(path, sign)
+            lost = [row["unmeasured_reason"] for row in rows if not row["graded"]]
+            good = cells(rows, state, "alpha")["clear"] == wanted
+            good = good and lost == [LOST] * (8 - wanted[1])
+            result.require("settings", "a_run_without_the_sign_is_no_failure", good, (sign, lost))
+
+
+def check_values(result: Result) -> None:
+    for value in (*BAD_SIGNS, "sk-abcdefgh12345 starts"):
+        problem = settings.settings_problem({KEY: value})
+        good = problem.startswith(f"{KEY} is not usable")
+        result.require("settings", "a_wrong_value_is_refused", good, (value, problem))
+
+
+def settings_cases(result: Result) -> None:
+    check_values(result)
+    check_cell(result)
+    check_plain(result)
+    signed: dict[str, Any] = {KEY: SIGN}
+    play_settings(result, signed, [{KEY: "another sign"}, {KEY: SIGN.upper()}, {}])
+    check_late(result, signed)
+    changed = "a_changed_setting_is_refused"
+    for bug, wanted in (
+        ((export, "has_sign", lambda *_: True), "each_run_is_exported_once"),
+        ((desk, "test_settings", lambda *_: {KEY: SIGN}), changed),
+        ((table, "recorded_settings", lambda _: {}), "the_hand_table_agrees"),
+    ):
+        planted = Result(result.seed)
+        with patched(bug), contextlib.suppress(OSError, ValueError, KeyError, AssertionError):
+            play_settings(planted, signed, [{}])
+        seen = {violation.invariant for violation in planted.violations}
+        result.require(
+            "settings.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen)
+        )

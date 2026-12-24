@@ -15,9 +15,10 @@ from midgame.criteria import (
 )
 from midgame.export import scan
 from midgame.moments import Design, Moment, load_moments, read_design, read_export
-from midgame.runs import check_rows
+from midgame.runs import check_rows, parse
 from midgame.scores import show_table
 from midgame.screen_files import read_screen_files
+from midgame.settings import RECORD_KEY, settings_of
 from midgame.supervise import MODELS, RATES_TAG, saved_answer
 from midgame.verdict import read_histories, read_rows, rule_picks
 
@@ -97,6 +98,9 @@ def report(args: argparse.Namespace) -> None:
     more = [row for path in args.more_runs for row in read_rows(path)]
     exports = read_exports(args.data)
     paid = [row for rows in exports.values() for row in rows]
+    wanted = settings_of(parse(args.allowlist.read_text(encoding="utf-8")))
+    if any(row.get(RECORD_KEY, {}) != wanted for row in paid):
+        raise ValueError(f"an export has other settings than the allow-list: {wanted}")
     chosen = read_design(args.data)
     for task, why in chosen.leaves.items():
         print(f"{task} leaves the test: {why}")

@@ -42,6 +42,7 @@ from midgame.points import (
 )
 from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job
 from midgame.screen_files import read_screen_files
+from midgame.settings import RECORD_KEY
 
 RUNS = 8
 MOMENTS = {IN_BAND_GO: 4, IN_BAND_ENOUGH: 3}
@@ -66,13 +67,15 @@ def choose_tasks(desk: Desk, ledger: Path, without: tuple[str, ...]) -> dict:
     size = IN_BAND_ENOUGH if len(band) >= IN_BAND_ENOUGH else IN_BAND_GO
     left = [task for task in band if task not in without]
     tasks = left[:size] if len(band) >= IN_BAND_GO else []
-    return {
+    settings = desk.settings
+    chosen = {
         "in_band": band,
         "without": list(without),
         "design_tasks": size,
         "moments_per_task": MOMENTS[size],
         "tasks": tasks,
     }
+    return chosen | ({RECORD_KEY: settings} if settings else {})
 
 
 def possible_images(path: Path, record: dict) -> list[str]:
@@ -427,6 +430,8 @@ def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:
         raise ValueError(f"there is no {kind} job")
     rows = [row for part in kinds for row in rows_of(desk, part, dead)]
     refuse_free_text(rows)
+    settings = desk.settings
+    rows = [row | {RECORD_KEY: settings} for row in rows] if settings else rows
     text = "".join(json.dumps(row) + "\n" for row in rows)
     refuse_private(text, (Path.home().name, *names))
     for part in kinds:

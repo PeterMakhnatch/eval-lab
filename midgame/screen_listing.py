@@ -16,6 +16,7 @@ from midgame.screen_sign import (
     count_problem,
     sign_problem,
 )
+from midgame.settings import settings_problem
 
 DONE, SETUP, DISK, MEMORY, BUSY, QUOTA = 0, 2, 3, 4, 5, 6
 NO_START, NO_GRADE, STOPPED, SERVER, DISK_WATCH = 7, 8, 9, 10, 11
@@ -78,7 +79,7 @@ def read_listing(server: Server, places: Places) -> Listing:
             SETUP, f"{places.allowlist} has a task name that is repeated, too long or not plain"
         )
     problem = sign_problem(listing[SIGN_KEY]) if SIGN_KEY in listing else ""
-    problem = problem or count_problem(listing)
+    problem = problem or count_problem(listing) or settings_problem(listing)
     if not problem and "base_images" in listing:
         problem = map_problem(listing["base_images"], tuple(tasks))
     if problem:

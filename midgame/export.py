@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from midgame.play import RECORD_FILE
-from midgame.runs import dig, has_disk_sign, moment, number, reason_of, text_of
+from midgame.runs import NOT_STARTED, dig, has_disk_sign, moment, number, reason_of, text_of
+from midgame.screen_sign import OUTPUT_LOG, VERIFIER_LOGS, has_sign
 
 TRIALS_MAX = 5000
 TOKEN_PROBLEM = "the restored chat has"
@@ -25,7 +26,6 @@ PRIVATE = (
     re.compile(r"[A-Za-z0-9+/_]{40,}"),
 )
 EXCEPTION_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
-VERIFIER_LOGS = ("test-stdout.txt", "test-stderr.txt")
 
 
 @dataclass(frozen=True)
@@ -128,16 +128,25 @@ def why_unmeasured(result: Any, record: Any, move: str, disk: bool, broken: bool
 
 
 def read_run(
-    job: str, attempt: int, folder: Path | None, state: str, move: str, *, broken: bool = False
+    job: str,
+    attempt: int,
+    folder: Path | None,
+    state: str,
+    move: str,
+    *,
+    broken: bool = False,
+    sign: str | None = None,
 ) -> Run:
     result = record = None
-    disk = False
+    disk, started = False, True
     if folder is not None:
         result, bad, _ = read_json(folder / "result.json")
         record, cut, notes = read_json(folder / "agent" / RECORD_FILE)
-        logs = [read_log(folder / "verifier" / log) for log in VERIFIER_LOGS]
-        disk, broken = has_disk_sign(notes, *logs), broken or bad or cut
+        logs = {log: read_log(folder / "verifier" / log) for log in VERIFIER_LOGS}
+        disk, broken = has_disk_sign(notes, *logs.values()), broken or bad or cut
+        started = has_sign(logs[OUTPUT_LOG], sign)
     reason = why_unmeasured(result, record, move, disk, broken)
+    reason = NOT_STARTED if reason is None and not started else reason
     when, steps = moment(dig(result, "started_at")), dig(record, "steps")
     calls = dig(record, "calls")
     message = str(dig(result, "exception_info", "exception_message") or "")
@@ -176,7 +185,7 @@ def expected_cells(job: dict) -> dict[tuple[str, str], int]:
     return cells
 
 
-def job_runs(path: Path) -> list[Run]:
+def job_runs(path: Path, sign: str | None = None) -> list[Run]:
     job = json.loads(path.read_text(encoding="utf-8"))
     name, folder = job["job_name"], Path(job["jobs_dir"]) / job["job_name"]
     attempt, cells = 2 if "-again-" in name else 1, expected_cells(job)
@@ -196,7 +205,7 @@ def job_runs(path: Path) -> list[Run]:
         cell = (state, move_of(state, dig(config, "agent")))
         if cell not in found or Path(place).resolve() not in paths:
             raise ValueError(f"{name}/{trial.name} belongs to no run of the job file")
-        found[cell].append(read_run(name, attempt, trial, *cell, broken=bad))
+        found[cell].append(read_run(name, attempt, trial, *cell, broken=bad, sign=sign))
     everything = []
     for cell, runs in found.items():
         if len(runs) > cells[cell]:
@@ -207,8 +216,8 @@ def job_runs(path: Path) -> list[Run]:
     return everything
 
 
-def job_rows(path: Path) -> list[dict]:
-    return [run.row for run in job_runs(path)]
+def job_rows(path: Path, sign: str | None = None) -> list[dict]:
+    return [run.row for run in job_runs(path, sign)]
 
 
 def job_ended(path: Path) -> bool:

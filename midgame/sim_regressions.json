@@ -459,6 +459,11 @@
    "seed": 1,
    "invariant": "a_tag_goes",
    "found_with": "analysis of 96 own runs: a closing tag of the model at the end of a command stopped the shell with exit code 2"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_silent_run_is_unmeasured",
+   "found_with": "defect search: a batch run whose verifier could not start counted as a failed run"
   }
  ],
  "statistics": {

@@ -36,6 +36,7 @@ SECRETS = (
 SECRETS += ("run__ghp_abcdefgh1234", "x=sk-abcdefgh12345", "C:\\Users\\x", "someuser__run")
 SECRETS += ("Zhf_abcdefgh1234", "run__sk-abcdefgh12345", "Zsk-abcdefghij0123456789")
 SECRETS += ("ghp_abcdefgh1234", "0123456789abcdef0123456789abcdef01234567", "someuser")
+NO_NETWORK = ("", "curl: (6) Could not resolve host\nuvx: command not found\n", "1 passed")
 TOKENS = (100_000, 60_000, 9_000)
 
 
@@ -59,6 +60,8 @@ class Harbor:
         self.quota: float | None = None
         self.quota_reset = 0
         self.runs = 0
+        self.sign: str | None = None
+        self.sign_rng = random.Random(f"midgame-batch-sign/{result.seed}")
         self.experiment.mkdir(parents=True)
         listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
         (self.experiment / "allowlist.json").write_text(json.dumps(listing))
@@ -202,9 +205,25 @@ class Harbor:
         if fault != "missing":
             (place / "result.json").write_text(json.dumps(result))
         reason = "exception" if failed_tokens and fault != "disk" else fault
+        if self.sign is not None and self.write_sign(place, move) and not reason:
+            reason = "verifier_not_started"
         if fault != "disk" and (place.name in self.cut or failed_tokens and fault == "missing"):
             reason = "missing"
         self.truth.append(self.true_run(folder, state, move, reason, passed) | {"trial": name})
+
+    def write_sign(self, place: Path, move: str) -> bool:
+        assert self.sign is not None
+        path = place / "verifier" / "test-stdout.txt"
+        silent = move != export.AS_IT_IS and self.sign_rng.random() < 0.2
+        if path.parent.exists():
+            return False
+        path.parent.mkdir()
+        good = f"Downloading uv\n=== {self.sign.upper()} ===\n1 failed"
+        text = self.sign_rng.choice(NO_NETWORK) if silent else good
+        if text:
+            path.write_text(text)
+        (path.parent / "test-stderr.txt").write_text(self.sign)
+        return silent
 
     def first_count(self, job: str, state: Path, move: str) -> int:
         if move != "keep":

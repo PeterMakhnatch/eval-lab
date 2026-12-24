@@ -138,7 +138,7 @@ def table_world(result: Result) -> None:
     result.scenarios += 5
 
 
-def grades_all(_result: object, _record: object, _move: str, _disk: bool, _broken: bool) -> None:
+def grades_all(_result: object, _record: object, _move: str, _disk: bool, *_rest: object) -> None:
     return None
 
 

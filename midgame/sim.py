@@ -14,6 +14,7 @@ from midgame._sim_driver import driver_case, driver_world
 from midgame._sim_early import FALSE_FIND_MAX, measure_early
 from midgame._sim_early_world import early_world
 from midgame._sim_fakes import FAULTS, Result
+from midgame._sim_first import first_cases, first_world
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_limits import limit_cases
@@ -69,6 +70,7 @@ WORLDS = (
     counts_world,
     agents_world,
     hours_world,
+    first_world,
     tags_world,
     spread_world,
 )
@@ -197,6 +199,7 @@ def run_case() -> Result:
         count_cases,
         agent_cases,
         hours_cases,
+        first_cases,
         tags_cases,
         settings_cases,
         spread_cases,

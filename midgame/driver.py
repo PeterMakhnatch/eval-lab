@@ -32,6 +32,7 @@ from midgame.play import START_FILE
 from midgame.points import (
     IMAGE_LINE,
     check_moment,
+    moment_problem,
     write_final,
     write_origin,
     write_state,
@@ -91,6 +92,13 @@ def usable(row: dict, record: dict) -> bool:
     return good
 
 
+def gives_moment(path: Path, record: dict) -> bool:
+    problem = moment_problem(record, record["kept_step"])
+    if problem:
+        print(f"{path.name}: {problem}", file=sys.stderr)
+    return not problem
+
+
 def clear_states(desk: Desk, task: str, chosen: list[tuple[str, int]]) -> None:
     form = re.compile(rf"{re.escape(task)}-(?:[a-z0-9]+-s[0-9]+|[a-z0-9]+-final)")
     wanted = {f"{task}-{trial.rsplit('__', 1)[-1].lower()}-s{step}" for trial, step in chosen}
@@ -137,6 +145,7 @@ def draw(desk: Desk, task: str, dead: Dead) -> dict:
         raise ValueError(f"lost runs of {kind} must run again before the draw: {missing[0]}")
     pool = read_pool(desk, kind, dead)
     good = [(path, record) for path, row, record in pool if usable(row, record)]
+    good = [(path, record) for path, record in good if gives_moment(path, record)]
     enough = len(good) >= count
     chosen, first = choose_moments(desk, task, good, count) if enough else ([], None)
     for path, record in chosen:

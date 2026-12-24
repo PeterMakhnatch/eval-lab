@@ -3,7 +3,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from midgame.export import AS_IT_IS, job_runs, move_of, read_json, read_run, scan
+from midgame.export import AS_IT_IS, checks_first, job_runs, move_of, read_json, read_run, scan
 from midgame.runs import dig, text_of
 from midgame.settings import BATCH_SIGN_KEY, recorded_settings
 
@@ -26,7 +26,8 @@ def row_of(folder: Path, sign: str | None = None) -> dict:
     state = UNKNOWN if place is None else Path(place).name
     move = AS_IT_IS if place is None else move_of(state, dig(config, "agent"))
     broken = bad or place is None
-    return read_run(folder.parent.name, 1, folder, state, move, broken=broken, sign=sign).row
+    checked, name = checks_first(dig(config, "agent")), folder.parent.name
+    return read_run(name, 1, folder, state, move, broken=broken, sign=sign, checked=checked).row
 
 
 def rows_of(given: Path) -> list[dict]:

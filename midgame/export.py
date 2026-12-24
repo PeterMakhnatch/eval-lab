@@ -118,13 +118,24 @@ def first_count(record: Any) -> int | None:
     return int(count) if count is not None and count > 0 else None
 
 
-def why_unmeasured(result: Any, record: Any, move: str, disk: bool, broken: bool) -> str | None:
+def checked_count(record: Any) -> int | None:
+    check = dig(record, "token_check")
+    known = dig(check, "outcome") in ("good", "bad")
+    count = number(dig(check, "seen")) if known else None
+    return int(count) if count is not None and count > 0 else None
+
+
+def why_unmeasured(
+    result: Any, record: Any, move: str, disk: bool, broken: bool, checked: bool = False
+) -> str | None:
     if broken and not disk:
         return "missing"
-    reason = reason_of(result, disk)
-    return (
-        "missing" if reason is None and move == "keep" and first_count(record) is None else reason
-    )
+    reason, count = reason_of(result, disk), checked_count if checked else first_count
+    return "missing" if reason is None and move == "keep" and count(record) is None else reason
+
+
+def checks_first(agent: Any) -> bool:
+    return dig(agent, "kwargs", "first_request_check") is True
 
 
 def read_run(
@@ -136,6 +147,7 @@ def read_run(
     *,
     broken: bool = False,
     sign: str | None = None,
+    checked: bool = False,
 ) -> Run:
     result = record = None
     disk, started = False, True
@@ -145,7 +157,7 @@ def read_run(
         logs = {log: read_log(folder / "verifier" / log) for log in VERIFIER_LOGS}
         disk, broken = has_disk_sign(notes, *logs.values()), broken or bad or cut
         started = has_sign(logs[OUTPUT_LOG], sign)
-    reason = why_unmeasured(result, record, move, disk, broken)
+    reason = why_unmeasured(result, record, move, disk, broken, checked)
     reason = NOT_STARTED if reason is None and not started else reason
     when, steps = moment(dig(result, "started_at")), dig(record, "steps")
     calls = dig(record, "calls")
@@ -168,7 +180,9 @@ def read_run(
         "started_utc": when.isoformat() if when else None,
         "commands": len(steps) if isinstance(steps, list) else None,
         "replies": len(calls) if isinstance(calls, list) else None,
-        "first_input_tokens": first_count(record),
+        "first_input_tokens": (
+            checked_count(record) if checked and move == "keep" else first_count(record)
+        ),
         "input_tokens": spent[0],
         "cache_tokens": spent[1],
         "output_tokens": spent[2],
@@ -205,7 +219,9 @@ def job_runs(path: Path, sign: str | None = None) -> list[Run]:
         cell = (state, move_of(state, dig(config, "agent")))
         if cell not in found or Path(place).resolve() not in paths:
             raise ValueError(f"{name}/{trial.name} belongs to no run of the job file")
-        found[cell].append(read_run(name, attempt, trial, *cell, broken=bad, sign=sign))
+        checked = checks_first(dig(config, "agent"))
+        run = read_run(name, attempt, trial, *cell, broken=bad, sign=sign, checked=checked)
+        found[cell].append(run)
     everything = []
     for cell, runs in found.items():
         if len(runs) > cells[cell]:

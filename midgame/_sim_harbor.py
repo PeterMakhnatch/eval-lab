@@ -61,6 +61,7 @@ class Harbor:
         self.quota_reset = 0
         self.runs = 0
         self.sign: str | None = None
+        self.first_check = False
         self.sign_rng = random.Random(f"midgame-batch-sign/{result.seed}")
         self.experiment.mkdir(parents=True)
         listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
@@ -191,6 +192,7 @@ class Harbor:
             early = self.runs <= self.quota_reset
             spent["metadata"] = {"quota_used": 0.79 if early else self.quota}
         broken = failed_tokens or fault == "exception"
+        self.first_check = move == "keep" and export.checks_first(agent)
         self.write_record(place, move, fault, broken, first)
         rewards = {} if fault == "no_reward" else {"reward": float(passed)}
         started = START + timedelta(seconds=self.runs)
@@ -255,8 +257,11 @@ class Harbor:
         call = dict(zip(("input_tokens", "cached_tokens", "output_tokens"), TOKENS, strict=True))
         calls = [{"message": f"m{part}", **call} for part in range(replies)]
         calls[0]["input_tokens"] = first
+        outcome = "good" if first == TOKENS[0] else "bad"
         steps = [dict(step) for _ in range(max(1, replies - 1))]
         record: dict = {"first_step": 0, "session": "s", "steps": steps, "calls": calls}
+        if self.first_check:
+            record["token_check"] = {"wanted": TOKENS[0], "seen": first, "outcome": outcome}
         record["history"] = [f"text {part}" for part in range(2 * replies)]
         if move == "pool":
             kept = rng.randint(1, replies - 1) if replies > 1 else None

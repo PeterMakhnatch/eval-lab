@@ -8,6 +8,7 @@ from pathlib import Path
 from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE
 
 IMAGE_LINE = re.compile(r'^docker_image\s*=\s*".*"$', re.MULTILINE)
+NO_NUMBERS = "no numbers per request"
 PLUGIN = "midgame.harbor_agent:MidgameAgent"
 EXCLUDED_FILE = Path(__file__).with_name("excluded.txt")
 EXCLUDED_MAX = 1000
@@ -74,12 +75,36 @@ def read_record(trial: Path) -> dict:
     return json.loads((trial / "agent" / RECORD_FILE).read_text(encoding="utf-8"))
 
 
+def next_count(record: dict, step: int) -> tuple[int, str]:
+    call = record["calls"][step]
+    total, signs = call["input_tokens"], call.get("signs")
+    if not isinstance(signs, dict):
+        return total, ""
+    stops, first = signs.get("stops"), signs.get("first_input_tokens")
+    if signs.get("refused") or stops:
+        return 0, "it had a safety stop"
+    if first is None and stops == 0 and signs.get("requests_unknown") == NO_NUMBERS:
+        return total, ""
+    if first is None or (stops is None and signs.get("requests") != 1):
+        return 0, f"its first request is not known: {signs.get('requests_unknown') or 'no stops'}"
+    return first, ""
+
+
+def moment_problem(record: dict, step: int) -> str:
+    asked = 1 <= step < len(record["calls"])
+    why = next_count(record, step)[1] if asked else ""
+    return f"the reply after step {step} gives no moment: {why}" if why else ""
+
+
 def check_moment(trial: Path, task: Path, step: int, record: dict) -> str:
     refuse_excluded(task)
     assert record["first_step"] == 0, "a state comes from a run with its full history"
     assert 0 <= step <= len(record["steps"]), f"{trial.name} has no step {step}"
     image = step_image(trial.name, record, step)
-    if 1 <= step < len(record["calls"]) and record["calls"][step]["input_tokens"] <= 0:
+    problem = moment_problem(record, step)
+    if problem:
+        raise ValueError(f"{trial.name}: {problem}")
+    if 1 <= step < len(record["calls"]) and next_count(record, step)[0] <= 0:
         raise ValueError(f"{trial.name} has no input tokens for the request after step {step}")
     return image
 
@@ -96,7 +121,7 @@ def write_state(trial: Path, task: Path, step: int, out: Path, record: dict | No
         start |= {
             "session": record["session"],
             "message": record["calls"][step - 1]["message"],
-            "next_input_tokens": record["calls"][step]["input_tokens"],
+            "next_input_tokens": next_count(record, step)[0],
             "history": record["history"][: 2 * step + 1],
         }
         shutil.copyfile(trial / "agent" / CHAT_FILE, state / "environment" / CHAT_FILE)

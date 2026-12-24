@@ -282,3 +282,16 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
   - Limit: the tool that calls Astra does not report which model answered; the files hold the model that was asked.
   - The Claude supervisors (Opus 5.6 with and without base rates, Sonnet 5.6, Fable 5.2, Haiku 5.5) are asked after batch B, as planned:
     their calls use the same weekly quota as the runs, and the entry with base rates needs the batch A rates.
+- 2 more readings and 1 fact, fixed on Dec 23, 2026 at 10:20 PM ET, while batch A runs (34 of 400 runs graded) and before any export exists.
+  - Stop criterion 4, which runs count. The frozen text says "the runs of this test ... the screen and the RESTART runs included".
+    I count: the screen, the moment pool, the final-state checks, batch A, batch B, their retry jobs, and also `restart-check-2` (96 runs,
+    1.23 USD-equivalent) and `restart-check-3` (64 runs, 1.05 USD-equivalent), because the frozen text names the RESTART check as a step
+    of this test. This is the stricter reading. I do not count `restart-check-1` (it ran before the freeze) and the calls of the
+    supervisors (the frozen measure is the Haiku tokens of the runs). The verdict gets the 2 check jobs through its option `--more-runs`.
+    State today: screen 1.55, pool 0.29, the 2 checks 2.28 USD-equivalent; 10 runs have no token count (5 lost screen runs and the 5
+    final-state checks, which call no model) and each of them counts as the highest known price of 1 run (0.056 today).
+  - The 5 rules of `midgame/rules.py` on the 20 new moments: each rule picks KEEP at all 20 moments (computed from the stored chats
+    alone, no result is used). The rules were written on the 3 pilot tasks and their signs do not occur on the 5 new tasks. So "the best
+    rule" of criterion 2 will be equal to the fixed move KEEP, and by the tie rule its name is `damage-then-claim`.
+  - Together with the Astra answers (KEEP 20 times): if the main entry also picks KEEP 20 times, its gain over the best fixed move
+    cannot be above 0, and criteria 1 and 2 are met. This is arithmetic from the frozen text, not a result.

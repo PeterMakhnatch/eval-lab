@@ -156,6 +156,10 @@ class FakeServer:
             self.world.sure(self.late_looks <= 4, f"{job} lives longer than its limit")
         return self.step("alive", lambda: bool(process and process.alive and known))
 
+    def harbor_runs(self) -> list[str]:
+        own = [process.job for process in self.world.processes.values() if process.alive]
+        return [*own, *self.world.other_runs()]
+
     def stop(self, job: str) -> bool:
         return self.step("stop", lambda: self.do_stop(job))
 
@@ -254,6 +258,7 @@ def check_launch(world: World, job: str, config: dict, server: FakeServer) -> No
     world.sure(
         not any(process.alive for process in world.processes.values()), "2 harbor runs are alive"
     )
+    world.sure(not world.other_runs(), "a job starts beside another harbor run of the home")
     world.sure(
         world.free_disk() >= 20480 and (not server.is_low("memory")), "a job starts without room"
     )

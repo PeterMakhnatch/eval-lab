@@ -439,6 +439,11 @@
    "seed": 1,
    "invariant": "an_early_refusal_saves_nothing",
    "found_with": "review of the fixes: a refused start had saved the new limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "it_waits_for_each_run",
+   "found_with": "defect search: the screen started its job beside a live batch job of the runner"
   }
  ],
  "statistics": {

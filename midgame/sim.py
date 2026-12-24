@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from midgame._sim_agent import agent_world
+from midgame._sim_busy import busy_cases, busy_world
 from midgame._sim_cases import report_cases
 from midgame._sim_driver import driver_case, driver_world
 from midgame._sim_early import FALSE_FIND_MAX, measure_early
@@ -57,6 +58,7 @@ WORLDS = (
     dry_world,
     early_world,
     quota_world,
+    busy_world,
     spread_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -173,7 +175,15 @@ def run_spread(recorded: dict) -> Result:
 
 def run_case() -> Result:
     result = Result(CASE_SEED)
-    for case in (report_cases, driver_case, runner_cases, limit_cases, quota_cases, spread_cases):
+    for case in (
+        report_cases,
+        driver_case,
+        runner_cases,
+        limit_cases,
+        quota_cases,
+        busy_cases,
+        spread_cases,
+    ):
         try:
             case(result)
         except Exception as error:

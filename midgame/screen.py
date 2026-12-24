@@ -15,7 +15,7 @@ from midgame.runs import (
     judge,
     moment,
 )
-from midgame.screen_guards import disk_problems, memory_problems, quota_problems
+from midgame.screen_guards import busy_problems, disk_problems, memory_problems, quota_problems
 from midgame.screen_images import (
     MAP_HELP,
     ImageMap,
@@ -153,7 +153,7 @@ class Screen:
         return (
             ({DISK_WATCH, STOPPED}, self.stop_problems),
             ({QUOTA}, lambda: quota_problems(self.quota())),
-            ({BUSY}, self.busy_problems),
+            ({BUSY}, lambda: busy_problems(self.server, self.state["launched"])),
             ({DISK}, lambda: disk_problems(self.server)),
             ({MEMORY}, lambda: memory_problems(self.server)),
         )
@@ -165,11 +165,6 @@ class Screen:
             text = f"the disk watch made the stop file {self.places.stop}: {stop}"
             return [(DISK_WATCH, text)]
         return [] if stop is None else [(STOPPED, f"the stop file {self.places.stop} exists")]
-
-    def busy_problems(self) -> list[tuple[int, str]]:
-        busy = [job for job in self.state["launched"] if self.server.alive(job)]
-        text = f"a harbor run of this tool is alive: {', '.join(busy)}"
-        return [(BUSY, text)] if busy else []
 
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []

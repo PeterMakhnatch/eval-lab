@@ -1,4 +1,4 @@
-from midgame.screen_listing import DISK, MEMORY, QUOTA
+from midgame.screen_listing import BUSY, DISK, MEMORY, QUOTA
 from midgame.screen_server import Server
 
 QUOTA_LIMIT = 0.78
@@ -11,6 +11,13 @@ def quota_problems(quota: float | None) -> list[tuple[int, str]]:
         return []
     text = f"the newest job used {quota:.0%} of the weekly quota, the limit is {QUOTA_LIMIT:.0%}"
     return [(QUOTA, text)]
+
+
+def busy_problems(server: Server, launched: list[str]) -> list[tuple[int, str]]:
+    own = [job for job in launched if server.alive(job)]
+    others = [job for job in server.harbor_runs() if job not in own]
+    found = (("a harbor run of this tool", own), ("another harbor run of this home", others))
+    return [(BUSY, f"{whose} is alive: {', '.join(jobs)}") for whose, jobs in found if jobs]
 
 
 def disk_problems(server: Server) -> list[tuple[int, str]]:

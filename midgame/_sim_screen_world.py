@@ -134,6 +134,7 @@ class World:
         self.files: dict[str, str] = {}
         self.dirs: dict[str, set[str]] = defaultdict(set)
         self.processes: dict[str, Process] = {}
+        self.others: dict[str, datetime] = {}
         self.truth = Truth()
         self.counted: tuple[str | None, dict[str, tuple[str, int]]] = (None, {})
         self.calm = False
@@ -159,6 +160,9 @@ class World:
     def sure(self, good: object, text: object) -> None:
         self.checks += 1
         assert good, text
+
+    def other_runs(self) -> list[str]:
+        return [job for job, end in self.others.items() if self.clock < end]
 
     def image_of(self, task: str) -> str:
         return f"alexgshaw/{task}:20251031" if self.named is None else self.named[task]

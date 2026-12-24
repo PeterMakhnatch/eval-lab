@@ -57,12 +57,16 @@ def docker_folder(server: Server) -> str:
 
 
 class Runner(Jobs):
+    chosen: dict | None = None
+
     def accept(self, ended: list[str], fewer: bool, limit_mb: int | None) -> None:
         alive = [job for job in ended if self.alive(job)]
         if alive:
             raise Stop(BUSY, f"--ended {alive[0]}: this job is alive")
-        self.check_limit(fewer, limit_mb)
+        before = self.check_limit(fewer, limit_mb)
         check_dead(self.desk, frozenset(ended))
+        self.setup()
+        self.chosen = self.choice()
         self.state["ended"] = sorted({*self.state["ended"], *ended})
         if fewer:
             chosen, leaves = self.desk.read("tasks"), self.leaving(gates=True)
@@ -70,7 +74,6 @@ class Runner(Jobs):
             if spare:
                 raise Stop(TASK_LEFT, f"--fewer: replace first, in band are left: {spare}")
             self.state["accepted"] = len(chosen["tasks"]) - len(leaves)
-        before = self.state["state_mb_max"]
         self.state["state_mb_max"] = limit_mb or before
         self.save()
         if limit_mb not in (None, before):
@@ -78,10 +81,12 @@ class Runner(Jobs):
         for line in limit_lines(self.state):
             self.server.say(line)
 
-    def check_limit(self, fewer: bool, limit_mb: int | None) -> None:
-        before = self.state["state_mb_max"]
+    def check_limit(self, fewer: bool, limit_mb: int | None) -> int:
+        known = self.server.exists(self.places.state)
+        saved = self.state["state_mb_max"] if known else None
+        before = driver.recorded_limit(self.desk, saved) or driver.STATE_MB_FROZEN
         if limit_mb in (None, before):
-            return
+            return before
         text = f"--state-mb-max {limit_mb}: the limit of this test is {before} MB"
         if self.desk.job("a").exists():
             why = "a task could come back without runs of batch a, or a played task could leave"
@@ -90,6 +95,7 @@ class Runner(Jobs):
             why = "--fewer counts the tasks that stay in the gates.json of the old limit"
             way = "start with the new limit only, then with --fewer if tasks still leave"
             raise Stop(SETUP, f"{text}, and {why}: {way}")
+        return before
 
     def setup(self) -> None:
         home = self.places.home
@@ -103,18 +109,24 @@ class Runner(Jobs):
                 text = "is not on the filesystem of /, which the disk guard measures"
                 raise Stop(SETUP, f"{path} {text}")
 
+    def choice(self) -> dict | None:
+        desk, ledger = self.desk, f"{self.places.home}/screen/ledger.jsonl"
+        if (desk.work / "tasks.json").exists():
+            return None
+        listed = (self.experiment / "allowlist.json").read_text(encoding="utf-8")
+        order, rows = read_screen(listed, self.server.read(ledger) or "")
+        if next_job(order, rows) is not None:
+            raise Stop(NOT_FINAL, f"the screen is not final: {ledger}")
+        chosen = driver.choose_tasks(desk, Path(ledger), ())
+        if not chosen["tasks"]:
+            raise Stop(SAYS_STOP, f"the screen says stop: in band are {chosen['in_band']}")
+        return chosen
+
     def choose(self) -> None:
         self.step("choose the test tasks")
-        desk, ledger = self.desk, f"{self.places.home}/screen/ledger.jsonl"
-        if not (desk.work / "tasks.json").exists():
-            listed = (self.experiment / "allowlist.json").read_text(encoding="utf-8")
-            order, rows = read_screen(listed, self.server.read(ledger) or "")
-            if next_job(order, rows) is not None:
-                raise Stop(NOT_FINAL, f"the screen is not final: {ledger}")
-            chosen = driver.choose_tasks(desk, Path(ledger), ())
-            if not chosen["tasks"]:
-                raise Stop(SAYS_STOP, f"the screen says stop: in band are {chosen['in_band']}")
-            desk.write("tasks", chosen)
+        desk = self.desk
+        if self.chosen is not None:
+            desk.write("tasks", self.chosen)
         self.server.say(f"test tasks: {', '.join(test_tasks(desk))}")
         if not self.server.exists(self.places.permission):
             raise Stop(NO_PERMISSION, f"{self.places.permission} does not exist")
@@ -213,7 +225,6 @@ class Runner(Jobs):
         driver.export(self.desk, kind, self.dead, ())
 
     def run(self) -> int:
-        self.setup()
         self.choose()
         if not self.desk.job("a").exists():
             self.moments()

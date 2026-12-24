@@ -52,6 +52,7 @@ DOCKER_TIMEOUT_SEC = 180
 IMAGE = re.compile(r"midgame/([a-z0-9._-]+):(step-[0-9]+|final)")
 PASS, FAIL, UNMEASURED = "pass", "fail", "unmeasured"
 Trial = tuple[Path, dict]
+RAISED = re.compile(r" \(limit ([0-9]+) MB, frozen value [0-9]+ MB\)$")
 GATES = ("final_state", "stored_state", "tokens")
 
 
@@ -255,15 +256,41 @@ def saved_state_mb(desk: Desk) -> int | None:
     return limit
 
 
+def gates_mb(desk: Desk) -> int | None:
+    if not (desk.work / "gates.json").exists():
+        return None
+    measured = [row["stored_state"] for row in desk.read("gates").values() if "stored_state" in row]
+    texts = [text for state, text in measured if state in (PASS, FAIL)]
+    limits = {
+        int(found[1]) if (found := RAISED.search(text)) else STATE_MB_FROZEN for text in texts
+    }
+    if len(limits) > 1:
+        raise ValueError(f"gates.json has more than 1 size limit: {sorted(limits)}")
+    return limits.pop() if limits else None
+
+
+def recorded_limit(desk: Desk, saved: int | None) -> int | None:
+    made, played = gates_mb(desk), desk.job("a").exists()
+    if played and saved is None and made is None:
+        text = "batch a exists, but no runner state and no gates.json names its size limit"
+        way = "driver gates --state-mb-max N with the limit of the gates that batch a used"
+        raise ValueError(f"{text}: bring gates.json back, or run {way}")
+    if played and None not in (saved, made) and saved != made:
+        text = f"the runner remembers the limit {saved} MB, but gates.json was made with {made} MB"
+        raise ValueError(f"batch a exists and {text}: bring the right file back")
+    return made if saved is None else saved
+
+
 def gates_limit(desk: Desk, given: int | None) -> int:
-    saved = saved_state_mb(desk)
-    if saved is None or given in (None, saved):
-        return given or saved or STATE_MB_FROZEN
-    if (desk.work / "gates.json").exists():
-        text = f"gates.json exists and the runner remembers the limit {saved} MB"
-        raise ValueError(f"--state-mb-max {given}: {text}, give no other limit")
-    assert given is not None
-    return given
+    saved, played = saved_state_mb(desk), desk.job("a").exists()
+    if saved is None and (not played or (given is not None and gates_mb(desk) is None)):
+        return given or STATE_MB_FROZEN
+    limit = recorded_limit(desk, saved)
+    assert limit is not None
+    if given not in (None, limit):
+        owner = "gates.json of batch a was made with" if saved is None else "the runner remembers"
+        raise ValueError(f"--state-mb-max {given}: {owner} the limit {limit} MB, give no other")
+    return limit
 
 
 def size_gate(

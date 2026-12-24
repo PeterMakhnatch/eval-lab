@@ -424,6 +424,21 @@
    "seed": 1,
    "invariant": "the_last_known_value_stays",
    "found_with": "defect search: a rate-limit event without the weekly value set the known quota to 0"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_batch_by_hand_keeps_its_limit",
+   "found_with": "review of the fixes: the runner assumed 300 MB for a batch a that was made by hand at 3000 MB"
+  },
+  {
+   "seed": 1,
+   "invariant": "another_limit_is_refused_without_a_table",
+   "found_with": "review of the fixes: without gates.json the driver measured batch a with another limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_early_refusal_saves_nothing",
+   "found_with": "review of the fixes: a refused start had saved the new limit"
   }
  ],
  "statistics": {

@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 from argparse import Namespace
+from collections.abc import Iterator
 from pathlib import Path
 
 from midgame import driver, runner, screen
@@ -67,71 +68,232 @@ class LimitTest(Test):
     def gates(self, limit: int | None) -> tuple[int, str, str]:
         words = [] if limit is None else ["--state-mb-max", str(limit)]
         code, _, told = self.lab.run("gates", "--sizes", self.world.places.sizes, *words)
-        path = self.lab.home / "supervisor-test" / "gates.json"
-        return code, told, path.read_text() if path.exists() else ""
+        return code, told, self.table.read_text() if self.table.exists() else ""
+
+    @property
+    def table(self) -> Path:
+        return self.lab.home / "supervisor-test" / "gates.json"
+
+    @property
+    def state(self) -> Path:
+        return Path(self.world.places.state)
+
+    def has_limit(self, text: str, limit: int) -> bool:
+        rows, told = json.loads(text) if text else {}, []
+        sizes = {**self.lab.images, **self.world.sizes_wrong}
+        for task, row in rows.items():
+            if "stored_state" not in row:
+                continue
+            drawn = json.loads((self.table.parent / f"draw-{task}.json").read_text())
+            most = max(sizes[moment["image"]] for moment in drawn["moments"])
+            over = most - sizes[f"base/{task}:1"] > limit * 1_000_000
+            state, words = row["stored_state"]
+            raised = f" (limit {limit} MB, frozen value 300 MB)"
+            named = words.endswith(raised) if limit != 300 else "limit" not in words
+            told.append(named and state == ("fail" if over else "pass"))
+        return bool(told) and all(told)
+
+    def fresh_gates(self, limit: int | None) -> tuple[int, str, str]:
+        self.table.unlink(missing_ok=True)
+        return self.gates(limit)
 
     def check_gates(self) -> None:
-        sure, table = self.world.sure, self.lab.home / "supervisor-test" / "gates.json"
-        state, text = Path(self.world.places.state), table.read_text()
-        kept, limit = state.read_text(), self.world.limit_mb
+        sure, text, kept = self.world.sure, self.table.read_text(), self.state.read_text()
+        limit = self.world.limit_mb
         others = [other for other in LIMITS if other != limit]
+        sure("the_table_has_its_limit", self.has_limit(text, limit), text[:300])
         for given in (None, limit):
-            code, told, found = self.gates(given)
-            good = code == 0 and found == text
-            sure("gates_takes_the_remembered_limit", good, (limit, given, told, found[:300]))
+            for call in (self.gates, self.fresh_gates):
+                code, told, found = call(given)
+                good = code == 0 and found == text
+                sure("gates_takes_the_remembered_limit", good, (limit, given, told, found[:300]))
         for other in others:
             code, told, found = self.gates(other)
-            good = code == 1 and "gates.json exists" in told and found == text
+            good = code == 1 and "the runner remembers" in told and found == text
             sure("another_limit_for_gates_is_refused", good, (limit, other, code, told))
-        for other in others:
-            table.unlink()
-            sure("first_gates_take_a_given_limit", self.gates(other)[0] == 0, other)
-        table.write_text(text)
+            code, told, found = self.fresh_gates(other)
+            good = code == 1 and "the runner remembers" in told and not found
+            sure("another_limit_is_refused_without_a_table", good, (limit, other, code, told))
+            self.table.write_text(text)
         broken = json.loads(kept) | {"state_mb_max": 299}
-        state.write_text(json.dumps(broken))
+        self.state.write_text(json.dumps(broken))
         code, told, found = self.gates(None)
         good = code == 1 and "wrong size limit: 299" in told and found == text
         sure("a_wrong_remembered_limit_is_refused", good, (code, told))
-        broken.pop("state_mb_max")
-        frozen = self.frozen_tables(state, json.dumps(broken))
-        sure("300_is_the_default_without_a_remembered_limit", len(frozen) == 1, frozen)
-        for given in LIMITS:
-            sure("without_a_runner_each_limit_is_free", self.gates(given)[0] == 0, given)
-        state.write_text(kept)
-        table.write_text(text)
+        self.state.write_text(kept)
 
-    def frozen_tables(self, state: Path, old: str) -> set[str]:
-        state.write_text(old)
-        found = {self.gates(None)[2], self.gates(300)[2]}
-        state.unlink()
-        desk, sizes = Desk(self.lab.home, self.lab.experiment), Path(self.world.places.sizes)
-        with contextlib.redirect_stderr(io.StringIO()):
-            direct = driver.gates(desk, sizes, frozenset(), driver.STATE_MB_FROZEN)
-        return found | {self.gates(None)[2], json.dumps(direct, indent=1) + "\n"}
+    def check_before_batch(self) -> None:
+        sure, text, kept = self.world.sure, self.table.read_text(), self.state.read_text()
+        old = json.loads(kept)
+        old.pop("state_mb_max")
+        with hidden_batches(self.lab.home):
+            for name, state in (("old", json.dumps(old)), ("none", None)):
+                self.state.unlink(missing_ok=True)
+                if state is not None:
+                    self.state.write_text(state)
+                code, told, found = self.fresh_gates(None)
+                good = code == 0 and self.has_limit(found, 300)
+                sure("300_is_the_default_without_a_remembered_limit", good, (name, code, told))
+            for given in LIMITS:
+                for call in (self.gates, self.fresh_gates):
+                    code, told, found = call(given)
+                    good = code == 0 and self.has_limit(found, given)
+                    sure("without_a_runner_each_limit_is_free", good, (given, code, found[:300]))
+            self.fresh_gates(3000)
+            code, told, saved = self.accept(None)
+            sure("the_runner_takes_the_limit_of_the_gates", (code, saved) == (0, 3000), told)
+            self.state.unlink(missing_ok=True)
+            code, told, saved = self.accept(5000)
+            sure("a_limit_before_batch_a_is_free", (code, saved) == (0, 5000), told)
+        self.state.write_text(kept)
+        self.table.write_text(text)
+
+    def accept(self, limit: int | None, *, whole: bool = False) -> tuple[int, str, int | None]:
+        world, said = self.world, len(self.world.output)
+        given = {"ended": [], "fewer": False, "quota_since": None, "state_mb_max": limit}
+        options = Namespace(command="run", experiment=self.lab.experiment, **given)
+        server, quiet = FakeRunServer(world), io.StringIO()
+        goes_on = () if whole else ((runner.Runner, "run", lambda _: screen.DONE),)
+        with (
+            patched(*changes(world), *goes_on),
+            contextlib.redirect_stdout(quiet),
+            contextlib.redirect_stderr(quiet),
+        ):
+            code = runner.act(server, world.places, options)
+        if server.lock_file is not None:
+            server.lock_file.close()
+        saved = json.loads(self.state.read_text()) if self.state.exists() else {}
+        return code, " | ".join(world.output[said:]), saved.get("state_mb_max")
+
+    def check_handoff(self) -> None:
+        sure, text, kept = self.world.sure, self.table.read_text(), self.state.read_text()
+        limit = self.world.limit_mb
+        others = [other for other in LIMITS if other != limit]
+        first = runner.TASK_LEFT if json.loads(kept)["accepted"] else 0
+        before = self.world.launches.copy()
+        for given in (None, limit):
+            self.state.write_text(kept)
+            code, told, saved = self.accept(given, whole=True)
+            good = (code, saved, self.table.read_text()) == (0, limit, text)
+            sure("a_saved_test_starts_as_before", good, (given, code, saved, told[-300:]))
+            self.state.unlink()
+            code, told, saved = self.accept(given, whole=True)
+            good = (code, saved, self.table.read_text()) == (first, limit, text)
+            sure("a_batch_by_hand_keeps_its_limit", good, (given, code, saved, told[-300:]))
+        sure("no_job_starts_again", self.world.launches == before)
+        for other in others:
+            self.state.unlink(missing_ok=True)
+            code, told, saved = self.accept(other)
+            good = (code, saved) == (screen.SETUP, None) and "batch a exists" in told
+            sure("another_limit_for_a_batch_by_hand_is_refused", good, (other, code, saved, told))
+            code, told, found = self.gates(other)
+            good = code == 1 and "gates.json of batch a" in told and found == text
+            sure("another_limit_for_a_batch_by_hand_is_refused", good, (other, code, told))
+            self.state.write_text(json.dumps(json.loads(kept) | {"state_mb_max": other}))
+            code, told, saved = self.accept(None)
+            good = code == screen.SETUP and "but gates.json was made with" in told
+            sure("2_records_with_2_limits_are_refused", good, (other, code, told))
+        self.state.unlink()
+        self.table.unlink()
+        for given in (None, *LIMITS):
+            code, told, saved = self.accept(given)
+            good = (code, saved) == (screen.SETUP, None) and "names its size limit" in told
+            sure("a_batch_without_a_record_is_refused", good, (given, code, saved, told))
+        code, told, found = self.gates(None)
+        good = code == 1 and "names its size limit" in told and not found
+        sure("a_batch_without_a_record_is_refused", good, (code, told))
+        good = self.gates(limit)[0] == 0 and self.table.read_text() == text
+        sure("the_told_way_gives_the_record", good and self.accept(None)[2] == limit)
+        self.state.write_text(kept)
+
+    def check_early_refusals(self) -> None:
+        lab, before = self.lab, self.files()
+        allowlist, harbor = lab.experiment / "allowlist.json", Path(self.world.places.harbor)
+        listed, ledger = allowlist.read_text(), self.ledger.read_text()
+        signed = json.loads(listed) | {"verifier_start_sign": "test session starts"}
+        for name, words in (
+            ("another ledger", "the ledger and the state file do not agree"),
+            ("open screen", "the screen is not final"),
+            ("no harbor", "missing: "),
+        ):
+            if name == "another ledger":
+                allowlist.write_text(json.dumps(signed))
+            if name == "open screen":
+                self.ledger.write_text("".join(ledger.splitlines(keepends=True)[:32]))
+            if name == "no harbor":
+                harbor.unlink()
+            code, told, saved = self.accept(3000)
+            allowlist.write_text(listed)
+            self.ledger.write_text(ledger)
+            harbor.write_text("")
+            good = code != 0 and words in told and saved is None and self.files() == before
+            self.world.sure("an_early_refusal_saves_nothing", good, (name, code, saved, told))
+
+
+@contextlib.contextmanager
+def hidden_batches(home: Path) -> Iterator[None]:
+    paths = [path for kind in ("a", "b") for path in home.glob(f"st-{kind}*.json")]
+    assert paths
+    for path in paths:
+        path.rename(path.with_name(f"hidden-{path.name}"))
+    try:
+        yield
+    finally:
+        for path in paths:
+            path.with_name(f"hidden-{path.name}").rename(path)
 
 
 def limit_test(result: Result, name: str) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         test = LimitTest(result, Path(raw).resolve() / "run", name)
+        test.check_early_refusals()
         test.play()
         test.world.sure("each_limit_probe_occurs", test.probed >= PROBES[name], test.probed)
         test.check_gates()
+        test.check_before_batch()
+        test.check_handoff()
         result.scenarios += test.lab.runs
+
+
+def no_guard(self: runner.Runner, _fewer: bool, _limit: int | None) -> int:
+    return self.state["state_mb_max"]
+
+
+def old_gates_limit(desk: Desk, given: int | None) -> int:
+    saved = driver.saved_state_mb(desk)
+    if saved is not None and given not in (None, saved) and (desk.work / "gates.json").exists():
+        raise ValueError("gates.json exists and the runner remembers another limit")
+    return given or saved or driver.STATE_MB_FROZEN
+
+
+def ignores_the_option(desk: Desk, _given: int | None) -> int:
+    return driver.saved_state_mb(desk) or driver.STATE_MB_FROZEN
+
+
+def refuses_without_a_runner(desk: Desk, given: int | None) -> int:
+    if driver.saved_state_mb(desk) is None:
+        raise ValueError("no runner state")
+    return given or driver.STATE_MB_FROZEN
 
 
 def limit_cases(result: Result) -> None:
     for name in PROBES:
         limit_test(result, name)
+    default = "300_is_the_default_without_a_remembered_limit"
     bugs = (
-        ((runner.Runner, "check_limit", lambda *_: None), "a_late_limit_is_refused"),
-        (
-            (driver, "gates_limit", lambda _, given: given or driver.STATE_MB_FROZEN),
-            "gates_takes_the_remembered_limit",
-        ),
+        (runner.Runner, "check_limit", no_guard, "a_late_limit_is_refused"),
+        (driver, "gates_limit", lambda _, given: given or 300, "gates_takes_the_remembered_limit"),
+        (driver, "gates_limit", old_gates_limit, "another_limit_is_refused_without_a_table"),
+        (driver, "gates_limit", ignores_the_option, "without_a_runner_each_limit_is_free"),
+        (driver, "gates_limit", refuses_without_a_runner, default),
+        (driver, "recorded_limit", lambda _, saved: saved, "a_batch_by_hand_keeps_its_limit"),
     )
-    for bug, wanted in bugs:
+    for target, name, bug, wanted in bugs:
         planted = Result(result.seed)
-        with patched(bug):
+        with (
+            patched((target, name, bug)),
+            contextlib.suppress(OSError, ValueError, KeyError, AssertionError),
+        ):
             limit_test(planted, "size_kept")
         seen = {violation.invariant for violation in planted.violations}
-        result.require("runner.planted", "a_free_limit_is_caught", wanted in seen, seen)
+        result.require("runner.planted", "a_free_limit_is_caught", wanted in seen, (wanted, seen))

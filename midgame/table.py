@@ -36,8 +36,14 @@ def row_of(folder: Path, sign: str | None = None, rule: DiskRule | None = None) 
     return read_run(name, 1, folder, state, move, **given).row
 
 
+def folder_of(given: Path) -> Path:
+    plain = Path(os.path.abspath(given))
+    has_job = (plain.parent.parent / f"{plain.name}.json").exists()
+    return plain if has_job else plain.resolve()
+
+
 def rows_of(given: Path) -> list[dict]:
-    folder = Path(os.path.abspath(given))
+    folder = folder_of(given)
     home = folder.parent.parent
     sign, rule = sign_of(folder), rule_of(home, folder.name, home / "screen" / "allowlist.json")
     path = folder.parent.parent / f"{folder.name}.json"

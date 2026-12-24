@@ -141,7 +141,18 @@ def table_world(result: Result) -> None:
                 near = shown(Path(given))
             good = near == (found, means) and near[0] == whole
             result.require("table", "a_relative_folder_is_the_same_job", good, (given, near[0]))
-    result.scenarios += 5
+        latest = home / "work" / "latest"
+        latest.parent.mkdir()
+        latest.symlink_to(home / "jobs" / name)
+        near = shown(latest)
+        good = near == (found, means) and near[0] == whole
+        result.require("table", "a_link_is_the_same_job", good, near[0])
+        (home / "jobs").rename(home / "work" / "disk")
+        (home / "jobs").symlink_to(home / "work" / "disk")
+        near = shown(home / "jobs" / name)
+        good = near == (found, means) and near[0] == whole
+        result.require("table", "a_link_is_the_same_job", good, near[0])
+    result.scenarios += 7
 
 
 def grades_all(_result: object, _record: object, _move: str, _disk: bool, *_rest: object) -> None:
@@ -164,6 +175,8 @@ def table_cases(result: Result) -> None:
         ((table, "mean", mean_of_all), means),
         ((table, "mean", mean_of_the_first), means),
         ((table.os.path, "abspath", str), "a_relative_folder_is_the_same_job"),
+        ((table, "folder_of", Path.absolute), "a_link_is_the_same_job"),
+        ((table, "folder_of", Path.resolve), "a_link_is_the_same_job"),
     )
     for bug, wanted in bugs:
         planted = Result(result.seed)

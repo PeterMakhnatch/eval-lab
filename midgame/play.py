@@ -15,11 +15,12 @@ LAST_LINES = {"TASK COMPLETE": "done", "CANNOT COMPLETE": "quit"}
 BLOCK = re.compile(r"^```(?:bash|sh|shell)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
 CLOSING_TAG = re.compile(r"\s*(</[A-Za-z][A-Za-z0-9_-]*>)\s*\Z")
 HEREDOC = re.compile(
-    r"""(?<!<)<<(?!<)(?:(-?)[ \t]*((?:'[^'\n]*'|"[^"\\\n]*"|\\.|[^\s;&|<>()'"\\])+)(?=[\s;&|<>()]|\Z))?"""
+    r"""(?<!<)<<(?!<)(?:(-?)[ \t]*((?:'[^'\n]*'|"[^"\\\n$`]*"|\\.|[^\s;&|<>()'"\\$`])+)(?=[\s;&|<>()]|\Z))?"""
 )
 WORD_PART = re.compile(r"""'([^']*)'|"([^"]*)"|\\(.)|([^'"\\])""")
-QUOTES_NOT_CLEAR = re.compile(r"""[`#]|\$[({'"]""")
+NOT_UNDERSTOOD = re.compile(r"""[`#]|\$[({'"]""")
 ODD_BACKSLASHES = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
+CUT_OPERATORS = ("", "<", "$")
 TAGS_MAX = 8
 
 SYSTEM = """You are an engineer who solves a task in a Linux container through a shell.
@@ -115,54 +116,52 @@ class Heredoc:
     tabs: bool
     end: str
     joins: bool
-    sure: bool
 
 
-@dataclass
-class Quotes:
-    sign: str = ""
-    clear: bool = True
-
-
-def heredocs(line: str, quotes: Quotes) -> list[Heredoc] | None:
+def heredocs(line: str, quote: str) -> tuple[list[Heredoc], str] | None:
     found, skip = [], 0
     for place, sign in enumerate(line):
         if place < skip:
             continue
-        if quotes.sign != "'" and QUOTES_NOT_CLEAR.match(line, place):
-            quotes.sign, quotes.clear = "", False
-        if quotes.clear and sign == "\\" and quotes.sign != "'":
+        if quote != "'" and NOT_UNDERSTOOD.match(line, place):
+            return None
+        if sign == "\\" and quote != "'":
             skip = place + 2
-        elif quotes.clear and sign in "'\"" and quotes.sign in ("", sign):
-            quotes.sign = "" if quotes.sign else sign
-        elif not quotes.sign and (start := HEREDOC.match(line, place)):
+        elif sign in "'\"" and quote in ("", sign):
+            quote = "" if quote else sign
+        elif not quote and (start := HEREDOC.match(line, place)):
             if start[2] is None:
                 return None
             end = "".join("".join(part) for part in WORD_PART.findall(start[2]))
-            found.append(Heredoc(bool(start[1]), end, end == start[2], quotes.clear))
+            found.append(Heredoc(bool(start[1]), end, end == start[2]))
             skip = place + 2
-    return None if found and quotes.sign else found
+    continued = quote != "'" and ODD_BACKSLASHES.search(line)
+    if continued and (found or line[:-1][-1:] in CUT_OPERATORS):
+        return None
+    return None if found and quote else (found, quote)
 
 
 def fixed_length(command: str) -> int | None:
-    quotes, waiting = Quotes(), []
-    fixed, place, joined = 0, 0, False
+    waiting: list[Heredoc] = []
+    fixed, place, quote, joined = 0, 0, "", False
     for line in command.split("\n"):
         place += len(line) + 1
         if not waiting:
-            waiting = heredocs(line, quotes)
-            if waiting is None:
+            understood = heredocs(line, quote)
+            if understood is None:
                 return None
+            waiting, quote = understood
             continue
         first, fixed = waiting[0], place - 1
-        if not first.sure and HEREDOC.search(line):
+        text = line.lstrip("\t") if first.tabs else line
+        joins = first.joins and bool(ODD_BACKSLASHES.search(line))
+        if joins and not joined and first.end.startswith(text[:-1]):
             return None
-        if not joined and (line.lstrip("\t") if first.tabs else line) == first.end:
+        if not joined and text == first.end:
             waiting.pop(0)
-        else:
-            joined = first.joins and bool(ODD_BACKSLASHES.search(line))
+        joined = joins
     assert 0 <= fixed <= len(command)
-    return None if waiting or quotes.sign else fixed
+    return None if waiting or quote else fixed
 
 
 def strip_closing_tags(command: str) -> tuple[str, int]:

@@ -9,6 +9,7 @@ from typing import Any, cast
 from midgame import _sim_screen, screen, screen_listing
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, play
+from midgame._sim_screen_dry import measure_dry
 from midgame._sim_screen_ids import (
     check_dotted_names,
     check_moved_tags,
@@ -189,5 +190,6 @@ def measure_screen(seed: int, result: Result) -> dict[str, str]:
         "configs_without_a_map": configs,
         "rounds_without_a_map": unmapped,
         "rounds_with_a_map": round_digests(seed, True)[1],
+        "dry_runs_without_notes": measure_dry(seed, result),
         **check_old_state(seed, result),
     }

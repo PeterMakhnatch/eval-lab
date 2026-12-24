@@ -259,6 +259,16 @@
    "seed": 1,
    "invariant": "a_sign_of_a_full_disk_is_refused",
    "found_with": "review: a start sign with a disk text made each good run unmeasured"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_found_problem_is_told",
+   "found_with": "dry run on a Mac: the memory could not be read, exit 10 hid the problems that the tool had found"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_absent_image_is_a_note",
+   "found_with": "dry run on a Mac: no word about mapped images that are not on the server"
   }
  ],
  "statistics": {
@@ -372,6 +382,7 @@
   "old_state": "{\n \"version\": 1,\n \"tasks\": [\n  \"git-multibranch\",\n  \"sparql-university\",\n  \"fix-ocaml-gc\",\n  \"path-tracing\",\n  \"pypi-server\",\n  \"code-from-image\",\n  \"cancel-async-tasks\",\n  \"path-tracing-reverse\",\n  \"polyglot-c-py\",\n  \"mailman\",\n  \"financial-document-processor\",\n  \"kv-store-grpc\",\n  \"query-optimize\",\n  \"largest-eigenval\",\n  \"regex\",\n  \"polyglot-rust-c\",\n  \"sqlite-db-truncate\",\n  \"circuit-fibsqrt\",\n  \"tune-mjcf\",\n  \"build-pmars\",\n  \"regex-log\",\n  \"constraints-scheduling\",\n  \"kv-store\",\n  \"bn-fit-modify\",\n  \"overfull-hbox\",\n  \"write-compressor\",\n  \"regex-logx\",\n  \"merge-diff-arc-agi-task\"\n ],\n \"current\": {\n  \"name\": \"screen-w01-a1\",\n  \"wave\": 1,\n  \"attempt\": 1,\n  \"tasks\": [\n   \"git-multibranch\",\n   \"sparql-university\",\n   \"fix-ocaml-gc\",\n   \"path-tracing\"\n  ],\n  \"samples\": 8,\n  \"started\": \"2026-12-24T03:00:00+00:00\",\n  \"timed_out\": false,\n  \"disk_min_mb\": null\n },\n \"launched\": [\n  \"screen-w01-a1\"\n ],\n \"jobs\": [],\n \"failed_starts\": {},\n \"cleaned\": {}\n}",
   "old_state_continued": "bc25e9406dbd8a1dbb6844107270e5644d98086728d7884f2be59b33601b725e",
   "old_state_with_wrong_cleaned": "197b7aafb63227aeb5aee5ef97aecd12bbfada98a664767372273a57aafbba81",
-  "rounds_with_a_map": "b23d24a2b51f073bcc0c9801031be36b1661582c31b75cb0a38dcbe7088c9696"
+  "rounds_with_a_map": "b23d24a2b51f073bcc0c9801031be36b1661582c31b75cb0a38dcbe7088c9696",
+  "dry_runs_without_notes": "cb5b6aa686f21fc6c421d22f2ac6c1d0c75c80913f67d35a2a6a471aa4b9c1cf"
  }
 }

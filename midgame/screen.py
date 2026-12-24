@@ -1,8 +1,10 @@
 import argparse
+import contextlib
 import json
 import os
 import re
 import sys
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfoNotFoundError
@@ -67,6 +69,7 @@ TURNS_MAX = 1000
 
 
 WATCH_MARK = "disk watch"
+Problem = str | tuple[int, str]
 
 
 def quota_problems(quota: float | None) -> list[tuple[int, str]]:
@@ -76,15 +79,20 @@ def quota_problems(quota: float | None) -> list[tuple[int, str]]:
     return [(QUOTA, text)]
 
 
-def room_problems(server: Server) -> list[tuple[int, str]]:
-    problems, disk = [], server.disk_mb()
-    if disk < DISK_START_MIN_MB:
-        problems.append((DISK, f"{disk} MB of disk is free, {DISK_START_MIN_MB} MB is necessary"))
+def disk_problems(server: Server) -> list[tuple[int, str]]:
+    disk = server.disk_mb()
+    text = f"{disk} MB of disk is free, {DISK_START_MIN_MB} MB is necessary"
+    return [(DISK, text)] if disk < DISK_START_MIN_MB else []
+
+
+def memory_problems(server: Server) -> list[tuple[int, str]]:
     memory = server.memory_mb()
-    if memory < MEMORY_MIN_MB:
-        text = f"{memory} MB of memory is available, {MEMORY_MIN_MB} MB is necessary"
-        problems.append((MEMORY, text))
-    return problems
+    text = f"{memory} MB of memory is available, {MEMORY_MIN_MB} MB is necessary"
+    return [(MEMORY, text)] if memory < MEMORY_MIN_MB else []
+
+
+def room_problems(server: Server) -> list[tuple[int, str]]:
+    return [*disk_problems(server), *memory_problems(server)]
 
 
 class Screen:
@@ -142,8 +150,26 @@ class Screen:
     def quota(self) -> float | None:
         return newest_quota(self.server, self.places, self.quota_since)
 
+    def tell(self, problems: Sequence[Problem]) -> None:
+        for problem in problems:
+            code, text = (SETUP, problem) if isinstance(problem, str) else problem
+            self.server.say(f"PROBLEM (exit code {code}): {text}")
+
+    @contextlib.contextmanager
+    def telling(self, problems: Sequence[Problem]) -> Iterator[None]:
+        try:
+            yield
+        except ServerError:
+            self.tell(problems)
+            raise
+
     def guard_problems(self) -> list[tuple[int, str]]:
-        problems = []
+        problems: list[tuple[int, str]] = []
+        with self.telling(problems):
+            self.find_guard_problems(problems)
+        return problems
+
+    def find_guard_problems(self, problems: list[tuple[int, str]]) -> None:
         self.write_stop()
         stop = self.server.read(self.places.stop)
         if self.watch_fired or (stop or "").startswith(WATCH_MARK):
@@ -156,7 +182,8 @@ class Screen:
         busy = [job for job in self.state["launched"] if self.server.alive(job)]
         if busy:
             problems.append((BUSY, f"a harbor run of this tool is alive: {', '.join(busy)}"))
-        return problems + room_problems(self.server)
+        problems += disk_problems(self.server)
+        problems += memory_problems(self.server)
 
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []
@@ -181,26 +208,43 @@ class Screen:
         )
 
     def setup_problems(self, tasks: tuple[str, ...]) -> list[str]:
+        problems: list[str] = []
+        with self.telling(problems):
+            self.find_setup_problems(tasks, problems)
+        return problems
+
+    def find_setup_problems(self, tasks: tuple[str, ...], missing: list[str]) -> None:
         needed = [self.places.harbor, f"{self.places.home}/bridge.yaml", f"{self.places.home}/tmp"]
-        missing = [f"{path} is missing" for path in needed if not self.server.exists(path)]
+        missing += [f"{path} is missing" for path in needed if not self.server.exists(path)]
         for task in tasks:
             text = self.server.read(f"{self.places.home}/tasks/{task}/task.toml")
             if text is None:
                 missing.append(f"{self.places.home}/tasks/{task}/task.toml is missing")
             elif not names_image(text, self.image(task), self.named):
                 missing.append(f"{task}/task.toml does not name the image {self.image(task)}")
-        return missing
 
     def look(self, tasks: tuple[str, ...]) -> tuple[list[str], dict[str, str]]:
         if self.named is None:
             return [], {}
-        ids, known = self.server.image_ids(), self.state["image_ids"]
-        changed = [
+        ids = self.server.image_ids()
+        return self.changed_images(tasks, ids), self.fresh_ids(ids)
+
+    def changed_images(self, tasks: tuple[str, ...], ids: dict[str, str]) -> list[str]:
+        known = self.state["image_ids"]
+        return [
             f"{self.image(task)} changed since the start"
             for task in tasks
             if task in known and ids.get(self.image(task), known[task]) != known[task]
         ]
-        return changed, self.fresh_ids(ids)
+
+    def look_dry(self, tasks: tuple[str, ...], job: Job | None) -> list[str]:
+        if self.named is None:
+            return []
+        ids = self.server.image_ids()
+        for task in job.tasks if job else ():
+            if self.image(task) not in ids:
+                self.server.say(f"NOTE: {task}: docker does not list {self.image(task)} here")
+        return self.changed_images(tasks, ids)
 
     def fresh_ids(self, ids: dict[str, str]) -> dict[str, str]:
         new = [task for task in self.undecided() if task not in self.state["image_ids"]]
@@ -215,7 +259,8 @@ class Screen:
     def check_images(self, tasks: tuple[str, ...], problems: list[str]) -> list[str]:
         changed, fresh = self.look(tasks)
         if self.saved or not (problems or changed):
-            self.keep_ids(fresh)
+            with self.telling(changed):
+                self.keep_ids(fresh)
         return changed
 
     def watch_ids(self, job: Job) -> None:
@@ -236,7 +281,8 @@ class Screen:
         if self.named is None:
             return
         problems = self.setup_problems(job.tasks)
-        problems += self.check_images(job.tasks, problems)
+        with self.telling(problems):
+            problems += self.check_images(job.tasks, problems)
         if problems:
             raise Halt(SETUP, f"{job.name} not started: {'; '.join(problems)}")
 
@@ -251,7 +297,8 @@ class Screen:
             problems.append(
                 f"{self.places.jobs}/{name} exists, but this tool did not finish that job"
             )
-        problems += self.check_images(checked, problems)
+        with self.telling(problems):
+            problems += self.check_images(checked, problems)
         if problems:
             raise Halt(SETUP, "; ".join(problems))
         self.wait_guards()
@@ -484,10 +531,13 @@ class Screen:
             + (json.dumps(job_config(self.places, job), indent=1) if job else "none")
         )
         left = self.undecided()
-        wrong = self.setup_problems(left) + self.look(left)[0]
-        problems = [(SETUP, text) for text in wrong] + self.guard_problems()
-        for code, text in problems:
-            self.server.say(f"PROBLEM (exit code {code}): {text}")
+        wrong = self.setup_problems(left)
+        self.tell(wrong)
+        changed = self.look_dry(left, job)
+        self.tell(changed)
+        guards = self.guard_problems()
+        self.tell(guards)
+        problems = [(SETUP, text) for text in wrong + changed] + guards
         self.server.say(
             f"quota: {self.quota()}, disk: {self.server.disk_mb()} MB, memory: {self.server.memory_mb()} MB"
         )

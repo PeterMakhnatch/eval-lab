@@ -1,5 +1,6 @@
 import contextlib
 import io
+import itertools
 import json
 import math
 import random
@@ -11,16 +12,20 @@ from typing import Any
 
 from midgame import early
 from midgame._sim_fakes import Result, patched
-from midgame.early import Report, Run, Table
+from midgame.early import Report, Row, Run, Table
 
 DRAWS = 99
 STAT_DRAWS = 199
 STAT_RUNS = 48
 STAT_COMMANDS = 4
 BUG_WORLDS = 100
+DECISION_RUNS = 48
+DECISION_COMMANDS = 3
+DECISION_DRAWS = 400
+P_ERROR_MAX = 0.10
 FALSE_FIND_MAX = 0.10
 FOUND_MIN = 0.85
-WORLDS = {"null": 600, "confound": 300, "length": 300, "weak": 300, "strong": 200}
+WORLDS = {"null": 600, "confound": 300, "length": 300, "stops": 300, "weak": 200, "strong": 200}
 STRATA = (("original", False), ("original", True), ("snapshot", False), ("snapshot", True))
 PLAIN = (
     "ls -la /app",
@@ -86,27 +91,27 @@ def plan_runs(rng: random.Random, kind: str, runs: int, commands: int) -> tuple[
             chosen = [own if rng.random() < 0.9 else word for word in chosen]
         if kind == "length":
             odds = 0.9 if length <= commands // 2 else 0.1
+        if kind == "stops":
+            odds = 0.9
         if kind in ("weak", "strong"):
             marked = rng.random() < 0.5
             chosen[planted - 1] = MARK if marked else chosen[planted - 1]
             low, high = (0.4, 0.6) if kind == "weak" else (0.03, 0.97)
             odds = high if marked else low
-        image, record = STRATA[place]
+        image, record = STRATA[0 if kind == "stops" else place]
         passed = rng.random() < odds
+        if kind == "stops":
+            size = 1 if passed and rng.random() < 0.9 else commands
+            chosen = [PLAIN[0], *(rng.choice(PLAIN[-2:]) for _ in range(size - 1))]
         plan.append(Run(f"run{number:03}", "task", image, record, passed, tuple(chosen)))
     return plan, planted
 
 
 def find_in(runs: list[Run], seed: str) -> tuple[int | None, int | None]:
     table = early.build_table(runs, STAT_COMMANDS)
-    maxima = early.drawn_maxima(table, STAT_DRAWS, random.Random(seed))
-    whole = nested = None
-    for index in range(STAT_COMMANDS, 0, -1):
-        z, split = early.strongest(table, index, 0)
-        if split is not None:
-            whole = index if early.corrected_p(z, maxima[-1]) <= early.LEVEL else whole
-            nested = index if early.corrected_p(z, maxima[index - 1]) <= early.LEVEL else nested
-    return whole, nested
+    choices = early.search(table, STAT_DRAWS, random.Random(seed))
+    nested = [c.index for c in choices if c.p_to_index and c.p_to_index <= early.LEVEL]
+    return early.first_find(choices), min(nested, default=None)
 
 
 def shares(seed: int, kind: str, worlds: int) -> dict[str, float]:
@@ -152,28 +157,22 @@ def naive_splits(runs: list[Run], index: int) -> dict[frozenset[str], float]:
 
 
 def naive_guess(runs: list[Run], left: Run, index: int) -> set[bool]:
-    others = [run for run in runs if run.name != left.name]
+    live = [run for run in runs if len(run.commands) >= index]
+    others = [run for run in live if run.name != left.name]
     usual = 2 * sum(bool(run.passed) for run in others) > len(others)
-    best, guesses = 0.0, {usual}
-    for place in range(1, index + 1):
-        whole = naive_splits(runs, place)
-        for names in {names - {left.name} for names in naive_splits(others, place)}:
-            live = [run for run in others if len(run.commands) >= place]
-            strength = abs(naive_z(live, set(names)))
-            origins = [mask for mask in whole if mask - {left.name} == names]
-            if strength < best - 1e-7 or strength < 1e-7:
-                continue
-            guesses = set() if strength > best + 1e-7 else guesses
-            best = max(best, strength)
-            for mask in origins:
-                side = [run for run in live if (run.name in names) == (left.name in mask)]
-                passed = sum(bool(run.passed) for run in side)
-                guess = usual if 2 * passed == len(side) else 2 * passed > len(side)
-                guesses.add(guess if len(left.commands) >= place else usual)
+    strengths = {names: abs(z) for names, z in naive_splits(others, index).items()}
+    best, guesses = max(strengths.values(), default=0.0), set()
+    if best < 1e-7:
+        return {usual}
+    for names in naive_splits(runs, index):
+        if strengths.get(names - {left.name}, 0.0) > best - 1e-7:
+            side = [run for run in others if (run.name in names) == (left.name in names)]
+            passed = sum(bool(run.passed) for run in side)
+            guesses.add(usual if 2 * passed == len(side) else 2 * passed > len(side))
     return guesses
 
 
-def check_oracle(result: Result, runs: list[Run], report: Report, table: Table) -> None:
+def check_oracle(result: Result, runs: list[Run], report: Report) -> None:
     for row in report.rows:
         splits, step = naive_splits(runs, row.index), f"early.command{row.index}"
         most = max((abs(z) for z in splits.values()), default=0.0)
@@ -189,23 +188,43 @@ def check_oracle(result: Result, runs: list[Run], report: Report, table: Table) 
                 outside = [bool(run.passed) for run in live if run.name not in names]
                 wanted.append((sum(inside), len(inside), sum(outside), len(outside)))
             result.require(step, "the_counts_are_true", counts in wanted, (counts, wanted))
-        low = high = 0
-        for run in runs:
-            guesses = naive_guess(runs, run, row.index)
-            low += guesses == {bool(run.passed)}
-            high += bool(run.passed) in guesses
-        right = round((row.left_out_accuracy or 0.0) * table.size)
-        good = low <= right <= high
-        result.require(step, "the_left_out_run_is_never_used", good, (low, right, high))
+        check_left_out(result, runs, row, bool(splits))
 
 
-def check_shuffle(result: Result, table: Table, rng: random.Random) -> None:
-    strata = [mask for _, mask in table.strata]
+def check_left_out(result: Result, runs: list[Run], row: Row, tested: bool) -> None:
+    step, right = f"early.command{row.index}", row.left_out_right
+    result.require(step, "no_split_has_no_accuracy", (right is not None) == tested, row)
+    if right is None:
+        return
+    low = high = 0
+    live = [run for run in runs if len(run.commands) >= row.index]
+    for run in live:
+        guesses = naive_guess(runs, run, row.index)
+        low += guesses == {bool(run.passed)}
+        high += bool(run.passed) in guesses
+    good = low <= right <= high
+    result.require(step, "the_left_out_run_is_never_used", good, (low, right, high))
+    passed = sum(bool(run.passed) for run in live)
+    good = row.left_out_base == max(passed, len(live) - passed) and row.runs == len(live)
+    good = good and (row.sign is None or row.with_runs + row.without_runs == row.runs)
+    result.require(step, "counts_and_accuracy_have_1_population", good, row)
+
+
+def check_shuffle(result: Result, runs: list[Run], table: Table, rng: random.Random) -> None:
+    strata, classes = {}, {}
+    for bit, run in enumerate(runs):
+        stratum = (run.image, run.record)
+        strata.setdefault(stratum, []).append(bit)
+        classes.setdefault((stratum, len(run.commands)), []).append(bit)
     for _ in range(10):
-        drawn = early.shuffled(table.rewards, strata, table.size, rng)
-        good = all((drawn & m).bit_count() == (table.rewards & m).bit_count() for m in strata)
-        good = good and drawn.bit_count() == table.rewards.bit_count()
-        result.require("early.shuffle", "a_shuffle_keeps_the_passes_of_each_stratum", good)
+        drawn = early.shuffled(table, rng)
+        for name, groups in (("stratum", strata), ("reach_class", classes)):
+            good = all(
+                sum(drawn >> bit & 1 for bit in bits) == sum(bool(runs[bit].passed) for bit in bits)
+                for bits in groups.values()
+            )
+            step = "early.shuffle"
+            result.require(step, f"a_shuffle_keeps_the_passes_of_each_{name}", good)
 
 
 def until(report: Report, index: int) -> list:
@@ -228,11 +247,11 @@ def check_later(result: Result, runs: list[Run], report: Report, commands: int) 
 
 def check_text(result: Result, report: Report) -> None:
     text = "\n".join(early.show(report)).lower()
-    good = not any(word in text for word in ("cause", "decide", "because"))
+    good = not any(word in text for word in ("cause", "decide", "predict", "because"))
     result.require("early.text", "the_tool_never_names_a_cause", good, text)
     found = [row.index for row in report.rows if row.p_search and row.p_search <= early.LEVEL]
     first = min(found, default=None)
-    good = report.first_index == first and (first is not None) == ("predicts a" in text)
+    good = report.first_index == first and (first is not None) == ("goes with a" in text)
     result.require("early.text", "the_first_index_is_the_earliest_find", good, report.sentence)
 
 
@@ -298,6 +317,7 @@ def check_few(result: Result, runs: list[Run], folder: Path) -> None:
     code, out, _ = refusal(path, ("--json", "--draws", str(DRAWS)))
     task = json.loads(out)["tasks"][0]
     good = code == 0 and task["verdict"] == "too few runs" and task["graded"] == few
+    good = good and task["passed"] == sum(bool(run.passed) for run in runs[:few])
     good = good and task["pass_rate"] is None and not task["rows"]
     good = good and task["first_index"] is None and "%" not in refusal(path)[1]
     result.require("early.few", "too_few_runs_give_no_number", good, task)
@@ -321,8 +341,8 @@ def check_world(result: Result, rng: random.Random, kind: str) -> tuple[list[Run
     runs, _ = plan_runs(rng, kind, rng.randint(early.RUNS_MIN + 1, 24), commands)
     table = early.build_table(runs, commands)
     report = early.analyse("task", runs, commands, DRAWS, 1)
-    check_oracle(result, runs, report, table)
-    check_shuffle(result, table, rng)
+    check_oracle(result, runs, report)
+    check_shuffle(result, runs, table, rng)
     check_later(result, runs, report, commands)
     check_text(result, report)
     result.scenarios += 1
@@ -337,7 +357,7 @@ def early_world(result: Result) -> None:
     noise = "".join(rng.choice("ab/.-<>|&;()'\"\\\n #$=1") for _ in range(400))
     good = all(sign.isprintable() for sign in early.signs_of(noise))
     result.require("early.signs", "any_text_has_an_answer", good, noise)
-    for kind in ("null", "confound", "strong"):
+    for kind in ("null", "confound", "stops", "strong"):
         runs, report = check_world(result, rng, kind)
         result.events.append([kind, report.sentence])
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
@@ -347,9 +367,18 @@ def early_world(result: Result) -> None:
         check_few(result, runs, folder)
 
 
-def ignores_strata(rewards: int, strata: Any, size: int, rng: random.Random) -> int:
-    assert sum(mask.bit_count() for mask in strata) == size
-    return sum(1 << bit for bit in rng.sample(range(size), rewards.bit_count()))
+def ignores_strata(table: Table, rng: random.Random) -> int:
+    chosen = rng.sample(range(table.size), table.rewards.bit_count())
+    return sum(1 << bit for bit in chosen)
+
+
+def ignores_reach(table: Table, rng: random.Random) -> int:
+    return SHUFFLED(replace(table, cells=tuple(mask for _, mask in table.strata)), rng)
+
+
+def p_to_the_index(z: float, index: int, maxima: list[list[float]]) -> tuple[float, float]:
+    value = early.corrected_p(z, maxima[index - 1])
+    return value, value
 
 
 def reads_ahead(run: Run, index: int) -> dict[str, frozenset[str]]:
@@ -357,18 +386,12 @@ def reads_ahead(run: Run, index: int) -> dict[str, frozenset[str]]:
     return {early.HERE: each[-1], early.SO_FAR: frozenset().union(*each)}
 
 
-def uses_the_left_out(table: Table) -> list[int]:
-    right = []
-    for index in range(1, len(table.reach) + 1):
-        found = [early.strongest(table, place, 0) for place in range(1, index + 1)]
-        split = max(found, key=lambda pair: abs(pair[0]))[1]
-        sides = [(1 << table.size) - 1]
-        if split is not None:
-            sides = [split.mask, sides[0] & ~split.mask]
-        passed = [(side & table.rewards).bit_count() for side in sides]
-        pairs = zip(passed, sides, strict=True)
-        right.append(sum(max(count, side.bit_count() - count) for count, side in pairs))
-    return right
+def uses_the_left_out(table: Table, index: int) -> int:
+    split, reach = early.strongest(table, index, 0)[1], table.reach[index - 1]
+    sides = [reach] if split is None else [split.mask, reach & ~split.mask]
+    passed = [(side & table.rewards).bit_count() for side in sides]
+    pairs = zip(passed, sides, strict=True)
+    return sum(max(count, side.bit_count() - count) for count, side in pairs)
 
 
 def tests_1_split(table: Table, draws: int, rng: random.Random) -> list[list[float]]:
@@ -376,40 +399,137 @@ def tests_1_split(table: Table, draws: int, rng: random.Random) -> list[list[flo
     return DRAWN_MAXIMA(few, draws, rng)
 
 
-DRAWN_MAXIMA = early.drawn_maxima
+DRAWN_MAXIMA, SHUFFLED = early.drawn_maxima, early.shuffled
 
 
-def check_bugs(seed: int, result: Result) -> dict[str, float]:
+def stopped_finds(seed: int) -> float:
+    finds = 0
+    placements = list(itertools.combinations(range(8), 2))
+    for failed in placements:
+        runs = [
+            Run(f"run{n:03}", "task", "original", False, n - 40 not in failed, ("make test",))
+            for n in range(48)
+        ]
+        for place in range(40, 48):
+            second = MARK if place < 44 else "make test"
+            runs[place] = replace(runs[place], commands=("make test", second))
+        report = early.analyse("task", runs, 2, STAT_DRAWS, seed)
+        finds += report.first_index is not None
+    return round(finds / len(placements), 4)
+
+
+def decision_runs() -> list[Run]:
+    rng = random.Random("midgame-early/decision")
+    runs = []
+    for number in range(DECISION_RUNS):
+        marked, passed = number % 2 == 0, number % 24 < 12
+        passed = passed != (rng.random() < 0.5) if number % 3 else marked
+        later = tuple(rng.choice(PLAIN) for _ in range(DECISION_COMMANDS - 1))
+        commands = (MARK if marked else "ls", *later)
+        runs.append(Run(f"run{number:03}", "task", "original", False, passed, commands))
+    return runs
+
+
+def naive_p_values(runs: list[Run], rng: random.Random) -> list[tuple[float, float]]:
+    indexes = range(1, DECISION_COMMANDS + 1)
+    best = [max(abs(z) for z in naive_splits(runs, index).values()) for index in indexes]
+    counts = [[0, 0] for _ in indexes]
+    for _ in range(DECISION_DRAWS):
+        rewards = [run.passed for run in runs]
+        rng.shuffle(rewards)
+        mixed = [replace(run, passed=passed) for run, passed in zip(runs, rewards, strict=True)]
+        tops = [max(abs(z) for z in naive_splits(mixed, index).values()) for index in indexes]
+        for place, top in enumerate(best):
+            counts[place][0] += max(tops[: place + 1]) >= top - 1e-6
+            counts[place][1] += max(tops) >= top - 1e-6
+    return [(a / DECISION_DRAWS, b / DECISION_DRAWS) for a, b in counts]
+
+
+def check_decision(result: Result, wanted: list[tuple[float, float]]) -> None:
+    gap = wanted[0][1] - wanted[0][0]
+    result.require("early.decision", "the_2_p_values_are_far_apart", gap > 0.15, wanted)
+    report = early.analyse("task", decision_runs(), DECISION_COMMANDS, STAT_DRAWS * 10, 1)
+    for row, pair in zip(report.rows, wanted, strict=True):
+        found = (row.p_to_index, row.p_search)
+        good = all(abs((a or 0.0) - b) <= P_ERROR_MAX for a, b in zip(found, pair, strict=True))
+        result.require("early.decision", "the_p_values_are_true", good, (row.index, found, pair))
+    first = min((n for n, pair in enumerate(wanted, 1) if pair[1] <= early.LEVEL), default=None)
+    good = report.first_index == first
+    result.require("early.decision", "the_decision_uses_the_whole_search", good, (first, wanted))
+
+
+def check_reports(result: Result) -> None:
+    def require(invariant: str, good: bool, detail: object = "") -> None:
+        result.require("early.report", invariant, good, detail)
+
+    plan = ((0, True, 19, 20), (0, False, 48, 80), (1, True, 8, 80), (1, False, 0, 20))
+    runs = []
+    for place, marked, passed, size in plan:
+        for number in range(size):
+            name = f"run{place}{marked}{number:03}"
+            command = (MARK if marked else "zip",)
+            image, record = STRATA[place]
+            runs.append(Run(name, "task", image, record, number < passed, command))
+    report = early.analyse("task", runs, 1, STAT_DRAWS, 1)
+    row, text = report.rows[0], "\n".join(early.show(report))
+    good = report.first_index == 1 and row.goes_with == "pass" and row.pooled == "opposite"
+    require("the_direction_is_that_of_the_strata", good, row)
+    require("opposite_pooled_rates_are_named", "point the other way" in text, text)
+    even = [
+        Run(f"run{n:03}", "task", "original", False, n % 2 == 0, (MARK if n % 4 < 2 else "ls",))
+        for n in range(16)
+    ]
+    plain = [replace(run, commands=("ls",)) for run in even]
+    states = [early.analyse("task", group, 1, DRAWS, 1).rows[0].state for group in (even, plain)]
+    wanted = ["splits tested, zero association", "no split to test"]
+    require("zero_association_is_not_no_split", states == wanted, states)
+    large = [replace(run, name=f"{run.name}-{n}") for run in even for n in range(3)]
+    texts = [early.analyse("task", group, 1, DRAWS, 1).sentence for group in (even, large)]
+    good = "Limit: with only 16 graded runs" in texts[0] and "Limit" not in texts[1]
+    require("a_small_sample_has_a_limit_line", good, texts)
+
+
+def check_bugs(seed: int, result: Result, pairs: list[tuple[float, float]]) -> dict[str, float]:
     bugs: tuple[tuple[str, Callable, str], ...] = (
         ("shuffled", ignores_strata, "a_shuffle_keeps_the_passes_of_each_stratum"),
+        ("shuffled", ignores_reach, "a_shuffle_keeps_the_passes_of_each_reach_class"),
         ("signs_at", reads_ahead, "a_later_command_changes_nothing"),
         ("left_out_right", uses_the_left_out, "the_left_out_run_is_never_used"),
+        ("p_values", p_to_the_index, "the_p_values_are_true"),
     )
     for name, bug, invariant in bugs:
         scratch = Result(seed)
         with patched((early, name, bug)):
             check_world(scratch, random.Random(f"midgame-early-bug/{seed}"), "null")
+            if name == "p_values":
+                check_decision(scratch, pairs)
         caught = {violation.invariant for violation in scratch.violations}
-        result.require("early.bugs", "a_planted_bug_is_caught", invariant in caught, (name, caught))
+        good = invariant in caught
+        result.require("early.bugs", "a_planted_bug_is_caught", good, (bug.__name__, caught))
     table = {}
     for name, bug, kind in (
         ("drawn_maxima", tests_1_split, "null"),
         ("stratum_of", lambda run: "all", "confound"),
+        ("shuffled", ignores_reach, "stops"),
     ):
         with patched((early, name, bug)):
             share = shares(seed, kind, BUG_WORLDS)["found"]
         good = share > FALSE_FIND_MAX
         result.require("early.bugs", "a_planted_bug_is_caught", good, (name, share))
         table[f"{name}_{kind}"] = share
+    with patched((early, "shuffled", ignores_reach)):
+        share = stopped_finds(seed)
+    result.require("early.bugs", "a_planted_bug_is_caught", share > FALSE_FIND_MAX, share)
+    table["shuffled_48_runs"] = share
     return table
 
 
 def measure_early(seed: int, result: Result) -> dict[str, dict[str, float]]:
     table = {}
-    for kind in ("null", "confound", "length", "weak", "strong"):
+    for kind in ("null", "confound", "length", "stops", "weak", "strong"):
         table[kind] = shares(seed, kind, WORLDS[kind])
         result.scenarios += WORLDS[kind]
-    for kind in ("null", "confound", "length"):
+    for kind in ("null", "confound", "length", "stops"):
         share = table[kind]["found"]
         good = share <= FALSE_FIND_MAX
         result.require(f"early.{kind}", "false_finds_are_rare", good, share)
@@ -420,5 +540,12 @@ def measure_early(seed: int, result: Result) -> dict[str, dict[str, float]]:
     share = table["strong"]["exact"]
     good = share >= FOUND_MIN
     result.require("early.strong", "the_planted_command_is_found", good, share)
-    table["bugs"] = check_bugs(seed, result)
+    share = stopped_finds(seed)
+    good = share <= FALSE_FIND_MAX
+    result.require("early.stopped", "early_stops_make_no_find", good, share)
+    pairs = naive_p_values(decision_runs(), random.Random(f"midgame-early/{seed}/decision"))
+    check_decision(result, pairs)
+    check_reports(result)
+    table["stopped_48_runs"] = {"found": share}
+    table["bugs"] = check_bugs(seed, result, pairs)
     return table

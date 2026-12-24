@@ -117,7 +117,8 @@ def run_early(recorded: dict) -> Result:
     print(
         f"Early signs: false finds {table['null']['found']:.1%} with no effect,"
         f" {table['confound']['found']:.1%} with a confound, {table['length']['found']:.1%} when only"
-        f" the length counts (limit {FALSE_FIND_MAX:.0%}); a strong planted command is found in"
+        f" the length counts, {table['stops']['found']:.1%} when passing runs stop early"
+        f" (limit {FALSE_FIND_MAX:.0%}); a strong planted command is found in"
         f" {table['strong']['exact']:.1%}, too early in {table['strong']['earlier']:.1%}."
     )
     return result

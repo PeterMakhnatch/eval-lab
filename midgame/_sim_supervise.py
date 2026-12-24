@@ -5,6 +5,7 @@ import io
 import json
 import random
 import re
+import shutil
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -229,16 +230,20 @@ def check_no_count(bench: Bench) -> None:
     path = trial / "agent" / RECORD_FILE
     saved = path.read_text()
     record = json.loads(saved)
-    record["calls"][step]["input_tokens"] = 0
-    path.write_text(json.dumps(record))
-    out, refused = bench.root / "no-count", False
-    try:
-        points.write_state(trial, bench.root / "task0", step, out)
-    except ValueError as error:
-        refused = "has no input tokens" in str(error)
+    out = bench.root / "no-count"
+    for count in (0, None, -1, 9.5, "9", True):
+        record["calls"][step]["input_tokens"] = count
+        path.write_text(json.dumps(record))
+        told = ""
+        try:
+            points.write_state(trial, bench.root / "task0", step, out)
+        except (ValueError, TypeError) as error:
+            told = f"{type(error).__name__}: {error}"
+        good = "ValueError" in told and "has no input tokens" in told and not out.exists()
+        name = "a_moment_without_a_count_is_refused"
+        bench.result.require("supervise.state0", name, good, (count, told))
+        shutil.rmtree(out, ignore_errors=True)
     path.write_text(saved)
-    good = refused and not out.exists()
-    bench.result.require("supervise.state0", "a_moment_without_a_count_is_refused", good)
 
 
 def check_two_moves(bench: Bench) -> None:

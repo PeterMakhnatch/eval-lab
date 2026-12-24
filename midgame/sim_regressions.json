@@ -554,6 +554,11 @@
    "seed": 1,
    "invariant": "a_bad_count_is_no_number",
    "found_with": "the fourth job: a negative token count was exported and stopped the price"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_moment_without_a_count_is_refused",
+   "found_with": "the fourth job: a null token number stopped the draw with a TypeError"
   }
  ],
  "statistics": {

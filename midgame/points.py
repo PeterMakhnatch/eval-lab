@@ -101,7 +101,8 @@ def check_moment(trial: Path, task: Path, step: int, record: dict) -> str:
     problem = moment_problem(record, step)
     if problem:
         raise ValueError(f"{trial.name}: {problem}")
-    if 1 <= step < len(record["calls"]) and next_count(record, step)[0] <= 0:
+    count = next_count(record, step)[0] if 1 <= step < len(record["calls"]) else 1
+    if type(count) is not int or count <= 0:
         raise ValueError(f"{trial.name} has no input tokens for the request after step {step}")
     return image
 

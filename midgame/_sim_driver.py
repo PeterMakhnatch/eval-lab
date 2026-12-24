@@ -396,6 +396,9 @@ def settle(
         fresh = make_pools(lab, added, count, require)
         items += fresh
         if not fresh:
+            table = json.loads(lab.expect(*sizes, "--state-mb-max", "5000"))
+            failed = [task for task, row in table.items() if "stored_state" in row["leaves"]]
+            require("a_raised_limit_keeps_each_task", not failed, failed)
             lab.expect(*sizes)
             return items, gone, late
         lab.refuse("make it again", "batch", "a")

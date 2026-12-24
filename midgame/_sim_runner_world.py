@@ -17,6 +17,15 @@ from midgame.runner_jobs import RunPlaces
 from midgame.screen_server import Server, ServerError
 
 STRANGER = "restart-check-3"
+KILL_NAMES = ("kill_launch", "late_pid", "size_kept")
+RAISED_MB = 3000
+BIG_STATES = {
+    "size": 1_300_000_001,
+    "size_later": 1_862_000_000,
+    "size_raised": 4_000_000_000,
+    "size_kept": 4_000_000_000,
+    "size_over": 4_000_000_001,
+}
 CALLS_MAX = 100_000
 
 
@@ -50,6 +59,7 @@ class RunWorld:
         self.once: set[str] = set()
         self.died: dict[str, bool] = {}
         self.sizes_wrong: dict[str, int] = {}
+        self.limit_mb = driver.STATE_MB_FROZEN
         self.alarm = False
         self.held: dict[str, bool] = {}
         self.allowed: set[str] = set()
@@ -148,6 +158,22 @@ class RunWorld:
             found |= {task} if drawn or table.get(task, {}).get("leaves") else set()
         return found
 
+    def check_sizes(self) -> None:
+        work, sizes = self.lab.home / "supervisor-test", {**self.lab.images, **self.sizes_wrong}
+        for task, row in json.loads((work / "gates.json").read_text()).items():
+            if row.get("stored_state", ["unmeasured"])[0] == "unmeasured":
+                continue
+            drawn = json.loads((work / f"draw-{task}.json").read_text())
+            most = max(sizes[moment["image"]] for moment in drawn["moments"])
+            over = most - sizes[f"base/{task}:1"] > self.limit_mb * 1_000_000
+            detail = (task, most, self.limit_mb, row)
+            left = "stored_state" in row["leaves"]
+            self.sure("a_task_leaves_for_its_size_only_over_the_limit", left == over, detail)
+            raised = f" (limit {self.limit_mb} MB, frozen value 300 MB)"
+            told = row["stored_state"][1].endswith(raised)
+            plain = "limit" not in row["stored_state"][1]
+            self.sure("a_raised_limit_is_told", plain if self.limit_mb == 300 else told, detail)
+
     def states_of(self, path: Path) -> list[str]:
         return [Path(task["path"]).name for task in json.loads(path.read_text())["tasks"]]
 
@@ -224,8 +250,8 @@ class RunWorld:
                 return subprocess.CompletedProcess(words, 1, "", "image is in use")
             return self.lab.docker(*words)
         names, images = words[2:], self.lab.images
-        if self.name == "size" and self.first("size"):
-            self.sizes_wrong[names[1]] = 1_300_000_001
+        if self.name in BIG_STATES and self.first("size"):
+            self.sizes_wrong[names[1]] = BIG_STATES[self.name]
         if self.name == "open_gate" and self.first("open"):
             del images[names[1]]
         rows = [
@@ -265,6 +291,9 @@ class RunWorld:
             f"minutes since its start: {minutes:.0f}, limit {self.began['st-a'][1]}\n",
         ):
             self.sure("the_status_is_true", code == 0 and text in out.getvalue(), out.getvalue())
+        line = f"size limit for a stored state: {self.limit_mb} MB (frozen value 300 MB)\n"
+        told = (line in out.getvalue()) == (self.limit_mb != 300)
+        self.sure("the_status_tells_a_raised_limit", told, out.getvalue())
 
     def check_exports(self) -> None:
         for kind in ("pool", "final", "a", "b"):
@@ -382,7 +411,7 @@ class FakeRunServer(Server):
                 (world.lab.experiment / "plan.md").write_text(PLAN.replace("Text", "New text"))
                 raise Killed
         world.point(lambda: world.launch(job))
-        if self.world.name in ("kill_launch", "late_pid") and self.world.first(f"kill {job}"):
+        if self.world.name in KILL_NAMES and self.world.first(f"kill {job}"):
             raise Killed
 
     def alive(self, job: str) -> bool:
@@ -404,7 +433,13 @@ def changes(world: RunWorld) -> tuple[tuple[Any, str, Any], ...]:
     replace, copytree = Path.replace, shutil.copytree
 
     def new_replace(path: Path, target: Path) -> Path:
-        return world.point(lambda: replace(path, target))
+        def effect() -> Path:
+            answer = replace(path, target)
+            if Path(target).name == "gates.json":
+                world.check_sizes()
+            return answer
+
+        return world.point(effect)
 
     def new_copytree(*places: Any, **options: Any) -> Path:
         return world.point(lambda: copytree(*places, **options))

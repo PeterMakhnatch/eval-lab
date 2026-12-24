@@ -45,6 +45,8 @@ from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, read_scr
 RUNS = 8
 MOMENTS = {IN_BAND_GO: 4, IN_BAND_ENOUGH: 3}
 STATE_BYTES_MAX = 300_000_000
+MB = 1_000_000
+STATE_MB_FROZEN, STATE_MB_TOP = STATE_BYTES_MAX // MB, 5000
 DOCKER_TIMEOUT_SEC = 180
 IMAGE = re.compile(r"midgame/([a-z0-9._-]+):(step-[0-9]+|final)")
 PASS, FAIL, UNMEASURED = "pass", "fail", "unmeasured"
@@ -235,14 +237,26 @@ def final_gate(rows: list[dict], final: dict) -> tuple[str, str]:
     return (PASS if same else FAIL), f"recorded {final['reward']}, again {seen}"
 
 
-def size_gate(sizes: dict[str, int], base: str, images: list[str]) -> tuple[str, str]:
+def state_mb(text: str) -> int:
+    if not text.isdecimal() or not STATE_MB_FROZEN <= int(text) <= STATE_MB_TOP:
+        wanted = f"a whole number of MB from {STATE_MB_FROZEN} to {STATE_MB_TOP}"
+        raise argparse.ArgumentTypeError(f"use {wanted}, not {text}")
+    return int(text)
+
+
+def size_gate(
+    sizes: dict[str, int], base: str, images: list[str], limit_mb: int
+) -> tuple[str, str]:
+    assert STATE_MB_FROZEN <= limit_mb <= STATE_MB_TOP
     missing = [name for name in (base, *images) if name not in sizes]
     if missing:
         return UNMEASURED, f"no size for {', '.join(missing)}"
     extra = {name: sizes[name] - sizes[base] for name in images}
     largest = max(extra, key=lambda name: extra[name])
-    good = extra[largest] <= STATE_BYTES_MAX
-    return (PASS if good else FAIL), f"largest {extra[largest] / 1e6:.0f} MB: {largest}"
+    good = extra[largest] <= limit_mb * MB
+    raised = f" (limit {limit_mb} MB, frozen value {STATE_MB_FROZEN} MB)"
+    text = f"largest {extra[largest] / MB:.0f} MB: {largest}"
+    return (PASS if good else FAIL), text + (raised if limit_mb != STATE_MB_FROZEN else "")
 
 
 def token_gate(desk: Desk, rows: list[dict], task: str) -> tuple[str, str]:
@@ -268,7 +282,7 @@ def read_sizes(path: Path) -> dict[str, int]:
     return sizes
 
 
-def gates(desk: Desk, sizes: Path, dead: Dead) -> dict:
+def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
     measured = read_sizes(sizes)
     finals = [row for kind in desk.final_kinds() for row in rows_of(desk, kind, dead)]
     batches = [kind for kind in ("a", "b") if desk.job(kind).exists()]
@@ -281,7 +295,7 @@ def gates(desk: Desk, sizes: Path, dead: Dead) -> dict:
         images = [moment["image"] for moment in drawn["moments"]]
         found = {
             "final_state": final_gate(finals, drawn["final"]),
-            "stored_state": size_gate(measured, base_image(desk, task), images),
+            "stored_state": size_gate(measured, base_image(desk, task), images, limit_mb),
             "tokens": token_gate(desk, batch, task),
         }
         failed = [name for name in GATES if found[name][0] == FAIL]
@@ -401,7 +415,7 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
         ),
         "draw": lambda: show(draw(desk, args.task, frozenset(args.ended))),
         "final": lambda: show(write_finals(desk)),
-        "gates": lambda: show(gates(desk, args.sizes, frozenset(args.ended))),
+        "gates": lambda: show(gates(desk, args.sizes, frozenset(args.ended), args.state_mb_max)),
         "batch": lambda: show(write_batch(desk, args.batch, args.fewer)),
         "export": lambda: show(export(desk, args.kind, frozenset(args.ended), tuple(args.forbid))),
         "remove": lambda: int(remove_images(desk, args.really) > 0),
@@ -409,6 +423,11 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
     if "ended" in args:
         check_dead(desk, frozenset(args.ended))
     return actions[args.command]()
+
+
+def add_state_mb(command: argparse.ArgumentParser, default: int | None) -> None:
+    text = f"size limit of a stored state, {STATE_MB_FROZEN} (the frozen value) to {STATE_MB_TOP}"
+    command.add_argument("--state-mb-max", type=state_mb, default=default, metavar="N", help=text)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -427,6 +446,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("final", help="write the job that grades the final states again")
     gate = commands.add_parser("gates", help="write gates.json")
     gate.add_argument("--sizes", type=Path, required=True, help="docker image inspect output")
+    add_state_mb(gate, STATE_MB_FROZEN)
     batch = commands.add_parser("batch", help="write the job of batch a or b")
     batch.add_argument("batch", choices=("a", "b"))
     batch.add_argument("--fewer", action="store_true", help="go on when no task in band is left")

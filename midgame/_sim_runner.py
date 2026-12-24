@@ -5,16 +5,19 @@ import random
 import tempfile
 import time
 from argparse import Namespace
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from subprocess import CompletedProcess
 
-from midgame import runner, screen
+from midgame import driver, runner, screen
 from midgame._sim_fakes import Result, patched
 from midgame._sim_harbor import PLAN, START, Harbor
-from midgame._sim_runner_world import FakeRunServer, Killed, RunWorld, changes
+from midgame._sim_runner_world import RAISED_MB, FakeRunServer, Killed, RunWorld, changes
+from midgame.desk import Dead, Desk
 from midgame.runner_jobs import (
     DIED,
+    EMPTY,
     GATE_OPEN,
     LONG,
     NO_PERMISSION,
@@ -24,6 +27,8 @@ from midgame.runner_jobs import (
     TASK_LEFT,
     Jobs,
     RunPlaces,
+    Stop,
+    read_state,
     time_limit,
 )
 from midgame.screen_server import Places, Server, ServerError
@@ -63,15 +68,20 @@ CASES: dict[str, set[int]] = {
     "login": {RETRY_HELD},
     "long_inside": set(),
     "long_over": {LONG},
+    "size_later": {TASK_LEFT},
+    "size_raised": set(),
+    "size_kept": set(),
+    "size_over": {TASK_LEFT},
 }
 BRIEF = ("permission", "not_final", "disk", "memory", "stranger", "lock", "other_disk")
 STARTS_MAX = 120
 SCREENS_MAX = 50
 FAULTS = 0.15
 KILLS = 2
+KILL_CASES = ("pool", "size_raised")
 LONG_ONLY = (
-    *("fewer", "size", "late_fewer", "write_error", "login", "stop", "die_empty", "die_retry"),
-    *("short_wait", "long_inside", "tokens"),
+    *("fewer", "late_fewer", "write_error", "login", "stop", "die_empty", "die_retry"),
+    *("short_wait", "long_inside", "tokens", "size_raised"),
 )
 Picture = dict[str, str]
 
@@ -87,6 +97,7 @@ class Test:
         self.ended: list[str] = []
         self.fewer, self.kills = False, 0
         self.since: str | None = None
+        self.limit_mb = RAISED_MB if name in ("size_raised", "size_kept", "size_over") else None
         self.prepare()
 
     def prepare(self) -> None:
@@ -121,6 +132,9 @@ class Test:
     def start(self) -> int | None:
         world, quiet = self.world, io.StringIO()
         given = {"ended": self.ended, "fewer": self.fewer, "quota_since": self.since}
+        given["state_mb_max"] = self.limit_mb
+        world.limit_mb = self.limit_mb or world.limit_mb
+        said = len(world.output)
         options = Namespace(command="run", experiment=self.lab.experiment, **given)
         server = FakeRunServer(world)
         with (
@@ -136,8 +150,28 @@ class Test:
                 return None
             finally:
                 world.armed = False
+                self.check_limit(world.output[said:])
                 if server.lock_file is not None:
                     server.lock_file.close()
+
+    def check_limit(self, said: list[str]) -> None:
+        path = Path(self.world.places.state)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if self.limit_mb is not None and state.get("state_mb_max") == self.limit_mb:
+            self.limit_mb = None
+        lines = [text for text in said if text.endswith("(frozen value 300 MB)")]
+        limit = self.world.limit_mb
+        wanted = [f"size limit for a stored state: {limit} MB (frozen value 300 MB)"]
+        begun = any(not text.startswith(("size limit", "EXIT")) for text in said)
+        good = lines == wanted if limit != 300 and begun else lines in ([], wanted)
+        self.world.sure("each_start_tells_a_raised_limit", good, said[:5])
+
+    def raise_later(self) -> None:
+        path = Path(self.world.places.state)
+        state = json.loads(path.read_text())
+        self.world.sure("the_frozen_limit_is_the_default", state.pop("state_mb_max") == 300)
+        path.write_text(json.dumps(state))
+        self.limit_mb = RAISED_MB
 
     def lead(self, code: int) -> None:
         world, text = self.world, self.world.output[-1]
@@ -158,6 +192,8 @@ class Test:
                 late >= 0 and (self.kills or late <= 1),
                 late,
             )
+        elif self.name == "size_later" and "stored_state" in text and world.limit_mb == 300:
+            self.raise_later()
         elif code in (TASK_LEFT, GATE_OPEN):
             self.replace(text)
         elif code == DIED:
@@ -252,15 +288,15 @@ def one_test(
         return picture, test
 
 
-def killed_tests(result: Result, count: int) -> int:
-    whole, test = one_test(result, "pool")
+def killed_tests(result: Result, count: int, name: str) -> int:
+    whole, test = one_test(result, name)
     places = range(1, test.world.points + 1)
     chosen = [(place, before) for place in places for before in (True, False)]
-    rng = random.Random(f"midgame-runner-kills/{result.seed}")
+    rng = random.Random(f"midgame-runner-kills/{name}/{result.seed}")
     for place, before in rng.sample(chosen, min(count, len(chosen))):
-        seen, other = one_test(result, "pool", (place, before))
+        seen, other = one_test(result, name, (place, before))
         differ = [key for key in {*whole, *seen} if whole.get(key) != seen.get(key)]
-        detail = (place, before, differ[:5])
+        detail = (name, place, before, differ[:5])
         result.require("runner.kill", "the_kill_occurs", other.kills == 1, detail)
         result.require("runner.kill", "a_kill_changes_nothing", not differ, detail)
     return len(chosen)
@@ -321,16 +357,65 @@ def planted_freeze(result: Result) -> None:
     result.require("runner.planted", "a_launch_without_a_freeze_check_is_caught", good, seen)
 
 
+def planted_limit(result: Result) -> None:
+    real = driver.gates
+
+    def forgets(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
+        again = desk.job("b").exists()
+        return real(desk, sizes, dead, driver.STATE_MB_FROZEN if again else limit_mb)
+
+    planted = Result(result.seed)
+    with patched((driver, "gates", forgets)):
+        one_test(planted, "size_raised")
+    seen = {violation.invariant for violation in planted.violations}
+    good = "a_task_leaves_for_its_size_only_over_the_limit" in seen
+    result.require("runner.planted", "a_second_gate_step_without_the_limit_is_caught", good, seen)
+
+
+def refused(call: Callable[[], object], error: type[BaseException], text: str) -> bool:
+    told = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(told):
+            call()
+    except error as stop:
+        code = stop.code if isinstance(stop, (SystemExit, Stop)) else None
+        return code == screen.SETUP and text in f"{stop} {told.getvalue()}"
+    return False
+
+
+def check_limits(result: Result, root: Path) -> None:
+    places = RunPlaces(str(root / "limits"), "")
+    server = Server(places, str(root / "proc"))
+    old = {key: value for key, value in EMPTY.items() if key != "state_mb_max"}
+    for value, good in ((None, True), (300, True), (5000, True), (299, False), (5001, False)):
+        state = old if value is None else {**old, "state_mb_max": value}
+        server.write(places.state, json.dumps(state))
+        if good:
+            seen = read_state(server, places)["state_mb_max"] == (value or 300)
+        else:
+            seen = refused(lambda: read_state(server, places), Stop, "wrong size limit")
+        result.require("runner.limit", "a_state_file_gives_its_limit", seen, value)
+    for text in ("299", "5001", "-1", "1e3", "x", ""):
+        words = ["run", "--home", str(root), "--experiment", str(root), f"--state-mb-max={text}"]
+        seen = refused(lambda given=words: runner.main(given), SystemExit, "from 300 to 5000")
+        result.require("runner.limit", "a_limit_out_of_range_is_refused", seen, text)
+    good = [driver.state_mb(text) for text in ("300", "5000")] == [300, 5000]
+    result.require("runner.limit", "both_ends_of_the_range_are_good", good)
+
+
 def runner_cases(result: Result) -> None:
     planted_freeze(result)
+    planted_limit(result)
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         check_server(result, Path(raw).resolve())
+        check_limits(result, Path(raw).resolve())
     hours = [time_limit(runs) / 3600 for runs in (8, 36, 37, 512)]
     good = hours == [3, 3, 37 / 12, 512 / 12]
     result.require("runner.limit", "15_minutes_for_a_run_and_3_at_once", good, hours)
     for name in [name for name in CASES if name not in LONG_ONLY]:
         one_test(result, name, brief=name in BRIEF)
-    killed_tests(result, KILLS)
+    for name in KILL_CASES:
+        killed_tests(result, KILLS, name)
 
 
 def random_test(result: Result) -> None:
@@ -346,7 +431,7 @@ def long_runner_check(rounds: int) -> int:
     started, result = time.monotonic(), Result(1)
     for name in CASES:
         one_test(result, name)
-    places = killed_tests(result, 10**6)
+    places = sum(killed_tests(result, 10**6, name) for name in KILL_CASES)
     violations = list(result.violations)
     for seed in range(rounds):
         result = Result(seed)

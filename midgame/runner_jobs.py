@@ -7,6 +7,7 @@ from typing import Any
 
 from midgame import freeze
 from midgame.desk import Dead, Desk, missing_retries, write_again
+from midgame.driver import STATE_MB_FROZEN, STATE_MB_TOP
 from midgame.export import expected_cells, job_ended
 from midgame.runs import moment, parse
 from midgame.screen import (
@@ -62,6 +63,7 @@ EMPTY: dict[str, Any] = {
     "ended": [],
     "removed": [],
     "accepted": 0,
+    "state_mb_max": STATE_MB_FROZEN,
     "disk_min_mb": {},
 }
 
@@ -118,9 +120,20 @@ def held_text(rows: list[dict]) -> str:
 def read_state(server: Server, places: Places) -> dict:
     text = server.read(places.state)
     state = json.loads(json.dumps(EMPTY)) if text is None else parse(text)
+    if isinstance(state, dict):
+        state.setdefault("state_mb_max", STATE_MB_FROZEN)
     if not isinstance(state, dict) or set(state) != set(EMPTY) or state["version"] != 1:
         raise Stop(SETUP, f"{places.state} is not readable")
+    limit = state["state_mb_max"]
+    if type(limit) is not int or not STATE_MB_FROZEN <= limit <= STATE_MB_TOP:
+        raise Stop(SETUP, f"{places.state} has a wrong size limit: {limit}")
     return state
+
+
+def limit_lines(state: dict) -> list[str]:
+    limit = state["state_mb_max"]
+    text = f"size limit for a stored state: {limit} MB (frozen value {STATE_MB_FROZEN} MB)"
+    return [text] if limit != STATE_MB_FROZEN else []
 
 
 class Jobs:

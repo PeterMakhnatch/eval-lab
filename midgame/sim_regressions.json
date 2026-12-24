@@ -44,6 +44,11 @@
    "seed": 17846373425282271876,
    "invariant": "the_world_ends",
    "found_with": "hunt: a retry job whose only run left no folder"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_task_leaves_for_its_size_only_over_the_limit",
+   "found_with": "planted bug: the second gate step forgets the raised limit"
   }
  ],
  "statistics": {

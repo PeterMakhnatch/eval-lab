@@ -19,6 +19,7 @@ from midgame.runner_jobs import (
     Jobs,
     RunPlaces,
     Stop,
+    limit_lines,
     read_state,
     time_limit,
 )
@@ -55,7 +56,7 @@ def docker_folder(server: Server) -> str:
 
 
 class Runner(Jobs):
-    def accept(self, ended: list[str], fewer: bool) -> None:
+    def accept(self, ended: list[str], fewer: bool, limit_mb: int | None) -> None:
         alive = [job for job in ended if self.alive(job)]
         if alive:
             raise Stop(BUSY, f"--ended {alive[0]}: this job is alive")
@@ -67,7 +68,13 @@ class Runner(Jobs):
             if spare:
                 raise Stop(TASK_LEFT, f"--fewer: replace first, in band are left: {spare}")
             self.state["accepted"] = len(chosen["tasks"]) - len(leaves)
+        before = self.state["state_mb_max"]
+        self.state["state_mb_max"] = limit_mb or before
         self.save()
+        if limit_mb not in (None, before):
+            self.server.say(f"size limit: changed from {before} MB to {limit_mb} MB")
+        for line in limit_lines(self.state):
+            self.server.say(line)
 
     def setup(self) -> None:
         home = self.places.home
@@ -157,6 +164,10 @@ class Runner(Jobs):
         for kind in self.desk.final_kinds():
             self.run_kind(kind)
 
+    def measure(self) -> dict:
+        sizes, limit_mb = Path(self.places.sizes), self.state["state_mb_max"]
+        return driver.gates(self.desk, sizes, self.dead, limit_mb)
+
     def gates(self) -> bool:
         self.step("measure the sizes and the gates")
         desk, names = self.desk, []
@@ -166,7 +177,7 @@ class Runner(Jobs):
             names += [moment["image"] for moment in desk.read(f"draw-{task}")["moments"]]
         sizes = image_sizes(self.server, names) if names else []
         self.server.write(self.places.sizes, json.dumps(sizes, indent=1))
-        table = driver.gates(desk, Path(self.places.sizes), self.dead)
+        table = self.measure()
         fewer = self.check_left(gates=True)
         for task, row in table.items():
             for gate in ("final_state", "stored_state"):
@@ -204,7 +215,7 @@ class Runner(Jobs):
         self.export("pool")
         self.export("final")
         self.step("measure the gates again")
-        driver.gates(self.desk, Path(self.places.sizes), self.dead)
+        self.measure()
         self.check_left(gates=True)
         for kind in KINDS:
             assert (self.desk.work / f"export-{kind}.jsonl.done").exists(), f"no export of {kind}"
@@ -249,6 +260,7 @@ def status(server: Server, places: RunPlaces, since: datetime | None) -> int:
         f"tasks that left: {', '.join(chosen.get('without', [])) or 'none'}",
         *progress(server, places, state),
         f"jobs declared dead: {', '.join(state['ended']) or 'none'}",
+        *limit_lines(state),
         f"free disk: {server.disk_mb()} MB, lowest {min(state['disk_min_mb'].values(), default='-')}",
         f"newest quota value: {'unknown' if quota is None else f'{quota:.1%}'}",
         f"stop file: {'none' if stop is None else stop.strip() or 'empty'}",
@@ -265,7 +277,7 @@ def act(server: Server, places: RunPlaces, options: argparse.Namespace) -> int:
         if not server.lock():
             raise Stop(BUSY, "another copy of this tool or the screen runs")
         runner = Runner(server, places, options.experiment.resolve(), since)
-        runner.accept(options.ended, options.fewer)
+        runner.accept(options.ended, options.fewer, options.state_mb_max)
         return runner.run()
     except Stop as stop:
         server.say(f"EXIT {stop.code} ({CODES[stop.code]}): {stop}")
@@ -287,6 +299,7 @@ def main(argv: list[str]) -> int:
     text = "names of dead jobs (st-...): count the trials that they finished"
     parser.add_argument("--ended", nargs="+", default=[], metavar="JOB", help=text)
     parser.add_argument("--fewer", action="store_true", help="go on with the tasks that stay now")
+    driver.add_state_mb(parser, None)
     options = parser.parse_args(argv)
     if options.quota_since is not None and moment(options.quota_since) is None:
         parser.error("--quota-since needs a time such as 2026-12-28T00:00:00Z")

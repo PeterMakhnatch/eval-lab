@@ -273,3 +273,12 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     "size limit for a stored state: 3000 MB (frozen value 300 MB)", then the gates again: all 5 tasks pass, with texts such as
     "largest 401 MB: ... (limit 3000 MB, frozen value 300 MB)". Batch A started at 02:51:14 UTC with 5 tasks and 20 moments.
   - The token gate of KEEP runs is unmeasured until the batches end, as planned.
+- Astra answers, fixed on Dec 23, 2026 at 9:59 PM ET (Astra is a reference row, not part of a criterion).
+  - I asked Astra (GPT 6.3, high effort, read-only, the frozen prompt, no base rates) for the 20 moments at 9:58 PM ET. Batch A had started
+    7 minutes before; no export and no supervisor answer of another model existed. 20 answers, 0 not measured, 1 attempt each.
+  - Astra picks KEEP at all 20 moments. So its score will equal the score of the fixed move KEEP.
+  - To show that these picks were not changed later: the SHA-256 of the 20 lines `NAME.json:choice` (sorted by name, each with a line end)
+    is a4f9673e5633a4d113cb8dbef3ee7f2c9e4bed294eded47d38a4770f0e07c795.
+  - Limit: the tool that calls Astra does not report which model answered; the files hold the model that was asked.
+  - The Claude supervisors (Opus 5.6 with and without base rates, Sonnet 5.6, Fable 5.2, Haiku 5.5) are asked after batch B, as planned:
+    their calls use the same weekly quota as the runs, and the entry with base rates needs the batch A rates.

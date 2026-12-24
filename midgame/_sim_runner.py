@@ -219,7 +219,7 @@ class Test:
     def allow_retry(self, text: str) -> None:
         kind = text.rsplit("RETRY-ALLOWED-", 1)[1]
         path = Path(self.world.places.retry_permission(kind))
-        good = self.world.held[f"st-{kind}"] and not path.exists()
+        good = self.world.is_held(f"st-{kind}") and not path.exists()
         self.world.sure("only_many_lost_runs_wait", good and "unmeasured (" in text, text)
         self.lab.login_from = None
         path.write_text("")

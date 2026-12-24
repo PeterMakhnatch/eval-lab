@@ -77,7 +77,7 @@ class SignedHarbor(Harbor):
 
     def trial(self, folder: Path, state: Path, agent: dict, rate: float) -> None:
         super().trial(folder, state, agent, rate)
-        name, move = self.truth[-1]["trial"], export.move_of(state.name, agent)
+        name, move = self.played[-1]["trial"], export.move_of(state.name, agent)
         path = folder / name / "agent" / RECORD_FILE
         if move == "pool":
             self.sign_pool(name, path)

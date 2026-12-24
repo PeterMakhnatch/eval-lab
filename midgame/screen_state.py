@@ -3,12 +3,12 @@ import json
 from collections.abc import Iterator, Sequence
 from datetime import datetime
 
+from midgame.disk import DISK_WATCH_MIN_MB
 from midgame.runs import Job
 from midgame.screen_images import ImageMap
 from midgame.screen_listing import DISK_WATCH, SETUP, STOPPED
 from midgame.screen_server import Places, Server, ServerError
 
-DISK_WATCH_MIN_MB = 5 * 1024
 DISK_NOTE_STEP_MB = 512
 WATCH_MARK = "disk watch"
 Problem = str | tuple[int, str]

@@ -51,7 +51,8 @@ class Harbor:
         self.images: dict[str, int] = dict.fromkeys(FOREIGN, 5)
         self.odds: dict[tuple[str, str], float] = {}
         self.exact: dict[tuple[str, str, str], list[bool]] = {}
-        self.truth: list[dict] = []
+        self.played: list[dict] = []
+        self.where = ""
         self.fault_rate = self.rng.choice((0.0, 0.1, 0.25))
         self.bad_tokens: dict[str, str] = {}
         self.cut: set[str] = set()
@@ -77,6 +78,17 @@ class Harbor:
             image = f"base/{name}:1"
             (folder / "task.toml").write_text(f'[environment]\ndocker_image = "{image}"\n')
             self.images[image] = 1_000_000_000
+
+    @property
+    def truth(self) -> list[dict]:
+        path = self.home / "runner" / "disk.log"
+        lines = [line.split() for line in path.read_text().splitlines()] if path.exists() else []
+        short = {job for _, job, free in lines if int(free) < 5120}
+        enough = {job for _, job, _ in lines} - short
+        return [
+            {**row, **row["enough"]} if "enough" in row and row["file"] in enough else row
+            for row in self.played
+        ]
 
     def run(self, *words: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -157,7 +169,7 @@ class Harbor:
                 self.trial(folder, state, agent, rate)
                 continue
             move = export.move_of(state.name, agent)
-            self.truth.append(self.true_run(folder, state, move, "missing", None))
+            self.played.append(self.true_run(folder, state, move, "missing", None))
 
     def end_job(self, path: Path) -> None:
         job = json.loads(path.read_text())
@@ -173,7 +185,7 @@ class Harbor:
         if self.login_from is not None and self.runs >= self.login_from:
             fault = "exception"
         if fault == "missing" and rng.random() < 0.5:
-            self.truth.append(self.true_run(folder, state, move, "missing", None))
+            self.played.append(self.true_run(folder, state, move, "missing", None))
             return
         name = f"{state.name[:26].rstrip('-_')}__{rng.choice('AbCd')}{self.runs:06d}"
         place = folder / name
@@ -188,12 +200,10 @@ class Harbor:
         error = {"exception_type": "ChatError", "exception_message": "no reply"}
         if failed_tokens and rng.random() < 0.5:
             error["exception_message"] = "the restored chat has 9 tokens, not 8"
-        shown = fault == "disk" and not self.words
-        if shown and self.disk_rng.random() < 0.5:
-            shown, text = False, self.disk_rng.choice(DISK_TEXTS)
+        full = fault == "disk" and not self.words and self.disk_rng.random() < 0.3
+        if full:
+            text = self.disk_rng.choice(DISK_TEXTS)
             error = {"exception_type": "OSError", "exception_message": f"docker: {text}"}
-        full = fault == "disk" and not shown and not self.words
-        told = "" if shown else fault
         spent: dict[str, Any] = dict(
             zip(("n_input_tokens", "n_cache_tokens", "n_output_tokens"), TOKENS, strict=True)
         )
@@ -215,12 +225,19 @@ class Harbor:
         }
         if fault != "missing":
             (place / "result.json").write_text(json.dumps(result))
-        reason = "exception" if failed_tokens and told != "disk" else told
-        if self.sign is not None and self.write_sign(place, move) and not reason:
-            reason = "verifier_not_started"
-        if told != "disk" and (place.name in self.cut or failed_tokens and fault == "missing"):
-            reason = "missing"
-        self.truth.append(self.true_run(folder, state, move, reason, passed) | {"trial": name})
+        silent = self.sign is not None and self.write_sign(place, move)
+        cut = name in self.cut or (failed_tokens and fault == "missing")
+
+        def true(told: str) -> dict:
+            reason = "exception" if failed_tokens and told != "disk" else told
+            reason = "verifier_not_started" if silent and not reason else reason
+            reason = "missing" if cut and told != "disk" else reason
+            return self.true_run(folder, state, move, reason, passed) | {"trial": name}
+
+        row = true(fault)
+        if fault == "disk" and self.where == "record" and not (full or self.words):
+            row["enough"] = true("")
+        self.played.append(row)
 
     def write_sign(self, place: Path, move: str) -> bool:
         assert self.sign is not None
@@ -248,7 +265,14 @@ class Harbor:
     ) -> dict:
         job = folder.name.split("-again-")[0]
         reward = None if reason else float(bool(passed))
-        return {"job": job, "state": state.name, "move": move, "reason": reason, "reward": reward}
+        file = {"file": folder.name}
+        return file | {
+            "job": job,
+            "state": state.name,
+            "move": move,
+            "reason": reason,
+            "reward": reward,
+        }
 
     def write_record(self, place: Path, move: str, fault: str, broken: bool, first: int) -> None:
         rng = self.rng
@@ -258,7 +282,7 @@ class Harbor:
         observation, full = "There is enough free space. Error: invalid signature", ""
         if fault == "disk":
             where, sign = rng.choice(DISK_PLACES), rng.choice(DISK_TEXTS)
-            full = where if where != "record" else ""
+            full, self.where = where if where != "record" else "", where
             observation = sign if where == "record" else observation
             (place / "verifier").mkdir()
             (place / "verifier" / (full or DISK_PLACES[1])).write_text(sign if full else "ok")

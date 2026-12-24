@@ -81,7 +81,7 @@ DISK_TEXTS = (
     "write failed: ENOSPC",
 )
 
-FULL_MB = 1024
+SHORT_MB = 5120
 SIGN = "Test session starts"
 OTHER_SIGN = "Verifier 2 is Ready (a.*b)"
 SIGNS = (SIGN, OTHER_SIGN)
@@ -298,12 +298,10 @@ class World:
             "test-stdout.txt": "1 passed, invalid signature, there is enough free space",
             "test-stderr.txt": "",
         }
-        if trial.fault == "disk_verifier" and (self.words or self.sign is None):
+        if trial.fault == "disk_verifier":
             logs[sorted(logs)[trial.steps % 2]] = self.rng.choice(DISK_TEXTS)
         elif self.sign is not None:
             logs = self.signed_logs(trial)
-            if trial.fault == "disk_verifier" and "test-stdout.txt" in logs:
-                logs["test-stdout.txt"] += self.rng.choice(DISK_TEXTS)
         self.files |= {f"{place}/verifier/{log}": text for log, text in logs.items()}
         text = json.dumps(self.result(trial))
         if trial.fault == "half":
@@ -415,13 +413,12 @@ class World:
 
     def expected_reason(self, trial: Trial) -> str | None:
         low = self.noted_low(trial.job)
-        if not self.words and trial.began and low is not None and low < FULL_MB:
-            return "disk"
+        short = self.words or low is None or low < SHORT_MB
         if not trial.ended or trial.fault in ("missing", "half"):
             return "missing"
         named = {
-            "disk_record": "disk" if self.words else None,
-            "disk_verifier": "disk" if self.words else None,
+            "disk_record": "disk" if short else None,
+            "disk_verifier": "disk",
             "reward_invalid": "reward_invalid",
             "no_reward": "no_reward",
         }

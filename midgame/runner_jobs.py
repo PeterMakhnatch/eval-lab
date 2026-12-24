@@ -7,6 +7,7 @@ from typing import Any
 
 from midgame import freeze
 from midgame.desk import Dead, Desk, missing_retries, write_again
+from midgame.disk import DISK_WATCH_MIN_MB
 from midgame.driver import STATE_MB_FROZEN, STATE_MB_TOP
 from midgame.export import expected_cells, job_ended
 from midgame.runs import moment, parse
@@ -29,7 +30,7 @@ from midgame.screen import (
 from midgame.screen_guards import room_problems
 from midgame.screen_rows import read_quota
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_state import DISK_WATCH_MIN_MB, WATCH_MARK
+from midgame.screen_state import WATCH_MARK
 
 NOT_FINAL, SAYS_STOP, NO_PERMISSION, TASK_LEFT, GATE_OPEN, DIED, LONG, RETRY_HELD = range(12, 20)
 CODES = {

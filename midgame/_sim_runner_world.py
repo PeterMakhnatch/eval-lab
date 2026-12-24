@@ -61,7 +61,6 @@ class RunWorld:
         self.sizes_wrong: dict[str, int] = {}
         self.limit_mb = driver.STATE_MB_FROZEN
         self.alarm = False
-        self.held: dict[str, bool] = {}
         self.allowed: set[str] = set()
         self.brief = False
         self.stuck = ""
@@ -143,7 +142,10 @@ class RunWorld:
             good = all(table[t][g][0] == "pass" for t in names for g in driver.GATES[:2])
             self.sure("batch_a_has_only_tasks_with_passed_gates", names and good, table)
         kind = base.removeprefix("st-")
-        allowed = not self.held.get(base) or Path(self.places.retry_permission(kind)).exists()
+        allowed = (
+            not (self.launches[base] and self.is_held(base))
+            or Path(self.places.retry_permission(kind)).exists()
+        )
         self.sure("a_retry_waits_for_its_permission", job == base or allowed, job)
         if job == "st-b":
             self.sure("batch_b_waits_for_batch_a", (work / "export-a.jsonl.done").exists())
@@ -194,8 +196,6 @@ class RunWorld:
         def begin() -> None:
             if not empty:
                 lab.play_trials(path, 0.0 if job.startswith("st-final") else lab.fault_rate, count)
-            if "-again-" not in job:
-                self.held[job] = self.is_held(job)
 
         whole, pid_at = not empty and count is None, self.clock + timedelta(seconds=late)
         self.processes[job] = Process(self.clock + minutes, whole, pid_at, begin)
@@ -206,7 +206,7 @@ class RunWorld:
     def is_held(self, job: str) -> bool:
         reasons: dict[str, list[bool]] = {}
         for row in self.lab.truth:
-            if row["job"] == job:
+            if row["file"] == job:
                 reasons.setdefault(row["state"], []).append(bool(row["reason"]))
         lost, runs = sum(map(sum, reasons.values())), sum(map(len, reasons.values()))
         return any(map(all, reasons.values())) or lost > max(8, runs / 10)

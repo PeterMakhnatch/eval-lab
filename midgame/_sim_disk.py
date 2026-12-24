@@ -20,6 +20,7 @@ STATE = "alpha-abc1234-s3"
 PLACES = ("agent", "verifier", "verifier error", "agent, cut record")
 FROZEN = "research/experiments/midgame-supervisor-test/allowlist.json"
 RUNS = 8
+REAL_RULE = disk.is_disk
 
 
 def put_run(folder: Path, word: str, place: str, reward: float, error: str = "") -> None:
@@ -63,33 +64,53 @@ def screened(word: str, place: str, reward: float, rule: DiskRule, error: str = 
 
 
 def check_words(result: Result) -> None:
+    limit = disk.DISK_WATCH_MIN_MB
     for word in runs.DISK_SIGNS:
         for place in PLACES:
             for reward in (0.0, 1.0):
-                rows = screened(word, place, reward, DiskRule(low_mb=disk.DISK_FULL_MB))
-                row = next(row for row in rows if row["trial"] == f"{TASK}__AAAAAAA")
-                good = row["graded"] and row["reward"] == reward
-                again = next_job((TASK, *OTHERS), rows)
-                good = good and judge(TASK, rows).graded == RUNS and again is None
-                case = (word, place, row)
-                result.require("disk.screen", "printed_words_lose_no_run", good, case)
-                result.scenarios += 1
+                for low in (limit, limit - 1, 0, None):
+                    rows = screened(word, place, reward, DiskRule(low_mb=low))
+                    row = next(row for row in rows if row["trial"] == f"{TASK}__AAAAAAA")
+                    kept = "agent" in place and low == limit
+                    good = row["graded"] == kept and row["reward"] == reward
+                    good = good and row["unmeasured_reason"] == (None if kept else "disk")
+                    again = next_job((TASK, *OTHERS), rows)
+                    good = good and judge(TASK, rows).graded == RUNS - 1 + kept
+                    good = good and (again is None) == kept
+                    name = "words_count_only_beside_a_measure"
+                    result.require("disk.screen", name, good, (word, place, low, row))
+                    result.scenarios += 1
 
 
 def check_evidence(result: Result) -> None:
+    high = disk.DISK_WATCH_MIN_MB
     for word in runs.DISK_SIGNS:
-        rows = screened("", "", 0.0, DiskRule(), f"docker compose failed: {word.upper()}")
+        error = f"docker compose failed: {word.upper()}"
+        rows = screened("", "", 0.0, DiskRule(low_mb=high), error)
         reasons = [row["unmeasured_reason"] for row in rows]
         good = reasons.count("disk") == 1 and reasons.count(None) == len(rows) - 1
         result.require("disk.screen", "a_harness_error_is_a_disk_loss", good, (word, reasons))
-    for low, wanted in ((0, "disk"), (disk.DISK_FULL_MB - 1, "disk"), (5119, None), (None, None)):
+    for low in (0, high, None):
         rows = screened("", "", 1.0, DiskRule(low_mb=low))
-        good = {row["unmeasured_reason"] for row in rows} == {wanted}
-        result.require("disk.screen", "a_full_host_loses_the_job", good, (low, wanted))
+        good = all(row["graded"] for row in rows)
+        result.require("disk.screen", "a_run_without_words_is_graded", good, low)
         result.scenarios += 1
-    rows = screened("enospc", "agent", 0.0, DiskRule(words=True))
+    rows = screened("enospc", "agent", 0.0, DiskRule(words=True, low_mb=high))
     lost = [row["trial"] for row in rows if row["unmeasured_reason"] == "disk"]
     result.require("disk.screen", "the_frozen_rule_reads_words", lost == [f"{TASK}__AAAAAAA"], lost)
+
+
+def check_log(result: Result) -> None:
+    log = "t st-a 9000\nt st-b 100\nt st-a 5119\nt st-a 70"
+    for text, wanted in (
+        (None, {}),
+        ("", {}),
+        (log, {"st-a": 70, "st-b": 100}),
+        ("t st-a 9000\nt st-a", {"st-a": 9000}),
+        ("t st-a x\nt st-a -1\n\n", {}),
+    ):
+        good = disk.lows_of(text) == wanted
+        result.require("disk.log", "the_log_gives_the_lowest_value", good, (text, wanted))
 
 
 def put_job(home: Path, word: str, place: str, error: str) -> Path:
@@ -111,10 +132,11 @@ def check_export(result: Result) -> None:
     frozen = "frozen"
     for listing, low, word, error, wanted in (
         ("{}", 9000, "ENOSPC", "", (RUNS - 1, RUNS, 0)),
-        ("{}", None, "disk quota exceeded", "", (RUNS - 1, RUNS, 0)),
+        ("{}", 5119, "ENOSPC", "", (RUNS - 1, RUNS - 1, 1)),
+        ("{}", None, "disk quota exceeded", "", (RUNS - 1, RUNS - 1, 1)),
         ("{}", 9000, "", "no space left on device", (RUNS - 1, RUNS - 1, 1)),
-        ("{}", 0, "", "", (0, 0, RUNS)),
-        (frozen, 0, "ENOSPC", "", (RUNS - 1, RUNS - 1, 1)),
+        ("{}", 0, "", "", (RUNS - 1, RUNS, 0)),
+        (frozen, 9000, "ENOSPC", "", (RUNS - 1, RUNS - 1, 1)),
         (frozen, 0, "", "", (RUNS - 1, RUNS, 0)),
     ):
         with (
@@ -125,8 +147,8 @@ def check_export(result: Result) -> None:
             path = put_job(home, word, "agent", error)
             for folder in ("runner", "screen"):
                 (home / folder).mkdir()
-            lows = {} if low is None else {"st-a": low}
-            (home / "runner" / "state.json").write_text(json.dumps({"disk_min_mb": lows}))
+            log = "" if low is None else f"t st-a 90000\nt st-a {low}\nt st-b 1\n"
+            (home / "runner" / "disk.log").write_text(log)
             (home / "screen" / "allowlist.json").write_text(listing)
             found = disk.rule_of(home, "st-a", home / "screen" / "allowlist.json")
             rows = export.job_rows(path, None, found)
@@ -135,12 +157,14 @@ def check_export(result: Result) -> None:
             lost = sum(row["unmeasured_reason"] == "disk" for row in rows)
             case = (listing, low, word, error)
             good = (passed, len(graded), lost) == wanted
-            result.require("disk.export", "only_the_host_loses_a_run", good, (case, passed, lost))
+            result.require(
+                "disk.export", "the_export_reads_the_measure", good, (case, passed, lost)
+            )
             cells = [*shown(home / "jobs" / "st-a")[0].values()]
             result.require("disk.export", "the_hand_table_agrees", cells == [wanted], (case, cells))
             desk = Desk(home, home / "screen")
             words = sum(run.disk_words for run in desk.runs(path, frozenset({"st-a"})))
-            good = words == bool(word and listing != frozen)
+            good = words == bool(word and lost == 0)
             result.require("disk.export", "the_words_are_told", good, (case, words))
             result.scenarios += 1
 
@@ -156,6 +180,7 @@ def check_frozen_list(result: Result) -> None:
 def disk_world(result: Result) -> None:
     check_words(result)
     check_evidence(result)
+    check_log(result)
     check_export(result)
     check_frozen_list(result)
 
@@ -164,14 +189,23 @@ def reads_words(_rule: DiskRule, _result: Any, *texts: str | None) -> bool:
     return runs.has_disk_sign(*texts)
 
 
+def forgets_the_measure(rule: DiskRule, result: Any, _record: Any, *logs: str | None) -> bool:
+    return REAL_RULE(rule, result, None, *logs)
+
+
+def forgets_the_verifier(rule: DiskRule, result: Any, record: str | None, *_: Any) -> bool:
+    return REAL_RULE(rule, result, record)
+
+
 def disk_cases(result: Result) -> None:
-    words, host = "printed_words_lose_no_run", "a_full_host_loses_the_job"
-    lost = "only_the_host_loses_a_run"
+    words, export_bug = "words_count_only_beside_a_measure", "the_export_reads_the_measure"
     for bug, wanted in (
         ((screen_rows, "is_disk", reads_words), words),
-        ((export, "is_disk", reads_words), lost),
+        ((export, "is_disk", reads_words), export_bug),
+        ((screen_rows, "is_disk", forgets_the_measure), words),
+        ((export, "is_disk", forgets_the_measure), export_bug),
+        ((screen_rows, "is_disk", forgets_the_verifier), words),
         ((screen_rows, "is_disk", lambda *_: False), "a_harness_error_is_a_disk_loss"),
-        ((disk, "DISK_FULL_MB", 0), host),
         ((disk, "WORD_LISTS", frozenset()), "only_the_frozen_list_counts_words"),
     ):
         planted = Result(result.seed)

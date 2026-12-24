@@ -26,7 +26,7 @@ from midgame._sim_fakes import (
 )
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import RECORD_FILE, REMINDER, START_FILE
-from midgame.table import read_run
+from midgame.table import row_of
 from midgame.verdict import build_points
 
 TASKS = ("alpha-task", "beta-task")
@@ -111,10 +111,12 @@ def run_trial(lab: Lab, job: Path, state: Path, config: dict, move: str) -> dict
         "agent_result": context.model_dump(mode="json"),
     }
     (folder / "result.json").write_text(json.dumps(result))
-    run = read_run(folder / "result.json")
+    run = row_of(folder)
+    known = "clear" if run["move"] == "pool" else run["move"]
+    reward = run["reward"] if run["graded"] else None
     check_trial(lab, trial, folder, error, run, state)
-    lab.result.events.append([trial.name, run.move, run.reward, error, loop.time()])
-    measured = run.reward is not None
+    lab.result.events.append([trial.name, known, reward, error, loop.time()])
+    measured = reward is not None
     lab.grades[task_name(state) if move == "restart" else state.name, move][1] += not trial.injected
     lab.grades[task_name(state) if move == "restart" else state.name, move][0] += (
         passed and not trial.injected
@@ -123,14 +125,14 @@ def run_trial(lab: Lab, job: Path, state: Path, config: dict, move: str) -> dict
         "trial": trial.name,
         "task": state.name,
         "point": state.name,
-        "move": run.move,
+        "move": known,
         "measured": measured,
-        "passed": run.reward == 1 if measured else None,
+        "passed": reward == 1 if measured else None,
     }
 
 
 def check_trial(
-    lab: Lab, trial: Trial, folder: Path, error: dict | None, run: Any, state: Path
+    lab: Lab, trial: Trial, folder: Path, error: dict | None, run: dict, state: Path
 ) -> None:
     def require(invariant: str, good: bool, detail: object = "") -> None:
         lab.result.require(f"{trial.name}.end", invariant, good, detail)
@@ -138,12 +140,12 @@ def check_trial(
     trial.check_step("end")
     text = (error or {}).get("exception_message", "")
     if trial.injected:
-        require("a_fault_is_not_measured", run.reward is None, trial.injected)
+        require("a_fault_is_not_measured", not run["graded"], trial.injected)
         require("a_fault_has_its_problem_text", FAULTS[trial.injected] in text, text)
     else:
-        require("a_run_without_a_fault_is_measured", run.reward is not None, error)
-        require("the_grade_is_kept", run.reward == float(trial.container.grade == "pass"))
-        require("calls_are_reported", run.calls == trial.replies, run.calls)
+        require("a_run_without_a_fault_is_measured", run["graded"], error)
+        require("the_grade_is_kept", run["reward"] == float(trial.container.grade == "pass"))
+        require("calls_are_reported", run["replies"] == trial.replies, run["replies"])
     if trial.injected == "silent":
         waited = trial.loop.time() - trial.injected_at
         require("a_silent_service_ends_in_time", 200 <= waited <= 320, waited)
@@ -165,7 +167,7 @@ def check_trial(
             (record["outcome"] == "cap") == (len(ran) + len(silent) == STEPS_MAX),
         )
     start = state / "environment" / START_FILE
-    if run.move == "keep" and run.reward is not None:
+    if run["move"] == "keep" and run["graded"]:
         expected = json.loads(start.read_text())["next_input_tokens"]
         require("restored_tokens_are_exact", record["calls"][0]["input_tokens"] == expected)
 

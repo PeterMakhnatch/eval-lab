@@ -444,6 +444,11 @@
    "seed": 1,
    "invariant": "it_waits_for_each_run",
    "found_with": "defect search: the screen started its job beside a live batch job of the runner"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_lost_run_is_no_failure",
+   "found_with": "defect search: the hand table counted a timeout and a full disk as a failed run and left out a run without a result"
   }
  ],
  "statistics": {

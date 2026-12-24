@@ -32,6 +32,7 @@ from midgame._sim_spread import SPREAD_FAULTS, measure_spread, spread_world
 from midgame._sim_spread_cases import spread_cases
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
+from midgame._sim_table import table_cases, table_world
 from midgame._sim_verdict import verdict_world
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
@@ -59,6 +60,7 @@ WORLDS = (
     early_world,
     quota_world,
     busy_world,
+    table_world,
     spread_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -182,6 +184,7 @@ def run_case() -> Result:
         limit_cases,
         quota_cases,
         busy_cases,
+        table_cases,
         spread_cases,
     ):
         try:

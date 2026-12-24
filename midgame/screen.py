@@ -416,6 +416,7 @@ class Screen(ScreenState):
         for task, reason in self.state["cleaned"].items() if self.named is not None else ():
             if isinstance(reason, str):
                 self.server.say(f"IMAGE LEFT: {self.image(task)} {reason}")
+        self.told_blind = ""
         self.tell_blind(rows_quota(self.rows, self.quota_since).blind)
         self.server.say(
             "the screen is complete\n" + table(self.tasks, self.rows, self.sign, self.real)

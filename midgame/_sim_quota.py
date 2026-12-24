@@ -24,7 +24,7 @@ OLD_VALUE = "quota: the newest run showed no weekly value, the guard uses the la
 BEGIN = datetime(2026, 12, 24, 3, tzinfo=UTC)
 REAL_QUOTA, REAL_READ = screen_rows.newest_quota, screen_rows.read_quota
 REAL_DRY = screen.Screen.dry_run
-TURNS, RUNS = 12, 6
+TURNS, RUNS, WORLDS = 12, 6, 10
 NOP, NO_RESULT = {"nop": True}, {"no result": True}
 BLIND: tuple[dict | None, ...] = ({"quota_used": None}, None, {}, NO_RESULT)
 
@@ -246,12 +246,23 @@ def check_screen_guard(result: Result) -> None:
     result.scenarios += 1
 
 
+def last_job(seed: int) -> tuple[str, int]:
+    world = calm_world(seed, False)
+    run_act(world, FakeServer(world))
+    rows = map(json.loads, world.files[world.places.ledger].splitlines())
+    begun = [row for row in rows if row["started_utc"] is not None]
+    last = max(begun, key=lambda row: row["started_utc"])["job"]
+    alone = all(row["job"] == last or row["quota_used"] is None for row in begun)
+    names = [config["job_name"] for config in world.truth.launches]
+    return "" if alone else last, len(names) - names.index(last)
+
+
 def check_screen_waits(result: Result) -> None:
-    plain = calm_world(result.seed * SEED_STEP, False)
-    run_act(plain, FakeServer(plain))
-    last = plain.truth.launches[-1]["job_name"]
+    seeds = [result.seed * SEED_STEP + turn for turn in range(WORLDS)]
+    found = [(seed, *last_job(seed)) for seed in seeds]
+    seed, last, late = next(world for world in found if world[1])
     for name in (last, ""):
-        world, real = calm_world(result.seed * SEED_STEP, False), World.result
+        world, real = calm_world(seed, False), World.result
 
         def lost(self: World, trial: Any, real: Any = real, name: str = name) -> dict:
             found = real(self, trial)
@@ -266,10 +277,12 @@ def check_screen_waits(result: Result) -> None:
         told = [line for line in lines if WEEKLY in line]
         end = lines.index("the screen is complete") if "the screen is complete" in lines else 0
         starts = len(world.truth.launches)
-        old = [f"{OLD_VALUE}, 10%"] * (0 if name else starts - 1)
-        good = code == screen.DONE and told[: len(old)] == old and len(told) == len(old) + 1
+        waits = late if name else starts
+        old = told[: waits - 1]
+        good = code == screen.DONE and len(told) == waits
+        good = good and all(line.startswith(OLD_VALUE) for line in old)
         good = good and lines[end - 1].startswith(OLD_VALUE if name else NO_VALUE)
-        result.require("quota.screen", "each_blind_wait_is_told", good, (name, starts, told))
+        result.require("quota.screen", "each_blind_wait_is_told", good, (name, starts, late, told))
         result.scenarios += 1
 
 
@@ -320,7 +333,7 @@ def quota_cases(result: Result) -> None:
     )
     for bug, check, wanted in bugs:
         planted = Result(result.seed)
-        with patched(bug), contextlib.suppress(AssertionError, IndexError):
+        with patched(bug), contextlib.suppress(AssertionError, IndexError, KeyError):
             check(planted)
         seen = {violation.invariant for violation in planted.violations}
         result.require("quota.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen))

@@ -99,6 +99,18 @@ Compare `lost_candidate_sha256` and `rescue_candidate_sha256` with the correspon
 These digests cover each candidate’s file map. The saved prompts alone cannot establish which files were graded.
 The check cannot distinguish swapped arguments if both candidates have the same author. Keep the original grade records.
 
+A different note and a matching saved prompt can pass both checks. Record the SHA-256 of the original author answer at capture time.
+Keep that digest with the run record, separate from the files you replay. Supply it in `AUTHOR_SHA256` when you check the run.
+
+```sh
+python3 -m repo_suites.rescue "$task" matched --author author.json \
+  --verify-prompts lost.txt rescue.txt --verify-candidates lost.json rescue.json \
+  --expect-author-sha256 "$AUTHOR_SHA256"
+```
+
+The digest covers every byte of the UTF-8 answer, including whitespace. A mismatch exits 2.
+`author_answer_verified` is true only when a supplied digest matches. It cannot tell you who wrote the answer.
+
 Now assemble two or more independent pairs using the same task and assignment. Keep each receiver's code fixed.
 The swap command runs every combination in the same offline Docker grader. Try the two built-in reference pairs first.
 

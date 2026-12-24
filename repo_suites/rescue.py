@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections.abc import Sequence
 from hashlib import sha256
 from pathlib import Path
@@ -186,6 +187,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="with matched, compare saved UTF-8 prompts byte for byte, including trailing newlines")
     parser.add_argument("--verify-candidates", type=Path, nargs=2, metavar=("LOST_JSON", "RESCUE_JSON"),
                         help="with matched, check that both assembled candidates use the supplied author file")
+    parser.add_argument("--expect-author-sha256", metavar="HEX", action="append",
+                        help="with matched, require an independently recorded SHA-256 of the exact author answer bytes")
     parser.add_argument("--author", type=Path, help="same author answer for team, rescue and assembling lost")
     parser.add_argument("--answer", type=Path, help="validate the arm's JSON answer and print the resulting candidate")
     parser.add_argument("--legacy-note", action="store_true",
@@ -196,16 +199,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.arm == "matched":
             if args.author is None or args.answer is not None:
                 parser.error("matched requires --author and takes no --answer")
-            author = unpack(_read(args.author), paths(c)[:1], "author", legacy_note=args.legacy_note)
+            anchor = args.expect_author_sha256
+            if anchor is not None and (len(anchor) != 1 or not re.fullmatch("[0-9a-fA-F]{64}", anchor[0])):
+                parser.error("--expect-author-sha256 requires exactly one digest of 64 hexadecimal digits")
+            raw = _read(args.author)
+            digest = sha256(raw.encode("utf-8")).hexdigest()
+            if anchor is not None and digest != anchor[0].lower():
+                parser.error("author answer bytes do not match --expect-author-sha256")
+            author = unpack(raw, paths(c)[:1], "author", legacy_note=args.legacy_note)
             receipt = matched(c, author, args.verify_prompts, args.verify_candidates, legacy_note=args.legacy_note)
+            receipt.update(author_answer_sha256=digest, author_answer_verified=anchor is not None)
             print(json.dumps(receipt, sort_keys=True))
         else:
+            if args.expect_author_sha256 is not None:
+                parser.error("--expect-author-sha256 requires matched")
             if args.verify_prompts is not None:
                 parser.error("--verify-prompts requires matched")
             if args.verify_candidates is not None:
                 parser.error("--verify-candidates requires matched")
             print(_output(c, args.arm, args.author, args.answer, legacy_note=args.legacy_note), end="")
-    except (OSError, ValueError) as exc:
+    except (OSError, UnicodeError):
+        parser.error("expected readable UTF-8 input files")
+    except ValueError as exc:
         parser.error(str(exc))
     return 0
 

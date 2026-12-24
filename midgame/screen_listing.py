@@ -8,7 +8,14 @@ from midgame.runs import ROW_KEYS, TASKS_MAX, WAVE_SIZE, Job, dig, moment, next_
 from midgame.screen_images import MAP_KEYS, ImageMap, empty_state, map_problem, state_problem
 from midgame.screen_rows import table
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import SIGN_KEY, changed_sign_problem, sign_problem
+from midgame.screen_sign import (
+    COUNT_KEY,
+    SIGN_KEY,
+    changed_count_problem,
+    changed_sign_problem,
+    count_problem,
+    sign_problem,
+)
 
 DONE, SETUP, DISK, MEMORY, BUSY, QUOTA = 0, 2, 3, 4, 5, 6
 NO_START, NO_GRADE, STOPPED, SERVER, DISK_WATCH = 7, 8, 9, 10, 11
@@ -34,13 +41,23 @@ class Listing:
     tasks: tuple[str, ...]
     named: ImageMap
     sign: str | None
+    real: bool = False
+
+    @property
+    def is_strict(self) -> bool:
+        return self.sign is not None or self.real
 
     @property
     def is_plain(self) -> bool:
-        return self.named is None and self.sign is None
+        return self.named is None and not self.is_strict
+
+    @property
+    def empty(self) -> dict[str, Any]:
+        return empty_state(self.tasks, self.named, self.sign, self.real)
 
     def state_problem(self, state: Any) -> str:
-        return changed_sign_problem(state, self.sign) or state_problem(state, self.named)
+        problem = changed_sign_problem(state, self.sign) or changed_count_problem(state, self.real)
+        return problem or state_problem(state, self.named)
 
 
 def read_listing(server: Server, places: Places) -> Listing:
@@ -61,11 +78,13 @@ def read_listing(server: Server, places: Places) -> Listing:
             SETUP, f"{places.allowlist} has a task name that is repeated, too long or not plain"
         )
     problem = sign_problem(listing[SIGN_KEY]) if SIGN_KEY in listing else ""
+    problem = problem or count_problem(listing)
     if not problem and "base_images" in listing:
         problem = map_problem(listing["base_images"], tuple(tasks))
     if problem:
         raise Halt(SETUP, f"{places.allowlist}: {problem}")
-    return Listing(tuple(tasks), listing.get("base_images"), listing.get(SIGN_KEY))
+    named, sign = listing.get("base_images"), listing.get(SIGN_KEY)
+    return Listing(tuple(tasks), named, sign, listing.get(COUNT_KEY, False))
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
@@ -186,9 +205,8 @@ def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> s
 
 
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
-    signed = listing.sign is not None
-    empty = empty_state(listing.tasks, listing.named, listing.sign)
-    bound = {SIGN_KEY} | (set() if listing.named is None else MAP_KEYS)
+    signed, empty = listing.is_strict, listing.empty
+    bound = {SIGN_KEY, COUNT_KEY} | (set() if listing.named is None else MAP_KEYS)
     if (
         not isinstance(state, dict)
         or (set(state) ^ set(empty)) - bound
@@ -221,26 +239,28 @@ def saved_state(server: Server, places: Places, listing: Listing) -> Any:
         state = parse_safely(server.read(places.state))
     except ServerError:
         return None
-    return state if dig(state, SIGN_KEY) is not None else None
+    known = dig(state, SIGN_KEY) is not None or dig(state, COUNT_KEY) is not None
+    return state if known else None
 
 
 def signed_pair(
     places: Places, listing: Listing, state_text: str | None, ledger_text: str | None
 ) -> tuple[Any, list[dict]]:
-    assert listing.sign is not None
+    assert listing.is_strict
     rows = parse_rows(places, ledger_text, listing.tasks)
     if state_text is not None:
         state = parse_safely(state_text)
         check_state(places, listing, state, rows)
         return state, rows
-    problem = orphan_problem(places, rows)
+    problem = orphan_problem(places, listing, rows)
     if problem:
         raise Halt(SETUP, problem)
     return None, rows
 
 
-def orphan_problem(places: Places, rows: list[dict]) -> str:
-    text = f"{places.ledger} has rows, but no {places.state} shows their {SIGN_KEY}"
+def orphan_problem(places: Places, listing: Listing, rows: list[dict]) -> str:
+    key = COUNT_KEY if listing.sign is None else SIGN_KEY
+    text = f"{places.ledger} has rows, but no {places.state} shows their {key}"
     return f"{DIFFERENCE}: {text}. {AGAIN}" if rows else ""
 
 
@@ -259,7 +279,7 @@ def settled_pair(server: Server, places: Places, listing: Listing) -> tuple[Any,
 
 def summary(server: Server, places: Places) -> None:
     listing = read_listing(server, places)
-    if listing.sign is not None:
+    if listing.is_strict:
         _, rows = settled_pair(server, places, listing)
     else:
         state = saved_state(server, places, listing)
@@ -267,4 +287,4 @@ def summary(server: Server, places: Places) -> None:
         if problem:
             raise Halt(SETUP, problem)
         rows = read_ledger(server, places, listing.tasks)
-    print(table(listing.tasks, rows, listing.sign))
+    print(table(listing.tasks, rows, listing.sign, listing.real))

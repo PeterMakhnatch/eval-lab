@@ -59,15 +59,27 @@ def screen_reason(result: Any, disk: bool, started: bool) -> str | None:
     return NOT_STARTED if reason is None and not started else reason
 
 
+def count_commands(result: Any, record: Any, real: bool) -> int | float | None:
+    steps = dig(record, "steps")
+    if not isinstance(steps, list):
+        return None if real else number(dig(result, "agent_result", "metadata", "calls"))
+    return sum(bool(text_of(dig(step, "command"))) for step in steps) if real else len(steps)
+
+
 def make_row(
-    job: Job, task: str, trial: str | None, result: Any, record: Any, disk: bool, started: bool
+    job: Job,
+    task: str,
+    trial: str | None,
+    result: Any,
+    record: Any,
+    disk: bool,
+    started: bool,
+    real: bool = False,
 ) -> dict:
     assert task in job.tasks
     when = moment(dig(result, "started_at"))
     reason = screen_reason(result, disk, started)
     failed = dig(result, "exception_info") is not None
-    steps = dig(record, "steps")
-    calls = number(dig(result, "agent_result", "metadata", "calls"))
     row = {
         "wave": job.wave,
         "task": task,
@@ -79,7 +91,7 @@ def make_row(
         "reward": number(dig(result, "verifier_result", "rewards", "reward")),
         "outcome": text_of(dig(result, "agent_result", "metadata", "outcome"))
         or text_of(dig(record, "outcome")),
-        "commands": len(steps) if isinstance(steps, list) else calls,
+        "commands": count_commands(result, record, real),
         "input_tokens": number(dig(result, "agent_result", "n_input_tokens")),
         "cache_tokens": number(dig(result, "agent_result", "n_cache_tokens")),
         "output_tokens": number(dig(result, "agent_result", "n_output_tokens")),
@@ -125,7 +137,9 @@ def read_logs(server: Server, place: str, sign: str | None) -> dict[str, str | N
     return logs
 
 
-def harvest(server: Server, places: Places, job: Job, sign: str | None) -> list[dict]:
+def harvest(
+    server: Server, places: Places, job: Job, sign: str | None, real: bool = False
+) -> list[dict]:
     found: dict[str, list[dict]] = {task: [] for task in job.tasks}
     for trial in server.folders(f"{places.jobs}/{job.name}"):
         task = task_of(trial, job.tasks)
@@ -137,7 +151,7 @@ def harvest(server: Server, places: Places, job: Job, sign: str | None) -> list[
         notes = server.read(f"{place}/agent/midgame-record.json")
         logs = read_logs(server, place, sign)
         disk, started = has_disk_sign(notes, *logs.values()), has_sign(logs[OUTPUT_LOG], sign)
-        row = make_row(job, task, trial, parse(text), parse(notes), disk, started)
+        row = make_row(job, task, trial, parse(text), parse(notes), disk, started, real)
         found[task].append(row)
     rows = []
     for task, mine in found.items():
@@ -158,7 +172,7 @@ def silent_runs(rows: list[dict]) -> int:
     return sum(row["unmeasured_reason"] == NOT_STARTED for row in rows)
 
 
-def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None) -> str:
+def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None, real: bool = False) -> str:
     verdicts = [judge(task, rows) for task in tasks]
     lines = [f"{'task':32} graded passes median_commands runs_with_{LONG_COMMANDS}+ verdict"]
     for item in verdicts:
@@ -174,6 +188,8 @@ def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None) -> str:
     )
     if sign is not None:
         lines.append(f"runs whose verifier did not start: {silent_runs(rows)} of {len(rows)}")
+    if real:
+        lines.append("commands: only the replies with a command that ran")
     if next_job(tasks, rows) is None:
         lines.append(
             f"FINAL VERDICT: {'go' if in_band >= IN_BAND_GO else 'stop'} ({in_band} tasks in band)"

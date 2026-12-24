@@ -449,6 +449,11 @@
    "seed": 1,
    "invariant": "a_lost_run_is_no_failure",
    "found_with": "defect search: the hand table counted a timeout and a full disk as a failed run and left out a run without a result"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_run_has_its_count",
+   "found_with": "defect search: a reply without a command counted for the limit of 6 commands"
   }
  ],
  "statistics": {

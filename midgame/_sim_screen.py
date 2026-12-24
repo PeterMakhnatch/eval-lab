@@ -340,8 +340,8 @@ def check_ledger(world: World, before: str, after: str) -> None:
         if row["graded"]:
             world.sure(row["reward"] == float(trial.passed), "row['reward'] == float(trial.passed)")
             world.sure(
-                row["commands"] == trial.steps + (trial.fault == "no_record"),
-                "row['commands'] == trial.steps + (trial.fault == 'no_record')",
+                row["commands"] == world.count_of(trial),
+                "row['commands'] == world.count_of(trial)",
             )
             world.sure(row["quota_used"] == trial.quota, "row['quota_used'] == trial.quota")
             world.sure(

@@ -4,7 +4,7 @@ from pathlib import Path
 from midgame.runs import check_rows, parse, read_screen
 from midgame.screen_listing import Halt, read_listing, settled_pair
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import SIGN_KEY
+from midgame.screen_sign import is_strict
 
 STATE_FILE = "state.json"
 
@@ -24,8 +24,7 @@ class LedgerPlaces(Places):
 
 def read_screen_files(allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
     listed = allowlist.read_text(encoding="utf-8")
-    listing = parse(listed)
-    if not isinstance(listing, dict) or SIGN_KEY not in listing:
+    if not is_strict(parse(listed)):
         return read_screen(listed, ledger.read_text(encoding="utf-8"))
     if not ledger.exists():
         raise FileNotFoundError(f"{ledger} does not exist")

@@ -22,6 +22,7 @@ from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
 from midgame._sim_screen_bugs import measure_screen
+from midgame._sim_screen_count import count_cases, counts_world
 from midgame._sim_screen_dry import dry_world
 from midgame._sim_screen_files import files_world
 from midgame._sim_screen_ids import id_world
@@ -61,6 +62,7 @@ WORLDS = (
     quota_world,
     busy_world,
     table_world,
+    counts_world,
     spread_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -185,6 +187,7 @@ def run_case() -> Result:
         quota_cases,
         busy_cases,
         table_cases,
+        count_cases,
         spread_cases,
     ):
         try:

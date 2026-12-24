@@ -20,7 +20,6 @@ from midgame.screen_images import (
     MAP_HELP,
     ImageMap,
     base_image,
-    empty_state,
     left_reason,
     names_image,
 )
@@ -57,7 +56,7 @@ from midgame.screen_rows import (
     table,
 )
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import SIGN_HELP
+from midgame.screen_sign import COUNT_HELP, SIGN_HELP
 
 DISK_WATCH_MIN_MB = 5 * 1024
 DISK_NOTE_STEP_MB = 512
@@ -79,6 +78,7 @@ class Screen:
         self.tasks: tuple[str, ...] = ()
         self.named: ImageMap = None
         self.sign: str | None = None
+        self.real, self.strict = False, False
         self.rows: list[dict] = []
         self.state: dict = {}
         self.fresh, self.saved = False, False
@@ -91,8 +91,8 @@ class Screen:
     def load(self) -> None:
         listing = read_listing(self.server, self.places)
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
-        empty = empty_state(self.tasks, self.named, self.sign)
-        if self.sign is not None:
+        self.real, self.strict, empty = listing.real, listing.is_strict, listing.empty
+        if self.strict:
             state, self.rows = settled_pair(self.server, self.places, listing)
             self.state, self.saved = empty if state is None else state, state is not None
             return
@@ -395,11 +395,11 @@ class Screen:
         self.launch(job)
         self.wait_end(job)
         self.watch_ids(job)
-        rows = harvest(self.server, self.places, job, self.sign)
+        rows = harvest(self.server, self.places, job, self.sign, self.real)
         if all(row["trial"] is None for row in rows) and not self.state["current"]["timed_out"]:
             self.count_failed_start(job)
             return []
-        if self.sign is not None:
+        if self.strict:
             self.state["current"] |= {DIGEST_KEY: rows_digest(rows), PENDING_KEY: rows}
             self.save()
         return rows
@@ -500,7 +500,9 @@ class Screen:
         for task, reason in self.state["cleaned"].items() if self.named is not None else ():
             if isinstance(reason, str):
                 self.server.say(f"IMAGE LEFT: {self.image(task)} {reason}")
-        self.server.say("the screen is complete\n" + table(self.tasks, self.rows, self.sign))
+        self.server.say(
+            "the screen is complete\n" + table(self.tasks, self.rows, self.sign, self.real)
+        )
         return DONE
 
     def run(self) -> int:
@@ -569,7 +571,9 @@ def act(
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m midgame.screen", epilog=f"{MAP_HELP} {SIGN_HELP}", allow_abbrev=False
+        prog="python -m midgame.screen",
+        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP}",
+        allow_abbrev=False,
     )
     parser.add_argument("command", nargs="?", choices=("run", "summary"))
     parser.add_argument("--dry-run", action="store_true")

@@ -2,6 +2,7 @@ import json
 import random
 import tomllib
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -125,6 +126,10 @@ class Truth:
     counts: Counter = field(default_factory=Counter)
 
 
+def plain_count(trial: Trial) -> int:
+    return trial.steps + (trial.fault == "no_record")
+
+
 class World:
     def __init__(self, seed: int, mapped: bool | None = None, signed: bool | None = False):
         self.rng = random.Random(seed)
@@ -136,6 +141,7 @@ class World:
         self.processes: dict[str, Process] = {}
         self.others: dict[str, datetime] = {}
         self.truth = Truth()
+        self.count_of: Callable[[Trial], int] = plain_count
         self.counted: tuple[str | None, dict[str, tuple[str, int]]] = (None, {})
         self.calm = False
         self.stop_at: datetime | None = None

@@ -482,3 +482,28 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
   - The results note will say that I chose this analysis after partial results of batch A and before an export of a batch. This
     follows the promise of Dec 23 at 10:40 PM ET. I will mark each further analysis that I choose after results as such, and I
     will say which results were available when I chose it.
+- The rule for a second call to a supervisor, read on Dec 24, 2026 at 4:37 AM ET. Batch A still runs: the progress script showed 309
+  runs with a reward, of 400 planned runs. No export of a batch exists, and no Claude supervisor was asked. Astra gave its 20
+  answers with 1 call each (note of Dec 23 at 9:59 PM ET).
+  - The frozen text says: "An answer from another model than the one asked, or an answer without a move, is unmeasured and is
+    asked again once."
+  - The tool (`midgame/supervise.py`) makes a second call after a `JudgeError` or an `OSError` in `ask`. This includes a failed
+    call, no answer in 900 s, invalid JSON from the command, and an error report. It also includes a usage report that names no
+    model or points to another model by the rule of Dec 23 at 11:16 PM ET.
+  - The tool looks for JSON objects in the answer. It rejects the answer if it finds another opening brace after 1,000 attempts
+    to read an object. It requires exactly 1 object with a `choice` key. The choice must be 1 of the 3 moves. Each of the 3
+    percentages must be a number from 0 to 100. The tool rejects an extra or repeated key, a nested value, or a reason that is
+    not text. The reason can be absent.
+  - Decision, fixed now: I extend the frozen rule to each rejection above. The test uses the valid answer that the tool saves.
+    For each supervisor entry and moment, the tool counts at most 2 attempts in the same output folder. It counts each attempt
+    before the call starts. If no valid answer remains after 2 attempts, the answer is unmeasured.
+  - A second call can change a pick whenever the first reply names 1 valid move that the tool rejects. This includes a bad
+    percentage, another form, the limit of 1,000 attempts to read objects, and several objects with `choice` but only 1 valid
+    move. The same move can also occur more than 1 time. Invalid JSON, a failed command, an error report or missing model
+    information can hide 1 valid move. The tool does not save a rejected reply as an answer file. The saved answers alone cannot
+    give the result under a rule that keeps the first move.
+  - I will keep the standard error output of each Claude supervisor command. For each entry, I will report the number of second
+    attempts and each recorded reason for the first rejection. I will mark each reason as covered by the frozen text, added by
+    this decision, or unknown. I will report each missing reason.
+  - I made this decision after I saw partial results of batch A and before I asked any Claude supervisor. For the entry with
+    base rates, the tool makes no call when the rates are unmeasured.

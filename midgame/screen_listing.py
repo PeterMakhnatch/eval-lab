@@ -330,9 +330,12 @@ def settled_pair(server: Server, places: Places, listing: Listing) -> tuple[Any,
     raise Halt(BUSY, f"a screen changes {places.state} now, run the command again")
 
 
+def for_reading(listing: Listing) -> Listing:
+    return replace(listing, reads_hours=listing.hours is None)
+
+
 def summary(server: Server, places: Places) -> None:
-    listing = read_listing(server, places)
-    listing = replace(listing, reads_hours=listing.hours is None)
+    listing = for_reading(read_listing(server, places))
     if listing.is_strict:
         state, rows = settled_pair(server, places, listing)
     else:

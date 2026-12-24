@@ -3,19 +3,23 @@ import io
 import json
 import random
 import re
+import tempfile
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from midgame import screen, screen_listing, screen_sign
+from midgame import screen, screen_files, screen_listing, screen_sign
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import FakeServer
+from midgame._sim_screen_files import chosen_tasks, counted_band, files_of, put, says_band, verdict
 from midgame._sim_screen_ids import DyingServer, run_act
 from midgame._sim_screen_images import refused
 from midgame._sim_screen_sign import EVERY, RUNS, summary_of, wide_world
-from midgame._sim_screen_world import SIGN, World
+from midgame._sim_screen_world import SIGN, Trial, World
 from midgame.screen_server import Places
 
+SIGN_KEY, REAL_KEY = "verifier_start_sign", "count_real_commands"
 KEY, OPTION = "job_limit_hours", "--job-hours"
 CHANGED = f"{KEY} is not the value that this screen started with"
 BAD_VALUES = (None, 0, -1, 25, 1000, True, 3.0, "3", [])
@@ -162,11 +166,46 @@ def check_option(result: Result) -> None:
     result.require("screen.hours", "2_equal_limits_are_1_limit", good)
 
 
+def count_of_no_command(_trial: Trial) -> int:
+    return 0
+
+
+def check_finished(result: Result) -> None:
+    keys: tuple[dict[str, Any], ...] = (
+        {},
+        {"agent_settings": {"strip_tags": True}},
+        {"count_real_commands": True},
+        {SIGN_KEY: SIGN},
+    )
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        for given in keys:
+            world = wide_world(result, SIGN_KEY in given, 5)
+            world.sign = given.get(SIGN_KEY)
+            world.agent, world.hours = given.get("agent_settings", {}), 6
+            world.count_of = count_of_no_command if REAL_KEY in given else world.count_of
+            world.write_allowlist(**given)
+            world.places = replace(world.places, job_hours=6)
+            code, _ = run_act(world, FakeServer(world))
+            files = files_of(world)
+            band = counted_band([json.loads(line) for line in (files["ledger"] or "").splitlines()])
+            for hours, good_band in ((None, True), (6, True), (7, not given)):
+                listing = json.loads(files["allowlist"] or "") | ({KEY: hours} if hours else {})
+                home = Path(raw).resolve() / f"{len(given)}{[*given][:1]}{hours}"
+                folder = put(home, files | {"allowlist": json.dumps(listing)})
+                found, told = chosen_tasks(folder)
+                case = (given, hours, code, len(found), band, told)
+                read = says_band(folder, band) and told == "" and (len(found) == band or band < 5)
+                good = read if good_band else CHANGED in told and CHANGED in verdict(folder)[1]
+                result.require("screen.hours", "the_readers_take_the_saved_limit", good, case)
+                result.scenarios += 1
+
+
 def hours_world(result: Result) -> None:
     check_command(result)
     check_option(result)
     check_limits(result)
     check_refusals(result)
+    check_finished(result)
 
 
 def drops_the_option(home: str, allowlist: str, **_: object) -> Places:
@@ -181,10 +220,14 @@ def hours_cases(result: Result) -> None:
         ((screen_sign, "HOURS_MAX", 23), "the_screen_ends"),
         ((screen, "Places", drops_the_option), "the_option_gives_the_limit"),
         ((screen_listing, "option_problem", lambda *_: ""), "2_limits_are_refused"),
+        (
+            (screen_files, "for_reading", lambda listing: listing),
+            "the_readers_take_the_saved_limit",
+        ),
     )
     for bug, wanted in bugs:
         planted, seen = Result(result.seed), set()
-        for check in (check_limits, check_refusals, check_command, check_option):
+        for check in (check_limits, check_refusals, check_command, check_option, check_finished):
             try:
                 with patched(bug):
                     check(planted)

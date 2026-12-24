@@ -310,6 +310,29 @@ class LimitTest(Test):
         self.state.write_text(kept)
         self.table.write_text(text)
 
+    def check_void(self) -> None:
+        sure, kept, text = self.world.sure, self.state.read_text(), self.table.read_text()
+        sizes, stay = Path(self.world.places.sizes), json.loads(kept)["accepted"]
+        measured, size = sizes.read_text(), len(json.loads(text))
+        assert self.world.limit_mb == 300
+        for limit in LIMITS[1:]:
+            with hidden_batches(self.lab.home):
+                self.state.write_text(json.dumps(json.loads(kept) | {"accepted": stay or size - 1}))
+                code, told, saved = self.accept(limit)
+                state = json.loads(self.state.read_text())
+                good = (code, saved, state["accepted"]) == (0, limit, 0) and "it is void" in told
+                sure("a_new_limit_voids_the_smaller_number", good, (limit, state["accepted"], told))
+                code, told, _ = self.accept(None, whole=True)
+                good = code == (runner.TASK_LEFT if stay else screen.SETUP)
+                sure("the_runner_asks_again", good, (limit, stay, code, told[-300:]))
+                code, told, _ = self.accept(None, fewer=True)
+                state = json.loads(self.state.read_text())
+                good = (code, state["accepted"]) == (0, stay or size)
+                sure("the_new_answer_is_taken", good, (limit, stay, code, told[-300:]))
+            self.state.write_text(kept)
+            self.table.write_text(text)
+            sizes.write_text(measured)
+
     def check_early_refusals(self) -> None:
         lab, before = self.lab, self.files()
         allowlist, harbor = lab.experiment / "allowlist.json", Path(self.world.places.harbor)
@@ -356,6 +379,8 @@ def limit_test(result: Result, name: str) -> None:
         test.check_gates()
         test.check_before_batch()
         test.check_stale_table()
+        if name == "fewer":
+            test.check_void()
         test.check_handoff()
         test.check_lost_sizes()
         test.check_unstarted()
@@ -364,6 +389,14 @@ def limit_test(result: Result, name: str) -> None:
 
 def no_guard(self: runner.Runner, _fewer: bool, _limit: int | None) -> int:
     return self.state["state_mb_max"]
+
+
+def keeps_the_number(self: runner.Runner, _before: int, limit_mb: int) -> None:
+    self.state["state_mb_max"] = limit_mb
+
+
+def keeps_the_table(self: runner.Runner, before: int, limit_mb: int) -> None:
+    self.state |= {"state_mb_max": limit_mb} | ({} if limit_mb == before else {"accepted": 0})
 
 
 def old_gates_limit(desk: Desk, given: int | None) -> int:
@@ -406,12 +439,17 @@ def limit_cases(result: Result) -> None:
         (runner.Runner, "check_stop", lambda _: None, stop),
         (runner, "act", ends_with_2, "the_told_way_gives_the_record"),
     )
-    for target, name, bug, wanted in bugs:
+    voids = "a_new_limit_voids_the_smaller_number"
+    others = (
+        (runner.Runner, "change_limit", keeps_the_number, voids),
+        (runner.Runner, "change_limit", keeps_the_table, "the_new_answer_is_taken"),
+    )
+    for target, name, bug, wanted in (*bugs, *others):
         planted = Result(result.seed)
         with (
             patched((target, name, bug)),
             contextlib.suppress(OSError, ValueError, KeyError, AssertionError),
         ):
-            limit_test(planted, "size_kept")
+            limit_test(planted, "fewer" if (target, name, bug, wanted) in others else "size_kept")
         seen = {violation.invariant for violation in planted.violations}
         result.require("runner.planted", "a_free_limit_is_caught", wanted in seen, (wanted, seen))

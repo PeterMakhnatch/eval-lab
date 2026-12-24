@@ -76,12 +76,22 @@ class Runner(Jobs):
             if spare:
                 raise Stop(TASK_LEFT, f"--fewer: replace first, in band are left: {spare}")
             self.state["accepted"] = len(chosen["tasks"]) - len(leaves)
-        self.state["state_mb_max"] = limit_mb or before
+        self.change_limit(before, limit_mb or before)
         self.save()
-        if limit_mb not in (None, before):
-            self.server.say(f"size limit: changed from {before} MB to {limit_mb} MB")
         for line in [*limit_lines(self.state), *settings_lines(settings)]:
             self.server.say(line)
+
+    def change_limit(self, before: int, limit_mb: int) -> None:
+        self.state["state_mb_max"] = limit_mb
+        if limit_mb == before:
+            return
+        self.server.say(f"size limit: changed from {before} MB to {limit_mb} MB")
+        (self.desk.work / "gates.json").unlink(missing_ok=True)
+        if self.state["accepted"]:
+            self.state["accepted"] = 0
+            self.server.say(
+                "the accepted smaller number of tasks was for the old limit: it is void"
+            )
 
     def check_limit(self, fewer: bool, limit_mb: int | None) -> int:
         known = self.server.exists(self.places.state)

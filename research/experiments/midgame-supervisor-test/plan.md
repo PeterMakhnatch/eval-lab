@@ -335,3 +335,29 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     are equal, the correlation is not defined, and I report that. A task whose moments come only from passing runs, or only from
     failing runs, has no comparison inside the task, and I name it. The numbers show an association only.
   - Each other look at the data will be marked as chosen after the results.
+- 5 clarifications, written on Dec 23, 2026 at 11:16 PM ET, while batch A runs (82 of 400 runs graded) and before an export of a batch exists.
+  - A read-only review of the steps of the last day (Astra) asked for them. They fix words and reports; no code of the verdict changes.
+  - The frozen reading has 4 tasks. The frozen text says that a task that fails a gate leaves and that the next task in band takes
+    its place. No task in band is left. So under the frozen reading the design of 5 tasks cannot be completed: `code-from-image`
+    leaves, and 4 tasks with 16 moments stay. The note "Size gate, second change of the frozen text" fixed the computation (the 4
+    moments stay open in criterion 3). This note fixes the words of its result. A computed "stop" is reported as "stop, on 4 of 5
+    tasks". A computed "go" is reported as "none: the frozen design of 5 tasks was not completed (the computation on 4 tasks says
+    go)", and it permits nothing. A computed "none" stays "none".
+  - The copy for the frozen reading (`as_frozen_copy.py`, my script) reads the size of a state from the text of the gate, in whole
+    MB (1 MB is 1,000,000 bytes). The gate itself compares bytes. A state above 300.0 MB that the text rounds to 300 (up to
+    300.5 MB) would be read wrongly by the copy. The gate file has the largest state of each of the 5 tasks: `code-from-image` 401 MB,
+    `bn-fit-modify` 244 MB, and 0 MB for `tune-mjcf`, `overfull-hbox` and `query-optimize`. So the error cannot occur in this test.
+  - "The other direction" in the note "3 exploratory analyses": the function `first_choice` gives a tie to the earlier move in the
+    order KEEP, CLEAR, RESTART, as in the row "selected by batch A". My words "the move that alone can be the best" were not exact:
+    with all cells measured the function returns 1 move at each moment. A moment is a missing answer only when an unmeasured cell
+    leaves 2 or more moves possible.
+  - Criterion 4. The results note will give the cost 2 ways: with the 160 runs of `restart-check-2` and `restart-check-3` (the reading
+    of the note "2 more readings and 1 fact", which decides the criterion) and without them. The 5 lost screen runs have no token
+    count, and it cannot be recovered. The results note will give each of the 2 totals with 0 and with the highest known price for
+    each of these 5 runs; the highest known price is taken again from the runs of that total. The reading that decides is the
+    earlier note "Stop criterion 4 with runs that have no token count".
+  - The model of an answer. The supervisor code (`answered_by` in `midgame/supervise.py`) reads it from the usage report of the
+    command-line tool. 2 rules: when the report names a model that is not the asked model and not the small helper model of the
+    tool, the answer is unmeasured; when it names only the asked model and the helper, the code takes the one with more output
+    tokens, and equal counts go to the asked model. This is an inference from the usage report. I know no report of the tool that
+    names the model of the final answer directly, and the results note will say so.

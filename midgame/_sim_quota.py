@@ -5,6 +5,7 @@ import random
 import tempfile
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -21,8 +22,16 @@ from midgame.screen_server import Server
 
 NO_VALUE = "quota: no run showed a weekly value, the quota guard cannot work"
 OLD_VALUE = "quota: the newest run showed no weekly value, the guard uses the last known value"
+LOST_VALUE = (
+    "quota: a run without a readable result can be the newest, it showed no weekly value,"
+    " the guard uses the last known value"
+)
+LOST = ("missing", "broken", "undated")
+Timed = tuple[str, int, int, float | None, str]
+ORDERS = 40
 BEGIN = datetime(2026, 12, 24, 3, tzinfo=UTC)
 REAL_QUOTA, REAL_READ = screen_rows.newest_quota, screen_rows.read_quota
+REAL_JOB = screen_rows.job_readings
 REAL_DRY = screen.Screen.dry_run
 TURNS, RUNS, WORLDS = 12, 6, 10
 NOP, NO_RESULT = {"nop": True}, {"no result": True}
@@ -164,6 +173,68 @@ def check_runner_guard(result: Result) -> None:
     result.require("quota.guard", "a_run_without_a_value_is_told", good, (late, code, told))
 
 
+def put_timed(home: Path, runs: list[Timed]) -> None:
+    for number, (job, begin, end, value, kind) in enumerate(runs):
+        folder = home / "jobs" / job / f"a__{number:07d}"
+        folder.mkdir(parents=True)
+        times = {"started_at": begin, "finished_at": end}
+        when = {key: (BEGIN + timedelta(minutes=at)).isoformat() for key, at in times.items()}
+        if kind == "undated":
+            when.pop("started_at")
+        found = when | {"agent_result": {"metadata": {"quota_used": value}}}
+        text = json.dumps(found)
+        if kind != "missing":
+            (folder / "result.json").write_text(text[:40] if kind == "broken" else text)
+
+
+def told_truth(runs: list[Timed]) -> tuple[float | None, str]:
+    dated = [run for run in runs if run[4] == ""]
+    known = [run for run in dated if run[3] is not None]
+    if not known:
+        return None, NO_VALUE
+    last = max(known, key=lambda run: (run[2], run[3], run[1]))
+    text = ""
+    for job, begin, end, value, kind in runs:
+        begins = [run[1] for run in dated if run[0] == job]
+        if kind and (not begins or max(begins) >= last[1]):
+            return last[3], f"{LOST_VALUE}, {last[3]:.0%}"
+        if not kind and value is None and (end >= last[2] or begin >= last[1]):
+            text = f"{OLD_VALUE}, {last[3]:.0%}"
+    return last[3], text
+
+
+def check_order(result: Result) -> None:
+    rng = random.Random(f"midgame-quota-order/{result.seed}")
+    lost = [("st-a", 0, 5, 0.6, ""), ("pool", 9, 12, 0.7, "")]
+    cases: list[list[Timed]] = [[lost[0], ("st-b", 9, 12, 0.7, kind)] for kind in LOST]
+    cases += [[("pool", 0, 3, 0.5, kind), ("pool", 0, 3, 0.5, ""), lost[1]] for kind in LOST]
+    cases += [
+        [("st-a", 0, 10, 0.8, ""), ("st-a", 1, 5, 0.7, "")],
+        [("st-a", 3, 5, 0.7, ""), ("st-a", 3, 4, None, "")],
+        [("st-a", 0, 5, 0.6, ""), ("st-b", 9, 12, 0.0, "")],
+    ]
+    for _ in range(ORDERS):
+        runs: list[Timed] = []
+        for place, job in enumerate(rng.sample(("st-a", "st-b", "pool", "x"), 3)):
+            for _ in range(rng.randrange(4)):
+                begin = place * 4 + rng.randrange(6)
+                value = rng.choice((None, 0.0, 0.3, 0.77, 0.79))
+                kind = rng.choice(("", "", "", "", "", *LOST))
+                runs.append((job, begin, begin + rng.randrange(6), value, kind))
+        cases.append(runs)
+    for runs in cases:
+        with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+            put_timed(Path(raw), runs)
+            code, told = guard(raw, [], [])
+        value, text = told_truth(runs)
+        case = (runs, code, told, value, text)
+        good = code == (runner_jobs.QUOTA if (value or 0) >= 0.78 else 0)
+        result.require("quota.order", "the_last_end_counts", good, case)
+        good = told == ([text] if text else [])
+        result.require("quota.order", "each_doubt_is_told", good, case)
+        result.scenarios += 1
+
+
 def check_wait(result: Result) -> None:
     rng = random.Random(f"midgame-quota-wait/{result.seed}")
     kinds = (*BLIND, NOP, {"quota_used": 0.0}, {"quota_used": 0.5})
@@ -281,7 +352,7 @@ def check_screen_waits(result: Result) -> None:
         old = told[: waits - 1]
         good = code == screen.DONE and len(told) == waits
         good = good and all(line.startswith(OLD_VALUE) for line in old)
-        good = good and lines[end - 1].startswith(OLD_VALUE if name else NO_VALUE)
+        good = good and lines[end - 1].startswith(OLD_VALUE)
         result.require("quota.screen", "each_blind_wait_is_told", good, (name, starts, late, told))
         result.scenarios += 1
 
@@ -290,6 +361,7 @@ def quota_world(result: Result) -> None:
     check_chat(result)
     check_runner_guard(result)
     check_wait(result)
+    check_order(result)
     check_last_job(result)
     check_screen_guard(result)
     check_screen_waits(result)
@@ -301,8 +373,16 @@ def forgets(event: dict, _before: float | None) -> float:
 
 
 def needs_a_null(rows: list, since: Any) -> Any:
-    seen = [reading for reading in rows if reading[1] is not None]
+    seen = [reading for reading in rows if reading.value is not None]
     return REAL_QUOTA(seen, since) if seen else screen_rows.Quota(None, "")
+
+
+def skips_the_lost(server: Any, places: Any, job: str) -> Any:
+    return [reading for reading in REAL_JOB(server, places, job) if reading.whole]
+
+
+def by_the_start(readings: list, since: Any) -> Any:
+    return REAL_QUOTA([replace(reading, end=reading.begin) for reading in readings], since)
 
 
 def always_known(server: Any, places: Any, since: Any) -> Any:
@@ -315,7 +395,6 @@ def ends_with_2(self: Any) -> int:
 
 def quota_cases(result: Result) -> None:
     waits, screens, dry = check_wait, check_screen_waits, check_screen_guard
-    known = screen_rows.Quota(0.1, "")
     bugs = (
         ((chat, "weekly_use", forgets), check_chat, "the_last_known_value_stays"),
         ((screen_rows, "newest_quota", needs_a_null), quota_world, "no_value_is_its_own_state"),
@@ -327,7 +406,10 @@ def quota_cases(result: Result) -> None:
             waits,
             "a_lost_value_is_told_in_the_wait",
         ),
-        ((screen, "rows_quota", lambda *_: known), screens, "each_blind_wait_is_told"),
+        ((screen.Screen, "last_blind", lambda _: ""), screens, "each_blind_wait_is_told"),
+        ((screen_rows, "job_readings", skips_the_lost), check_order, "each_doubt_is_told"),
+        ((screen_rows, "newest_quota", by_the_start), check_order, "the_last_end_counts"),
+        ((screen_rows, "newest_quota", by_the_start), check_order, "each_doubt_is_told"),
         ((screen.Screen, "dry_run", ends_with_2), dry, "a_known_value_needs_no_word"),
         ((screen.Screen, "dry_run", ends_with_2), dry, "a_run_without_a_value_is_told"),
     )

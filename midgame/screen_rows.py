@@ -1,7 +1,7 @@
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -34,7 +34,15 @@ TRIAL_NAME = re.compile(r"(.+)__([A-Za-z0-9]{7})")
 QUOTA_MESSAGE = re.compile(r"stopped at (\d+)% of the weekly quota")
 
 
-Reading = tuple[datetime, float | None]
+LATEST = datetime.max.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class Reading:
+    begin: datetime
+    end: datetime
+    value: float | None
+    whole: bool = True
 
 
 @dataclass(frozen=True)
@@ -239,29 +247,38 @@ def asks_no_model(result: Any) -> bool:
     return dig(result, "config", "agent", "name") == "nop"
 
 
+def job_readings(server: Server, places: Places, job: str) -> list[Reading]:
+    found: list[Reading] = []
+    lost = False
+    for trial in server.folders(f"{places.jobs}/{job}"):
+        result = parse(server.read(f"{places.jobs}/{job}/{trial}/result.json"))
+        begin, end = moment(dig(result, "started_at")), moment(dig(result, "finished_at"))
+        if begin is None:
+            lost = True
+        elif not asks_no_model(result):
+            found.append(Reading(begin, max(begin, end or begin), quota_of(result)))
+    if lost:
+        begin = max((reading.begin for reading in found), default=LATEST)
+        found.append(Reading(begin, begin, None, False))
+    return found
+
+
 def read_quota(server: Server, places: Places, since: datetime | None) -> Quota:
-    readings: list[Reading] = []
-    for job in server.folders(places.jobs):
-        for trial in server.folders(f"{places.jobs}/{job}"):
-            result = parse(server.read(f"{places.jobs}/{job}/{trial}/result.json"))
-            when = moment(dig(result, "started_at"))
-            if when is not None and not asks_no_model(result):
-                readings.append((when, quota_of(result)))
-    return newest_quota(readings, since)
-
-
-def rows_quota(rows: list[dict], since: datetime | None) -> Quota:
-    begun = [(moment(row["started_utc"]), row["quota_used"]) for row in rows]
-    return newest_quota([(when, value) for when, value in begun if when is not None], since)
+    jobs = [job_readings(server, places, job) for job in server.folders(places.jobs)]
+    return newest_quota([reading for found in jobs for reading in found], since)
 
 
 def newest_quota(readings: list[Reading], since: datetime | None) -> Quota:
-    counted = [reading for reading in readings if since is None or reading[0] >= since]
-    known = [(when, value) for when, value in counted if value is not None]
-    newest = max(known, default=None)
-    if newest is not None and newest[0] == max(when for when, _ in counted):
-        return Quota(newest[1], "")
-    if newest is None:
+    counted = [reading for reading in readings if since is None or reading.begin >= since]
+    known = [(reading.end, reading.value) for reading in counted if reading.value is not None]
+    if not known:
         return Quota(None, "quota: no run showed a weekly value, the quota guard cannot work")
-    text = "quota: the newest run showed no weekly value, the guard uses the last known value"
-    return Quota(newest[1], f"{text}, {newest[1]:.0%}")
+    end, value = max(known)
+    begin = max(r.begin for r in counted if (r.end, r.value) == (end, value))
+    blind = [r for r in counted if r.value is None and (r.end >= end or r.begin >= begin)]
+    if not blind:
+        return Quota(value, "")
+    text = "the newest run showed no weekly value"
+    if not all(reading.whole for reading in blind):
+        text = "a run without a readable result can be the newest, it showed no weekly value"
+    return Quota(value, f"quota: {text}, the guard uses the last known value, {value:.0%}")

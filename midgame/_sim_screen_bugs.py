@@ -190,7 +190,9 @@ def measure_screen(seed: int, result: Result) -> dict[str, str]:
     measure_sign(result)
     measure_ledger(result)
     measure_files(result)
-    with patched((screen_listing, "counts_words", lambda _: True), (World, "words", True)):
+    old_words = (screen_listing, "counts_words", lambda _: True)
+    old_end = (screen.Screen, "last_blind", lambda _: "")
+    with patched(old_words, (World, "words", True), old_end):
         return recorded_rounds(seed, result)
 
 

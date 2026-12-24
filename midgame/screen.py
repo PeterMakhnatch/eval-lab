@@ -52,7 +52,6 @@ from midgame.screen_rows import (
     harvest,
     job_config,
     read_quota,
-    rows_quota,
     silent_runs,
     table,
 )
@@ -420,6 +419,12 @@ class Screen(ScreenState):
         ]
         return [task for task in decided if not self.state["cleaned"].get(task)]
 
+    def last_blind(self) -> str:
+        try:
+            return read_quota(self.server, self.places, self.quota_since).blind
+        except ServerError as error:
+            return f"quota: the weekly value cannot be read: {error}"
+
     def finish(self) -> int:
         for _ in range(LAST_CLEAN_TRIES):
             if not self.dirty():
@@ -432,7 +437,7 @@ class Screen(ScreenState):
             if isinstance(reason, str):
                 self.server.say(f"IMAGE LEFT: {self.image(task)} {reason}")
         self.told_blind = ""
-        self.tell_blind(rows_quota(self.rows, self.quota_since).blind)
+        self.tell_blind(self.last_blind())
         self.server.say(
             "the screen is complete\n"
             + table(

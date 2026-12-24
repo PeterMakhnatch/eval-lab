@@ -135,6 +135,37 @@ An unknown alone cannot establish a disagreement. A group can have both opposite
 The HTML links to each repeated cell. Check for flaky tests or environment differences before blaming the handoff.
 Both commands preserve the grades. A repeated patch hash cannot authenticate the underlying files.
 
+## Does the repair follow the handoff note?
+
+Keep a receiver's failed file and the failed check groups fixed. Find two authors who chose different file formats for the same task.
+Save their original JSON answers as `original.json` and `donor.json`. Save the failed receiver answer as `lost.json`.
+Use the actual failed group names. This example assumes the ledger receiver failed both `unit` and `wire`.
+
+```sh
+eval_lab_replay_repair() {
+  python3 -m repo_suites.rescue_redirect ledger-wire-agreement original.json donor.json lost.json --failed unit wire "$@"
+}
+eval_lab_replay_repair --prompt blind > blind.txt
+eval_lab_replay_repair --prompt noted > noted.txt
+eval_lab_replay_repair --prompt swapped > swapped.txt
+```
+
+Send each prompt once to the same receiver model in a fresh session. Save only its JSON answer in the corresponding file.
+The receiver sees no note, the original note or the other author's note. Each prompt includes the same failed file.
+Keep the prompt files byte for byte. Then run all 6 combinations with the same local Docker image as `rescue_grade`.
+
+```sh
+eval_lab_replay_repair --answers blind.json noted.json swapped.json --verify-prompts blind.txt noted.txt swapped.txt > repair.json
+```
+
+Check `direction`. A result of `redirected` requires 4 measured outcomes.
+The original note must give a repair that passes only with the original author.
+The alternate note must give a repair that passes only with the other author.
+Use `by_mode.blind` to check what happened without a note. Compare check groups and patch hashes under `cells`.
+The command cannot prove the initial failure, prompt delivery or model identity. It makes no model calls.
+Exit 0 means every grade is known and consistent. Exit 1 marks missing grades or conflicting grades for repeated code.
+Exit 2 marks an input or execution error. Keep your answer files and independent run receipts private.
+
 ## Inspect saved runs offline
 
 Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.

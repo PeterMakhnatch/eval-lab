@@ -20,6 +20,7 @@ from midgame._sim_screen_world import World
 from midgame.runner_jobs import Jobs, RunPlaces
 from midgame.screen_server import Server
 
+WEEK = ("rate_limit_info", "unifiedWindows", "seven_day", "utilization")
 NO_VALUE = "quota: no run showed a weekly value, the quota guard cannot work"
 OLD_VALUE = "quota: the newest run showed no weekly value, the guard uses the last known value"
 LOST_VALUE = (
@@ -60,12 +61,14 @@ def limit_event(windows: Any) -> dict:
 
 def quota_events(rng: random.Random) -> tuple[list[dict], float | None]:
     empty = (None, {}, {"five_hour": {"utilization": 0.2}}, {"seven_day": None})
-    kinds = (*empty, {"seven_day": {}}, {"seven_day": {"utilization": None}})
+    texts = [{"seven_day": {"utilization": text}} for text in ("", "high", "85%", "nan", "inf")]
+    kinds = (*empty, {"seven_day": {}}, {"seven_day": {"utilization": None}}, *texts)
     events, last = [], None
     for _ in range(rng.randrange(4)):
         if rng.random() < 0.3:
             last = rng.choice((0, 0.35, 0.85))
-            events.append(limit_event({"seven_day": {"utilization": last}}))
+            told = rng.choice((last, str(last)))
+            events.append(limit_event({"seven_day": {"utilization": told}}))
         else:
             events.append(limit_event(rng.choice(kinds)))
     return events, last
@@ -83,6 +86,8 @@ def check_chat(result: Result) -> None:
         nonlocal wanted
         for turn in range(TURNS):
             events, last = quota_events(rng)
+            if turn == 0:
+                events, last = [limit_event({"seven_day": {"utilization": "0.35"}})], 0.35
             process.events += [*events, answer, end]
             await talk.ask("go on")
             wanted = wanted if last is None else last
@@ -384,8 +389,12 @@ def quota_world(result: Result) -> None:
 
 
 def forgets(event: dict, _before: float | None) -> float:
-    windows = event["rate_limit_info"].get("unifiedWindows") or {}
-    return float((windows.get("seven_day") or {}).get("utilization") or 0)
+    return chat.number(chat.dig(event, *WEEK)) or 0.0
+
+
+def reads_no_text(event: dict, before: float | None) -> float | None:
+    told = chat.number(chat.dig(event, *WEEK))
+    return before if told is None else float(told)
 
 
 def needs_a_null(rows: list, since: Any) -> Any:
@@ -417,6 +426,7 @@ def quota_cases(result: Result) -> None:
     waits, screens, dry = check_wait, check_screen_waits, check_screen_guard
     bugs = (
         ((chat, "weekly_use", forgets), check_chat, "the_last_known_value_stays"),
+        ((chat, "weekly_use", reads_no_text), check_chat, "the_last_known_value_stays"),
         ((screen_rows, "newest_quota", needs_a_null), quota_world, "no_value_is_its_own_state"),
         ((runner_jobs, "read_quota", always_known), waits, "a_lost_value_is_told_in_the_wait"),
         ((runner, "read_quota", always_known), check_last_job, "the_last_job_is_told"),

@@ -589,6 +589,11 @@
    "seed": 1,
    "invariant": "a_part_of_a_line_does_not_stay",
    "found_with": "round 5: a part of a disk log line stayed after a failed write and made the next good line unreadable"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_last_known_value_stays",
+   "found_with": "outside read: a weekly quota value that came as a numeric string was ignored"
   }
  ],
  "statistics": {

@@ -66,7 +66,11 @@ def user_event(text: str) -> dict:
 
 def weekly_use(event: dict, before: float | None) -> float | None:
     assert event.get("type") == "rate_limit_event"
-    told = number(dig(event, "rate_limit_info", "unifiedWindows", "seven_day", "utilization"))
+    told = dig(event, "rate_limit_info", "unifiedWindows", "seven_day", "utilization")
+    if isinstance(told, str):
+        with contextlib.suppress(ValueError):
+            told = float(told)
+    told = number(told)
     return before if told is None else float(told)
 
 

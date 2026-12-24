@@ -12,6 +12,7 @@ FAULTS = {
     "timeout": "AgentTimeoutError",
     "exception": "RuntimeError",
     "disk": "OSError",
+    "verifier words": None,
     "no result": None,
     "half result": None,
     "no reward": None,
@@ -38,9 +39,12 @@ def put_trial(
     config = {"task": {"path": str(home / "states" / state)}, "agent": AGENTS[move]}
     (folder / "config.json").write_text(json.dumps(config))
     call = {"message": "m", "input_tokens": 1000, "cached_tokens": 500, "output_tokens": 90}
-    record = {"outcome": "done", "steps": []} | ({"calls": [call] * cost[0]} if cost else {})
+    seen = "tar: No space left on device" if kind == "words" else "ok"
+    record = {"outcome": "done", "steps": [{"observation": seen}]} | (
+        {"calls": [call] * cost[0]} if cost else {}
+    )
     (folder / "agent" / "midgame-record.json").write_text(json.dumps(record))
-    log = "tar: No space left on device" if kind == "words" else "1 failed"
+    log = "tar: No space left on device" if kind == "verifier words" else "1 failed"
     (folder / "verifier" / "test-stdout.txt").write_text(log)
     names = ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
     error, told = FAULTS.get(kind), "no space left on device" if kind == "disk" else "stopped"
@@ -120,6 +124,8 @@ def table_world(result: Result) -> None:
             "agents": [*AGENTS.values()],
             "tasks": [{"path": str(home / "states" / state)} for state in states],
         }
+        (home / "runner").mkdir()
+        (home / "runner" / "disk.log").write_text("t st-a 9000\nt st-b 1\n")
         whole, part, wanted = fill(rng, home, name, states)
         result.require("table", "the_cells_differ", len(set(whole.values())) > 2, whole)
         found, means = shown(home / "jobs" / name)

@@ -67,6 +67,7 @@ class Listing:
     hours: int | None = None
     design: dict | None = None
     words: bool = False
+    reads_hours: bool = False
 
     @property
     def is_strict(self) -> bool:
@@ -86,7 +87,8 @@ class Listing:
     def state_problem(self, state: Any) -> str:
         problem = changed_sign_problem(state, self.sign) or changed_count_problem(state, self.real)
         problem = problem or changed_agent_problem(state, self.agent)
-        problem = problem or changed_hours_problem(state, self.hours)
+        if not self.reads_hours:
+            problem = problem or changed_hours_problem(state, self.hours)
         problem = problem or changed_design_problem(state, self.design)
         return problem or state_problem(state, self.named)
 
@@ -330,17 +332,16 @@ def settled_pair(server: Server, places: Places, listing: Listing) -> tuple[Any,
 
 def summary(server: Server, places: Places) -> None:
     listing = read_listing(server, places)
-    if listing.hours is None:
-        held = dig(parse_safely(server.read(places.state) or "null"), HOURS_KEY)
-        listing = replace(listing, hours=held if type(held) is int else None)
+    listing = replace(listing, reads_hours=listing.hours is None)
     if listing.is_strict:
-        _, rows = settled_pair(server, places, listing)
+        state, rows = settled_pair(server, places, listing)
     else:
         state = saved_state(server, places, listing)
         problem = "" if state is None else listing.state_problem(state)
         if problem:
             raise Halt(SETUP, problem)
         rows = read_ledger(server, places, listing.tasks)
+    hours = dig(state, HOURS_KEY) if listing.reads_hours else listing.hours
     print(
         table(
             listing.tasks,
@@ -348,7 +349,7 @@ def summary(server: Server, places: Places) -> None:
             listing.sign,
             listing.real,
             listing.agent,
-            listing.hours,
+            hours,
             listing.design,
         )
     )

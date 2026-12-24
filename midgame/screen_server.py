@@ -5,7 +5,7 @@ import shutil
 import signal
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ class ServerError(Exception):
 class Places:
     home: str
     allowlist: str
+    job_hours: int | None = field(default=None, kw_only=True)
 
     @property
     def jobs(self) -> str:

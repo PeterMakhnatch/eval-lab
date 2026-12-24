@@ -20,7 +20,7 @@ AGENT_HELP = (
     " same allow-list gives it to the pool, the 2 batches and the retries of the test. Another"
     " value is refused after the start."
 )
-HOURS_KEY = "job_limit_hours"
+HOURS_KEY, HOURS_OPTION = "job_limit_hours", "--job-hours"
 HOURS_FROZEN, HOURS_MAX = 3, 24
 HOURS_HELP = (
     f"The allow-list key {HOURS_KEY} is optional, a whole number from 1 to {HOURS_MAX}: a job of the"
@@ -114,8 +114,21 @@ def hours_problem(listing: dict) -> str:
     return "" if usable else text
 
 
+def option_problem(listing: dict, given: int | None) -> str:
+    if given is None:
+        return ""
+    problem = hours_problem({HOURS_KEY: given})
+    if problem or listing.get(HOURS_KEY, given) == given:
+        return problem
+    return f"{HOURS_KEY} is {listing[HOURS_KEY]}, but {HOURS_OPTION} is {given}"
+
+
 def changed_hours_problem(state: Any, hours: int | None) -> str:
-    return changed_value_problem(state, HOURS_KEY, hours)
+    problem = changed_value_problem(state, HOURS_KEY, hours)
+    if not problem or not isinstance(state, dict):
+        return problem
+    names = [value or "not given" for value in (state.get(HOURS_KEY), hours)]
+    return f"{problem}: at the start {names[0]}, now {names[1]} ({HOURS_OPTION})"
 
 
 def changed_agent_problem(state: Any, agent: dict | None) -> str:

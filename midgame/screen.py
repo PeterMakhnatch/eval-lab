@@ -62,6 +62,8 @@ from midgame.screen_sign import (
     DESIGN_HELP,
     HOURS_FROZEN,
     HOURS_HELP,
+    HOURS_MAX,
+    HOURS_OPTION,
     SIGN_HELP,
 )
 from midgame.screen_state import ScreenState
@@ -513,6 +515,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--home", default="/root/midgame")
     parser.add_argument("--allowlist", default=None)
     parser.add_argument("--quota-since", default=None, metavar="UTC_TIME")
+    parser.add_argument(
+        HOURS_OPTION,
+        type=int,
+        choices=range(1, HOURS_MAX + 1),
+        default=None,
+        metavar="HOURS",
+        help=f"stop a job of the screen after this time, 1 to {HOURS_MAX}",
+    )
     options = parser.parse_args(argv)
     if options.command is None and not options.dry_run:
         parser.error("give run, summary or --dry-run")
@@ -520,7 +530,8 @@ def main(argv: list[str]) -> int:
     if options.quota_since is not None and since is None:
         parser.error("--quota-since needs a time such as 2026-12-28T00:00:00Z")
     home = os.path.abspath(options.home)
-    places = Places(home, options.allowlist or f"{home}/screen/allowlist.json")
+    listed = options.allowlist or f"{home}/screen/allowlist.json"
+    places = Places(home, listed, job_hours=options.job_hours)
     return act(Server(places), places, options.command or "run", options.dry_run, since)
 
 

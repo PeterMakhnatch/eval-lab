@@ -1,16 +1,22 @@
+import contextlib
+import io
 import json
 import random
+import re
+from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import Any
 
 from midgame import screen, screen_listing, screen_sign
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import FakeServer
 from midgame._sim_screen_ids import DyingServer, run_act
 from midgame._sim_screen_images import refused
-from midgame._sim_screen_sign import EVERY, summary_of, wide_world
+from midgame._sim_screen_sign import EVERY, RUNS, summary_of, wide_world
 from midgame._sim_screen_world import SIGN, World
+from midgame.screen_server import Places
 
-KEY = "job_limit_hours"
+KEY, OPTION = "job_limit_hours", "--job-hours"
 CHANGED = f"{KEY} is not the value that this screen started with"
 BAD_VALUES = (None, 0, -1, 25, 1000, True, 3.0, "3", [])
 LONG = timedelta(hours=4, minutes=30)
@@ -83,13 +89,88 @@ def check_refusals(result: Result) -> None:
             world = hours_of(result, before)
             run_act(world, kind(world))
             give(world, after)
-            refused(result, world, "a_changed_limit_is_refused", CHANGED, EVERY)
+            commands = RUNS if after is None else EVERY
+            refused(result, world, "a_changed_limit_is_refused", CHANGED, commands)
             result.scenarios += 1
 
 
+def told_main(argv: list[str]) -> tuple[int, str, list[Any]]:
+    told, seen = io.StringIO(), []
+
+    def keeps(_server: Any, places: Any, *_rest: object) -> int:
+        seen.append(places)
+        return 0
+
+    with (
+        patched((screen, "act", keeps)),
+        contextlib.redirect_stdout(told),
+        contextlib.redirect_stderr(told),
+    ):
+        try:
+            code = screen.main(argv)
+        except SystemExit as stop:
+            code = int(stop.code or 0)
+    return code, told.getvalue(), seen
+
+
+def check_command(result: Result) -> None:
+    require = result.require
+    for words, wanted in ((["run"], None), (["run", OPTION, "6"], 6), ([OPTION, "24", "run"], 24)):
+        code, told, seen = told_main(words)
+        good = code == 0 and [places.job_hours for places in seen] == [wanted]
+        require("screen.hours", "the_option_gives_the_limit", good, (words, told))
+    for value in ("0", "25", "-1", "6.5", "six", ""):
+        code, told, seen = told_main(["run", OPTION, value])
+        require("screen.hours", "a_wrong_option_is_refused", code == 2 and not seen, (value, told))
+    text = told_main(["--help"])[1].partition("\noptions:\n")[2].split("\n\n")[0]
+    rows = [" ".join(row.split()) for row in re.split(r"\n(?=  -)", f"\n{text}")]
+    found = [row for row in rows if re.search(r"\bjobs?\b", row.split(" ")[0].replace("-", " "))]
+    units = {unit for unit in ("hour", "minute", "second") if unit in " ".join(found).lower()}
+    good = len(found) == 1 and found[0].startswith(f"{OPTION} HOURS ") and units == {"hour"}
+    require("screen.hours", "the_help_names_1_job_option", good, found)
+
+
+def check_option(result: Result) -> None:
+    for hours in (1, 4, 24):
+        worlds = hours_of(result, hours), hours_of(result, None)
+        worlds[1].places = replace(worlds[1].places, job_hours=hours)
+        worlds[1].hours = hours
+        for world in worlds:
+            code, _ = run_act(world, LongServer(world))
+            require_same = code == screen.DONE
+            result.require("screen.hours", "the_screen_ends", require_same, (hours, code))
+        same = [
+            {name: text for name, text in world.files.items() if name != world.places.allowlist}
+            for world in worlds
+        ]
+        good = same[0] == same[1]
+        result.require("screen.hours", "the_option_is_the_key", good, hours)
+        world = worlds[1]
+        shown = summary_of(world, FakeServer(world))[1]
+        world.places = replace(world.places, job_hours=None)
+        good = shown == summary_of(world, FakeServer(world))[1] and f": {hours} hours" in shown
+        result.require("screen.hours", "the_summary_reads_the_saved_limit", good, shown[-200:])
+        refused(result, world, "a_changed_limit_is_refused", CHANGED, RUNS)
+        world.places = replace(world.places, job_hours=hours + 1 if hours < 24 else 23)
+        refused(result, world, "a_changed_limit_is_refused", CHANGED, EVERY)
+        result.scenarios += 1
+    world = hours_of(result, 6)
+    world.places = replace(world.places, job_hours=7)
+    refused(result, world, "2_limits_are_refused", f"{KEY} is 6, but {OPTION} is 7", EVERY)
+    world.places = replace(world.places, job_hours=6)
+    good = run_act(world, FakeServer(world))[0] == screen.DONE
+    result.require("screen.hours", "2_equal_limits_are_1_limit", good)
+
+
 def hours_world(result: Result) -> None:
+    check_command(result)
+    check_option(result)
     check_limits(result)
     check_refusals(result)
+
+
+def drops_the_option(home: str, allowlist: str, **_: object) -> Places:
+    return Places(home, allowlist)
 
 
 def hours_cases(result: Result) -> None:
@@ -98,10 +179,12 @@ def hours_cases(result: Result) -> None:
         ((screen_listing, "changed_hours_problem", lambda *_: ""), "a_changed_limit_is_refused"),
         ((screen_listing, "hours_problem", lambda _: ""), "a_wrong_limit_is_refused"),
         ((screen_sign, "HOURS_MAX", 23), "the_screen_ends"),
+        ((screen, "Places", drops_the_option), "the_option_gives_the_limit"),
+        ((screen_listing, "option_problem", lambda *_: ""), "2_limits_are_refused"),
     )
     for bug, wanted in bugs:
         planted, seen = Result(result.seed), set()
-        for check in (check_limits, check_refusals):
+        for check in (check_limits, check_refusals, check_command, check_option):
             try:
                 with patched(bug):
                     check(planted)

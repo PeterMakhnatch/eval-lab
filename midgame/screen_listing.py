@@ -32,6 +32,7 @@ from midgame.screen_sign import (
     changed_sign_problem,
     count_problem,
     hours_problem,
+    option_problem,
     sign_problem,
 )
 from midgame.settings import settings_problem
@@ -110,13 +111,13 @@ def read_listing(server: Server, places: Places) -> Listing:
         )
     problem = sign_problem(listing[SIGN_KEY]) if SIGN_KEY in listing else ""
     problem = problem or count_problem(listing) or hours_problem(listing)
-    problem = problem or settings_problem(listing)
+    problem = problem or option_problem(listing, places.job_hours) or settings_problem(listing)
     if not problem and "base_images" in listing:
         problem = map_problem(listing["base_images"], tuple(tasks))
     if problem:
         raise Halt(SETUP, f"{places.allowlist}: {problem}")
     named, sign = listing.get("base_images"), listing.get(SIGN_KEY)
-    agent, hours = listing.get(AGENT_KEY), listing.get(HOURS_KEY)
+    agent, hours = listing.get(AGENT_KEY), listing.get(HOURS_KEY, places.job_hours)
     return Listing(
         tuple(tasks),
         named,
@@ -329,6 +330,9 @@ def settled_pair(server: Server, places: Places, listing: Listing) -> tuple[Any,
 
 def summary(server: Server, places: Places) -> None:
     listing = read_listing(server, places)
+    if listing.hours is None:
+        held = dig(parse_safely(server.read(places.state) or "null"), HOURS_KEY)
+        listing = replace(listing, hours=held if type(held) is int else None)
     if listing.is_strict:
         _, rows = settled_pair(server, places, listing)
     else:

@@ -33,7 +33,7 @@ from pathlib import Path
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 LEGAL = ("LICENSE", "NOTICE")
 SHARED = ("partner-report", "batch-status", "handoff-audit", "message-report", "review-report", "trace-report", "regrade-diff")
-GAUGE = ("audit", "context", "cooperbench", "delm", "pluribus", "handoff-debt", "lineage", "score", "compare", "rank")
+GAUGE = ("audit", "credit", "context", "cooperbench", "delm", "pluribus", "handoff-debt", "lineage", "score", "compare", "rank")
 PROGRAM = "python3 -I " + shlex.quote(sys.argv[0])
 USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
 
@@ -47,6 +47,7 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   trace-report TRACES.jsonl              summarize saved review traces and grade reversals
   regrade-diff BEFORE AFTER              compare two files of regrade receipts
   tidegauge audit --demo                 compare a synthetic team with a cancelled reviewer to a clean control
+  tidegauge credit --demo | FILE        match explicit credit to recorded tool effects in one run at a time
   tidegauge cooperbench RUN [OTHER]     show the patches the verifier tested in saved runs
   tidegauge pluribus DATASET            recount PluribusBench votes and test omissions
   tidegauge delm RUN [RUN ...]          check peer file writes in DeLM contexts
@@ -63,6 +64,7 @@ The reader runs Git as your user. Only open trusted archives.
 GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
 
   audit --demo             audit 2 synthetic jobs with equal rewards (--strict exits 1)
+  credit --demo | FILE     check which actor performed a claimed operation
   cooperbench RUN [OTHER]  compare merge strategies and matched feature pairs
   pluribus DATASET          recount votes for each negotiation round
   delm RUN [RUN ...]        distinguish peer file writes from empty applies

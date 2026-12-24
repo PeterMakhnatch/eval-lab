@@ -19,6 +19,7 @@ from typing import Any, TypedDict
 from tidegauge import _bespoke_sim as bfx
 from tidegauge import (
     _sim_adversarial,
+    _sim_credit,
     _sim_reliability,
     _sim_sequential,
     _sim_tool_surface,
@@ -560,6 +561,7 @@ def _run_seed(seed: int) -> Run:
         run.exercise("reliability", lambda: _sim_reliability.run_checks(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require, _capture))
         run.exercise("bespoke", lambda: _bespoke(run, case, root))
         run.exercise("agent-system", lambda: run_agent_system(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require))
+        run.exercise("credit", lambda: _sim_credit.run_checks(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require, _capture))
         run.exercise("adversarial", lambda: _sim_adversarial.run_checks(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require))
         run.exercise("sequential", lambda: _sim_sequential.run_checks(seed, run.require))
         run.exercise("variance", lambda: _sim_variance.run_checks(seed, run.require))

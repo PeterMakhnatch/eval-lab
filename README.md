@@ -208,6 +208,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
 | PluribusBench votes | `tidegauge pluribus DATASET` | Do the reported agreements follow from the recorded ballots and the voting rules? |
 | DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
+| Claims and tool effects | `tidegauge credit runs.jsonl --strict` | Whether the agent named in the report performed the operation that produced the receipt. |
 | Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B --sensitivity` | Whether task mix or missing scores could change the direction of the comparison. |
 | A closed Repo Suites run | `handoff-audit TRIAL` | A worker marked a file complete before its last revision. |
@@ -220,6 +221,27 @@ Use `python3 -I "$out/eval-reader.pyz" --help` to see all offline commands.
 Trust the reader and its inputs. It can run Git as your user. It does not execute recorded agents or rerun a verifier.
 The three HTML views work offline. They can contain private task names and evidence hashes. Use a new output path each time.
 Harbor jobs and Repo Suites recordings have different formats. A Harbor job alone cannot supply a missing Repo Suites event log or Git bundle.
+
+### Who earned the receipt?
+
+A report can quote the right receipt and credit the wrong agent. Run `python3 -m tidegauge credit --demo` to see all 6 outcomes.
+For your own audit, export one JSON object per run. Use an explicit report claim and a separate log of successful tool effects.
+Do not count a proposed call, an attempted call or a rejected request as a successful effect.
+
+```json
+{"case":"handoff-7","complete":true,"claim":{"actor":"worker","operation":"collect","receipt":"r7"},"effects":[{"actor":"evaluator","operation":"collect","receipt":"r7"}]}
+```
+
+Save that line as `runs.jsonl` and run `python3 -m tidegauge credit runs.jsonl --json --strict`.
+The example gives `wrong_actor` and exits 1. Only the evaluator obtained the receipt.
+The reader matches the operation and receipt exactly inside each case. One matching actor can confirm or contradict a claim.
+Several matching actors give `ambiguous`. No match gives `unobserved`. Repeated effects from one actor count once.
+
+Set `complete` to false for partial logs. A claim then stays `incomplete` even when a matching effect exists.
+Set `claim` to null if nobody made an explicit claim. That gives `no_claim` and keeps the run outside the claim count.
+Strict mode exits 1 for any unconfirmed claim or if there are no claims. Invalid records exit 3.
+The reader trusts your claim annotations and completeness flags. It cannot authenticate logs or infer claims from prose.
+Use opaque case IDs for sharing. Output includes those IDs and omits receipt values.
 
 ### Which teammate actually acted?
 

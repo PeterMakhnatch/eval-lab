@@ -169,7 +169,11 @@ def check_trial(
     start = state / "environment" / START_FILE
     if run["move"] == "keep" and run["graded"]:
         expected = json.loads(start.read_text())["next_input_tokens"]
-        require("restored_tokens_are_exact", record["calls"][0]["input_tokens"] == expected)
+        check, first = record["token_check"], record["calls"][0]
+        seen = first["input_tokens"]
+        if check["mode"] == "first_request":
+            seen = first["signs"]["first_input_tokens"]
+        require("restored_tokens_are_exact", seen == expected and check["outcome"] == "good")
 
 
 def run_job(lab: Lab, path: Path, moves: tuple[str, ...]) -> list[dict]:

@@ -20,7 +20,9 @@ from midgame._sim_screen_world import World
 from midgame.runner_jobs import Jobs, RunPlaces
 from midgame.screen_server import Server
 
+KNOWN_USE = chat.weekly_use
 WEEK = ("rate_limit_info", "unifiedWindows", "seven_day", "utilization")
+NEW_VALUE, OLD_STAYS = "a_new_value_is_read", "the_last_known_value_stays"
 NO_VALUE = "quota: no run showed a weekly value, the quota guard cannot work"
 OLD_VALUE = "quota: the newest run showed no weekly value, the guard uses the last known value"
 LOST_VALUE = (
@@ -93,7 +95,9 @@ def check_chat(result: Result) -> None:
             wanted = wanted if last is None else last
             case = (turn, events, talk.quota_used, wanted)
             good = talk.quota_used == wanted
-            result.require("quota.chat", "the_last_known_value_stays", good, case)
+            told = str(chat.dig(events[-1], *WEEK)) if events else ""
+            name = NEW_VALUE if last is not None and told == str(last) else OLD_STAYS
+            result.require("quota.chat", name, good, case)
 
     asyncio.run(turns())
     result.scenarios += 1
@@ -388,8 +392,8 @@ def quota_world(result: Result) -> None:
     check_screen_waits(result)
 
 
-def forgets(event: dict, _before: float | None) -> float:
-    return chat.number(chat.dig(event, *WEEK)) or 0.0
+def forgets(event: dict, _before: float | None) -> float | None:
+    return KNOWN_USE(event, None)
 
 
 def reads_no_text(event: dict, before: float | None) -> float | None:
@@ -425,28 +429,30 @@ def ends_with_2(self: Any) -> int:
 def quota_cases(result: Result) -> None:
     waits, screens, dry = check_wait, check_screen_waits, check_screen_guard
     bugs = (
-        ((chat, "weekly_use", forgets), check_chat, "the_last_known_value_stays"),
-        ((chat, "weekly_use", reads_no_text), check_chat, "the_last_known_value_stays"),
-        ((screen_rows, "newest_quota", needs_a_null), quota_world, "no_value_is_its_own_state"),
-        ((runner_jobs, "read_quota", always_known), waits, "a_lost_value_is_told_in_the_wait"),
-        ((runner, "read_quota", always_known), check_last_job, "the_last_job_is_told"),
-        ((screen, "read_quota", always_known), screens, "each_blind_wait_is_told"),
+        ((chat, "weekly_use", forgets), check_chat, OLD_STAYS, NEW_VALUE),
+        ((chat, "weekly_use", reads_no_text), check_chat, NEW_VALUE, ""),
+        ((screen_rows, "newest_quota", needs_a_null), quota_world, "no_value_is_its_own_state", ""),
+        ((runner_jobs, "read_quota", always_known), waits, "a_lost_value_is_told_in_the_wait", ""),
+        ((runner, "read_quota", always_known), check_last_job, "the_last_job_is_told", ""),
+        ((screen, "read_quota", always_known), screens, "each_blind_wait_is_told", ""),
         (
             (screen_rows, "asks_no_model", lambda _: False),
             waits,
             "a_lost_value_is_told_in_the_wait",
+            "",
         ),
-        ((screen.Screen, "last_blind", lambda _: ""), screens, "each_blind_wait_is_told"),
-        ((screen_rows, "job_readings", skips_the_lost), check_order, "each_doubt_is_told"),
-        ((screen_rows, "newest_quota", by_the_start), check_order, "the_last_end_counts"),
-        ((screen_rows, "newest_quota", by_the_start), check_order, "each_doubt_is_told"),
-        ((screen_rows, "newest_quota", cuts_by_the_start), check_order, "the_last_end_counts"),
-        ((screen.Screen, "dry_run", ends_with_2), dry, "a_known_value_needs_no_word"),
-        ((screen.Screen, "dry_run", ends_with_2), dry, "a_run_without_a_value_is_told"),
+        ((screen.Screen, "last_blind", lambda _: ""), screens, "each_blind_wait_is_told", ""),
+        ((screen_rows, "job_readings", skips_the_lost), check_order, "each_doubt_is_told", ""),
+        ((screen_rows, "newest_quota", by_the_start), check_order, "the_last_end_counts", ""),
+        ((screen_rows, "newest_quota", by_the_start), check_order, "each_doubt_is_told", ""),
+        ((screen_rows, "newest_quota", cuts_by_the_start), check_order, "the_last_end_counts", ""),
+        ((screen.Screen, "dry_run", ends_with_2), dry, "a_known_value_needs_no_word", ""),
+        ((screen.Screen, "dry_run", ends_with_2), dry, "a_run_without_a_value_is_told", ""),
     )
-    for bug, check, wanted in bugs:
+    for bug, check, wanted, other in bugs:
         planted = Result(result.seed)
         with patched(bug), contextlib.suppress(AssertionError, IndexError, KeyError):
             check(planted)
         seen = {violation.invariant for violation in planted.violations}
-        result.require("quota.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen))
+        good = wanted in seen and other not in seen
+        result.require("quota.planted", "a_planted_bug_is_caught", good, (wanted, seen))

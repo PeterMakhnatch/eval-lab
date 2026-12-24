@@ -28,6 +28,10 @@ DOCKER_TIMEOUT_SEC = 300
 KEEP_AFTER_COMPOSE_DOWN = "LABEL com.docker.compose.project=midgame-snapshot"
 
 
+class FirstRequestUnknownError(ChatError):
+    pass
+
+
 async def docker(*args: str) -> str:
     process = await asyncio.create_subprocess_exec(
         "docker", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
@@ -163,15 +167,17 @@ class MidgameAgent(BaseAgent):
             await play(chat, execute, self.snapshot, record, self.steps_max, self.strip_tags)
             played = True
         finally:
-            record.ending = chat.watch.ending() if chat.failed else None
+            record.ending = chat.ending()
             if branch and record.calls:
                 record.token_check = self.check_tokens(record.calls[0], expected)
             await self.end(chat, record, played)
         if self.keeper is not None and self.keeper.problems:
             raise RuntimeError(self.keeper.problems[0])
-        if record.token_check is not None and not record.token_check["good"]:
-            seen = record.token_check["seen"]
-            raise ChatError(f"the restored chat has {seen} tokens, not {expected}")
+        check = record.token_check or {"outcome": "good"}
+        if check["outcome"] == "unknown":
+            raise FirstRequestUnknownError(f"the first request is not known: {check['reason']}")
+        if check["outcome"] == "bad":
+            raise ChatError(f"the restored chat has {check['seen']} tokens, not {expected}")
         if self.record or self.keeper is not None:
             shutil.copyfile(session_file(record.session), self.logs_dir / CHAT_FILE)
         context.n_input_tokens = record.tokens("input_tokens")

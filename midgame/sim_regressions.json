@@ -592,11 +592,6 @@
   },
   {
    "seed": 1,
-   "invariant": "the_last_known_value_stays",
-   "found_with": "outside read: a weekly quota value that came as a numeric string was ignored"
-  },
-  {
-   "seed": 1,
    "invariant": "a_text_that_belongs_to_the_command_stays",
    "found_with": "outside read: a heredoc whose delimiter ends with a closing tag lost the tag of its last line and stayed open"
   },
@@ -619,6 +614,41 @@
    "seed": 1,
    "invariant": "the_record_tells_the_token_check",
    "found_with": "analysis: a safety stop in the first reply of KEEP doubles its input tokens, so the check of the total ends the run"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_new_value_is_read",
+   "found_with": "outside read: a weekly quota value that came as a numeric string was ignored"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_text_that_belongs_to_the_command_stays",
+   "found_with": "outside read 2: a tag was cut from a $'...' delimiter, from a second heredoc on a continued line, and after quotes that the scanner did not follow"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_count_still_leaves_a_record",
+   "found_with": "outside read 2: a negative token count in the first KEEP reply stopped the agent before it closed the process and wrote the record"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_unknown_count_has_its_own_error",
+   "found_with": "outside read 2: without numbers per request the total passed or failed as the first request"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_reply_has_its_own_stops",
+   "found_with": "outside read 2: 2 sources of numbers per request that did not agree still gave a first request"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_refusal_is_told_apart",
+   "found_with": "outside read 2: an earlier refusal hid a later service error, and a result without a reason erased a refusal"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_error_stays",
+   "found_with": "outside read 2: a closed pipe in the read after a failed call replaced the first error"
   }
  ],
  "statistics": {

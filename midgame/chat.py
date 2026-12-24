@@ -151,6 +151,9 @@ class ClaudeChat:
             raise ChatError(f"{answered} answered, not {self.model}")
         return str(event.get("uuid") or "")
 
+    def ending(self) -> dict | None:
+        return self.watch.ending() if self.failed or self.watch.refused else None
+
     async def next_reply(self) -> Reply:
         assert self.process is not None and self.process.stdout is not None
         message = ""

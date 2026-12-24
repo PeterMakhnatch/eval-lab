@@ -5,7 +5,7 @@ from typing import Any
 from midgame.runs import check_rows, parse, read_screen
 from midgame.screen_listing import Halt, parse_safely, read_listing, settled_pair
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import changed_count_problem, is_strict
+from midgame.screen_sign import changed_agent_problem, changed_count_problem, is_strict
 
 STATE_FILE = "state.json"
 
@@ -30,10 +30,14 @@ def state_beside(ledger: Path) -> Any:
         return None
 
 
+def key_problem(state: Any) -> str:
+    return changed_count_problem(state, False) or changed_agent_problem(state, None)
+
+
 def read_screen_files(allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
     listed = allowlist.read_text(encoding="utf-8")
     if not is_strict(parse(listed)):
-        problem = changed_count_problem(state_beside(ledger), False)
+        problem = key_problem(state_beside(ledger))
         if problem:
             raise ValueError(problem)
         return read_screen(listed, ledger.read_text(encoding="utf-8"))

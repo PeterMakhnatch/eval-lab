@@ -15,14 +15,20 @@ from midgame._sim_runner_world import FakeRunServer, changes
 from midgame._sim_screen_sign import BAD_SIGNS
 from midgame._sim_table import AGENTS, put_trial, shown
 from midgame.moments import cells
+from midgame.screen_images import empty_state
+from midgame.screen_listing import rows_digest
 from midgame.table import UNAVAILABLE
 
 KEY = "batch_start_sign"
 SIGN = "Test session starts"
+AGENT = "agent_settings"
+TAGS: dict[str, Any] = {KEY: SIGN, AGENT: {"strip_tags": True}}
+SCREEN_KEYS = (AGENT, "test_design")
 LOST = "verifier_not_started"
 NO_MEANS = " ".join([UNAVAILABLE] * 3)
 PLAIN_DIGESTS = {"plain": "77ca91b921511e43", "pool": "205d39b93e0f564c"}
 PLAIN_SEED = 1
+SCREEN_CHANGED = "is not the value that this screen started with"
 CHANGED = "is not the value that this test started with"
 
 
@@ -31,6 +37,7 @@ class SettingsTest(Test):
         super().__init__(result, root, name, FAULTS)
         self.lab.sign = given.get(KEY)
         self.give(given)
+        self.write_state(given)
 
     def give(self, given: dict[str, Any]) -> None:
         folder = self.lab.experiment
@@ -38,6 +45,15 @@ class SettingsTest(Test):
         (folder / "allowlist.json").write_text(json.dumps(listing | given))
         (folder / "frozen.json").unlink()
         assert freeze.write(folder) == []
+
+    def write_state(self, given: dict[str, Any]) -> None:
+        jobs: dict[str, list[dict]] = {}
+        for row in map(json.loads, self.whole.splitlines()):
+            jobs.setdefault(row["job"], []).append(row)
+        done = [{"name": job, "ledger_sha256": rows_digest(rows)} for job, rows in jobs.items()]
+        state = empty_state(tuple(self.lab.tasks), None, None) | {"jobs": done}
+        state |= {key: given[key] for key in SCREEN_KEYS if key in given}
+        self.ledger.with_name("state.json").write_text(json.dumps(state, indent=1))
 
     def files(self) -> dict[Path, bytes]:
         found = [path for path in self.lab.home.rglob("*") if path.is_file()]
@@ -124,6 +140,40 @@ def check_verdict(test: SettingsTest, given: dict[str, Any], words: str) -> None
     test.world.sure("the_verdict_reads_1_setting", good, (given, told.getvalue()[-300:]))
 
 
+def check_jobs(test: SettingsTest, given: dict[str, Any]) -> None:
+    wanted, names = given.get(AGENT, {}), set()
+    for path in test.lab.home.glob("st-*.json"):
+        for agent in json.loads(path.read_text())["agents"]:
+            nop = agent.get("name") == "nop"
+            found = {key: agent["kwargs"].get(key) for key in wanted} if not nop else {}
+            good = agent == {"name": "nop"} if nop else found == wanted
+            good = good and ("strip_tags" in agent.get("kwargs", {})) == (not nop and bool(wanted))
+            test.world.sure("each_agent_has_the_settings", good, (path.name, agent))
+            names |= set() if nop else {path.stem.split("-again-")[0].split("-task")[0]}
+    test.world.sure("each_kind_of_job_is_seen", names == {"st-pool", "st-a", "st-b"}, names)
+    again = [path for path in test.lab.home.glob("st-*-again-*.json") if "final" not in path.name]
+    test.world.sure("a_retry_is_seen", again)
+
+
+def check_other_job(test: SettingsTest) -> None:
+    for name, command in (
+        ("st-b", ("export", "b")),
+        ("st-a", ("gates", "--sizes", test.world.places.sizes)),
+    ):
+        path = test.lab.home / f"{name}.json"
+        kept, job = path.read_text(), json.loads(path.read_text())
+        value = job["agents"][0]["kwargs"].get("strip_tags", False)
+        job["agents"][0]["kwargs"]["strip_tags"] = not value
+        path.write_text(json.dumps(job, indent=1))
+        before = test.files()
+        with patched(*changes(test.world)):
+            code, _, told = test.lab.run(*command)
+        good = code == 1 and f"the job file of {name} has the agent settings" in told
+        good = good and test.files() == before
+        test.world.sure("a_job_with_another_agent_is_refused", good, (name, code, told[-300:]))
+        path.write_text(kept)
+
+
 def play_settings(result: Result, given: dict[str, Any], others: list[dict[str, Any]]) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         test = SettingsTest(result, Path(raw).resolve() / "run", "plain", given)
@@ -137,9 +187,13 @@ def play_settings(result: Result, given: dict[str, Any], others: list[dict[str, 
             runner.status(FakeRunServer(test.world), test.world.places, None)
         sure("the_status_tells_the_settings", line in told.getvalue(), told.getvalue())
         check_rows(test, given)
+        check_jobs(test, given)
+        check_other_job(test)
         check_verdict(test, given, "has no folder opus")
         for other in others:
-            check_verdict(test, other, "an export has other settings")
+            same = all(other.get(key) == given.get(key) for key in SCREEN_KEYS)
+            words = "an export has other settings" if same else SCREEN_CHANGED
+            check_verdict(test, other, words)
             test.refused(other, CHANGED, "a_changed_setting_is_refused")
         test.give(given)
         sure("the_same_settings_go_on", test.accept()[0] == screen.DONE)
@@ -202,22 +256,32 @@ def check_values(result: Result) -> None:
         result.require("settings", "a_wrong_value_is_refused", good, (value, problem))
 
 
+def forgets(agent: dict, _options: Any) -> dict:
+    return agent
+
+
 def settings_cases(result: Result) -> None:
     check_values(result)
     check_cell(result)
     check_plain(result)
     signed: dict[str, Any] = {KEY: SIGN}
     play_settings(result, signed, [{KEY: "another sign"}, {KEY: SIGN.upper()}, {}])
+    others = [{**TAGS, AGENT: {"strip_tags": False}}, {KEY: SIGN}, {AGENT: TAGS[AGENT]}]
+    play_settings(result, TAGS, others)
     check_late(result, signed)
+    check_late(result, {AGENT: {"strip_tags": False}})
     changed = "a_changed_setting_is_refused"
-    for bug, wanted in (
-        ((export, "has_sign", lambda *_: True), "each_run_is_exported_once"),
-        ((desk, "test_settings", lambda *_: {KEY: SIGN}), changed),
-        ((table, "recorded_settings", lambda _: {}), "the_hand_table_agrees"),
+    ends = "the_test_ends_ready"
+    for bug, given, wanted in (
+        ((export, "has_sign", lambda *_: True), signed, "each_run_is_exported_once"),
+        ((desk, "test_settings", lambda *_: {KEY: SIGN}), signed, changed),
+        ((desk, "set_agent", forgets), TAGS, ends),
+        ((desk, "check_agents", lambda *_: None), TAGS, "a_job_with_another_agent_is_refused"),
+        ((table, "recorded_settings", lambda _: {}), signed, "the_hand_table_agrees"),
     ):
         planted = Result(result.seed)
         with patched(bug), contextlib.suppress(OSError, ValueError, KeyError, AssertionError):
-            play_settings(planted, signed, [{}])
+            play_settings(planted, given, [{}])
         seen = {violation.invariant for violation in planted.violations}
         result.require(
             "settings.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen)

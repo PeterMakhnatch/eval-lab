@@ -21,6 +21,7 @@ from midgame._sim_quota import quota_cases, quota_world
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
+from midgame._sim_screen_agent import agent_cases, agents_world
 from midgame._sim_screen_bugs import measure_screen
 from midgame._sim_screen_count import count_cases, counts_world
 from midgame._sim_screen_dry import dry_world
@@ -65,6 +66,7 @@ WORLDS = (
     busy_world,
     table_world,
     counts_world,
+    agents_world,
     tags_world,
     spread_world,
 )
@@ -191,6 +193,7 @@ def run_case() -> Result:
         busy_cases,
         table_cases,
         count_cases,
+        agent_cases,
         tags_cases,
         settings_cases,
         spread_cases,

@@ -7,7 +7,8 @@ from pathlib import Path
 from midgame import freeze
 from midgame.export import AS_IT_IS, Run, job_ended, job_runs, scan
 from midgame.points import move_agents, write_job, write_whole
-from midgame.settings import BATCH_SIGN_KEY, Settings, test_settings
+from midgame.screen_sign import AGENT_KEY
+from midgame.settings import BATCH_SIGN_KEY, Settings, check_agents, set_agent, test_settings
 
 SEED = "midgame-supervisor-test-1"
 MODEL = "claude-haiku-5-5"
@@ -36,6 +37,7 @@ class Desk:
             if not job_ended(path) and path.stem not in dead:
                 name = path.stem
                 raise ValueError(f"not finished: {name} (--ended {name} when it is dead)")
+            self.check_agents(path)
             self.seen[path] = job_runs(path, self.settings.get(BATCH_SIGN_KEY))
         return self.seen[path]
 
@@ -46,6 +48,13 @@ class Desk:
     @property
     def settings(self) -> Settings:
         return test_settings(self.experiment, self.work)
+
+    def check_agents(self, path: Path) -> None:
+        check_agents(path.stem, json.loads(path.read_text(encoding="utf-8")), self.settings)
+
+    def agents(self, *moves: str) -> list[dict]:
+        options = self.settings.get(AGENT_KEY)
+        return [set_agent(agent, options) for agent in move_agents(MODEL, STEPS_MAX, moves)]
 
     @property
     def states(self) -> Path:
@@ -96,12 +105,10 @@ def new_job(desk: Desk, kind: str, states: list[Path], agents: list[dict], runs:
     return write_job(desk.home, name, states, agents, runs=runs, at_once=AT_ONCE)
 
 
-def pool_agent() -> dict:
+def pool_agent(desk: Desk) -> dict:
     agent = move_agents(MODEL, STEPS_MAX, ("fresh",))[0]
-    return {
-        **agent,
-        "kwargs": {"steps_max": STEPS_MAX, "record_one": SEED, "record_final": True},
-    }
+    given = {"steps_max": STEPS_MAX, "record_one": SEED, "record_final": True}
+    return set_agent({**agent, "kwargs": given}, desk.settings.get(AGENT_KEY))
 
 
 def test_tasks(desk: Desk) -> list[str]:
@@ -137,10 +144,10 @@ def retry_groups(desk: Desk, kind: str, dead: Dead) -> dict[Path, tuple[list[Pat
     for (state, move), count in sorted(lost.items()):
         if count:
             groups["fresh" if move in ("clear", "restart") else move, count].append(places[state])
-    special = {"pool": pool_agent(), AS_IT_IS: {"name": "nop"}}
+    special = {"pool": pool_agent(desk), AS_IT_IS: {"name": "nop"}}
     jobs = {}
     for (move, count), states in sorted(groups.items()):
-        agent = special.get(move) or move_agents(MODEL, STEPS_MAX, (move,))[0]
+        agent = special.get(move) or desk.agents(move)[0]
         name = f"{kind}{AGAIN}{move.replace(' ', '-')}-n{count}"
         jobs[desk.job(name)] = states, agent, count
     for path in desk.jobs(kind)[1:]:

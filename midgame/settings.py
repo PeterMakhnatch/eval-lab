@@ -4,17 +4,28 @@ from typing import Any
 
 from midgame.export import refuse_private
 from midgame.runs import dig, parse
-from midgame.screen_sign import sign_problem
+from midgame.screen_sign import AGENT_KEY, sign_problem
 
 BATCH_SIGN_KEY = "batch_start_sign"
+AGENT_OPTIONS = ("strip_tags",)
 RECORD_KEY = "settings"
 RECORD_FILE = "tasks.json"
 Settings = dict[str, Any]
 
 
-def settings_problem(listing: Any) -> str:
-    if not isinstance(listing, dict) or BATCH_SIGN_KEY not in listing:
+def agent_problem(value: Any) -> str:
+    usable = isinstance(value, dict) and value and set(value) <= {*AGENT_OPTIONS}
+    if usable and all(isinstance(choice, bool) for choice in value.values()):
         return ""
+    return f"{AGENT_KEY} is not usable: it needs true or false for {' or '.join(AGENT_OPTIONS)}"
+
+
+def settings_problem(listing: Any) -> str:
+    if not isinstance(listing, dict):
+        return ""
+    problem = agent_problem(listing[AGENT_KEY]) if AGENT_KEY in listing else ""
+    if problem or BATCH_SIGN_KEY not in listing:
+        return problem
     problem = sign_problem(listing[BATCH_SIGN_KEY], BATCH_SIGN_KEY)
     if problem:
         return problem
@@ -31,7 +42,22 @@ def settings_of(listing: Any) -> Settings:
         raise ValueError(f"the allow-list: {problem}")
     if not isinstance(listing, dict):
         return {}
-    return {key: listing[key] for key in (BATCH_SIGN_KEY,) if key in listing}
+    return {key: listing[key] for key in (BATCH_SIGN_KEY, AGENT_KEY) if key in listing}
+
+
+def set_agent(agent: dict, options: dict | None) -> dict:
+    assert agent["kwargs"] and not set(agent["kwargs"]) & {*AGENT_OPTIONS}
+    return {**agent, "kwargs": {**agent["kwargs"], **(options or {})}}
+
+
+def check_agents(name: str, job: Any, settings: Settings) -> None:
+    wanted = settings.get(AGENT_KEY, {})
+    for agent in dig(job, "agents") or []:
+        given = dig(agent, "kwargs") or {}
+        found = {key: given[key] for key in AGENT_OPTIONS if key in given}
+        if dig(agent, "name") != "nop" and found != wanted:
+            text = f"has the agent settings {json.dumps(found)}, the test has {json.dumps(wanted)}"
+            raise ValueError(f"the job file of {name} {text}")
 
 
 def read_text(path: Path) -> str | None:

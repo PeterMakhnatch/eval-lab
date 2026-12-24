@@ -55,7 +55,7 @@ from midgame.screen_rows import (
     table,
 )
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import COUNT_HELP, SIGN_HELP
+from midgame.screen_sign import AGENT_HELP, COUNT_HELP, SIGN_HELP
 from midgame.screen_state import ScreenState
 
 GUARD_TRIES, GUARD_WAIT_SEC = 30, 60
@@ -72,6 +72,7 @@ class Screen(ScreenState):
         listing = read_listing(self.server, self.places)
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.real, self.strict, empty = listing.real, listing.is_strict, listing.empty
+        self.agent = listing.agent
         if self.strict:
             state, self.rows = settled_pair(self.server, self.places, listing)
             self.state, self.saved = empty if state is None else state, state is not None
@@ -229,7 +230,7 @@ class Screen(ScreenState):
             raise Halt(SETUP, "; ".join(problems))
         self.wait_guards()
         self.server.write(
-            self.places.config(name), json.dumps(job_config(self.places, job), indent=1)
+            self.places.config(name), json.dumps(job_config(self.places, job, self.agent), indent=1)
         )
         started = self.server.now().isoformat()
         self.state["current"] = {
@@ -419,7 +420,8 @@ class Screen(ScreenState):
         self.told_blind = ""
         self.tell_blind(rows_quota(self.rows, self.quota_since).blind)
         self.server.say(
-            "the screen is complete\n" + table(self.tasks, self.rows, self.sign, self.real)
+            "the screen is complete\n"
+            + table(self.tasks, self.rows, self.sign, self.real, self.agent)
         )
         return DONE
 
@@ -447,7 +449,7 @@ class Screen(ScreenState):
         self.server.say(f"in progress: {current}")
         self.server.say(
             "next job file: "
-            + (json.dumps(job_config(self.places, job), indent=1) if job else "none")
+            + (json.dumps(job_config(self.places, job, self.agent), indent=1) if job else "none")
         )
         left = self.undecided()
         wrong = self.setup_problems(left)
@@ -490,7 +492,7 @@ def act(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m midgame.screen",
-        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP}",
+        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP} {AGENT_HELP}",
         allow_abbrev=False,
     )
     parser.add_argument("command", nargs="?", choices=("run", "summary"))

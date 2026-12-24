@@ -9,8 +9,10 @@ from midgame.screen_images import MAP_KEYS, ImageMap, empty_state, map_problem, 
 from midgame.screen_rows import table
 from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import (
+    AGENT_KEY,
     COUNT_KEY,
     SIGN_KEY,
+    changed_agent_problem,
     changed_count_problem,
     changed_sign_problem,
     count_problem,
@@ -43,10 +45,11 @@ class Listing:
     named: ImageMap
     sign: str | None
     real: bool = False
+    agent: dict | None = None
 
     @property
     def is_strict(self) -> bool:
-        return self.sign is not None or self.real
+        return self.sign is not None or self.real or self.agent is not None
 
     @property
     def is_plain(self) -> bool:
@@ -54,10 +57,11 @@ class Listing:
 
     @property
     def empty(self) -> dict[str, Any]:
-        return empty_state(self.tasks, self.named, self.sign, self.real)
+        return empty_state(self.tasks, self.named, self.sign, self.real, self.agent)
 
     def state_problem(self, state: Any) -> str:
         problem = changed_sign_problem(state, self.sign) or changed_count_problem(state, self.real)
+        problem = problem or changed_agent_problem(state, self.agent)
         return problem or state_problem(state, self.named)
 
 
@@ -85,7 +89,7 @@ def read_listing(server: Server, places: Places) -> Listing:
     if problem:
         raise Halt(SETUP, f"{places.allowlist}: {problem}")
     named, sign = listing.get("base_images"), listing.get(SIGN_KEY)
-    return Listing(tuple(tasks), named, sign, listing.get(COUNT_KEY, False))
+    return Listing(tuple(tasks), named, sign, listing.get(COUNT_KEY, False), listing.get(AGENT_KEY))
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
@@ -207,7 +211,7 @@ def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> s
 
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
     signed, empty = listing.is_strict, listing.empty
-    bound = {SIGN_KEY, COUNT_KEY} | (set() if listing.named is None else MAP_KEYS)
+    bound = {SIGN_KEY, COUNT_KEY, AGENT_KEY} | (set() if listing.named is None else MAP_KEYS)
     if (
         not isinstance(state, dict)
         or (set(state) ^ set(empty)) - bound
@@ -240,7 +244,7 @@ def saved_state(server: Server, places: Places, listing: Listing) -> Any:
         state = parse_safely(server.read(places.state))
     except ServerError:
         return None
-    known = dig(state, SIGN_KEY) is not None or dig(state, COUNT_KEY) is not None
+    known = any(dig(state, key) is not None for key in (SIGN_KEY, COUNT_KEY, AGENT_KEY))
     return state if known else None
 
 
@@ -260,7 +264,8 @@ def signed_pair(
 
 
 def orphan_problem(places: Places, listing: Listing, rows: list[dict]) -> str:
-    key = COUNT_KEY if listing.sign is None else SIGN_KEY
+    key = COUNT_KEY if listing.real else AGENT_KEY
+    key = key if listing.sign is None else SIGN_KEY
     text = f"{places.ledger} has rows, but no {places.state} shows their {key}"
     return f"{DIFFERENCE}: {text}. {AGAIN}" if rows else ""
 
@@ -288,4 +293,4 @@ def summary(server: Server, places: Places) -> None:
         if problem:
             raise Halt(SETUP, problem)
         rows = read_ledger(server, places, listing.tasks)
-    print(table(listing.tasks, rows, listing.sign, listing.real))
+    print(table(listing.tasks, rows, listing.sign, listing.real, listing.agent))

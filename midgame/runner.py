@@ -166,7 +166,9 @@ class Runner(Jobs):
             kind = f"pool-{task}"
             if not self.desk.job(kind).exists():
                 self.step(f"write the pool job of {task}")
-                new_job(self.desk, kind, [self.desk.task(task)], [pool_agent()], driver.RUNS)
+                new_job(
+                    self.desk, kind, [self.desk.task(task)], [pool_agent(self.desk)], driver.RUNS
+                )
             self.run_kind(kind)
             self.step(f"draw the moments of {task}")
             driver.draw(self.desk, task, self.dead)

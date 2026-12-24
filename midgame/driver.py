@@ -12,9 +12,7 @@ from typing import Any
 from midgame.desk import (
     AGAIN,
     FINAL_JOBS_MAX,
-    MODEL,
     SEED,
-    STEPS_MAX,
     Dead,
     Desk,
     check_dead,
@@ -34,7 +32,6 @@ from midgame.play import START_FILE
 from midgame.points import (
     IMAGE_LINE,
     check_moment,
-    move_agents,
     write_final,
     write_origin,
     write_state,
@@ -443,7 +440,7 @@ def check_design(desk: Desk, table: dict, fewer: bool) -> None:
 
 def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
     assert batch in ("a", "b")
-    agents = move_agents(MODEL, STEPS_MAX, ("keep", "fresh"))
+    agents = desk.agents("keep", "fresh")
     if batch == "b":
         first = json.loads(desk.job("a").read_text(encoding="utf-8"))
         assert first["agents"] == agents and first["n_samples"] == RUNS
@@ -503,7 +500,7 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
 
     def pool() -> int:
         kind = pool_kind(desk, args.task)
-        return show(new_job(desk, kind, [desk.task(args.task)], [pool_agent()], RUNS))
+        return show(new_job(desk, kind, [desk.task(args.task)], [pool_agent(desk)], RUNS))
 
     actions: dict[str, Callable[[], int]] = {
         "tasks": tasks,

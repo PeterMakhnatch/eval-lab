@@ -13,6 +13,12 @@ SIGN_HELP = (
     " upper and lower case are equal. The tool reads the key 1 time at the start and refuses a"
     " restart with another value."
 )
+AGENT_KEY = "agent_settings"
+AGENT_HELP = (
+    f"The allow-list key {AGENT_KEY} is optional: a map of the agent options strip_tags, true or"
+    " false. It goes into each job file of the screen, and the same allow-list gives it to the"
+    " pool, the 2 batches and the retries of the test. Another value is refused after the start."
+)
 COUNT_HELP = (
     f"The allow-list key {COUNT_KEY} is optional, true or false: with true, the commands of a run are"
     " its replies with a command that ran, a reply without a command does not count, and a run"
@@ -51,8 +57,15 @@ def changed_sign_problem(state: Any, sign: str | None) -> str:
 
 def is_strict(listing: Any) -> bool:
     return isinstance(listing, dict) and (
-        SIGN_KEY in listing or listing.get(COUNT_KEY, False) is not False
+        SIGN_KEY in listing or AGENT_KEY in listing or listing.get(COUNT_KEY, False) is not False
     )
+
+
+def changed_agent_problem(state: Any, agent: dict | None) -> str:
+    if not isinstance(state, dict):
+        return "" if agent is None else "the state file is not readable"
+    same = state.get(AGENT_KEY) == agent and (AGENT_KEY in state) == (agent is not None)
+    return "" if same else f"{AGENT_KEY} is not the value that this screen started with"
 
 
 def count_problem(listing: dict) -> str:

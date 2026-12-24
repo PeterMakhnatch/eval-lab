@@ -514,6 +514,16 @@
    "seed": 1,
    "invariant": "another_count_is_refused",
    "found_with": "the review of 2026-12-24: the readers took a ledger after its count key was removed"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_job_has_the_settings",
+   "found_with": "the third job: no job file named the agent settings"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_job_with_another_agent_is_refused",
+   "found_with": "the third job: a job file with other agent settings was read"
   }
  ],
  "statistics": {

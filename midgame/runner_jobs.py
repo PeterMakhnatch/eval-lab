@@ -233,6 +233,7 @@ class Jobs:
         self.state["job"] = job
         self.save()
         self.check_freeze(job)
+        self.desk.check_agents(path)
         self.check_stop()
         if self.found(path):
             return

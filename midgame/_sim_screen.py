@@ -207,7 +207,9 @@ class FakeServer:
         return True
 
 
-def expected_config(job: str, tasks: list[str], runs: int) -> str:
+def expected_config(
+    job: str, tasks: list[str], runs: int, options: dict[str, bool] | None = None
+) -> str:
     config = {
         "schema_version": 2,
         "job_name": job,
@@ -219,7 +221,7 @@ def expected_config(job: str, tasks: list[str], runs: int) -> str:
             {
                 "import_path": "midgame.harbor_agent:MidgameAgent",
                 "model_name": "claude-haiku-5-5",
-                "kwargs": {"steps_max": 24},
+                "kwargs": {"steps_max": 24, **(options or {})},
             }
         ],
         "tasks": [{"path": f"/root/midgame/tasks/{task}"} for task in tasks],
@@ -230,7 +232,8 @@ def expected_config(job: str, tasks: list[str], runs: int) -> str:
 def check_config(world: World, job: str, config: dict) -> None:
     tasks = [item["path"].rsplit("/", 1)[1] for item in config["tasks"]]
     world.sure(
-        world.files[world.places.config(job)] == expected_config(job, tasks, config["n_samples"]),
+        world.files[world.places.config(job)]
+        == expected_config(job, tasks, config["n_samples"], world.agent),
         "the job config has other bytes",
     )
     for task in tasks:
@@ -247,7 +250,7 @@ def check_launch(world: World, job: str, config: dict, server: FakeServer) -> No
         "config['job_name'] == job and config['n_concurrent_trials'] == 3",
     )
     world.sure(
-        config["agents"][0]["kwargs"] == {"steps_max": 24},
+        config["agents"][0]["kwargs"] == {"steps_max": 24, **world.agent},
         "config['agents'][0]['kwargs'] == {'steps_max': 24}",
     )
     old = world.processes.get(job)

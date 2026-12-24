@@ -1,3 +1,4 @@
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,6 +24,7 @@ from midgame.runs import (
 )
 from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import OUTPUT_LOG, has_sign
+from midgame.settings import set_agent
 
 AT_ONCE = 3
 STEPS_MAX = 24
@@ -109,7 +111,7 @@ def make_row(
     return row
 
 
-def job_config(places: Places, job: Job) -> dict:
+def job_config(places: Places, job: Job, options: dict | None = None) -> dict:
     agent = {
         "import_path": "midgame.harbor_agent:MidgameAgent",
         "model_name": MODEL,
@@ -122,7 +124,7 @@ def job_config(places: Places, job: Job) -> dict:
         "n_samples": job.samples,
         "n_concurrent_trials": AT_ONCE,
         "environment": {"type": "docker", "extra_docker_compose": [f"{places.home}/bridge.yaml"]},
-        "agents": [agent],
+        "agents": [set_agent(agent, options)],
         "tasks": [{"path": f"{places.home}/tasks/{task}"} for task in job.tasks],
     }
 
@@ -175,7 +177,13 @@ def silent_runs(rows: list[dict]) -> int:
     return sum(row["unmeasured_reason"] == NOT_STARTED for row in rows)
 
 
-def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None, real: bool = False) -> str:
+def table(
+    tasks: tuple[str, ...],
+    rows: list[dict],
+    sign: str | None,
+    real: bool = False,
+    agent: dict | None = None,
+) -> str:
     verdicts = [judge(task, rows) for task in tasks]
     lines = [f"{'task':32} graded passes median_commands runs_with_{LONG_COMMANDS}+ verdict"]
     for item in verdicts:
@@ -193,6 +201,8 @@ def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None, real: bool
         lines.append(f"runs whose verifier did not start: {silent_runs(rows)} of {len(rows)}")
     if real:
         lines.append("commands: only the replies with a command that ran")
+    if agent is not None:
+        lines.append(f"agent settings: {json.dumps(agent)}")
     if next_job(tasks, rows) is None:
         lines.append(
             f"FINAL VERDICT: {'go' if in_band >= IN_BAND_GO else 'stop'} ({in_band} tasks in band)"

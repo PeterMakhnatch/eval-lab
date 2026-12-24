@@ -329,6 +329,21 @@
    "seed": 1,
    "invariant": "a_job_out_of_order_is_refused",
    "found_with": "review 4: a saved job without 1 task of its wave gave a ledger that ended each later command"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_summary_during_a_write_is_right",
+   "found_with": "review 4: a summary read the old state and the new ledger of a running screen and told the operator to start again"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_deep_ledger_is_refused",
+   "found_with": "review 4: a ledger of 25000 opening brackets ended the 3 commands with a RecursionError"
+  },
+  {
+   "seed": 1,
+   "invariant": "rows_without_a_state_are_refused",
+   "found_with": "review 4: the planted bug for a lost state was caught only by its message, the new one accepts the ledger"
   }
  ],
  "statistics": {

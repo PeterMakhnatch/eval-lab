@@ -40,11 +40,12 @@ from midgame.screen_listing import (
     STOPPED,
     Halt,
     check_state,
-    parse_state,
+    parse_safely,
     read_ledger,
     read_listing,
     rows_digest,
     scheduled_job,
+    settled_pair,
     summary,
 )
 from midgame.screen_rows import (
@@ -93,10 +94,14 @@ class Screen:
     def load(self) -> None:
         listing = read_listing(self.server, self.places)
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
+        empty = empty_state(self.tasks, self.named, self.sign)
+        if self.sign is not None:
+            state, self.rows = settled_pair(self.server, self.places, listing)
+            self.state, self.saved = empty if state is None else state, state is not None
+            return
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
-        empty = empty_state(self.tasks, self.named, self.sign)
-        self.state, self.saved = empty if text is None else parse_state(text), text is not None
+        self.state, self.saved = empty if text is None else parse_safely(text), text is not None
         check_state(self.places, listing, self.state, self.rows)
 
     def save(self) -> None:

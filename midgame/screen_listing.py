@@ -15,7 +15,10 @@ NO_START, NO_GRADE, STOPPED, SERVER, DISK_WATCH = 7, 8, 9, 10, 11
 EXIT_CODES = (SETUP, DISK, MEMORY, BUSY, QUOTA, NO_START, NO_GRADE, STOPPED, SERVER, DISK_WATCH)
 TASK_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 TRIAL_PREFIX_MAX = 32
-UNREADABLE = "an unreadable state"
+UNREADABLE = "an unreadable text"
+DIFFERENCE = "the ledger and the state file do not agree"
+AGAIN = "Run the command again if a screen runs now"
+PAIR_READS = 4
 DIGEST_KEY, PENDING_KEY = "ledger_sha256", "pending_rows"
 
 
@@ -66,14 +69,18 @@ def read_listing(server: Server, places: Places) -> Listing:
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
-    rows = [parse(line) for line in (server.read(places.ledger) or "").splitlines()]
+    return parse_rows(places, server.read(places.ledger), tasks)
+
+
+def parse_rows(places: Places, text: str | None, tasks: tuple[str, ...]) -> list[dict]:
+    rows = [parse_safely(line) for line in (text or "").splitlines()]
     for row in rows:
         if not isinstance(row, dict) or tuple(row) != ROW_KEYS or row["task"] not in tasks:
             raise Halt(SETUP, f"{places.ledger} has a line that this tool did not write")
     return rows
 
 
-def parse_state(text: str | None) -> Any:
+def parse_safely(text: str | None) -> Any:
     try:
         return parse(text)
     except RecursionError:
@@ -146,13 +153,13 @@ def digest_problem(state: dict, rows: list[dict]) -> str:
         if name in groups and saved is None:
             return (
                 f"the ledger has rows of {name}, but the state file has no {DIGEST_KEY} of them:"
-                " another screen or an older version of this tool wrote them. A signed screen"
-                " cannot go on from them, start it again in a new home folder"
+                " another screen or an older version of this tool wrote them."
+                f" {AGAIN}. If the answer is the same, start this signed screen again in a new"
+                " home folder"
             )
         if name in groups and saved != rows_digest(groups[name]):
             return (
-                f"the ledger and the state file do not agree: the rows of {name} are not the rows"
-                " that this screen wrote"
+                f"{DIFFERENCE}: the rows of {name} are not the rows that this screen wrote. {AGAIN}"
             )
     return ""
 
@@ -174,7 +181,8 @@ def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> s
     if wanted and not wrong:
         return ""
     text = f"the next job of this screen is {job.name if job else 'none'}"
-    return f"the saved job {current['name']} has a wrong {', '.join(wrong) or 'name'}: {text}"
+    wrong_keys = ", ".join(wrong) or "name"
+    return f"the saved job {current['name']} has a wrong {wrong_keys}: {text}. {AGAIN}"
 
 
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
@@ -197,7 +205,7 @@ def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) 
         raise Halt(SETUP, f"{places.ledger} has a line that this tool did not write")
     finished, listed = {job["name"] for job in state["jobs"]}, {row["job"] for row in rows}
     if not finished <= listed or not listed <= finished | {dig(state["current"], "name")}:
-        raise Halt(SETUP, "the ledger and the state file do not agree")
+        raise Halt(SETUP, f"{DIFFERENCE}. {AGAIN}" if signed else DIFFERENCE)
     problem = digest_problem(state, rows) if signed else ""
     problem = problem or (schedule_problem(state, listing.tasks, rows) if signed else "")
     if problem:
@@ -207,25 +215,56 @@ def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) 
 def saved_state(server: Server, places: Places, listing: Listing) -> Any:
     if not listing.is_plain:
         text = server.read(places.state)
-        found = parse_state(text)
+        found = parse_safely(text)
         return None if text is None else found if isinstance(found, dict) else UNREADABLE
     try:
-        state = parse_state(server.read(places.state))
+        state = parse_safely(server.read(places.state))
     except ServerError:
         return None
     return state if dig(state, SIGN_KEY) is not None else None
 
 
-def summary(server: Server, places: Places) -> None:
-    listing = read_listing(server, places)
-    state = saved_state(server, places, listing)
-    problem = "" if state is None else listing.state_problem(state)
+def signed_pair(
+    places: Places, listing: Listing, state_text: str | None, ledger_text: str | None
+) -> tuple[Any, list[dict]]:
+    assert listing.sign is not None
+    rows = parse_rows(places, ledger_text, listing.tasks)
+    if state_text is not None:
+        state = parse_safely(state_text)
+        check_state(places, listing, state, rows)
+        return state, rows
+    problem = orphan_problem(places, rows)
     if problem:
         raise Halt(SETUP, problem)
-    rows = read_ledger(server, places, listing.tasks)
-    if listing.sign is not None and state is None and rows:
-        text = f"{places.ledger} has rows, but no {places.state} shows their {SIGN_KEY}"
-        raise Halt(SETUP, text)
-    if listing.sign is not None and state is not None:
-        check_state(places, listing, state, rows)
+    return None, rows
+
+
+def orphan_problem(places: Places, rows: list[dict]) -> str:
+    text = f"{places.ledger} has rows, but no {places.state} shows their {SIGN_KEY}"
+    return f"{DIFFERENCE}: {text}. {AGAIN}" if rows else ""
+
+
+def settled_pair(server: Server, places: Places, listing: Listing) -> tuple[Any, list[dict]]:
+    pair = server.read(places.state), server.read(places.ledger)
+    for _ in range(PAIR_READS):
+        try:
+            return signed_pair(places, listing, *pair)
+        except Halt:
+            again = server.read(places.state), server.read(places.ledger)
+            if again == pair:
+                raise
+            pair = again
+    raise Halt(BUSY, f"a screen changes {places.state} now, run the command again")
+
+
+def summary(server: Server, places: Places) -> None:
+    listing = read_listing(server, places)
+    if listing.sign is not None:
+        _, rows = settled_pair(server, places, listing)
+    else:
+        state = saved_state(server, places, listing)
+        problem = "" if state is None else listing.state_problem(state)
+        if problem:
+            raise Halt(SETUP, problem)
+        rows = read_ledger(server, places, listing.tasks)
     print(table(listing.tasks, rows, listing.sign))

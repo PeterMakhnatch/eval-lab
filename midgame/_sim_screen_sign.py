@@ -19,6 +19,7 @@ BAND_TASKS = 7
 RUNS = (("run", False), ("run", True))
 EVERY = (*RUNS, ("summary", False))
 GOOD_SIGNS = ("test session starts", "x" * 8, "x" * 120, "===== $(a) [b] .* =")
+ORPHAN = "step=screen.sign invariant=rows_without_a_state_are_refused"
 DEEP_TEXTS = ("[" * 25_000, '{"a":' * 25_000)
 BAD_SIGNS = (
     *(None, True, 7, [], {}, ["test session starts"], "", " " * 9, "x" * 7, "x" * 121),
@@ -133,6 +134,9 @@ def check_lost_state(result: Result) -> None:
         world.files[world.places.state] = text
         refused(result, world, "an_unreadable_state_is_refused", "is not readable", EVERY)
     del world.files[world.places.state]
+    code, printed = summary_of(world, FakeServer(world))
+    good = code == screen.SETUP and not printed
+    result.require("screen.sign", "rows_without_a_state_are_refused", good, (code, printed[-200:]))
     words = ("the ledger and the state file do not agree", f"no {HOME}/screen/state.json shows")
     for told, commands in zip(words, (RUNS, EVERY[-1:]), strict=True):
         refused(result, world, "rows_without_a_state_are_refused", told, commands)
@@ -450,11 +454,6 @@ def ignores_a_removal(server: Server, places: Places, listing: screen_listing.Li
     return None if plain else screen_listing.parse(server.read(places.state))
 
 
-def loses_the_state(server: Server, places: Places, listing: screen_listing.Listing) -> object:
-    state = screen_listing.parse(server.read(places.state))
-    return {"verifier_start_sign": listing.sign} if state is None else state
-
-
 def check_sign_bugs(result: Result) -> None:
     grade, reason = "wrong graded value", "wrong reason for a run with fault 'disk"
     changed = "a_changed_sign_is_refused"
@@ -463,12 +462,12 @@ def check_sign_bugs(result: Result) -> None:
         (screen_rows, "has_sign", always_checks, unsigned_rounds, grade),
         (screen_rows, "has_sign", looks_for_the_default, check_literal_signs, "configured_sign"),
         (screen_listing, "saved_state", ignores_a_removal, check_changed_sign, changed),
-        (screen_listing, "saved_state", loses_the_state, check_lost_state, "rows_without_a_state"),
+        (screen_listing, "orphan_problem", lambda *_: "", check_lost_state, ORPHAN),
         (screen_listing, "check_state", lambda *_: None, check_other_ledger, "another_ledger"),
         (screen_listing, "digest_problem", lambda *_: "", check_digests, "each_job_has_its_own"),
         (screen_listing, "is_current", lambda *_: True, check_broken_current, "a_broken_current"),
-        (screen, "parse_state", parse, check_deep_state, "a_deep_state_is_refused"),
-        (screen_listing, "parse_state", parse, check_plain_summary, "a_plain_summary"),
+        (screen, "parse_safely", parse, check_deep_state, "a_deep_state_is_refused"),
+        (screen_listing, "parse_safely", parse, check_plain_summary, "a_plain_summary"),
         (screen_sign, "DISK_SIGNS", (), check_signs, "a_sign_of_a_full_disk_is_refused"),
         (screen_rows, "has_sign", grades_no_file, signed_rounds, grade),
         (screen_rows, "has_sign", minds_the_case, signed_rounds, grade),

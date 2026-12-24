@@ -10,6 +10,7 @@ from midgame._sim_screen_dry import PartialDyingServer, RunlessServer, preview_o
 from midgame._sim_screen_ids import DyingServer, run_act
 from midgame._sim_screen_images import refused
 from midgame._sim_screen_sign import (
+    DEEP_TEXTS,
     EVERY,
     UnwrittenServer,
     first_job,
@@ -18,8 +19,11 @@ from midgame._sim_screen_sign import (
     wide_world,
 )
 from midgame._sim_screen_world import Trial, World
+from midgame.runs import parse
 
 FIRST = "screen-w01-a1"
+AGAIN = "Run the command again if a screen runs now"
+LATE_WRITES, ALWAYS, MOMENTS_MAX = 3, 1000, 40
 STEPS = tuple(itertools.product(("pending", "ledger", "close"), (False, True)))
 
 
@@ -157,11 +161,104 @@ def check_start_numbers(result: Result) -> None:
         result.scenarios += 1
 
 
+class RecordingServer(FakeServer):
+    def __init__(self, world: World):
+        super().__init__(world)
+        self.moments = [dict(world.files)]
+
+    def write(self, path: str, text: str) -> None:
+        super().write(path, text)
+        if path in (self.world.places.state, self.world.places.ledger):
+            self.moments.append(dict(self.world.files))
+
+
+class MovingFilesServer(FakeServer):
+    def __init__(self, world: World, moments: list[dict[str, str]], start: int, steps: int):
+        super().__init__(world)
+        self.moments, self.place, self.left = moments, start, steps
+        self.pace = 1 if steps > LATE_WRITES else steps
+
+    def read(self, path: str) -> str | None:
+        if path not in (self.world.places.state, self.world.places.ledger):
+            return super().read(path)
+        found = self.moments[min(self.place, len(self.moments) - 1)].get(path)
+        self.place += min(self.pace, self.left)
+        self.left -= min(self.pace, self.left)
+        return found
+
+
+def check_moving_files(result: Result) -> None:
+    world = wide_world(result, True, 0)
+    server = RecordingServer(world)
+    run_act(world, server)
+    moments = server.moments
+    allowed = {screen.DONE, screen.BUSY}
+    for start in range(min(len(moments), MOMENTS_MAX)):
+        for steps in (*range(LATE_WRITES + 1), ALWAYS):
+            reader = MovingFilesServer(world, moments, start, steps)
+            code, printed = summary_of(world, reader)
+            good = code in allowed if steps == ALWAYS else code == screen.DONE
+            good = good and bool(printed) == (code == screen.DONE)
+            case = (start, steps, code, reader.output)
+            result.require("screen.ledger", "a_summary_during_a_write_is_right", good, case)
+            reader = MovingFilesServer(world, moments, start, steps)
+            code, lines = run_dry(world, reader)
+            good = code in allowed if steps == ALWAYS else code == screen.DONE
+            case = (start, steps, code, lines[-1])
+            result.require("screen.ledger", "a_dry_run_during_a_write_is_right", good, case)
+            result.scenarios += 1
+
+
+def check_real_difference(result: Result) -> None:
+    world = wide_world(result, True, 0)
+    run_act(world, FakeServer(world))
+    state, ledger = world.files[world.places.state], world.files[world.places.ledger]
+    moved = [{world.places.state: state, world.places.ledger: text} for text in ("", ledger[:-9])]
+    for start in (0, 1):
+        reader = MovingFilesServer(world, moved, start, 1)
+        code, printed = summary_of(world, reader)
+        good = code == screen.SETUP and not printed
+        result.require("screen.ledger", "a_lasting_difference_is_refused", good, reader.output)
+    old = json.loads(state)
+    old["jobs"][0].pop("ledger_sha256")
+    for change, words in (
+        (
+            {world.places.state: json.dumps(old)},
+            f"wrote them. {AGAIN}. If the answer is the same, start",
+        ),
+        ({world.places.ledger: ledger.replace('"reward": 0.0', '"reward": 1.0', 1)}, AGAIN),
+        ({world.places.ledger: ""}, AGAIN),
+    ):
+        world.files |= {world.places.state: state, world.places.ledger: ledger} | change
+        refused(result, world, "a_difference_asks_for_a_new_command", words, EVERY)
+
+
+def check_deep_ledger(result: Result) -> None:
+    for signed in (False, True):
+        world = wide_world(result, signed, 0)
+        ledger = ledger_of(world)
+        row = json.loads(ledger.splitlines()[0])
+        deep = json.dumps(row | {"job": "DEEP"}).replace('"DEEP"', "[" * 25_000 + "]" * 25_000)
+        for text in (*DEEP_TEXTS, deep, ledger + deep):
+            world.files[world.places.ledger] = text
+            words = "has a line that this tool did not write"
+            refused(result, world, "a_deep_ledger_is_refused", words, EVERY)
+            result.scenarios += 1
+
+
 def ledger_world(result: Result) -> None:
     check_harvests(result)
     check_changed_rows(result)
     check_schedule(result)
     check_start_numbers(result)
+    check_moving_files(result)
+    check_real_difference(result)
+    check_deep_ledger(result)
+
+
+def reads_1_time(server: Any, places: Any, listing: Any) -> tuple[Any, list[dict]]:
+    pair = server.read(places.state), server.read(places.ledger)
+    return screen_listing.signed_pair(places, listing, *pair)
 
 
 Bug = tuple[Any, str, Any, Callable[[Result], None], str]
@@ -173,6 +270,9 @@ def check_ledger_bugs(result: Result) -> None:
         (screen.Screen, "unwritten", lambda _: [], check_harvests, "wrong graded value"),
         (listing, "has_usable_rows", lambda _: True, check_changed_rows, "a_changed_pending_row"),
         (listing, "schedule_problem", lambda *_: "", check_schedule, "a_job_out_of_order"),
+        (listing, "settled_pair", reads_1_time, check_moving_files, "a_summary_during_a_write"),
+        (screen, "settled_pair", reads_1_time, check_moving_files, "a_dry_run_during_a_write"),
+        (listing, "parse_safely", parse, check_deep_ledger, "a_deep_ledger_is_refused"),
     )
     for target, name, bug, check, wanted in bugs:
         scratch = Result(result.seed)

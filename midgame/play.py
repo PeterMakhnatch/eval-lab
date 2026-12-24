@@ -12,8 +12,13 @@ CHAT_FILE = "midgame-chat.jsonl"
 RECORD_FILE = "midgame-record.json"
 LAST_LINES = {"TASK COMPLETE": "done", "CANNOT COMPLETE": "quit"}
 BLOCK = re.compile(r"^```(?:bash|sh|shell)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
-CLOSING_TAG = re.compile(r"\s*</[A-Za-z][A-Za-z0-9_-]*>\s*\Z")
-HEREDOC = re.compile(r"""(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|<>()'"\\]+))""")
+CLOSING_TAG = re.compile(r"\s*(</[A-Za-z][A-Za-z0-9_-]*>)\s*\Z")
+HEREDOC = re.compile(
+    r"""(?<!<)<<(?!<)(?:(-?)[ \t]*((?:'[^'\n]*'|"[^"\\\n]*"|\\.|[^\s;&|<>()'"\\])+)(?=[\s;&|<>()]|\Z))?"""
+)
+WORD_PART = re.compile(r"""'([^']*)'|"([^"]*)"|\\(.)|([^'"\\])""")
+QUOTES_NOT_CLEAR = re.compile(r"""[`#]|\$[({'"]""")
+ODD_BACKSLASHES = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
 TAGS_MAX = 8
 
 SYSTEM = """You are an engineer who solves a task in a Linux container through a shell.
@@ -95,30 +100,73 @@ def parse(text: str) -> tuple[str, str]:
     return (ends[-1], "") if ends else ("malformed", "")
 
 
-def in_heredoc(command: str) -> bool:
-    waiting: list[tuple[bool, str]] = []
-    for line in command.split("\n"):
-        if waiting:
-            tabs, end = waiting[0]
-            if (line.lstrip("\t") if tabs else line) == end:
-                waiting.pop(0)
+@dataclass(frozen=True)
+class Heredoc:
+    tabs: bool
+    end: str
+    joins: bool
+    sure: bool
+
+
+@dataclass
+class Quotes:
+    sign: str = ""
+    clear: bool = True
+
+
+def heredocs(line: str, quotes: Quotes) -> list[Heredoc] | None:
+    found, skip = [], 0
+    for place, sign in enumerate(line):
+        if place < skip:
             continue
-        for found in HEREDOC.finditer(line):
-            waiting.append((bool(found[1]), found[2] or found[3] or found[4]))
-    return bool(waiting)
+        if quotes.sign != "'" and QUOTES_NOT_CLEAR.match(line, place):
+            quotes.sign, quotes.clear = "", False
+        if quotes.clear and sign == "\\" and quotes.sign != "'":
+            skip = place + 2
+        elif quotes.clear and sign in "'\"" and quotes.sign in ("", sign):
+            quotes.sign = "" if quotes.sign else sign
+        elif not quotes.sign and (start := HEREDOC.match(line, place)):
+            if start[2] is None:
+                return None
+            end = "".join("".join(part) for part in WORD_PART.findall(start[2]))
+            found.append(Heredoc(bool(start[1]), end, end == start[2], quotes.clear))
+            skip = place + 2
+    return None if found and quotes.sign else found
+
+
+def fixed_length(command: str) -> int | None:
+    quotes, waiting = Quotes(), []
+    fixed, place, joined = 0, 0, False
+    for line in command.split("\n"):
+        place += len(line) + 1
+        if not waiting:
+            waiting = heredocs(line, quotes)
+            if waiting is None:
+                return None
+            continue
+        first, fixed = waiting[0], place - 1
+        if not first.sure and HEREDOC.search(line):
+            return None
+        if not joined and (line.lstrip("\t") if first.tabs else line) == first.end:
+            waiting.pop(0)
+        else:
+            joined = first.joins and bool(ODD_BACKSLASHES.search(line))
+    assert 0 <= fixed <= len(command)
+    return None if waiting or quotes.sign else fixed
 
 
 def strip_closing_tags(command: str) -> tuple[str, int]:
-    if in_heredoc(command):
+    fixed = fixed_length(command)
+    if fixed is None:
         return command, 0
     kept, removed = command, 0
     for _ in range(TAGS_MAX):
-        shorter = CLOSING_TAG.sub("", kept)
-        if not shorter.strip():
-            return command, 0
-        if shorter == kept:
+        tag = CLOSING_TAG.search(kept)
+        if tag is None or tag.start(1) < fixed:
             break
-        kept, removed = shorter, removed + 1
+        kept, removed = kept[: max(tag.start(), fixed)], removed + 1
+        if not kept.strip():
+            return command, 0
     return kept, removed
 
 

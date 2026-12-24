@@ -594,6 +594,16 @@
    "seed": 1,
    "invariant": "the_last_known_value_stays",
    "found_with": "outside read: a weekly quota value that came as a numeric string was ignored"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_text_that_belongs_to_the_command_stays",
+   "found_with": "outside read: a heredoc whose delimiter ends with a closing tag lost the tag of its last line and stayed open"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_tag_goes",
+   "found_with": "outside read: a quoted << looked like a heredoc and the closing tag after it stayed"
   }
  ],
  "statistics": {

@@ -23,8 +23,28 @@ PLAIN = (
     "cat <<\\EOF\n</invoke>\nEOF\nwc a",
     "grep -c '</b>' a.html",
     "cat <<< word",
+    "cat <<'end </html>'\nx\nend </html>",
+    "cat <<-'</b>'\nx\n\t</b>",
+    "cat <<'E '\nx\nE ",
+    "echo 'a<<b'",
+    'echo "a <<b"',
+    "cat <<< '<<EOF'",
+    "cat <<E'OF'\nE\nEOF",
+    "cat > a.py <<'E'\n# it's `1<<n`\nx = 1 << n\nE\npython3 a.py",
+    "echo '# `<<b' <<A\nx <<B\nA",
+    "cat <<'' > a\nx\n\nwc a",
+    "echo 'a<<b' <<A 'c'\nx\nA",
 )
 LEFT = (
+    "cat <<'end </html>'\nx\nend </html>",
+    "cat <<'</b>'\nx\n</b>",
+    "cat <<'E </a> </b>'\nx\nE </a> </b>",
+    "cat <<E'OF'\nE\n</br>",
+    "cat <<EOF\nx \\\nEOF\n</br>",
+    "# x <<EOF\ncat <<A\nEOF\n</br>",
+    "echo 'a' <<B\n'\n</br>",
+    'echo "$(cat <<A\nx\n</br>',
+    "echo \\' <<A\n</br>'\n</br>",
     "cat > a.html <<'EOF'\n<b>x</b>",
     "cat > a.html <<EOF\n<p>\n</p>\n</br>",
     "cat <<-EOF\n\tx\n\t</invoke>",
@@ -74,7 +94,7 @@ def cases(rng: random.Random) -> list[tuple[str, str, int]]:
     for command in PLAIN:
         count = rng.randint(1, 4)
         tail = "".join(f"{rng.choice(GAPS)}{rng.choice(TAGS)}" for _ in range(count))
-        gap = "\n" if "<<" in command and command.count("\n") else rng.choice(GAPS)
+        gap = "\n" if command.count("\n") else rng.choice(GAPS)
         found += [(command, command, 0), (f"{command}{gap}{tail}", command, count)]
     many = play.TAGS_MAX + 2
     found.append((f"ls{'</br>' * many}", "ls</br></br>", play.TAGS_MAX))
@@ -139,7 +159,7 @@ def tags_world(result: Result) -> None:
 def tags_cases(result: Result) -> None:
     stays = "a_text_that_belongs_to_the_command_stays"
     for bug, wanted in (
-        ((play, "in_heredoc", lambda _: False), stays),
+        ((play, "fixed_length", lambda _: 0), stays),
         ((play, "strip_closing_tags", lambda command: (command, 0)), "a_tag_goes"),
     ):
         planted = Result(result.seed)

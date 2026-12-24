@@ -543,3 +543,357 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     jobs on the server does (`run.sh`). Before the supervisor tool starts, the start step will check that it can find `claude`
     and that the program reports that it is signed in. If either check fails, the step will stop before the tool counts an
     attempt. No frozen item changes. The prompt, the models and the limit of 2 attempts stay the same.
+- Results of the supervisor test, read on Dec 24, 2026 at 4:30 PM ET.
+  - Differences between the package and the exact calculation, by reading (criterion states, computed words and reported words): 
+        - exact calculation, as frozen: it was made for criterion 3, and it changes no criterion state, no computed word and no reported word
+        - exact calculation, with the 3,000 MB limit: it was made for criterion 3, and it changes no criterion state, no computed word and no reported word
+  - Verdict as frozen (300 MB), the verdict of this test: stop, on 4 of 5 tasks
+    - Tasks that stay in the frozen design of 5 tasks: 4 of 5: bn-fit-modify, overfull-hbox, query-optimize, tune-mjcf
+    - The 5 criteria as frozen: 
+        - criterion 1, as frozen: met: Opus gains -3.1 points over the best fixed move of batch B (restart; limit 5.0); without overfull-hbox -11.5 (must be above 0); 16 moments
+        - criterion 2, as frozen: met: Opus has 54.7% in batch B; best rule of batch A: damage-then-claim (batch A 63.3%, batch B 54.7%, Opus ahead by +0.0 points); limit 3.0; 16 moments
+        - criterion 3, as frozen: unmeasured: 0 of 20 moments have a move that wins by 15 points in both batches (limit 4): none; open because of unmeasured cells: none; moments of tasks that left: 4
+        - criterion 4, as frozen: not met: 8.28 USD-equivalent for 1244 runs (limit 15); 6 runs have no token count, with the highest known price for each of them 8.61 (below 12.0 is sure)
+        - criterion 5, as frozen: not met: 5 tasks in band (limit 5), the screen ended
+    - No go is possible while a criterion is unmeasured. States as frozen: criterion 1 met, criterion 2 met, criterion 3 unmeasured, criterion 4 not met, criterion 5 not met
+    - Word of the package, word of the exact calculation, method, as frozen: 
+        - OPEN, as frozen: criterion 3: the package 'unmeasured', the exact calculation 'unmeasured'
+        - verdict word, as frozen: computed by the package 'stop', with the exact calculation 'stop'
+        - reported word, as frozen: the package 'stop, on 4 of 5 tasks', with the exact calculation 'stop, on 4 of 5 tasks'
+  - Second reading, limit 3,000 MB: stop, on 4 of 5 tasks
+    - Tasks that stay with the limit: 4 of 5: bn-fit-modify, overfull-hbox, query-optimize, tune-mjcf
+    - The 5 criteria in the second reading: 
+        - criterion 1, with the 3,000 MB limit: met: Opus gains -3.1 points over the best fixed move of batch B (restart; limit 5.0); without overfull-hbox -11.5 (must be above 0); 16 moments
+        - criterion 2, with the 3,000 MB limit: met: Opus has 54.7% in batch B; best rule of batch A: damage-then-claim (batch A 63.3%, batch B 54.7%, Opus ahead by +0.0 points); limit 3.0; 16 moments
+        - criterion 3, with the 3,000 MB limit: unmeasured: 0 of 20 moments have a move that wins by 15 points in both batches (limit 4): none; open because of unmeasured cells: none; moments of tasks that left: 4
+        - criterion 4, with the 3,000 MB limit: not met: 8.28 USD-equivalent for 1244 runs (limit 15); 6 runs have no token count, with the highest known price for each of them 8.61 (below 12.0 is sure)
+        - criterion 5, with the 3,000 MB limit: not met: 5 tasks in band (limit 5), the screen ended
+    - Word of the package, word of the exact calculation, method, with the limit: 
+        - OPEN, with the 3,000 MB limit: criterion 3: the package 'unmeasured', the exact calculation 'unmeasured'
+        - verdict word, with the 3,000 MB limit: computed by the package 'stop', with the exact calculation 'stop'
+        - reported word, with the 3,000 MB limit: the package 'stop, on 4 of 5 tasks', with the exact calculation 'stop, on 4 of 5 tasks'
+    - Reported permission in the second reading. A go permits only the larger test: the reported word is stop, it permits nothing
+    - A reader can discount this second verdict. Checked in plan.md: "limit of 3,000 MB. The first one is the"
+  - No headline comes from this test. Checked in plan.md: "rule.** No headline from this test. A headline needs"
+    - A headline needs 8 or more untouched tasks, 60 or more moments, and a 90% interval by task that excludes 0. Checked in plan.md: "rule.** No headline from this test. A headline needs"
+  - Changes of the frozen text that a reader must know:
+    - The RESTART check. The frozen rule tripped at check 2 and says that the pool waits "until the cause is found and repaired". I changed its exit before check 3 ran. Nothing in the image path was repaired. Checked in plan.md: "This is a change of the frozen text, and"
+      - The changed rule: for each of the 2 tasks, take all graded runs of the 3 checks. The pool waits when the gap between the images is above 22 points (2 standard errors). The pooled gaps were -1.3 and +17.5 points. Check 3 alone showed +25.0 points on the database task again. The Fisher value of 0.11 does not prove chance. Checked in plan.md: "The frozen rule applies as written: in check 2"
+    - Conditions of the review: the cause of the split is not resolved, and the test still ties the image to the move. Checked in plan.md: "Review: Astra (GPT 6.3, read-only) read the first form"
+    - The size gate, second change: from 300 MB to 3,000 MB, decided on Dec 23, 2026 at 8:32 PM ET, during the first pool job and before any batch run. Checked in plan.md: "Size gate, second change of the frozen text, decided"
+      - The gate measures the size of `docker image inspect` minus the same size of the base image. My first reading used `docker image ls` and named another task as the one that fails. The copy for the frozen reading uses whole MB. A state between 300.0 MB and 300.5 MB would be read wrongly, but no task has such a size. Checked in plan.md: "On the test tasks the agent installs packages. The"
+      - Largest state of each task: 
+        - gate stored_state of bn-fit-modify: pass: largest 244 MB: midgame/bn-fit-modify-j4wcfhm:step-9 (limit 3000 MB, frozen value 300 MB)
+        - gate stored_state of code-from-image: pass: largest 401 MB: midgame/code-from-image-gmpgqcz:step-5 (limit 3000 MB, frozen value 300 MB)
+        - gate stored_state of tune-mjcf: pass: largest 0 MB: midgame/tune-mjcf-pk4yk2v:step-12 (limit 3000 MB, frozen value 300 MB)
+        - gate stored_state of overfull-hbox: pass: largest 0 MB: midgame/overfull-hbox-nbxuw44:step-19 (limit 3000 MB, frozen value 300 MB)
+        - gate stored_state of query-optimize: pass: largest 0 MB: midgame/query-optimize-jjjyzwt:step-7 (limit 3000 MB, frozen value 300 MB)
+    - The words "small-model" in the frozen text describe the task list wrongly: the rate is mostly a rate of Gemini models. Checked in plan.md: "Error in the description of `allowlist.json`, found on Dec"
+  - I read the final gates after READY, or after the final gate check when no task stayed.
+    - End of the runner and decision: 
+        - last end in runner.log: READY at 2026-12-24 20:43:04Z
+        - DECISION: READY: 4 tasks stay. Go on with the next step
+    - After a failed token gate, the runner starts again 1 time with `--fewer` when a task stays. With no task it stays stopped. An unmeasured token gate removes no task, and the KEEP cells of that task are then unmeasured. Checked in plan.md: "A gate that is "unmeasured" removes no task; only"
+    - Gates and decision of each task as frozen: 
+        - gates of bn-fit-modify, as frozen (300 MB): final-state gate pass, size gate pass, token gate pass, largest state 244 MB: stays
+        - gates of code-from-image, as frozen (300 MB): final-state gate pass, size gate fail, token gate fail, largest state 401 MB: leaves (gate failed: tokens)
+        - gates of tune-mjcf, as frozen (300 MB): final-state gate pass, size gate pass, token gate pass, largest state 0 MB: stays
+        - gates of overfull-hbox, as frozen (300 MB): final-state gate pass, size gate pass, token gate pass, largest state 0 MB: stays
+        - gates of query-optimize, as frozen (300 MB): final-state gate pass, size gate pass, token gate pass, largest state 0 MB: stays
+        - rule for the word, as frozen (300 MB): 1 of 5 tasks left the test: a computed stop is 'stop, on 4 of 5 tasks', a computed go is 'none'
+    - Gates and decision of each task with the limit: 
+        - gates of bn-fit-modify, with the 3,000 MB limit: final-state gate pass, size gate pass, token gate pass, largest state 244 MB: stays
+        - gates of code-from-image, with the 3,000 MB limit: final-state gate pass, size gate pass, token gate fail, largest state 401 MB: leaves (gate failed: tokens)
+        - gates of tune-mjcf, with the 3,000 MB limit: final-state gate pass, size gate pass, token gate pass, largest state 0 MB: stays
+        - gates of overfull-hbox, with the 3,000 MB limit: final-state gate pass, size gate pass, token gate pass, largest state 0 MB: stays
+        - gates of query-optimize, with the 3,000 MB limit: final-state gate pass, size gate pass, token gate pass, largest state 0 MB: stays
+        - rule for the word, with the 3,000 MB limit: 1 of 5 tasks left the test: a computed stop is 'stop, on 4 of 5 tasks', a computed go is 'none'
+    - Token gate of each task: 
+        - gate tokens of bn-fit-modify: pass: 64 graded KEEP runs, no wrong count
+        - gate tokens of code-from-image: fail: wrong number of tokens in code-from-image-gmpgqcz-s5__m6HaNRT of st-b
+        - gate tokens of tune-mjcf: pass: 64 graded KEEP runs, no wrong count
+        - gate tokens of overfull-hbox: pass: 64 graded KEEP runs, no wrong count
+        - gate tokens of query-optimize: pass: 64 graded KEEP runs, no wrong count
+  - Passes in the moment pool, by task: 
+        - pool bn-fit-modify: 6 of 8 graded runs pass
+        - pool code-from-image: 8 of 8 graded runs pass
+        - pool tune-mjcf: 5 of 8 graded runs pass
+        - pool overfull-hbox: 7 of 8 graded runs pass
+        - pool query-optimize: 2 of 8 graded runs pass
+  - Main numbers, from batch B unless the line says otherwise: Checked in plan.md: "A is for choosing. Every reported number comes from"
+    - Opus 5.6, main entry, as frozen: opus 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+    - Opus 5.6, main entry, with the limit: opus 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+    - Opus 5.6 with base rates, beside it, as frozen: opus-rates 16 59.0% +1.2 (-6.6 to +2.3) +4.3 (+0.0 to +8.6) {'keep': 12, 'clear': 1, 'restart': 3}
+    - Opus 5.6 with base rates, beside it, with the limit: opus-rates 16 59.0% +1.2 (-6.6 to +2.3) +4.3 (+0.0 to +8.6) {'keep': 12, 'clear': 1, 'restart': 3}
+    - The columns of these lines as frozen. The gain over the fixed move that is best in batch A is the column before the picks: batch B moments score over best fixed of B over fixed best in A picks
+    - The columns of these lines with the limit: batch B moments score over best fixed of B over fixed best in A picks
+    - Best rule as frozen: met: Opus has 54.7% in batch B; best rule of batch A: damage-then-claim (batch A 63.3%, batch B 54.7%, Opus ahead by +0.0 points); limit 3.0; 16 moments
+    - Best rule with the limit: met: Opus has 54.7% in batch B; best rule of batch A: damage-then-claim (batch A 63.3%, batch B 54.7%, Opus ahead by +0.0 points); limit 3.0; 16 moments
+    - Does Opus pick KEEP at each moment: No: it is not the case that all 20 main answers are measured and choose KEEP, so this arithmetic observation does not apply.
+    - Reference rows as frozen: 
+        - astra 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - fable 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - haiku 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - sonnet 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - always keep 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - always clear 16 55.5% -2.3 (-13.3 to +0.0) +0.8 (-4.7 to +3.9) {'clear': 16}
+        - always restart 16 57.8% +0.0 (-14.8 to +0.0) +3.1 (-14.8 to +14.8) {'restart': 16}
+        - selected by batch A 16 62.5% +4.7 (-5.5 to +6.6) +7.8 (+2.7 to +10.5) {'restart': 2, 'keep': 9, 'clear': 5}
+    - Reference rows with the limit: 
+        - astra 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - fable 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - haiku 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - sonnet 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - always keep 16 54.7% -3.1 (-15.6 to +0.0) +0.0 (-6.2 to +0.0) {'keep': 16}
+        - always clear 16 55.5% -2.3 (-13.3 to +0.0) +0.8 (-4.7 to +3.9) {'clear': 16}
+        - always restart 16 57.8% +0.0 (-14.8 to +0.0) +3.1 (-14.8 to +14.8) {'restart': 16}
+        - selected by batch A 16 62.5% +4.7 (-5.5 to +6.6) +7.8 (+2.7 to +10.5) {'restart': 2, 'keep': 9, 'clear': 5}
+    - The answers of Astra: check: the 20 astra answers have the recorded hash
+      - Limit: the tool that calls Astra does not report which model answered. Checked in plan.md: "Limit: the tool that calls Astra does not report"
+    - The Claude supervisors were asked after batch B, or nobody asked them when no task stayed. First recorded start of the main supervisor command: start: supervisor command started at 2026-12-24 20:53:29Z: main, turn 1
+      - Before each start, the step put the folder of the program `claude` at the front of the search path, found the program and checked that it is signed in: 
+        - program: /root/.local/bin/claude, version 2.1.339 (Claude Code), signed in: yes
+        - program: /root/.local/bin/claude, version 2.1.339 (Claude Code), signed in: yes
+      - Is the saved output of each start complete: 
+        - saved output of main, turn 1: complete
+        - saved output of rates, turn 1: complete
+      - End of the runner after batch B: READY at 2026-12-24 20:43:04Z
+    - Unmeasured cells and answers as frozen: None: verdict.txt of this reading has no line that starts with 'unmeasured:'.
+    - Unmeasured cells and answers with the limit: None: verdict.txt of this reading has no line that starts with 'unmeasured:'.
+  - Second calls to a supervisor (note of Dec 24, 4:37 AM ET). The frozen text covers an answer from another model and an answer without a move. My decision of that note adds each other rejection of the tool. It came after partial results of batch A and before I asked any Claude supervisor. A second call can change a pick. Checked in plan.md: "with 1 call each (note of Dec 23 at"
+    - The error output of each supervisor command is kept: 2 files, 0 lines, 1 file for each supervisor command, keys and account names removed
+      - Kept: the standard error output of each supervisor command of the tool (`python -m midgame.supervise`). It holds the rejection texts, 300 characters at most for a failed call. The tool does not keep the standard error output of the model command that it starts.
+    - Second attempts of the main entry and the reference entries. 1 row for each: entry, moment, recorded reason of the first rejection, class: 
+        - second attempts: opus: 0 second attempts, 0 with no recorded reason
+        - second attempts: sonnet: 0 second attempts, 0 with no recorded reason
+        - second attempts: fable: 0 second attempts, 0 with no recorded reason
+        - second attempts: haiku: 0 second attempts, 0 with no recorded reason
+    - The same for the entry with base rates: second attempts: opus-rates: 0 second attempts, 0 with no recorded reason
+    - The class "unknown", explained 1 time for both groups. A space comes between 2 equal braces of a reason, because the note uses 2 braces for an open field: None: no recorded reason of a second attempt is 'the answer names no move'.
+    - Second attempts with no recorded reason, main group: 
+        - second attempts: opus: 0 second attempts, 0 with no recorded reason
+        - second attempts: sonnet: 0 second attempts, 0 with no recorded reason
+        - second attempts: fable: 0 second attempts, 0 with no recorded reason
+        - second attempts: haiku: 0 second attempts, 0 with no recorded reason
+    - Second attempts with no recorded reason, entry with base rates: second attempts: opus-rates: 0 second attempts, 0 with no recorded reason
+    - The tool makes no call when the base rates of a moment are unmeasured: 0 moments have unmeasured rates, the tool makes no call for them
+  - Cost, criterion 4, in 2 ways. The 2 assumptions (0, or the highest known price of that total) are for the 5 lost screen runs only:
+    - With the 160 runs of `restart-check-2` and `restart-check-3` (this one decides): cost with the 160 check runs (this one decides criterion 4): 8.33 USD-equivalent for 1244 runs with 0 for each of the 5 screen runs without a token count, 8.61 with the highest known price (0.0560) for each; 1 other runs without a token count, each with the fixed estimate of the plan, the highest known price, in both totals
+    - Without them: cost without the 160 check runs: 6.05 USD-equivalent for 1084 runs with 0 for each of the 5 screen runs without a token count, 6.33 with the highest known price (0.0558) for each; 1 other runs without a token count, each with the fixed estimate of the plan, the highest known price, in both totals
+    - Runs without a token count: 6 in total, 5 of the screen, 0 of export-pool, 0 of export-final, 0 of export-a, 1 of export-b, 0 of the 2 RESTART checks
+    - Not counted: `restart-check-1` and the calls of the supervisors. Checked in plan.md: "Stop criterion 4, which runs count. The frozen text"
+  - The model of an answer is an inference from the usage report of the command-line tool. I know no report of the tool that names the model of the final answer directly. Checked in plan.md: "The model of an answer. The supervisor code (`answered_by`"
+    - 2 rules: when the report names a model that is not the asked model and not the small helper model, the answer is unmeasured. When it names only these 2, the model with more output tokens counts, and equal counts go to the asked model. Checked in plan.md: "The model of an answer. The supervisor code (`answered_by`"
+  - The second verdict tool, as frozen: second, as frozen: 0 differences, 0 CHECK lines
+    - The second verdict tool, with the limit: second, with the 3,000 MB limit: 0 differences, 0 CHECK lines
+    - Each DIFFERENCE line, each CHECK line and each line of a missing calculation, with its disposition: 
+        - picks: picks: NOT AVAILABLE: code-from-image left the test: scripts/crosscheck.py reads all runs of 5 tasks only. The step second stays the check of this reading. | disposition: The task code-from-image failed the token gate and left the test, and the cross-check script reads all runs of 5 tasks only. No number of this note depends on it: the steps crosscheck and compare did not run, and the step second with the exact calculation stays the check of both readings.
+    - The 90% intervals of the 2 tools, compared (2 numbers, or why there are none): 
+        - intervals, as frozen: gain of Opus, package -15.6 to +0.0; gain of Opus, tool 2 -15.6 to +0.0; no criterion uses them
+        - intervals, with the 3,000 MB limit: gain of Opus, package -15.6 to +0.0; gain of Opus, tool 2 -15.6 to +0.0; no criterion uses them
+      - No criterion uses these intervals. The plan fixes 2,000 resamples, but not the seed and not the percentile method, so the 2 tools can differ. The package bounds the gain of each fixed move apart, so its upper bound can combine 2 different values of 1 shared rate. The second tool uses a grid of values, and a grid can miss an extremum. Checked in plan.md: "The 90% intervals differ, also with complete data, for"
+    - The worker reports that it did not read the verdict code of the package; I did not check that. Checked in plan.md: "A second implementation of the verdict, written on Dec"
+    - The recorded files of the second tool, the exact calculation, the choices report and the list: choices: verdict2.py, exact_joint.py, choices_report.py, choices_base.py, choices_fields.py, data_form.py and the list are the recorded files: c3a11252f61e5452658804b57c016331effc7f270516799e0a7afe1f065f3adc, fd5bf3a3fe7cd506ba65c534980860481f63774b6169a75873d0b73911b78e35, b28334a87b5993650e328b80365a45c5ac4a92e9fc68ee9f60c708cf2d74c7fc, a6d79660b6e0928b66281218607a2b9fb2c4486ae29bdef6070b7865a6d6d392, 74831489b86b939b87d7ae05dfae3c534fe2aee5dccf58d02c547b404c22321a, cb4388c11533e3ad23dad5a7579c272f16e6e35fb1b110b1d3e6a04d866a809c, d41606b231da21363ec6a1c7f1244824666ff90b4122beabcf16dcf2bdcee3af
+    - `exact_joint.py`, delivered on Dec 24 at 1:41 AM ET, is the exact joint calculation of the note of 1:20 AM ET. `choices_report.py` gives the effect of each of the 21 choices. They came after that note and stay outside the repository.
+    - Each later change of these tools, with its reason: `verdict2.py` and the list did not change: their SHA-256 values above are the values of the plan note. `exact_joint.py` did not change after its delivery. `choices_report.py` changed after its first delivery on Dec 24, 2026 at 2:33 AM ET. First the worker repaired 2 problems that a rehearsal of the chain found (handed back at 3:17 AM ET). Then another model (Astra) read the tool 7 times, and the worker repaired the findings of the first 6 reads in 6 rounds. The seventh read also had findings. By a rule that I fixed before that read, no round followed: these findings are known limits, and the step form checks if one of the limits 1 to 4 applies to the data (see the line on the known limits below). In these rounds the worker added `choices_base.py`, `choices_fields.py` and `data_form.py`. The recorded files above are the files of the last round; I logged the start of each SHA-256 value on Dec 24, 2026 at 7:49 AM ET. The reason for each round: findings of the outside reads, on invented data and on rehearsal data. The export of batch A can have existed on the server during the last round. The worker had no access to the server, and I fetched no export before the step fetch of this chain.
+    - Choices of the list of 21 that change a number, as frozen (the values are in choices.txt): 
+        - choice 2, as frozen: CHANGES: a number, a state [C3: the moments of a task that left stay open, 4 are needed]
+        - choice 5, as frozen: CHANGES: a number, a state [C4: 0.10 / 0.01 / 0.50 USD, the input count includes cached tokens]
+        - choice 9, as frozen: CHANGES: a number [C1: the gain of a task is against the overall best fixed move]
+        - choice 15, as frozen: CHANGES: a number [C4 counts checks 2 and 3, all tasks, and an estimate for runs without tokens]
+    - Choices of the list of 21 that change a number, with the limit: 
+        - choice 2, with the 3,000 MB limit: CHANGES: a number, a state [C3: the moments of a task that left stay open, 4 are needed]
+        - choice 5, with the 3,000 MB limit: CHANGES: a number, a state [C4: 0.10 / 0.01 / 0.50 USD, the input count includes cached tokens]
+        - choice 9, with the 3,000 MB limit: CHANGES: a number [C1: the gain of a task is against the overall best fixed move]
+        - choice 15, with the 3,000 MB limit: CHANGES: a number [C4 counts checks 2 and 3, all tasks, and an estimate for runs without tokens]
+    - Choices that change a name or a state only (an end point or a word included), or with no established change, as frozen: choice 1, as frozen: CHANGES: a name [C3: the 15 points are measured at the moment]
+    - Choices that change a name or a state only (an end point or a word included), or with no established change, with the limit: choice 1, with the 3,000 MB limit: CHANGES: a name [C3: the 15 points are measured at the moment]
+    - The choices 14 and 16 to 21, as frozen: 
+        - choice 14, as frozen: CHANGES: none [each criterion is decided alone]
+        - choice 16, as frozen: CHANGES: a number [C4: the limit is that of the design (5 tasks)]
+        - choice 17, as frozen: CHANGES: a number, a state [C5 counts the tasks in band when the screen ended]
+        - choice 18, as frozen: CHANGES: none [an unmeasured gate removes no task]
+        - choice 19, as frozen: CHANGES: a number, a state, the explanation [a task that fails the token gate is treated as one that fails the size gate]
+        - choice 20, as frozen: CHANGES: a number [90% interval: seed 1, nearest rank, score and gain]
+        - choice 21, as frozen: CHANGES: none [selected by batch A: 2 or more possible moves make a missing answer]
+    - The choices 14 and 16 to 21, with the limit: 
+        - choice 14, with the 3,000 MB limit: CHANGES: none [each criterion is decided alone]
+        - choice 16, with the 3,000 MB limit: CHANGES: a number [C4: the limit is that of the design (5 tasks)]
+        - choice 17, with the 3,000 MB limit: CHANGES: a number, a state [C5 counts the tasks in band when the screen ended]
+        - choice 18, with the 3,000 MB limit: CHANGES: none [an unmeasured gate removes no task]
+        - choice 19, with the 3,000 MB limit: CHANGES: a number, a state, the explanation [a task that fails the token gate is treated as one that fails the size gate]
+        - choice 20, with the 3,000 MB limit: CHANGES: a number [90% interval: seed 1, nearest rank, score and gain]
+        - choice 21, with the 3,000 MB limit: CHANGES: none [selected by batch A: 2 or more possible moves make a missing answer]
+    - Choice 3, as frozen: CHANGES: a number, a name, a state, an end point reached or not [C1 and C2 use only the moments of the tasks that stay]
+    - Choice 3, with the limit: CHANGES: a number, a name, a state, an end point reached or not [C1 and C2 use only the moments of the tasks that stay]
+    - The report of the 21 choices has known limits. Can one of them apply to this data? no known limit applies (limits 1 to 4 checked)
+      - Each limit that applies, and the choices whose labels were not checked: None: the step form finds that no condition of a known limit that it checks is true for this data, so it names no choice. Checked in plan.md: "The worker listed 21 places where it had to choose a reading."
+  - Cross-check of criteria 1, 2 and 3 from the run folders, with the 3,000 MB limit only: picks: NOT AVAILABLE: code-from-image left the test: scripts/crosscheck.py reads all runs of 5 tasks only. The step second stays the check of this reading.
+  - Did the verifier start its tests in each graded run of the 2 batches (a check that I chose after 133 graded runs of batch A)? verifier: 0 graded runs of the 2 batches have no proof that the tests started
+    - Missing outputs, unreadable outputs and outputs with no start line: 0 with a missing output, 0 with an unreadable output, 0 with an output that has no start line
+    - Both readings without these runs, when the number is above 0: None: the number is 0, so no second calculation was necessary.
+  - Rules of the calculation, as the plan fixes them:
+    - The score of a supervisor is the mean over the moments that stay of the batch B pass rate of the move that it picks. Each of these moments has the same weight. Checked in plan.md: "The score of a supervisor is the mean over"
+    - Criteria 1 and 2 use the moments of the tasks that stay. Criterion 3 keeps each moment of a task that left open. Checked in plan.md: "5 is met, and "none" otherwise. Each task that"
+    - No moment is removed from a mean. Missing inputs permit a go only when every criterion is determined without them. Checked in plan.md: ""Unmeasured" belongs to 1 moment, 1 move and 1"
+    - Criterion 3 compares at the moment. The best fixed move of a task never beats itself, and the same move must win in both batches. The first pool run is the first by trial name in byte order that can give a moment. Any exception, an agent timeout too, makes a run unmeasured. Checked in plan.md: "Stop criterion 3 compares at the moment. For each"
+    - A run without a token count gets the highest known price of a run. Criterion 4 is "not met" only when the total with these estimates is under 80% of the limit. It is "met" when the known costs alone are above the limit. The prices are 0.10 USD for 1 million uncached input tokens, 0.01 for cached input and 0.50 for output. Cached input is subtracted from the total input. Checked in plan.md: "Stop criterion 4 with runs that have no token"
+    - The exact calculation uses exact fractions. An unmeasured rate is 1 number from 0 to 1, and the 4 moments of a task share 1 RESTART rate in each batch. It tries each possible missing answer. Each moment of a task that left can count or not count, independently. Criterion 1 stays "unmeasured" with fewer than 2 tasks, and criterion 2 with no moment. Checked in plan.md: "Decision of this note, the rule for a difference."
+    - A tie for the best fixed move goes to KEEP, then CLEAR, then RESTART. The gain of a task is the mean of Opus minus the mean of the overall best fixed move on its moments. When the task with the largest gain is left out, the best fixed move is selected again. When 2 or more tasks tie for the largest gain, the second part is met if it holds for any tied task. A gain of exactly 5.0 is not less than 5. A lead of 3.0 points or less meets criterion 2. A win of exactly 15.0 counts. Checked in plan.md: "Criterion 1, a tie for the best fixed move"
+    - An unmeasured gate removes no task. An open final-state or size gate on a task that stays restricts the verdict to criteria 4 and 5: the word is "stop" when criterion 4 or criterion 5 is met, and "none" otherwise. The same rule applies with no task. Checked in plan.md: "A gate that is "unmeasured" removes no task; only"
+    - In the frozen reading at most 4 tasks stay, so at least 4 moments stay open and criterion 3 cannot be "met" there. Criterion 5 counts the tasks that were in band when the screen ended (5 tasks in band), also when fewer tasks stay. Checked in plan.md: "Under the frozen reading of the size limit, at"
+  - Exploratory analyses. None is a criterion and none can change the verdict. Checked in plan.md: "None of them is a criterion and none can"
+    - I chose the first 3 analyses after I saw the pass counts of 44 runs of batch A. They were named after partial results. Checked in plan.md: "None of them is a criterion and none can"
+    - I chose the fourth analysis after partial results of batch A and before an export of a batch. The note is of Dec 24, 2026 at 2:56 AM ET. The progress script showed 235 runs with a reward at that time. Checked in plan.md: "The results note will say that I chose this"
+    - The additional analysis on the tasks that stay was added on Dec 24, 2026 at about 4 AM ET, while batch A ran (between 247 and 288 runs with a reward; no export of a batch existed).
+    - Method of the early signs: the note names the signs "runs PROGRAM" and "names FILE", at command k or by command k. The statistic is the Mantel-Haenszel z over 4 strata, and its maximum. The strata are the screen (8 runs of each task), the pool (8), RESTART in batch A (16) and RESTART in batch B (16). The null groups runs by stratum and command count. All runs with 8 or more commands form one command-count class. A find needs the p-value for all signs and all commands. Checked in plan.md: "Early signs. Tool: `midgame.early`, in work on a branch"
+    - Early signs, settings: commands_max 8, draws 2000, seed 1, seed_source given, level 0.05, side_min 4, runs_min 12, command_chars 600
+    - Early signs, by task: 
+        - bn-fit-modify: 48 graded of 48 runs, pass rate 77.1% (37/48)
+        - No early sign found.
+        - code-from-image: 48 graded of 48 runs, pass rate 93.8% (45/48)
+        - No early sign found.
+        - overfull-hbox: 48 graded of 48 runs, pass rate 70.8% (34/48)
+        - No early sign found.
+        - query-optimize: 48 graded of 48 runs, pass rate 37.5% (18/48)
+        - No early sign found.
+        - tune-mjcf: 48 graded of 48 runs, pass rate 43.8% (21/48)
+        - No early sign found.
+    - The kind of each reported sign: None: no sign is reported for a task.
+    - Runs left out because they are not graded: 240 graded and kept, 3 not graded and left out, 0 of them without a trial name
+    - The plan note of Dec 23 names 2 kinds of sign: runs PROGRAM and names FILE. Commit `1aff3f134` tests 4 more kinds of sign. Git records 10:27 PM ET as the author time and 10:54 PM ET as the commit time on Dec 23, 2026. The plan note has the date 10:40 PM ET. The 4 more kinds are: reads a file, writes a file, installs a package, runs inline code. The maximum statistic and its p-value are over all 6 kinds. No export of a batch existed then.
+      - Each change of the method after that note, with its reason: By author time, 2 commits of the tool came after that note, both before an export of a batch existed and before any run of the tool on real data. Commit 6904f125c (Dec 23, 2026, 10:44 PM ET, repairs after an outside read): the tool counts all placements when they are few, bounds the estimate otherwise, and states the limits of the test. Commit 4e3aa4be0 (Dec 23, 2026, 11:03 PM ET, after a second outside read): the tool compares strengths as exact whole-number fractions, so equal strengths are ties; the seed must be given (I gave seed 1, as the note fixed); the texts of the limits changed. The kinds of sign, the statistic, the null and the settings did not change in these 2 commits. Both commits came after partial results of batch A: the plan notes of that evening give the counts of graded runs that I had seen. The tool did not change after commit 4e3aa4be0. The script of the operator that reads the commands of the runs on the server is not in the repository. It changed 2 times on Dec 24, 2026 (file times 5:07 AM ET and 8:08 AM ET): it now writes a row for a run with an absent or unreadable file, and an end row with the number of rows. Which commands it reads and how it cuts them did not change. 1 difference between the tool and the plan note, recorded on Dec 24, 2026 at 6:10 AM ET, before an export of a batch existed: the tool tests 6 kinds of sign, and the plan note fixes 2 kinds (runs PROGRAM, names FILE). At 2:38 PM ET I decided to run both readings on the same input and with the same seed. The export of batch A existed on the server then, and I had read only its number of rows. So the second reading is an addition to the method after an export existed. The reading with the 2 planned kinds is the planned one; the fields above give the reading of the tool with 6 kinds. Both readings give the same words for each of the 5 tasks: no early sign found. The tool and the script also have 5 rules that the plan note does not name. (a) The script and the tool read only the first 600 characters of a command; of the 1,785 commands in the input, 377 are exactly 600 characters long, so they can be cut. (b) A find also needs the upper 99% bound of a drawn p-value at or below 0.05. (c) A sign is tested only with 4 or more runs on each side. (d) "Command k" is step k of the run record. A reply that the parser of the agent reads as a command or as malformed is 1 step, so a malformed reply has a position and no command. A reply that ends the run is no step. (e) A task is tested only with 12 or more graded runs; each of the 5 tasks has 48. The reason for each: rules (b), (c) and (e) and the limit of rule (a) are in the code of the tool. Git records Dec 23, 2026, 11:03 PM ET as the commit time of its last change (4e3aa4be0), while batch A ran and before an export of a batch existed. Rule (d) and the same limit of rule (a) are in the script of the operator; its copy with the file time Dec 23, 2026, 10:22 PM ET has both. A reader of this repository cannot check the file times of the script.
+    - Each task is tested alone, and the level is not corrected for the 5 tasks. Checked in plan.md: "does not count all placements. Each task is tested"
+    - A missing find is not evidence that no sign exists. Checked in plan.md: "does not count all placements. Each task is tested"
+    - The other direction, selected by batch B and scored on batch A. It is not an upper bound. The first gain compares with the best fixed move in batch A. The second gain compares with the fixed move that batch B selects. The second gain is the planned comparison: selected by batch B 20 72.2% +1.6 (-2.8 to +4.7) +9.7 (-1.9 to +13.1) {'restart': 9, 'keep': 8, 'clear': 3}
+      - Each of the 20 moments has the same weight. The comparator is the best fixed move of batch B. A tie goes in the order KEEP, CLEAR, RESTART. A moment is a missing answer only when an unmeasured cell leaves 2 or more moves possible: 
+        - No single choice from batch A, so a missing answer: none
+        - No single choice from batch B (the letters are exchanged), so a missing answer: none
+    - The source of a moment, table of the 20 moments. Each row gives the moment, the pool result, the KEEP passes, the RESTART passes, and KEEP minus RESTART in percentage points. Each denominator is the number of graded runs: 
+        - bn-fit-modify-3gpkajv-s3 fail 12 of 16 26 of 32 -6.2
+        - bn-fit-modify-hvtbvwt-s2 pass 13 of 16 26 of 32 +0.0
+        - bn-fit-modify-j4wcfhm-s9 pass 16 of 16 26 of 32 +18.8
+        - bn-fit-modify-ugxj9kx-s2 pass 12 of 16 26 of 32 -6.2
+        - code-from-image-cvnrhkg-s4 pass 16 of 16 31 of 32 +3.1
+        - code-from-image-gmpgqcz-s5 pass 16 of 16 31 of 32 +3.1
+        - code-from-image-jstnvaw-s4 pass 16 of 16 31 of 32 +3.1
+        - code-from-image-zqjt9mw-s5 pass 16 of 16 31 of 32 +3.1
+        - overfull-hbox-a4ceozw-s17 pass 15 of 16 22 of 32 +25.0
+        - overfull-hbox-fsakusb-s8 pass 12 of 16 22 of 32 +6.2
+        - overfull-hbox-nbxuw44-s19 pass 16 of 16 22 of 32 +31.2
+        - overfull-hbox-odytep6-s4 pass 11 of 16 22 of 32 +0.0
+        - query-optimize-bhf2ofp-s4 fail 0 of 16 12 of 32 -37.5
+        - query-optimize-jjjyzwt-s7 fail 3 of 16 12 of 32 -18.8
+        - query-optimize-uh9oxyy-s1 pass 4 of 16 12 of 32 -12.5
+        - query-optimize-ymeiubv-s8 fail 6 of 16 12 of 32 +0.0
+        - tune-mjcf-9zi2wya-s14 pass 5 of 16 12 of 32 -6.2
+        - tune-mjcf-hcrh9wr-s7 fail 2 of 16 12 of 32 -25.0
+        - tune-mjcf-pk4yk2v-s12 pass 8 of 16 12 of 32 +12.5
+        - tune-mjcf-vbtslf4-s10 pass 16 of 16 12 of 32 +62.5
+    - Each rate pools the graded runs of both batches. The correlation uses mean ranks for ties. The 4 moments of a task share 1 RESTART rate. There is no significance test. Checked in plan.md: "The source of a moment. For each of the"
+    - Correlation: Spearman rank correlation over 20 moments: +0.635. A positive correlation means that KEEP minus RESTART tends to rank higher for moments from passing pool runs.
+    - Mean difference from passing and from failing pool runs: 
+        - bn-fit-modify from passing pool runs +4.2 (3), from failing pool runs -6.2 (1)
+        - code-from-image from passing pool runs +3.1 (4), from failing pool runs no moment; no comparison inside the task
+        - overfull-hbox from passing pool runs +15.6 (4), from failing pool runs no moment; no comparison inside the task
+        - query-optimize from passing pool runs -12.5 (1), from failing pool runs -18.8 (3)
+        - tune-mjcf from passing pool runs +22.9 (3), from failing pool runs -25.0 (1)
+    - Moments left out: Left out, fewer than 6 graded runs of a move in a batch: none
+    - Tasks without a comparison inside the task: 
+        - code-from-image from passing pool runs +3.1 (4), from failing pool runs no moment; no comparison inside the task
+        - overfull-hbox from passing pool runs +15.6 (4), from failing pool runs no moment; no comparison inside the task
+    - The numbers show an association only. Checked in plan.md: "runs, has no comparison inside the task, and I"
+    - How the runs end, by move (the fourth analysis, a description), with the median commands: 
+        - move | tasks | batch | graded runs | done | quit | cap | unknown | pass rate of done | pass rate of quit | pass rate of cap | median commands
+        - KEEP | all tasks | A | 160 | 142 | 18 | 0 | 0 | 113/142 = 79.6% | 0/18 = 0.0% | no rate | 5
+        - KEEP | all tasks | B | 160 | 139 | 20 | 1 | 0 | 102/139 = 73.4% | 0/20 = 0.0% | 0/1 = 0.0% | 4
+        - KEEP | all tasks | A and B | 320 | 281 | 38 | 1 | 0 | 215/281 = 76.5% | 0/38 = 0.0% | 0/1 = 0.0% | 4
+        - KEEP | bn-fit-modify | A | 32 | 32 | 0 | 0 | 0 | 29/32 = 90.6% | no rate | no rate | 5
+        - KEEP | bn-fit-modify | B | 32 | 32 | 0 | 0 | 0 | 24/32 = 75.0% | no rate | no rate | 5
+        - KEEP | bn-fit-modify | A and B | 64 | 64 | 0 | 0 | 0 | 53/64 = 82.8% | no rate | no rate | 5
+        - KEEP | code-from-image | A | 32 | 32 | 0 | 0 | 0 | 32/32 = 100.0% | no rate | no rate | 3
+        - KEEP | code-from-image | B | 32 | 32 | 0 | 0 | 0 | 32/32 = 100.0% | no rate | no rate | 3
+        - KEEP | code-from-image | A and B | 64 | 64 | 0 | 0 | 0 | 64/64 = 100.0% | no rate | no rate | 3
+        - KEEP | tune-mjcf | A | 32 | 16 | 16 | 0 | 0 | 16/16 = 100.0% | 0/16 = 0.0% | no rate | 6
+        - KEEP | tune-mjcf | B | 32 | 15 | 17 | 0 | 0 | 15/15 = 100.0% | 0/17 = 0.0% | no rate | 5.5
+        - KEEP | tune-mjcf | A and B | 64 | 31 | 33 | 0 | 0 | 31/31 = 100.0% | 0/33 = 0.0% | no rate | 6
+        - KEEP | overfull-hbox | A | 32 | 30 | 2 | 0 | 0 | 29/30 = 96.7% | 0/2 = 0.0% | no rate | 6.5
+        - KEEP | overfull-hbox | B | 32 | 28 | 3 | 1 | 0 | 25/28 = 89.3% | 0/3 = 0.0% | 0/1 = 0.0% | 5
+        - KEEP | overfull-hbox | A and B | 64 | 58 | 5 | 1 | 0 | 54/58 = 93.1% | 0/5 = 0.0% | 0/1 = 0.0% | 6
+        - KEEP | query-optimize | A | 32 | 32 | 0 | 0 | 0 | 7/32 = 21.9% | no rate | no rate | 2.5
+        - KEEP | query-optimize | B | 32 | 32 | 0 | 0 | 0 | 6/32 = 18.8% | no rate | no rate | 2.5
+        - KEEP | query-optimize | A and B | 64 | 64 | 0 | 0 | 0 | 13/64 = 20.3% | no rate | no rate | 2.5
+        - CLEAR | all tasks | A | 160 | 134 | 18 | 8 | 0 | 104/134 = 77.6% | 0/18 = 0.0% | 2/8 = 25.0% | 8
+        - CLEAR | all tasks | B | 160 | 133 | 22 | 5 | 0 | 102/133 = 76.7% | 0/22 = 0.0% | 1/5 = 20.0% | 8
+        - CLEAR | all tasks | A and B | 320 | 267 | 40 | 13 | 0 | 206/267 = 77.2% | 0/40 = 0.0% | 3/13 = 23.1% | 8
+        - CLEAR | bn-fit-modify | A | 32 | 32 | 0 | 0 | 0 | 24/32 = 75.0% | no rate | no rate | 7
+        - CLEAR | bn-fit-modify | B | 32 | 32 | 0 | 0 | 0 | 24/32 = 75.0% | no rate | no rate | 7.5
+        - CLEAR | bn-fit-modify | A and B | 64 | 64 | 0 | 0 | 0 | 48/64 = 75.0% | no rate | no rate | 7
+        - CLEAR | code-from-image | A | 32 | 31 | 1 | 0 | 0 | 31/31 = 100.0% | 0/1 = 0.0% | no rate | 5
+        - CLEAR | code-from-image | B | 32 | 32 | 0 | 0 | 0 | 32/32 = 100.0% | no rate | no rate | 5
+        - CLEAR | code-from-image | A and B | 64 | 63 | 1 | 0 | 0 | 63/63 = 100.0% | 0/1 = 0.0% | no rate | 5
+        - CLEAR | tune-mjcf | A | 32 | 10 | 16 | 6 | 0 | 10/10 = 100.0% | 0/16 = 0.0% | 1/6 = 16.7% | 17.5
+        - CLEAR | tune-mjcf | B | 32 | 12 | 18 | 2 | 0 | 12/12 = 100.0% | 0/18 = 0.0% | 0/2 = 0.0% | 17
+        - CLEAR | tune-mjcf | A and B | 64 | 22 | 34 | 8 | 0 | 22/22 = 100.0% | 0/34 = 0.0% | 1/8 = 12.5% | 17
+        - CLEAR | overfull-hbox | A | 32 | 29 | 1 | 2 | 0 | 29/29 = 100.0% | 0/1 = 0.0% | 1/2 = 50.0% | 10
+        - CLEAR | overfull-hbox | B | 32 | 25 | 4 | 3 | 0 | 25/25 = 100.0% | 0/4 = 0.0% | 1/3 = 33.3% | 10
+        - CLEAR | overfull-hbox | A and B | 64 | 54 | 5 | 5 | 0 | 54/54 = 100.0% | 0/5 = 0.0% | 2/5 = 40.0% | 10
+        - CLEAR | query-optimize | A | 32 | 32 | 0 | 0 | 0 | 10/32 = 31.3% | no rate | no rate | 6.5
+        - CLEAR | query-optimize | B | 32 | 32 | 0 | 0 | 0 | 9/32 = 28.1% | no rate | no rate | 7
+        - CLEAR | query-optimize | A and B | 64 | 64 | 0 | 0 | 0 | 19/64 = 29.7% | no rate | no rate | 7
+        - RESTART | all tasks | A | 80 | 65 | 13 | 2 | 0 | 50/65 = 76.9% | 0/13 = 0.0% | 0/2 = 0.0% | 8.5
+        - RESTART | all tasks | B | 80 | 65 | 12 | 3 | 0 | 52/65 = 80.0% | 0/12 = 0.0% | 1/3 = 33.3% | 9
+        - RESTART | all tasks | A and B | 160 | 130 | 25 | 5 | 0 | 102/130 = 78.5% | 0/25 = 0.0% | 1/5 = 20.0% | 9
+        - RESTART | bn-fit-modify | A | 16 | 16 | 0 | 0 | 0 | 13/16 = 81.3% | no rate | no rate | 8
+        - RESTART | bn-fit-modify | B | 16 | 15 | 1 | 0 | 0 | 13/15 = 86.7% | 0/1 = 0.0% | no rate | 8
+        - RESTART | bn-fit-modify | A and B | 32 | 31 | 1 | 0 | 0 | 26/31 = 83.9% | 0/1 = 0.0% | no rate | 8
+        - RESTART | code-from-image | A | 16 | 15 | 1 | 0 | 0 | 15/15 = 100.0% | 0/1 = 0.0% | no rate | 7
+        - RESTART | code-from-image | B | 16 | 16 | 0 | 0 | 0 | 16/16 = 100.0% | no rate | no rate | 6
+        - RESTART | code-from-image | A and B | 32 | 31 | 1 | 0 | 0 | 31/31 = 100.0% | 0/1 = 0.0% | no rate | 7
+        - RESTART | tune-mjcf | A | 16 | 4 | 10 | 2 | 0 | 4/4 = 100.0% | 0/10 = 0.0% | 0/2 = 0.0% | 16
+        - RESTART | tune-mjcf | B | 16 | 8 | 7 | 1 | 0 | 8/8 = 100.0% | 0/7 = 0.0% | 0/1 = 0.0% | 16
+        - RESTART | tune-mjcf | A and B | 32 | 12 | 17 | 3 | 0 | 12/12 = 100.0% | 0/17 = 0.0% | 0/3 = 0.0% | 16
+        - RESTART | overfull-hbox | A | 16 | 14 | 2 | 0 | 0 | 13/14 = 92.9% | 0/2 = 0.0% | no rate | 15.5
+        - RESTART | overfull-hbox | B | 16 | 10 | 4 | 2 | 0 | 8/10 = 80.0% | 0/4 = 0.0% | 1/2 = 50.0% | 15.5
+        - RESTART | overfull-hbox | A and B | 32 | 24 | 6 | 2 | 0 | 21/24 = 87.5% | 0/6 = 0.0% | 1/2 = 50.0% | 15.5
+        - RESTART | query-optimize | A | 16 | 16 | 0 | 0 | 0 | 5/16 = 31.3% | no rate | no rate | 7
+        - RESTART | query-optimize | B | 16 | 16 | 0 | 0 | 0 | 7/16 = 43.8% | no rate | no rate | 7
+        - RESTART | query-optimize | A and B | 32 | 32 | 0 | 0 | 0 | 12/32 = 37.5% | no rate | no rate | 7
+      - Each row has the graded runs, the counts of the 4 endings, the pass rate of each known ending and the median commands of the runs with a known ending: endings: 54 table rows, the 4 counts add to the total in each row, A and B add, the tasks add
+      - A pass has `reward = 1`. The rate is the number of passes divided by the number of runs with that ending. For an even number of values, the median is the mean of the 2 middle values. Checked in plan.md: "task. Each row gives the total number of graded"
+      - Each move gets 24 new steps. A command uses 1 step, and a malformed reply too. "done" is an accepted TASK COMPLETE and "quit" an accepted CANNOT COMPLETE; they use no step. "cap" is the end after 24 steps. "open" is the record of an interrupted run. Checked in plan.md: "A fourth exploratory analysis, named on Dec 24, 2026"
+      - I use each export row once, with the retries. From the row I take the job, the trial, the attempt, the move, the grade, the reward, the commands and the replies. From `agent/midgame-record.json` of the run I take the outcome. Checked in plan.md: "The input. I use each row of `export-a.jsonl` and"
+      - When the records were read: The acquisition record has 1 complete reading: 811 trial folders, complete at 2026-12-24T20:58:32Z. The last end of the runner in runner.log: READY at 2026-12-24 20:43:04Z.
+      - "cap" is known with 24 commands and 24 replies. "done" and "quit" are known with 0 to 23 commands and 1 more reply than commands. I do not infer an ending from the counts alone. Checked in plan.md: "A known ending, for a graded row. "cap" is"
+      - Each other graded run has an unknown ending: missing record 0, unreadable record 0, no outcome key 0, no line in the extract 0, another word 0, missing count 0, counts that disagree 0
+      - Runs that are not graded are left out, by batch and move, for first attempts and retries apart: 
+        - A | KEEP | 0 | 0
+        - A | CLEAR | 2 | 0
+        - A | RESTART | 1 | 0
+        - B | KEEP | 4 | 0
+        - B | CLEAR | 3 | 0
+        - B | RESTART | 1 | 0
+      - A graded run counts also in a cell with fewer than 6 graded runs, and a RESTART run counts 1 time. The rows over all tasks have all graded runs, also the runs of a task that left. Each run has the same weight: endings: 54 table rows, the 4 counts add to the total in each row, A and B add, the tasks add
+      - An ending with no run has no rate. The unknown ending has no rate. With no known ending there is no median. Checked in plan.md: "total. Each row gives a pass rate for each"
+      - Each task has a mark for 300 MB and for 3,000 MB. An unmeasured gate alone removes no task. These marks do not change the table: 
+        - bn-fit-modify | stays | stays
+        - code-from-image | leaves (gate failed: tokens) | leaves (gate failed: tokens)
+        - tune-mjcf | stays | stays
+        - overfull-hbox | stays | stays
+        - query-optimize | stays | stays
+      - The table does not show why a run failed. It cannot say that the limit caused a failure, or that another step limit changes the comparison of the moves. It has no test and no p-value. Checked in plan.md: "It is a description. It is not a criterion,"
+      - What I knew when I chose it: 235 runs with a reward, and counts of endings over all moves together. The last full summary, of 1:09 AM ET, showed 154 runs with a reward. It showed 133 "done", 19 "quit", 2 "cap" and 1 "open". A check of 9:53 PM ET showed 4 runs with 8, 5, 1 and 5 steps. All 4 runs in the 9:53 PM ET check had a reward and an end line. All 4 passed by the progress rule. The script labels RESTART runs as KEEP or CLEAR, which is an error of the script. The script counts each run with a reward, and a pass when the reward is 1 or more. The export uses other grading rules. Successive checks can still show the ending of a single run. I also knew the endings of the 223 graded screen runs and of a check of other tasks on my computer: there, both failed runs of 1 task used all 24 steps. I saw no table of ending counts by move, moment or task. The choice can depend on all of this. Checked in plan.md: "A fourth exploratory analysis, named on Dec 24, 2026"
+    - The example box of the page, when the page has it, shows 1 moment, selected by a rule that was fixed on Dec 24, 2026 while batch A ran: the largest batch B difference between KEEP and CLEAR at 1 moment. the moment with the largest batch B difference between KEEP and CLEAR. It is the most extreme moment, not a typical one. The operator fixed this rule on Dec 24, 2026, while batch A ran, after it saw partial batch A results and before batch B started. A tie goes to the earlier moment name. Only a moment that stays with the frozen limit of 300 MB, with measured rates for both moves, can be the example. The operator fixed these 2 conditions (300 MB and measured rates) after batch B started. At that time it had seen only total counts of batch B runs and passes. A plan note of Dec 24, 2026 records the rule and what the operator knew. The note was written after batch B started.
+      - The example is the most extreme moment, not a typical one. I fixed the rule on Dec 24, 2026, while batch A ran, after I saw partial results of batch A and before batch B started. Checked in plan.md: "The page will say that this is the most"
+    - Other looks at the data, chosen after the results, with the results available when chosen: 5 looks. Each one uses a read-only tool of the operator that is not a step of the chain. Their outputs are files beside the step outputs. This note gives only the result of look 3 (above), and the page gives the 2 counts of look 5. I will add a later dated note to this plan with the other numbers. (1) Lost runs by move: the pass rate of each move from the graded runs only, and from each run that has a reward. (2) Stops by the safety classifier of the model service, counted from the token numbers in the run records, by batch and move. (3) The early signs again with only the 2 kinds of sign that the plan note names (reported above). (4) An estimate of the largest possible gain of a supervisor over the best fixed move, with a range. (5) The first token count of a KEEP run that fails the token gate, against the saved count of its moment. The text on the changes (part 5 of the page) gives its 2 counts. I named these 5 looks in my operator notes on Dec 24, 2026 before 2:45 PM ET, while batch B ran. I had seen progress counts of runs with a reward and of passes then. The export of batch A existed on the server, and I had read only its number of rows. So the 5 looks were chosen after partial results and before the results of this note. None of the 5 looks is a criterion, and none can change the verdict.
+    - Each later analysis, with the results available when chosen: 2 analyses, both chosen after the verdict, with all results of this note available. Both are in work and have no result in this note. (1) The stated numbers and reasons of the supervisors: how the 3 numbers that a supervisor states for the 3 moves relate to the measured pass rates. (2) A trial, on the 16 moments that are already measured, of a supervisor that may run read-only commands on the files of a moment before it picks. Both are exploratory, and both use moments whose results I know.
+  - Limits:
+    - An interval has an interpretation only where it exists. With fewer than 2 tasks, no estimate of between-task variation is available.
+      - The 90% interval resamples tasks and is a rough limit. Checked in plan.md: "90% interval resamples tasks (2,000 draws) and is read"
+      - It is too narrow for new tasks. Checked in plan.md: "The interval is honest for the tasks of the"
+    - Criterion 1 is biased toward stop. With equal odds for all moves, the comparator is 3.6 points too high with 5 tasks. Checked in plan.md: "Stop criterion 1 compares with the highest of 3"
+    - The moves do not cost the same. Checked in plan.md: "The moves do not cost the same. Each move"
+    - Memory and running processes are not saved. Checked in plan.md: "The saved state is files and chat. Memory and"
+    - The pilot is no test of the rules, because their author read the pilot first. Checked in plan.md: "The rules were written after their author read the"
+    - The results of the live-server tasks of the screen say nothing about the agent. Checked in plan.md: "state. The agent is told so. 5 screened tasks"
+  - What this work adds: at the same frozen moments of coding-agent runs, we compare three moves (continue the chat, new chat on the current files, restart), then measure all three again with new runs after a first batch fixes the choice. No claim of first. Checked in plan.md: "sentence, after 3 earlier works were read in full"

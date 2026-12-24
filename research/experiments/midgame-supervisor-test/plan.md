@@ -507,3 +507,39 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     this decision, or unknown. I will report each missing reason.
   - I made this decision after I saw partial results of batch A and before I asked any Claude supervisor. For the entry with
     base rates, the tool makes no call when the rates are unmeasured.
+- The rule for the example moment of the report page, and the search path of the supervisor calls, recorded on Dec 24, 2026 at
+  7:45 AM ET. Batch B runs. At 7:40 AM ET the progress script showed 41 runs started, 38 with a reward and 25 passes, of 400
+  planned runs. The script uses its own rule for a pass. At that time the results folder on the server had no file with
+  `export-b` in its name. The export of batch A exists on the server; I have read only its number of rows. No Claude
+  supervisor was asked.
+  - The example moment. The report page shows 1 moment as an example. The rule: it is the moment with the largest batch B
+    difference in pass rate between its best and its worst move of KEEP and CLEAR. A tie goes to the earlier moment name. The
+    example is an illustration. The choice of the example changes no supervisor pick, rule, score, criterion or verdict in
+    either reading of the size limit.
+  - When I fixed the rule. My work log has it on Dec 24, 2026 at 5:01 AM ET, while batch A ran. Batch B started at 6:51 AM ET.
+    The work log is outside this repository. This is the first record of the rule in this plan, and it comes after batch B
+    started. A reader of this repository cannot check the time of the work-log entry from this plan alone.
+  - What I knew at 5:01 AM ET. I had seen partial results of batch A. I had seen pass counts by trial-name prefix and by the
+    move label of the progress script. The script labels RESTART runs as KEEP or CLEAR. I had also seen counts of run endings
+    and the step counts of 4 runs (note of 2:56 AM ET). At 4:37 AM ET the script showed 309 runs with a reward. I do not have
+    the exact number that I had seen by 5:01 AM ET. I also knew that Astra and all 5 rules pick KEEP at all 20 moments (notes of
+    Dec 23). No export of a batch existed at 5:01 AM ET. Batch B had not started.
+  - I fixed the rule after I saw partial results of batch A and before batch B started. I will use the batch B pass rates to
+    choose the example. The choice of the rule can depend on what I knew from batch A.
+  - Clarifications of the rule, fixed now and not at 5:01 AM ET. The example comes from the moments of the tasks that stay in
+    the reading with the frozen size limit of 300 MB. A moment can supply the example only when both KEEP and CLEAR have
+    measured batch B rates. I take the absolute difference between the 2 rates. If no moment qualifies, the page gives no
+    example.
+  - What I read of batch B before this note: only the count line of the progress script. It gives totals over the batch. I
+    read no breakdown by moment or move.
+  - The page will say that this is the most extreme moment and not a typical one. It will say that I fixed the rule on Dec 24,
+    2026, while batch A ran, after I saw partial results of batch A and before batch B started.
+  - The search path of the supervisor calls. The supervisor tool starts the command `claude` by its name. I will start the
+    supervisor steps on the server through an ssh session. A read-only check today showed that the search path of that session
+    does not contain the folder of the program (`/root/.local/bin`). With that search path, the tool cannot find `claude`. An
+    attempt to start it would give an operating system error before a model is called. The tool counts the attempt before it
+    starts the command (note of 4:37 AM ET). After 2 such failures for the same entry and moment, the answer is unmeasured.
+  - Decision, fixed now: the start step puts that folder at the front of the search path, as the script that starts the Harbor
+    jobs on the server does (`run.sh`). Before the supervisor tool starts, the start step will check that it can find `claude`
+    and that the program reports that it is signed in. If either check fails, the step will stop before the tool counts an
+    attempt. No frozen item changes. The prompt, the models and the limit of 2 attempts stay the same.

@@ -10,7 +10,7 @@ from midgame import screen
 from midgame._sim_fakes import Result
 from midgame._sim_screen import SEED_STEP, FakeServer, check_remove, play
 from midgame._sim_screen_world import HOME, World
-from midgame.screen_images import IMAGE_NAME_MAX, is_image_name, names_image
+from midgame.screen_images import CONFIG_CHARS_MAX, IMAGE_NAME_MAX, is_image_name, names_image
 from midgame.screen_server import Places, Server, ServerError
 
 CONFIG_ROUNDS = 10
@@ -47,6 +47,9 @@ WRONG_CONFIGS = (
     '[environment]\ndocker_image = ["{}"]\n',
     '[environment\ndocker_image = "{}"\n',
     'environment = 1\n# "{}"\n',
+    '[environment]\ndocker_image = "{}"\n[metadata]\nnumber = ' + "9" * 5000 + "\n",
+    '[environment]\ndocker_image = "{}"\n[metadata]\ndeep = ' + "[" * 800 + "]" * 800 + "\n",
+    '[environment]\ndocker_image = "{}"\n' + "#" * CONFIG_CHARS_MAX + "\n",
 )
 
 

@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 from collections import Counter
 from typing import cast
@@ -13,6 +14,7 @@ from midgame._sim_screen_world import HOME, World, recount
 from midgame.screen_server import Server, ServerError
 
 STATE_ROUNDS = 5
+SHIFTS = 6
 RUNS = (("run", False), ("run", True))
 
 
@@ -74,6 +76,35 @@ class NappingServer(FakeServer):
         if seconds == screen.POLL_SEC:
             raise Killed("sleep")
         super().sleep(seconds)
+
+
+class ShiftServer(FakeServer):
+    def __init__(self, world: World, image: str, shift: int):
+        super().__init__(world)
+        self.image, self.shift, self.looks = image, shift, 0
+        self.first: dict[str, str] = {}
+        self.changed: set[str] = set()
+
+    def image_ids(self) -> dict[str, str]:
+        if self.looks == self.shift:
+            self.world.moved[self.image] = "sha256:other"
+        self.looks += self.image in self.world.images
+        ids = super().image_ids()
+        for name in self.world.images - self.world.strangers:
+            if ids[name] != self.first.setdefault(name, ids[name]):
+                self.changed.add(name)
+        return ids
+
+    def write(self, path: str, text: str) -> None:
+        super().write(path, text)
+        if path == self.world.places.ledger and self.image not in self.world.truth.removed:
+            self.world.images.add(self.image)
+
+    def do_launch(self, job: str) -> None:
+        super().do_launch(job)
+        config = json.loads(self.world.files[self.world.places.config(job)])
+        images = {self.world.image_of(item["path"].rsplit("/", 1)[1]) for item in config["tasks"]}
+        self.world.sure(not images & self.changed, "a job starts after a look saw a changed image")
 
 
 def calm_world(seed: int, mapped: bool) -> World:
@@ -142,6 +173,66 @@ def check_late_moves(result: Result) -> None:
     result.require("screen.ids", "a_tag_moved_during_a_job_stays", good, told[-200:])
 
 
+def check_shifts(result: Result) -> None:
+    invariant, shifted = "the_first_seen_id_stays", 0
+    for shift, late in itertools.product(range(1, SHIFTS + 1), (False, True)):
+        world = calm_world(result.seed * SEED_STEP, True)
+        image = world.image_of(world.tasks[-1 if late else 0])
+        world.images |= set() if late else {image}
+        server = ShiftServer(world, image, shift)
+        try:
+            code, told = run_act(world, server)
+        except AssertionError as error:
+            result.require("screen.ids", invariant, False, f"look {shift}, late {late}: {error}")
+            continue
+        state = json.loads(world.files[world.places.state])
+        ids = {world.image_of(task): value for task, value in state["image_ids"].items()}
+        good = code in (screen.DONE, screen.SETUP) and image in world.images | world.truth.removed
+        good = good and all(server.first[name] == value for name, value in ids.items())
+        unused = code == screen.DONE and world.tasks[-1 if late else 0] not in state["cleaned"]
+        said = f"{image} changed since the start" in told
+        good = good and (image not in server.changed or said or unused)
+        result.require("screen.ids", invariant, good, f"look {shift}, late {late}: {told[-200:]}")
+        shifted += image in server.changed
+        result.scenarios += 1
+    result.require("screen.ids", "a_look_saw_a_changed_id", shifted > 1, shifted)
+
+
+def check_first_refusal(result: Result) -> None:
+    world = calm_world(result.seed * SEED_STEP, True)
+    task = world.tasks[-1]
+    world.images.add(world.image_of(task))
+    path = f"{HOME}/tasks/{task}/task.toml"
+    kept = world.files.pop(path)
+    refused(result, world, "a_refused_start_saves_no_map", "task.toml is missing", RUNS)
+    world.files[path] = kept
+    code, told = run_act(world, FakeServer(world))
+    result.require("screen.ids", "a_repaired_start_goes_on", code == screen.DONE, told[-200:])
+
+
+def check_late_refusal(result: Result) -> None:
+    world = calm_world(result.seed * SEED_STEP, True)
+    run_act(world, DyingServer(world))
+    task = world.tasks[0]
+    image = world.image_of(task)
+    world.images.add(image)
+    world.files[f"{HOME}/tasks/{task}/task.toml"] = ""
+    code, told = run_act(world, FakeServer(world))
+    state = json.loads(world.files[world.places.state])
+    good = code == screen.SETUP and state["image_ids"] == {task: f"sha256:{image}"}
+    result.require("screen.ids", "a_refusal_keeps_the_seen_ids", good, told[-200:])
+
+
+def check_wrong_cleaned(result: Result) -> None:
+    for cleaned in ({"no-such-task": "x"}, [], {"no-such-task": True}):
+        world = calm_world(result.seed * SEED_STEP, True)
+        run_act(world, DyingServer(world))
+        state = json.loads(world.files[world.places.state]) | {"cleaned": cleaned}
+        world.files[world.places.state] = json.dumps(state)
+        words = "the saved list of cleaned images is not readable"
+        refused(result, world, "a_wrong_cleaned_list_is_refused", words, RUNS)
+
+
 def check_ended_job(result: Result) -> None:
     world = calm_world(result.seed * SEED_STEP, True)
     run_act(world, NappingServer(world))
@@ -198,7 +289,13 @@ def check_old_state(seed: int, result: Result) -> dict[str, str]:
         world = calm_world(seed * SEED_STEP, False)
         world.files[world.places.state] = json.dumps(json.loads(state) | {extra: None})
         refused(result, world, "an_extra_key_is_refused_as_before", "is not readable", RUNS)
-    return table
+    world = calm_world(seed * SEED_STEP, False)
+    run_act(world, DyingServer(world))
+    cleaned = {"no-such-task": "x", **{task: "text" for task in world.tasks[:4]}}
+    world.files[world.places.state] = json.dumps(json.loads(state) | {"cleaned": cleaned})
+    code, told = run_act(world, FakeServer(world))
+    result.require("screen.ids", "a_wrong_old_state_goes_on", code == screen.DONE, told[-200:])
+    return table | {"old_state_with_wrong_cleaned": digest_of(world, told)}
 
 
 def check_dotted_names(result: Result) -> None:
@@ -220,4 +317,8 @@ def id_world(result: Result) -> None:
     check_saved_job(result)
     check_unknown_ids(result)
     check_late_moves(result)
+    check_shifts(result)
+    check_first_refusal(result)
+    check_late_refusal(result)
+    check_wrong_cleaned(result)
     check_ended_job(result)

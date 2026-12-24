@@ -5,7 +5,6 @@ import re
 import sys
 from dataclasses import asdict
 from datetime import datetime, timedelta
-from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 from midgame.export import VERIFIER_LOGS
@@ -22,9 +21,11 @@ from midgame.runs import (
     parse,
 )
 from midgame.screen_images import (
+    MAP_HELP,
     MAP_KEYS,
     ImageMap,
     base_image,
+    empty_state,
     left_reason,
     map_problem,
     names_image,
@@ -122,6 +123,7 @@ class Screen:
         self.state: dict = {}
         self.fresh = False
         self.failed_starts = 0
+        self.told_changes: set[str] = set()
         self.watch_fired, self.stop_due = False, ""
         self.disk_low: int | None = None
 
@@ -129,16 +131,7 @@ class Screen:
         self.tasks, self.named = read_tasks(self.server, self.places)
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
-        empty: dict[str, Any] = {
-            "version": 1,
-            "tasks": list(self.tasks),
-            "current": None,
-            "launched": [],
-            "jobs": [],
-            "failed_starts": {},
-            "cleaned": {},
-        }
-        empty |= {} if self.named is None else {"base_images": self.named, "image_ids": {}}
+        empty = empty_state(self.tasks, self.named)
         self.state = empty if text is None else parse(text)
         if (
             not isinstance(self.state, dict)
@@ -218,44 +211,56 @@ class Screen:
                 missing.append(f"{self.places.home}/tasks/{task}/task.toml is missing")
             elif not names_image(text, self.image(task), self.named):
                 missing.append(f"{task}/task.toml does not name the image {self.image(task)}")
-        return missing + self.changed_images(tasks)
+        return missing
 
-    def changed_images(self, tasks: tuple[str, ...]) -> list[str]:
-        known = {} if self.named is None else self.state["image_ids"]
-        checked = [task for task in tasks if task in known]
-        ids = self.server.image_ids() if checked else {}
-        return [
-            f"{self.image(task)} changed since the start"
-            for task in checked
-            if ids.get(self.image(task), known[task]) != known[task]
-        ]
-
-    def record_ids(self, tasks: tuple[str, ...]) -> None:
-        if self.named is None or set(tasks) <= set(self.state["image_ids"]):
-            return
+    def look(self, tasks: tuple[str, ...]) -> tuple[list[str], dict[str, str]]:
+        if self.named is None:
+            return [], {}
         ids, known = self.server.image_ids(), self.state["image_ids"]
-        fresh = {
-            task: ids[self.image(task)]
+        changed = [
+            f"{self.image(task)} changed since the start"
             for task in tasks
-            if task not in known and self.image(task) in ids
-        }
+            if task in known and ids.get(self.image(task), known[task]) != known[task]
+        ]
+        return changed, self.fresh_ids(ids)
+
+    def fresh_ids(self, ids: dict[str, str]) -> dict[str, str]:
+        new = [task for task in self.undecided() if task not in self.state["image_ids"]]
+        return {task: ids[self.image(task)] for task in new if self.image(task) in ids}
+
+    def keep_ids(self, fresh: dict[str, str]) -> None:
+        assert not set(fresh) & set(self.state.get("image_ids", {}))
         if fresh:
-            known.update(fresh)
+            self.state["image_ids"].update(fresh)
             self.save()
 
+    def check_images(self, tasks: tuple[str, ...], problems: list[str]) -> list[str]:
+        changed, fresh = self.look(tasks)
+        if self.state["launched"] or not (problems or changed):
+            self.keep_ids(fresh)
+        return changed
+
     def watch_ids(self, job: Job) -> None:
+        if self.named is None or set(job.tasks) <= set(self.state["image_ids"]):
+            return
         try:
-            self.record_ids(job.tasks)
+            changed, fresh = self.look(job.tasks)
+            self.keep_ids(fresh)
         except ServerError as error:
             self.server.say(f"{job.name}: cannot record the image IDs now: {error}")
+            return
+        for text in changed:
+            if text not in self.told_changes:
+                self.server.say(f"{job.name}: {text}")
+                self.told_changes.add(text)
 
     def recheck(self, job: Job) -> None:
         if self.named is None:
             return
         problems = self.setup_problems(job.tasks)
+        problems += self.check_images(job.tasks, problems)
         if problems:
             raise Halt(SETUP, f"{job.name} not started: {'; '.join(problems)}")
-        self.record_ids(job.tasks)
 
     def prepare(self, job: Job) -> None:
         assert self.state["current"] is None
@@ -268,9 +273,9 @@ class Screen:
             problems.append(
                 f"{self.places.jobs}/{name} exists, but this tool did not finish that job"
             )
+        problems += self.check_images(checked, problems)
         if problems:
             raise Halt(SETUP, "; ".join(problems))
-        self.record_ids(checked)
         self.wait_guards()
         job = Job(name, job.wave, job.attempt, job.tasks, job.samples)
         self.server.write(
@@ -456,7 +461,9 @@ class Screen:
         assert judge(task, self.rows).label in ("out", "unmeasured")
         image, owned = self.image(task), frozenset(self.image(name) for name in self.tasks)
         assert len(owned) == len(self.tasks)
-        found = self.server.image_ids().get(image)
+        ids = self.server.image_ids()
+        self.keep_ids(self.fresh_ids(ids))
+        found = ids.get(image)
         if found is None:
             self.server.say(f"{task}: {image} is absent, there is nothing to remove")
             return True
@@ -492,7 +499,7 @@ class Screen:
             self.clean()
         for task in self.dirty():
             self.server.say(f"IMAGE LEFT: {self.image(task)}")
-        for task, reason in self.state["cleaned"].items():
+        for task, reason in self.state["cleaned"].items() if self.named is not None else ():
             if isinstance(reason, str):
                 self.server.say(f"IMAGE LEFT: {self.image(task)} {reason}")
         self.server.say("the screen is complete\n" + table(self.tasks, self.rows))
@@ -522,9 +529,9 @@ class Screen:
             "next job file: "
             + (json.dumps(job_config(self.places, job), indent=1) if job else "none")
         )
-        problems = [
-            (SETUP, text) for text in self.setup_problems(self.undecided())
-        ] + self.guard_problems()
+        left = self.undecided()
+        wrong = self.setup_problems(left) + self.look(left)[0]
+        problems = [(SETUP, text) for text in wrong] + self.guard_problems()
         for code, text in problems:
             self.server.say(f"PROBLEM (exit code {code}): {text}")
         self.server.say(
@@ -563,7 +570,9 @@ def act(
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="python -m midgame.screen", allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        prog="python -m midgame.screen", epilog=MAP_HELP, allow_abbrev=False
+    )
     parser.add_argument("command", nargs="?", choices=("run", "summary"))
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--home", default="/root/midgame")

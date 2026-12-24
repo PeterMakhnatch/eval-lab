@@ -6,6 +6,7 @@ from midgame.runs import TASKS_MAX, dig
 
 BASE_TAG = "20251031"
 IMAGE_NAME_MAX = 255
+CONFIG_CHARS_MAX = 100_000
 REPOSITORY_PART = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 IMAGE_NAME = re.compile(
     r"(?!(?:index\.)?docker\.io/|library/|midgame/)"
@@ -14,6 +15,11 @@ IMAGE_NAME = re.compile(
 NAME_RULE = (
     "it needs PUBLISHER/NAME:TAG without the tag latest, without docker.io/, library/ or midgame/"
     " at the start and without a registry host with a port"
+)
+MAP_HELP = (
+    "The tool reads the map base_images of the allow-list 1 time at the start; a changed map needs"
+    " a restart, which the tool then refuses. The tool removes only image tags that its own list"
+    " names, and an image that docker lists under another spelling counts as absent."
 )
 MAP_KEYS = {"base_images", "image_ids"}
 ImageMap = dict[str, str] | None
@@ -60,10 +66,25 @@ def base_image(task: str, named: ImageMap) -> str:
 def names_image(config: str, image: str, named: ImageMap) -> bool:
     if named is None:
         return f'"{image}"' in config
+    if len(config) > CONFIG_CHARS_MAX:
+        return False
     try:
         return dig(tomllib.loads(config), "environment", "docker_image") == image
-    except tomllib.TOMLDecodeError:
+    except (ValueError, RecursionError):
         return False
+
+
+def empty_state(tasks: tuple[str, ...], named: ImageMap) -> dict[str, Any]:
+    state = {
+        "version": 1,
+        "tasks": list(tasks),
+        "current": None,
+        "launched": [],
+        "jobs": [],
+        "failed_starts": {},
+        "cleaned": {},
+    }
+    return state if named is None else state | {"base_images": named, "image_ids": {}}
 
 
 def state_problem(state: Any, named: ImageMap) -> str:
@@ -75,7 +96,13 @@ def state_problem(state: Any, named: ImageMap) -> str:
     usable = isinstance(ids, dict) and all(
         task in named and isinstance(value, str) and value for task, value in ids.items()
     )
-    return "" if usable else "the saved image IDs are not readable"
+    if not usable:
+        return "the saved image IDs are not readable"
+    cleaned = dig(state, "cleaned")
+    usable = isinstance(cleaned, dict) and all(
+        task in named and isinstance(value, bool | str) for task, value in cleaned.items()
+    )
+    return "" if usable else "the saved list of cleaned images is not readable"
 
 
 def left_reason(found: str, known: str | None) -> str:

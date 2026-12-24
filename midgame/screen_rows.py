@@ -3,12 +3,15 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from midgame.export import VERIFIER_LOGS
 from midgame.runs import (
     IN_BAND_GO,
     LONG_COMMANDS,
+    NOT_STARTED,
     ROW_KEYS,
     Job,
     dig,
+    has_disk_sign,
     judge,
     moment,
     next_job,
@@ -17,7 +20,8 @@ from midgame.runs import (
     reason_of,
     text_of,
 )
-from midgame.screen_server import Places, Server
+from midgame.screen_server import Places, Server, ServerError
+from midgame.screen_sign import OUTPUT_LOG, has_sign
 
 AT_ONCE = 3
 STEPS_MAX = 24
@@ -43,10 +47,17 @@ def task_of(trial: str, tasks: tuple[str, ...]) -> str | None:
     return found.group(1) if found and found.group(1) in tasks else None
 
 
-def make_row(job: Job, task: str, trial: str | None, result: Any, record: Any, disk: bool) -> dict:
+def screen_reason(result: Any, disk: bool, started: bool) -> str | None:
+    reason = reason_of(result, disk)
+    return NOT_STARTED if reason is None and not started else reason
+
+
+def make_row(
+    job: Job, task: str, trial: str | None, result: Any, record: Any, disk: bool, started: bool
+) -> dict:
     assert task in job.tasks
     when = moment(dig(result, "started_at"))
-    reason = reason_of(result, disk)
+    reason = screen_reason(result, disk, started)
     failed = dig(result, "exception_info") is not None
     steps = dig(record, "steps")
     calls = number(dig(result, "agent_result", "metadata", "calls"))
@@ -94,7 +105,53 @@ def job_config(places: Places, job: Job) -> dict:
     }
 
 
-def table(tasks: tuple[str, ...], rows: list[dict]) -> str:
+def read_logs(server: Server, place: str, sign: str | None) -> dict[str, str | None]:
+    logs: dict[str, str | None] = {}
+    for log in VERIFIER_LOGS:
+        try:
+            logs[log] = server.read(f"{place}/verifier/{log}")
+        except ServerError as error:
+            if sign is None or log != OUTPUT_LOG:
+                raise
+            server.say(f"the verifier output counts as absent: {error}")
+            logs[log] = None
+    return logs
+
+
+def harvest(server: Server, places: Places, job: Job, sign: str | None) -> list[dict]:
+    found: dict[str, list[dict]] = {task: [] for task in job.tasks}
+    for trial in server.folders(f"{places.jobs}/{job.name}"):
+        task = task_of(trial, job.tasks)
+        if task is None:
+            server.say(f"{job.name}: the folder {trial} belongs to no task of this job")
+            continue
+        place = f"{places.jobs}/{job.name}/{trial}"
+        text = server.read(f"{place}/result.json")
+        notes = server.read(f"{place}/agent/midgame-record.json")
+        logs = read_logs(server, place, sign)
+        disk, started = has_disk_sign(notes, *logs.values()), has_sign(logs[OUTPUT_LOG], sign)
+        row = make_row(job, task, trial, parse(text), parse(notes), disk, started)
+        found[task].append(row)
+    rows = []
+    for task, mine in found.items():
+        mine.sort(
+            key=lambda row: (row["started_utc"] is None, row["started_utc"] or "", row["trial"])
+        )
+        if len(mine) > job.samples:
+            server.say(
+                f"{job.name}: {task} has {len(mine)} runs, only the first {job.samples} count"
+            )
+        rows += mine[: job.samples]
+        rows += [make_row(job, task, None, None, None, False, False)] * (job.samples - len(mine))
+    assert len(rows) == len(job.tasks) * job.samples
+    return rows
+
+
+def silent_runs(rows: list[dict]) -> int:
+    return sum(row["unmeasured_reason"] == NOT_STARTED for row in rows)
+
+
+def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None) -> str:
     verdicts = [judge(task, rows) for task in tasks]
     lines = [f"{'task':32} graded passes median_commands runs_with_{LONG_COMMANDS}+ verdict"]
     for item in verdicts:
@@ -108,6 +165,8 @@ def table(tasks: tuple[str, ...], rows: list[dict]) -> str:
         "unmeasured runs: "
         + (", ".join(f"{name} {reasons.count(name)}" for name in sorted(set(reasons))) or "none")
     )
+    if sign is not None:
+        lines.append(f"runs whose verifier did not start: {silent_runs(rows)} of {len(rows)}")
     if next_job(tasks, rows) is None:
         lines.append(
             f"FINAL VERDICT: {'go' if in_band >= IN_BAND_GO else 'stop'} ({in_band} tasks in band)"

@@ -80,6 +80,18 @@ DISK_TEXTS = (
     "write failed: ENOSPC",
 )
 
+SIGN = "Test session starts"
+SIGNED_LOGS = (
+    "Downloading uv\n===== test session starts =====\n1 passed",
+    "TEST SESSION STARTS\r\n1 failed\ufffd",
+)
+SILENT_LOGS = (
+    "curl: (6) Could not resolve host: astral.sh\nuvx: command not found",
+    "ERROR: no python with pytest",
+    "test session\nstarts",
+    "",
+)
+
 
 @dataclass
 class Trial:
@@ -94,6 +106,7 @@ class Trial:
     began: bool = False
     ended: bool = False
     quota: float = 0.0
+    silent: str = ""
 
 
 @dataclass
@@ -115,7 +128,7 @@ class Truth:
 
 
 class World:
-    def __init__(self, seed: int, mapped: bool | None = None):
+    def __init__(self, seed: int, mapped: bool | None = None, signed: bool | None = False):
         self.rng = random.Random(seed)
         self.places = Places(HOME, f"{HOME}/screen/allowlist.json")
         self.clock = START
@@ -138,6 +151,9 @@ class World:
         self.low: dict[str, tuple[datetime, datetime]] = {}
         self.named: dict[str, str] | None = None
         self.moved: dict[str, str] = {}
+        self.sign_rng = random.Random(f"{seed}/sign")
+        self.sign = SIGN if (self.sign_rng.random() < 0.5 if signed is None else signed) else None
+        self.silent_share: float | None = None
         self.make_tasks(random.Random(f"{seed}/images"), mapped)
         self.make_strangers()
 
@@ -165,6 +181,7 @@ class World:
     def write_allowlist(self, **changes: Any) -> None:
         listing: dict[str, Any] = {"screen_order": self.tasks, "waves_of": 4}
         listing |= {} if self.named is None else {"base_images": self.named}
+        listing |= {} if self.sign is None else {"verifier_start_sign": self.sign}
         self.files[self.places.allowlist] = json.dumps(listing | changes)
 
     def make_tasks(self, chooser: random.Random, mapped: bool | None) -> None:
@@ -269,12 +286,31 @@ class World:
         }
         if trial.fault == "disk_verifier":
             logs[sorted(logs)[trial.steps % 2]] = self.rng.choice(DISK_TEXTS)
+        elif self.sign is not None:
+            logs = self.signed_logs(trial)
         self.files |= {f"{place}/verifier/{log}": text for log, text in logs.items()}
         text = json.dumps(self.result(trial))
         if trial.fault == "half":
             text = text[: len(text) // 2]
         if trial.fault != "missing":
             self.files[f"{place}/result.json"] = text
+
+    def signed_logs(self, trial: Trial) -> dict[str, str]:
+        if trial.silent == "no file":
+            return {"test-stderr.txt": SIGN}
+        texts = SILENT_LOGS if trial.silent else SIGNED_LOGS
+        return {"test-stdout.txt": self.sign_rng.choice(texts), "test-stderr.txt": SIGN}
+
+    def silence(self, trials: list[Trial]) -> None:
+        share = self.silent_share
+        if share is None:
+            shares = (0.0,) if self.calm or not self.fault_rate else (0.0, 0.0, 0.2, 1.0)
+            share = self.sign_rng.choice(shares)
+        for trial in trials:
+            if self.sign is not None and self.sign_rng.random() < share:
+                trial.silent = self.sign_rng.choice(("no sign", "no sign", "no file"))
+                trial.passed = self.sign_rng.random() < 0.3
+                self.truth.counts[f"verifier {trial.silent}"] += 1
 
     def result(self, trial: Trial) -> dict:
         metadata = {"outcome": "done", "calls": trial.steps + 1, "quota_used": trial.quota}
@@ -332,6 +368,7 @@ class World:
         if fault == "disk_full":
             self.fill_disk(trials, now, length)
         pid_at = now + timedelta(seconds=self.rng.choice((0, 0, 2, 5)))
+        self.silence(trials)
         self.processes[job] = Process(job, now, end, pid_at, trials)
 
     def fill_disk(self, trials: list[Trial], now: datetime, length: timedelta) -> None:
@@ -366,9 +403,9 @@ class World:
             "reward_invalid": "reward_invalid",
             "no_reward": "no_reward",
         }
-        return named.get(
-            trial.fault, "exception" if trial.fault in ("exception", "no_login", "quota") else None
-        )
+        if trial.fault in ("exception", "no_login", "quota"):
+            return "exception"
+        return named.get(trial.fault, "verifier_not_started" if trial.silent else None)
 
     def make_trial(self, task: str, job: str, fault: str) -> Trial:
         name = f"{task}__{''.join(self.rng.choice(ALPHABET) for _ in range(7))}"
@@ -389,7 +426,7 @@ class World:
         ]
 
     def real_grade(self, trial: Trial) -> bool:
-        return trial.ended and trial.fault in ("", "no_record")
+        return trial.ended and trial.fault in ("", "no_record") and not trial.silent
 
     def reboot(self) -> None:
         for process in self.processes.values():

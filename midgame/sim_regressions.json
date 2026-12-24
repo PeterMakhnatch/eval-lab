@@ -209,6 +209,36 @@
    "seed": 1,
    "invariant": "a_saved_map_keeps_each_seen_id",
    "found_with": "review 3: world 100000, 3 starts: a refused start dropped a seen image ID after the map was saved, the next start recorded the replacement"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_run_has_its_true_reason",
+   "found_with": "planted bug: the start sign of the verifier is not checked"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_run_has_its_true_reason",
+   "found_with": "planted bug: the start sign is checked without the key"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_run_has_its_true_reason",
+   "found_with": "planted bug: a reward 1 without the start sign counts as a pass"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_run_has_its_true_reason",
+   "found_with": "planted bug: a silent verifier hides the disk reason"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_run_has_its_true_reason",
+   "found_with": "planted bug: a run without the verifier output is graded"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_changed_sign_is_refused",
+   "found_with": "planted bug: a restart with another start sign is accepted"
   }
  ],
  "statistics": {
@@ -321,6 +351,7 @@
   "rounds_without_a_map": "a306823003cd7c83ec6fc1ebb0c3701567c3d68bce2f00030d384e7c1e725196",
   "old_state": "{\n \"version\": 1,\n \"tasks\": [\n  \"git-multibranch\",\n  \"sparql-university\",\n  \"fix-ocaml-gc\",\n  \"path-tracing\",\n  \"pypi-server\",\n  \"code-from-image\",\n  \"cancel-async-tasks\",\n  \"path-tracing-reverse\",\n  \"polyglot-c-py\",\n  \"mailman\",\n  \"financial-document-processor\",\n  \"kv-store-grpc\",\n  \"query-optimize\",\n  \"largest-eigenval\",\n  \"regex\",\n  \"polyglot-rust-c\",\n  \"sqlite-db-truncate\",\n  \"circuit-fibsqrt\",\n  \"tune-mjcf\",\n  \"build-pmars\",\n  \"regex-log\",\n  \"constraints-scheduling\",\n  \"kv-store\",\n  \"bn-fit-modify\",\n  \"overfull-hbox\",\n  \"write-compressor\",\n  \"regex-logx\",\n  \"merge-diff-arc-agi-task\"\n ],\n \"current\": {\n  \"name\": \"screen-w01-a1\",\n  \"wave\": 1,\n  \"attempt\": 1,\n  \"tasks\": [\n   \"git-multibranch\",\n   \"sparql-university\",\n   \"fix-ocaml-gc\",\n   \"path-tracing\"\n  ],\n  \"samples\": 8,\n  \"started\": \"2026-12-24T03:00:00+00:00\",\n  \"timed_out\": false,\n  \"disk_min_mb\": null\n },\n \"launched\": [\n  \"screen-w01-a1\"\n ],\n \"jobs\": [],\n \"failed_starts\": {},\n \"cleaned\": {}\n}",
   "old_state_continued": "bc25e9406dbd8a1dbb6844107270e5644d98086728d7884f2be59b33601b725e",
-  "old_state_with_wrong_cleaned": "197b7aafb63227aeb5aee5ef97aecd12bbfada98a664767372273a57aafbba81"
+  "old_state_with_wrong_cleaned": "197b7aafb63227aeb5aee5ef97aecd12bbfada98a664767372273a57aafbba81",
+  "rounds_with_a_map": "b23d24a2b51f073bcc0c9801031be36b1661582c31b75cb0a38dcbe7088c9696"
  }
 }

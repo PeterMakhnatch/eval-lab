@@ -367,6 +367,16 @@ def is_named(image: str, printed: str) -> bool:
     return any(text in known for text in printed.splitlines())
 
 
+def check_silent_line(world: World, printed: str) -> None:
+    rows = [json.loads(line) for line in world.files[world.places.ledger].splitlines()]
+    trials = {(trial.job, trial.name): trial for trial in world.trials()}
+    seen = [trials[row["job"], row["trial"]] for row in rows if row["trial"]]
+    silent = sum(world.expected_reason(trial) == "verifier_not_started" for trial in seen)
+    line = f"runs whose verifier did not start: {silent} of {len(rows)}"
+    good = "runs whose verifier" not in printed if world.sign is None else line in printed
+    world.sure(good, f"the summary counts the silent verifiers wrong, true is {silent}")
+
+
 def check_end(world: World, printed: str) -> None:
     answer = recount(world, world.files[world.places.ledger])
     labels = [answer[task][0] for task in world.tasks]
@@ -397,6 +407,7 @@ def check_end(world: World, printed: str) -> None:
             all(notes[job] == world.lowest.get(job) for job in notes),
             "the lowest free disk is wrong",
         )
+    check_silent_line(world, printed)
     word = "go" if in_band >= 5 else "stop"
     world.sure(
         f"FINAL VERDICT: {word} ({in_band} tasks in band)" in printed,
@@ -462,8 +473,8 @@ def repair(world: World, code: int) -> None:
     world.advance(world.rng.choice((1, 600, 7200)))
 
 
-def play(seed: int, mapped: bool | None = None) -> World:
-    world = World(seed, mapped)
+def play(seed: int, mapped: bool | None = None, signed: bool | None = False) -> World:
+    world = World(seed, mapped, signed)
     disturb(world)
     for restart in range(RESTARTS_MAX):
         world.calm = restart >= CALM_AFTER
@@ -513,7 +524,7 @@ def screen_world(result: Result) -> None:
     for turn in range(ROUNDS):
         number = result.seed * SEED_STEP + turn
         try:
-            world = play(number)
+            world = play(number, None, None)
         except Exception as error:
             place = traceback.extract_tb(error.__traceback__)[-1]
             text = f"{type(error).__name__} in {place.name}: {error}"
@@ -535,7 +546,7 @@ def long_check(rounds: int) -> int:
         for turn in range(rounds):
             number = seed * SEED_STEP + turn
             try:
-                total += play(number).truth.counts
+                total += play(number, None, None).truth.counts
             except Exception as error:
                 print(f"Failure: round {number}: {type(error).__name__}: {error}", file=sys.stderr)
                 return 1

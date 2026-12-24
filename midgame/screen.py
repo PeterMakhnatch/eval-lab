@@ -3,18 +3,17 @@ import json
 import os
 import re
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
-from midgame.export import VERIFIER_LOGS
 from midgame.runs import (
     ROW_KEYS,
     TASKS_MAX,
     WAVE_SIZE,
     Job,
     dig,
-    has_disk_sign,
     judge,
     moment,
     next_job,
@@ -31,8 +30,16 @@ from midgame.screen_images import (
     names_image,
     state_problem,
 )
-from midgame.screen_rows import eastern_hour, job_config, make_row, newest_quota, table, task_of
+from midgame.screen_rows import (
+    eastern_hour,
+    harvest,
+    job_config,
+    newest_quota,
+    silent_runs,
+    table,
+)
 from midgame.screen_server import Places, Server, ServerError
+from midgame.screen_sign import SIGN_HELP, SIGN_KEY, changed_sign_problem, sign_problem
 
 QUOTA_LIMIT = 0.78
 DISK_START_MIN_MB = 20 * 1024
@@ -62,7 +69,17 @@ class Halt(Exception):
         self.code = code
 
 
-def read_tasks(server: Server, places: Places) -> tuple[tuple[str, ...], ImageMap]:
+@dataclass(frozen=True)
+class Listing:
+    tasks: tuple[str, ...]
+    named: ImageMap
+    sign: str | None
+
+    def state_problem(self, state: Any) -> str:
+        return changed_sign_problem(state, self.sign) or state_problem(state, self.named)
+
+
+def read_listing(server: Server, places: Places) -> Listing:
     listing = parse(server.read(places.allowlist))
     tasks = dig(listing, "screen_order")
     if (
@@ -79,12 +96,12 @@ def read_tasks(server: Server, places: Places) -> tuple[tuple[str, ...], ImageMa
         raise Halt(
             SETUP, f"{places.allowlist} has a task name that is repeated, too long or not plain"
         )
-    if "base_images" not in listing:
-        return tuple(tasks), None
-    problem = map_problem(listing["base_images"], tuple(tasks))
+    problem = sign_problem(listing[SIGN_KEY]) if SIGN_KEY in listing else ""
+    if not problem and "base_images" in listing:
+        problem = map_problem(listing["base_images"], tuple(tasks))
     if problem:
         raise Halt(SETUP, f"{places.allowlist}: {problem}")
-    return tuple(tasks), listing["base_images"]
+    return Listing(tuple(tasks), listing.get("base_images"), listing.get(SIGN_KEY))
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
@@ -119,6 +136,7 @@ class Screen:
         self.server, self.places, self.quota_since = server, places, quota_since
         self.tasks: tuple[str, ...] = ()
         self.named: ImageMap = None
+        self.sign: str | None = None
         self.rows: list[dict] = []
         self.state: dict = {}
         self.fresh, self.saved = False, False
@@ -128,20 +146,22 @@ class Screen:
         self.disk_low: int | None = None
 
     def load(self) -> None:
-        self.tasks, self.named = read_tasks(self.server, self.places)
+        listing = read_listing(self.server, self.places)
+        self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
-        empty = empty_state(self.tasks, self.named)
+        empty = empty_state(self.tasks, self.named, self.sign)
         self.state, self.saved = empty if text is None else parse(text), text is not None
+        bound = {SIGN_KEY} | (set() if self.named is None else MAP_KEYS)
         if (
             not isinstance(self.state, dict)
-            or (set(self.state) ^ set(empty)) - (set() if self.named is None else MAP_KEYS)
+            or (set(self.state) ^ set(empty)) - bound
             or self.state["version"] != 1
         ):
             raise Halt(SETUP, f"{self.places.state} is not readable")
         if self.state["tasks"] != list(self.tasks):
             raise Halt(SETUP, "the task list is not the list that this screen started with")
-        problem = state_problem(self.state, self.named)
+        problem = listing.state_problem(self.state)
         if problem:
             raise Halt(SETUP, problem)
         finished, listed = (
@@ -370,33 +390,6 @@ class Screen:
                 f"{job.name} does not stop, look at the process in {self.places.pid(job.name)}",
             )
 
-    def harvest(self, job: Job) -> list[dict]:
-        found: dict[str, list[dict]] = {task: [] for task in job.tasks}
-        for trial in self.server.folders(f"{self.places.jobs}/{job.name}"):
-            task = task_of(trial, job.tasks)
-            if task is None:
-                self.server.say(f"{job.name}: the folder {trial} belongs to no task of this job")
-                continue
-            place = f"{self.places.jobs}/{job.name}/{trial}"
-            text = self.server.read(f"{place}/result.json")
-            notes = self.server.read(f"{place}/agent/midgame-record.json")
-            logs = [self.server.read(f"{place}/verifier/{log}") for log in VERIFIER_LOGS]
-            disk = has_disk_sign(notes, *logs)
-            found[task].append(make_row(job, task, trial, parse(text), parse(notes), disk))
-        rows = []
-        for task, mine in found.items():
-            mine.sort(
-                key=lambda row: (row["started_utc"] is None, row["started_utc"] or "", row["trial"])
-            )
-            if len(mine) > job.samples:
-                self.server.say(
-                    f"{job.name}: {task} has {len(mine)} runs, only the first {job.samples} count"
-                )
-            rows += mine[: job.samples]
-            rows += [make_row(job, task, None, None, None, False)] * (job.samples - len(mine))
-        assert len(rows) == len(job.tasks) * job.samples
-        return rows
-
     def close(self, job: Job) -> None:
         current = self.state["current"]
         lows = [low for low in (current["disk_min_mb"], self.disk_low) if low is not None]
@@ -416,7 +409,7 @@ class Screen:
         self.launch(job)
         self.wait_end(job)
         self.watch_ids(job)
-        rows = self.harvest(job)
+        rows = harvest(self.server, self.places, job, self.sign)
         if all(row["trial"] is None for row in rows) and not self.state["current"]["timed_out"]:
             self.count_failed_start(job)
             return
@@ -427,6 +420,9 @@ class Screen:
         self.close(job)
         graded = sum(row["graded"] for row in rows)
         self.server.say(f"{job.name}: finished, {graded} of {len(rows)} runs are graded")
+        silent = silent_runs(rows)
+        if silent:
+            self.server.say(f"{job.name}: the verifier did not start in {silent} runs")
         if graded == 0 and job.attempt == 1 and not self.watch_fired:
             raise Halt(
                 NO_GRADE,
@@ -503,7 +499,7 @@ class Screen:
         for task, reason in self.state["cleaned"].items() if self.named is not None else ():
             if isinstance(reason, str):
                 self.server.say(f"IMAGE LEFT: {self.image(task)} {reason}")
-        self.server.say("the screen is complete\n" + table(self.tasks, self.rows))
+        self.server.say("the screen is complete\n" + table(self.tasks, self.rows, self.sign))
         return DONE
 
     def run(self) -> int:
@@ -549,12 +545,14 @@ def act(
     try:
         eastern_hour(server.now())
         if command == "summary":
-            tasks, named = read_tasks(server, places)
-            saved = None if named is None else server.read(places.state)
-            problem = "" if saved is None else state_problem(parse(saved), named)
+            listing = read_listing(server, places)
+            plain = listing.named is None and listing.sign is None
+            saved = None if plain else server.read(places.state)
+            problem = "" if saved is None else listing.state_problem(parse(saved))
             if problem:
                 raise Halt(SETUP, problem)
-            print(table(tasks, read_ledger(server, places, tasks)))
+            rows = read_ledger(server, places, listing.tasks)
+            print(table(listing.tasks, rows, listing.sign))
             return DONE
         screen = Screen(server, places, quota_since)
         if dry:
@@ -572,7 +570,7 @@ def act(
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m midgame.screen", epilog=MAP_HELP, allow_abbrev=False
+        prog="python -m midgame.screen", epilog=f"{MAP_HELP} {SIGN_HELP}", allow_abbrev=False
     )
     parser.add_argument("command", nargs="?", choices=("run", "summary"))
     parser.add_argument("--dry-run", action="store_true")

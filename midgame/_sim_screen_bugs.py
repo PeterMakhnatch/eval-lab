@@ -1,8 +1,10 @@
+import contextlib
 import hashlib
+import io
 import json
 import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from midgame import _sim_screen, screen
 from midgame._sim_fakes import Result, patched
@@ -22,6 +24,7 @@ from midgame._sim_screen_images import (
     check_removal,
     check_task_files,
 )
+from midgame._sim_screen_sign import measure_sign
 from midgame._sim_screen_world import World
 from midgame.points import IMAGE_LINE
 from midgame.screen_images import BASE_TAG
@@ -141,7 +144,7 @@ def check_bugs(result: Result) -> None:
         result.require("screen.bugs", "a_planted_bug_is_caught", good, f"{wanted}: {caught[:2]}")
 
 
-def unmapped_digests(seed: int) -> dict[str, str]:
+def round_digests(seed: int, mapped: bool) -> tuple[str, str]:
     configs, rounds = hashlib.sha256(), hashlib.sha256()
     for turn in range(CONFIG_ROUNDS):
         told: list[list[str]] = []
@@ -152,16 +155,21 @@ def unmapped_digests(seed: int) -> dict[str, str]:
                 told.append(self.output)
 
         with patched((_sim_screen, "FakeServer", KeptServer)):
-            world = play(seed * SEED_STEP + turn, False)
+            world = play(seed * SEED_STEP + turn, mapped)
         for path in sorted(world.files):
             if "/configs/" in path:
                 configs.update((path + world.files[path]).encode())
-        seen = [told, world.files, sorted(world.images), sorted(world.truth.removed)]
+        seen: list[Any] = [told, world.files, sorted(world.images), sorted(world.truth.removed)]
+        seen += [summary_of(world)] if mapped else []
         rounds.update(json.dumps(seen, sort_keys=True).encode())
-    return {
-        "configs_without_a_map": configs.hexdigest(),
-        "rounds_without_a_map": rounds.hexdigest(),
-    }
+    return configs.hexdigest(), rounds.hexdigest()
+
+
+def summary_of(world: World) -> str:
+    printed, server = io.StringIO(), cast(Server, FakeServer(world))
+    with contextlib.redirect_stdout(printed):
+        screen.act(server, world.places, "summary", False, None)
+    return printed.getvalue()
 
 
 def measure_screen(seed: int, result: Result) -> dict[str, str]:
@@ -169,4 +177,11 @@ def measure_screen(seed: int, result: Result) -> dict[str, str]:
     check_left(result)
     check_dotted_names(result)
     check_bugs(result)
-    return {**unmapped_digests(seed), **check_old_state(seed, result)}
+    measure_sign(result)
+    configs, unmapped = round_digests(seed, False)
+    return {
+        "configs_without_a_map": configs,
+        "rounds_without_a_map": unmapped,
+        "rounds_with_a_map": round_digests(seed, True)[1],
+        **check_old_state(seed, result),
+    }

@@ -19,7 +19,8 @@ DISK_SIGNS = (
     "invalid signature was encountered",
     "disk quota exceeded",
 )
-REASONS = ("disk", "missing", "exception", "reward_invalid", "no_reward")
+NOT_STARTED = "verifier_not_started"
+REASONS = ("disk", "missing", "exception", "reward_invalid", "no_reward", NOT_STARTED)
 ROW_KEYS = (
     *("wave", "task", "trial", "job", "attempt", "started_utc", "start_hour_et", "reward"),
     *("outcome", "commands", "input_tokens", "cache_tokens", "output_tokens", "quota_used"),

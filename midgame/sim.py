@@ -21,6 +21,7 @@ from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
 from midgame._sim_screen_bugs import measure_screen
 from midgame._sim_screen_ids import id_world
 from midgame._sim_screen_images import image_world
+from midgame._sim_screen_sign import sign_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_verdict import verdict_world
@@ -43,6 +44,7 @@ WORLDS = (
     screen_world,
     image_world,
     id_world,
+    sign_world,
     early_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)

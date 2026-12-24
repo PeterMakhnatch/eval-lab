@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from argparse import Namespace
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from midgame import _sim_runner_world, driver, runner, screen
@@ -13,7 +14,7 @@ from midgame._sim_fakes import Result, patched
 from midgame._sim_runner import FAULTS, Test
 from midgame._sim_runner_world import FakeRunServer, changes
 from midgame.desk import Desk
-from midgame.runner_jobs import RunPlaces
+from midgame.runner_jobs import RETRY_HELD, RunPlaces
 from midgame.screen_server import Server
 
 LIMITS = (300, 3000, 5000)
@@ -23,6 +24,20 @@ PROBES = {
     "fewer": {"fewer with a new limit", "fewer with the same limit"},
     "size_kept": {"a new limit after batch a", "the same limit after batch a"},
 }
+
+
+class Found(Exception):
+    pass
+
+
+@dataclass
+class FirstResult(Result):
+    wanted: str = ""
+
+    def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
+        super().require(step, invariant, good, detail)
+        if not good and invariant == self.wanted:
+            raise Found(invariant)
 
 
 class LimitTest(Test):
@@ -247,6 +262,94 @@ class LimitTest(Test):
             found |= {task} if most - sizes.get(f"base/{task}:1", 0) > limit * 1_000_000 else set()
         return found
 
+    def check_some_sizes(self) -> None:
+        sure, home = self.world.sure, self.lab.home
+        text, kept = self.table.read_text(), self.state.read_text()
+        sizes, limit = Path(self.world.places.sizes), self.world.limit_mb
+        measured = sizes.read_text()
+        self.state.unlink()
+        for task in (task for task, row in json.loads(text).items() if "stored_state" in row):
+            drawn = json.loads((self.table.parent / f"draw-{task}.json").read_text())
+            images = json.loads(measured)
+            lost = drawn["moments"][0]["image"]
+            sizes.write_text(json.dumps([row for row in images if lost not in row["RepoTags"]]))
+            for call, table in ((self.gates, text), (self.fresh_gates, "")):
+                before = (home / "runner" / "sizes.json").read_bytes()
+                code, told, found = call(limit)
+                good = code == 1 and "these tasks have no size" in told and f"{task} (no" in told
+                good = good and found == table
+                good = good and (home / "runner" / "sizes.json").read_bytes() == before
+                sure("a_task_without_a_size_stops_the_recovery", good, (task, code, told, found))
+                self.table.write_text(text)
+        sizes.write_text(measured)
+        self.state.write_text(kept)
+
+    def check_1_batch(self) -> None:
+        sure, home = self.world.sure, self.lab.home
+        text = self.table.read_text()
+        for lost, there in (("a", "b"), ("b", "a")):
+            folders = sorted(home.glob(f"jobs/st-{lost}*"))
+            for folder in folders:
+                folder.rename(home / f"hidden-{folder.name}")
+            code, told, found = self.gates(None)
+            for folder in folders:
+                (home / f"hidden-{folder.name}").rename(folder)
+            good = code == 0 and all(
+                f"{folder.name} has no job folder" in told for folder in folders
+            )
+            for task, row in json.loads(found).items() if good else ():
+                states = json.loads((home / f"st-{there}.json").read_text())["tasks"]
+                rows = [
+                    run
+                    for run in self.lab.truth
+                    if run["job"].startswith(f"st-{there}")
+                    and run["state"].startswith(f"{task}-")
+                    and run["move"] == "keep"
+                    and not run["reason"]
+                ]
+                played = any(Path(state["path"]).name.startswith(f"{task}-") for state in states)
+                wanted = f"{len(rows)} graded KEEP runs" if played else ""
+                good = good and wanted in str(row.get("tokens")) and (rows or not played)
+            sure("each_batch_is_read_by_itself", good, (lost, code, told[-300:], found))
+            self.table.write_text(text)
+
+    def check_open_b(self) -> None:
+        text, home, world = self.table.read_text(), self.lab.home, self.world
+        for path in (*home.glob("st-b-*.json"), *home.glob("supervisor-test/export-*")):
+            path.unlink()
+        for path in home.glob("jobs/st-b*"):
+            shutil.rmtree(path)
+        sizes = Path(world.places.sizes).rename(home / "given.json")
+        self.state.unlink()
+        self.table.unlink()
+        code, _, told = self.lab.run(
+            *("gates", "--sizes", str(sizes), "--state-mb-max", str(world.limit_mb))
+        )
+        good = code == 0 and "st-b has no job folder" in told and self.table.exists()
+        world.sure("an_open_batch_b_does_not_stop_the_recovery", good, (code, told[-300:]))
+        self.forget_jobs("st-b")
+        with patched((_sim_runner_world, "KILL_NAMES", ())):
+            code, told, _ = self.accept(None, whole=True, fewer=self.leavers(text) > 0)
+            if code == RETRY_HELD:
+                Path(world.places.retry_permission("b")).write_text("")
+                code, told, _ = self.accept(None, whole=True)
+        good = (
+            code == screen.DONE
+            and world.launches["st-b"] == 1
+            and self.leavers(text) == (self.leavers(self.table.read_text()))
+        )
+        world.sure("a_recovered_test_ends", good, (code, told[-300:]))
+
+    def forget_jobs(self, *heads: str) -> None:
+        world, lab = self.world, self.lab
+        lab.played = [row for row in lab.played if not row["job"].startswith(heads)]
+        for job in [job for job in world.launches if job.startswith(heads)]:
+            del world.launches[job]
+            Path(world.places.pid(job)).unlink(missing_ok=True)
+
+    def leavers(self, text: str) -> int:
+        return sum(bool(row["leaves"]) for row in json.loads(text).values())
+
     def check_unstarted(self) -> None:
         text, home, world = self.table.read_text(), self.lab.home, self.world
         for path in (*home.glob("st-a-*.json"), *home.glob("st-b*.json")):
@@ -258,9 +361,7 @@ class LimitTest(Test):
         self.state.unlink()
         self.table.unlink()
         self.recover("unstarted", text)
-        for job in [job for job in world.launches if job.startswith(("st-a", "st-b"))]:
-            del world.launches[job]
-            Path(world.places.pid(job)).unlink(missing_ok=True)
+        self.forget_jobs("st-a", "st-b")
         with patched((_sim_runner_world, "KILL_NAMES", ())):
             code, told, _ = self.accept(None, whole=True)
         good = world.launches["st-a"] == 1 or code == runner.TASK_LEFT
@@ -383,6 +484,9 @@ def limit_test(result: Result, name: str) -> None:
             test.check_void()
         test.check_handoff()
         test.check_lost_sizes()
+        test.check_some_sizes()
+        test.check_1_batch()
+        test.check_open_b()
         test.check_unstarted()
         result.scenarios += test.lab.runs
 
@@ -397,6 +501,15 @@ def keeps_the_number(self: runner.Runner, _before: int, limit_mb: int) -> None:
 
 def keeps_the_table(self: runner.Runner, before: int, limit_mb: int) -> None:
     self.state |= {"state_mb_max": limit_mb} | ({} if limit_mb == before else {"accepted": 0})
+
+
+def needs_batch_a(desk: Desk) -> dict[str, list[Path]]:
+    there = (desk.home / "jobs" / "st-a").exists()
+    return {kind: desk.jobs(kind) for kind in ("a", "b") if there and desk.job(kind).exists()}
+
+
+def reads_each(desk: Desk) -> dict[str, list[Path]]:
+    return {kind: desk.jobs(kind) for kind in ("a", "b") if desk.job(kind).exists()}
 
 
 def old_gates_limit(desk: Desk, given: int | None) -> int:
@@ -440,15 +553,20 @@ def limit_cases(result: Result) -> None:
         (runner, "act", ends_with_2, "the_told_way_gives_the_record"),
     )
     voids = "a_new_limit_voids_the_smaller_number"
+    alone, whole = "each_batch_is_read_by_itself", "a_recovered_test_ends"
     others = (
+        (driver, "check_record", lambda *_: None, "a_task_without_a_size_stops_the_recovery"),
+        (driver, "started_jobs", needs_batch_a, alone),
+        (driver, "started_jobs", reads_each, "an_open_batch_b_does_not_stop_the_recovery"),
+        (driver, "keep_sizes", lambda *_: None, whole),
         (runner.Runner, "change_limit", keeps_the_number, voids),
         (runner.Runner, "change_limit", keeps_the_table, "the_new_answer_is_taken"),
     )
     for target, name, bug, wanted in (*bugs, *others):
-        planted = Result(result.seed)
+        planted = FirstResult(result.seed, wanted=wanted)
         with (
             patched((target, name, bug)),
-            contextlib.suppress(OSError, ValueError, KeyError, AssertionError),
+            contextlib.suppress(OSError, ValueError, KeyError, AssertionError, Found),
         ):
             limit_test(planted, "fewer" if (target, name, bug, wanted) in others else "size_kept")
         seen = {violation.invariant for violation in planted.violations}

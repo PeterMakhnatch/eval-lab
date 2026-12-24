@@ -29,6 +29,7 @@ from midgame.desk import (
 )
 from midgame.disk import words_line
 from midgame.export import CHECK_KEY, refuse_free_text, refuse_private, scan
+from midgame.gate_sizes import keep_sizes, read_sizes, started_jobs
 from midgame.play import START_FILE
 from midgame.points import (
     IMAGE_LINE,
@@ -345,21 +346,12 @@ def token_gate(desk: Desk, rows: list[dict], task: str) -> tuple[str, str]:
     return (PASS if asked else UNMEASURED), f"{len(asked)} graded KEEP runs, no wrong count"
 
 
-def read_sizes(path: Path) -> dict[str, int]:
-    sizes = {}
-    for image in json.loads(path.read_text(encoding="utf-8")):
-        for name in image.get("RepoTags") or []:
-            sizes[name] = int(image["Size"])
-    return sizes
-
-
 def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
     measured = read_sizes(sizes)
     finals = [row for kind in desk.final_kinds() for row in rows_of(desk, kind, dead)]
-    batches = [kind for kind in ("a", "b") if desk.job(kind).exists()]
-    if not (desk.home / "jobs" / desk.job("a").stem).exists():
-        batches = []
-    batch = [row for kind in batches for row in rows_of(desk, kind, dead)]
+    batches = started_jobs(desk)
+    paths = [path for started in batches.values() for path in started]
+    batch = [run.row for path in paths for run in desk.runs(path, dead)]
     table: dict[str, dict] = {}
     for task, drawn in draws(desk).items():
         if drawn["leaves"]:
@@ -378,6 +370,7 @@ def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
         table[task] = {name: list(value) for name, value in found.items()}
         table[task]["leaves"] = f"gate failed: {', '.join(failed)}" if failed else ""
     check_record(desk, table)
+    keep_sizes(desk, measured)
     desk.write("gates", table, again=True)
     return table
 

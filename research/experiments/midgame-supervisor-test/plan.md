@@ -434,3 +434,51 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     list d41606b231da21363ec6a1c7f1244824666ff90b4122beabcf16dcf2bdcee3af, tool c3a11252f61e5452658804b57c016331effc7f270516799e0a7afe1f065f3adc.
     The results note will name each of the 21 choices that changes a number of the real data, and each change of the tool
     after this note.
+- A fourth exploratory analysis, named on Dec 24, 2026 at 2:56 AM ET. Batch A still runs: the progress script showed 235 runs with a reward, of 400 planned runs. No export of a batch exists.
+  - It is a description. It is not a criterion, it cannot change the verdict, and it has no test and no p-value.
+  - How the runs end, by move. The screen note above gives the run endings of the 223 graded screen runs. This note names the same
+    description for the runs of the 2 batches.
+  - The endings. Each move gets 24 new steps. A reply that the parser of the agent reads as a command or as malformed uses 1 step (a
+    malformed reply runs no command). A run that completes normally has 1 of 3 endings. The parser accepts TASK COMPLETE as "done"
+    and CANNOT COMPLETE as "quit"; such a reply uses no step. If it accepts neither, the run ends with "cap" after 24 new steps.
+    An interrupted run can leave a record with "open".
+  - The input. I use each row of `export-a.jsonl` and `export-b.jsonl` 1 time, with the retry jobs. I take `job`, `trial`, `attempt`,
+    `move`, `graded`, `reward`, `commands` and `replies` from the export row. I take `outcome` from the record of the run,
+    `jobs/<job>/<trial>/agent/midgame-record.json`. I read each record 1 time, after READY. If no task stays at 3,000 MB and
+    the runner stays stopped, I read each record 1 time after the final gate check, with both batch exports complete. A
+    record does not change after its run ends.
+  - A known ending, for a graded row. "cap" is known with 24 commands and 24 replies. "done" and "quit" are known with 0 to 23
+    commands and 1 more reply than commands. Each other graded row has an unknown ending: a missing or unreadable record, a missing
+    count, another word, or counts that disagree. I do not infer an ending from the counts alone.
+  - Which runs count. A run that is not graded is left out. I report the count of these runs by batch and move, apart for first
+    attempts and for retries. A graded run counts also when its cell has fewer than 6 graded runs; this rule holds for this table
+    only. A RESTART run counts 1 time, whatever the number of moments of its task. I include all graded runs in the rows over all
+    tasks and in the rows of their task. I use the final gate decisions of each reading: for each task, I mark if it stays or
+    leaves at 300 MB and at 3,000 MB. An unmeasured gate alone removes no task. These marks do not change the table.
+  - The table. For each move (KEEP, CLEAR, RESTART): rows for batch A, for batch B and for both together, over all tasks and for
+    each task. Each row gives the total number of graded runs and 4 counts: "done", "quit", "cap" and unknown. The 4 counts add to
+    the total. Each row gives a pass rate for each known ending. A pass has `reward = 1`. The rate is the number of passes divided
+    by the number of runs with that ending. An ending with no run has no rate, and the unknown ending has no rate. Each row gives
+    1 median of `commands` over all its runs with a known ending: I sort the values, and for an even number of values I take the
+    mean of the 2 middle values. With no known ending there is no median. Each run has the same weight: I pool the runs before I
+    calculate a rate or a median.
+  - What it shows and what it cannot show. It shows how often the runs of each move end in each way, and the observed pass rate
+    of each ending. A graded run can end with "done" and fail the verifier; the table does not establish why it failed. A run can
+    use all 24 steps and still pass the verifier. The moves start from different states and can use the same steps differently.
+    The test does not change the limit. So the table cannot say that the limit caused a failure, or that another limit changes
+    the comparison of the moves.
+  - Named after partial results. My progress checks showed counts by trial-name prefix (the part before `__`) and by the move
+    label of the script. The script counts each run with a reward, and it counts a pass when the reward is 1 or more. The export
+    uses other grading rules. The script labels the RESTART runs of this batch as KEEP or CLEAR; their state names end in `-s0`.
+    Each summary also counts the records by `outcome`, over all moves together. It includes records of runs with a result file
+    and no reward, and it counts missing records apart.
+  - The last summary that I read in full was on Dec 24 at 1:09 AM ET. It showed 154 runs with a reward. It showed 133 records
+    with "done", 19 with "quit", 2 with "cap" and 1 with "open". So I knew that few of these records showed "cap". I read 1
+    verbose check, on Dec 23 at 9:53 PM ET. It showed 4 runs with a reward. Their step counts were 8, 5, 1 and 5. All 4 had an
+    end line and passed by the progress rule. I saw no other step count of a single run in the batch output, and no table of
+    ending counts by move, moment or task. Successive checks can still show the ending of a single run. I also know the screen
+    endings above, and a check of other tasks on my computer that is not part of this test: both failed runs of 1 task used all
+    24 steps there. The choice of this analysis can depend on all of this.
+  - The results note will say that I chose this analysis after partial results of batch A and before an export of a batch. This
+    follows the promise of Dec 23 at 10:40 PM ET. I will mark each further analysis that I choose after results as such, and I
+    will say which results were available when I chose it.

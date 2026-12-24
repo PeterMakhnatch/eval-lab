@@ -559,6 +559,11 @@
    "seed": 1,
    "invariant": "words_count_only_beside_a_measure",
    "found_with": "the fourth job: a failed run left the count because it printed ENOSPC"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_full_disk_leaves_its_measure",
+   "found_with": "round 4: a disk too full to write kept the measure of 9000 MB, so a run without space was a graded failure"
   }
  ],
  "statistics": {

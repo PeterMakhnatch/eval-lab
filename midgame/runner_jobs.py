@@ -142,6 +142,7 @@ class Jobs:
         self.since = since
         self.state = read_state(server, places)
         self.stop_due = ""
+        self.unlogged: dict[str, int] = {}
 
     @property
     def desk(self) -> Desk:
@@ -246,20 +247,40 @@ class Jobs:
 
     def watch_disk(self, job: str) -> None:
         free, lows = self.server.disk_mb(), self.state["disk_min_mb"]
+        self.unlogged[job] = min(free, self.unlogged.get(job, free))
+        fell = free < lows.get(job, free + 1)
         if free < DISK_WATCH_MIN_MB:
             self.stop_due = f"{WATCH_MARK}: only {free} MB of disk was free during {job}"
             if lows.get(job, free + DISK_WATCH_MIN_MB) >= DISK_WATCH_MIN_MB:
                 self.server.say(f"{self.stop_due}. No new job starts. {job} goes on")
+        lows[job] = min(free, lows.get(job, free))
         try:
             self.write_stop()
-            self.server.append(
-                self.places.disk_log, f"{self.server.now().isoformat()} {job} {free}\n"
-            )
-            if free < lows.get(job, free + 1):
-                lows[job] = free
+            self.log_low(job)
+            if fell:
                 self.save()
         except ServerError as error:
             self.server.say(f"{job}: the disk watch cannot write, it tries again: {error}")
+
+    def log_low(self, job: str) -> None:
+        if job in self.unlogged:
+            line = f"{self.server.now().isoformat()} {job} {self.unlogged[job]}\n"
+            self.server.append(self.places.disk_log, line)
+            del self.unlogged[job]
+
+    def keep_low(self, job: str) -> None:
+        for _ in range(GUARD_TRIES):
+            if job not in self.unlogged:
+                return
+            try:
+                self.log_low(job)
+            except ServerError as error:
+                self.server.say(f"{job}: the lowest free disk is not written yet: {error}")
+                self.server.sleep(GUARD_WAIT_SEC)
+        if job in self.unlogged:
+            line = f"{self.server.now().isoformat()} {job} {self.unlogged[job]}"
+            text = f"{job}: the lowest free disk is not written, make room"
+            raise ServerError(f"{text} and add this line to {self.places.disk_log}: {line}")
 
     def wait_end(self, path: Path) -> None:
         job, state = path.stem, self.state
@@ -302,6 +323,7 @@ class Jobs:
             self.state["started"].setdefault(job, self.server.now().isoformat())
             self.save()
             self.wait_end(path)
+            self.keep_low(job)
             self.check_died(path)
         rows = [run.row for run in self.desk.runs(path, self.dead)]
         graded = sum(row["graded"] for row in rows)

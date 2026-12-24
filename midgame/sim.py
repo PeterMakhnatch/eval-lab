@@ -42,13 +42,14 @@ from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_table import table_cases, table_world
 from midgame._sim_tags import tags_cases, tags_world
 from midgame._sim_verdict import verdict_world
+from midgame._sim_watch import watch_cases, watch_world
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = (*range(1, 13), 1223, 20261223)
 STATS_SEED = 1
 CASE_SEED = 1
 SEED_MAX = 2**64 - 1
-REGRESSIONS_MAX = 100
+REGRESSIONS_MAX = 101
 HUNT_SEEDS_MAX = 100_000
 FALSE_ALARM_MAX = 0.05
 COVERAGE_WANTED = 0.90
@@ -76,6 +77,7 @@ WORLDS = (
     first_world,
     disk_world,
     tags_world,
+    watch_world,
     spread_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -206,6 +208,7 @@ def run_case() -> Result:
         design_cases,
         first_cases,
         disk_cases,
+        watch_cases,
         tags_cases,
         settings_cases,
         spread_cases,

@@ -315,6 +315,21 @@ class Screen(ScreenState):
                 f"{job.name} does not stop, look at the process in {self.places.pid(job.name)}",
             )
 
+    def keep_low(self, job: Job) -> None:
+        for _ in range(GUARD_TRIES):
+            if not self.low_due:
+                return
+            try:
+                self.write_stop()
+                self.save()
+            except ServerError as error:
+                self.server.say(f"{job.name}: the lowest free disk is not written yet: {error}")
+                self.server.sleep(GUARD_WAIT_SEC)
+        if self.low_due:
+            low = self.state["current"]["disk_min_mb"]
+            text = f"{job.name}: the lowest free disk is not written, make room and set"
+            raise ServerError(f"{text} disk_min_mb of current in {self.places.state} to {low}")
+
     def close(self, job: Job) -> None:
         current = self.state["current"]
         lows = [low for low in (current["disk_min_mb"], self.disk_low) if low is not None]
@@ -333,6 +348,7 @@ class Screen(ScreenState):
     def measure(self, job: Job) -> list[dict]:
         self.launch(job)
         self.wait_end(job)
+        self.keep_low(job)
         self.watch_ids(job)
         rule = DiskRule(self.words, self.state["current"]["disk_min_mb"])
         rows = harvest(self.server, self.places, job, self.sign, self.real, rule)

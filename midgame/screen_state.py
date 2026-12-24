@@ -34,10 +34,11 @@ class ScreenState:
         self.told_blind = ""
         self.watch_fired, self.stop_due = False, ""
         self.disk_low: int | None = None
+        self.low_due = False
 
     def save(self) -> None:
         self.server.write(self.places.state, json.dumps(self.state, indent=1))
-        self.saved = True
+        self.saved, self.low_due = True, False
 
     def current(self) -> Job | None:
         saved = self.state["current"]
@@ -90,15 +91,12 @@ class ScreenState:
                 f"{WATCH_MARK}: only {free} MB of disk was free during {job.name}",
             )
             self.server.say(f"DISK WATCH: {self.stop_due}. No new job starts. {job.name} goes on")
+        self.disk_low = free if self.disk_low is None else min(free, self.disk_low)
+        if saved is None or free <= saved - DISK_NOTE_STEP_MB or free < DISK_WATCH_MIN_MB <= saved:
+            current["disk_min_mb"], self.low_due = free, True
         try:
             self.write_stop()
-            self.disk_low = free if self.disk_low is None else min(free, self.disk_low)
-            if (
-                saved is None
-                or free <= saved - DISK_NOTE_STEP_MB
-                or free < DISK_WATCH_MIN_MB <= saved
-            ):
-                current["disk_min_mb"] = free
+            if self.low_due:
                 self.save()
         except ServerError as error:
             self.server.say(f"{job.name}: the disk watch cannot write, it tries again: {error}")

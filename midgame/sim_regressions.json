@@ -404,6 +404,11 @@
    "seed": 1,
    "invariant": "the_block_noise_agrees",
    "found_with": "planted bug: the block variance has the divisor 8, not 7"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_driver_refuses",
+   "found_with": "review 3: the driver took 5 tasks from the ledger of another screen beside the state of a signed screen"
   }
  ],
  "statistics": {

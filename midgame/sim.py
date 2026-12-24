@@ -20,6 +20,7 @@ from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
 from midgame._sim_screen_bugs import measure_screen
 from midgame._sim_screen_dry import dry_world
+from midgame._sim_screen_files import files_world
 from midgame._sim_screen_ids import id_world
 from midgame._sim_screen_images import image_world
 from midgame._sim_screen_ledger import ledger_world
@@ -47,6 +48,7 @@ WORLDS = (
     verdict_world,
     screen_world,
     ledger_world,
+    files_world,
     image_world,
     id_world,
     sign_world,

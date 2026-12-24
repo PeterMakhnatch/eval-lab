@@ -40,7 +40,8 @@ from midgame.points import (
     write_state,
     write_whole,
 )
-from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job, read_screen
+from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job
+from midgame.screen_files import read_screen_files
 
 RUNS = 8
 MOMENTS = {IN_BAND_GO: 4, IN_BAND_ENOUGH: 3}
@@ -55,8 +56,7 @@ GATES = ("final_state", "stored_state", "tokens")
 
 
 def choose_tasks(desk: Desk, ledger: Path, without: tuple[str, ...]) -> dict:
-    listed = (desk.experiment / "allowlist.json").read_text(encoding="utf-8")
-    order, rows = read_screen(listed, ledger.read_text(encoding="utf-8"))
+    order, rows = read_screen_files(desk.experiment / "allowlist.json", ledger)
     if next_job(order, rows) is not None:
         raise ValueError("the screen is not finished")
     if not set(without) <= set(order):

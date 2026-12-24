@@ -225,6 +225,7 @@ def check_order(result: Result) -> None:
     for runs in cases:
         with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
             put_timed(Path(raw), runs)
+            (Path(raw) / "jobs" / "st-b" / "logs").mkdir(parents=True)
             code, told = guard(raw, [], [])
         value, text = told_truth(runs)
         case = (runs, code, told, value, text)

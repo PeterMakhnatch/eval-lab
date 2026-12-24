@@ -254,7 +254,7 @@ def job_readings(server: Server, places: Places, job: str) -> list[Reading]:
         result = parse(server.read(f"{places.jobs}/{job}/{trial}/result.json"))
         begin, end = moment(dig(result, "started_at")), moment(dig(result, "finished_at"))
         if begin is None:
-            lost = True
+            lost = lost or "__" in trial
         elif not asks_no_model(result):
             found.append(Reading(begin, max(begin, end or begin), quota_of(result)))
     if lost:

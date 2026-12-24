@@ -8,7 +8,7 @@ from argparse import Namespace
 from collections.abc import Iterator
 from pathlib import Path
 
-from midgame import driver, runner, screen
+from midgame import _sim_runner_world, driver, runner, screen
 from midgame._sim_fakes import Result, patched
 from midgame._sim_runner import FAULTS, Test
 from midgame._sim_runner_world import FakeRunServer, changes
@@ -261,7 +261,8 @@ class LimitTest(Test):
         for job in [job for job in world.launches if job.startswith(("st-a", "st-b"))]:
             del world.launches[job]
             Path(world.places.pid(job)).unlink(missing_ok=True)
-        code, told, _ = self.accept(None, whole=True)
+        with patched((_sim_runner_world, "KILL_NAMES", ())):
+            code, told, _ = self.accept(None, whole=True)
         good = world.launches["st-a"] == 1 or code == runner.TASK_LEFT
         world.sure("a_recovered_batch_starts", good, (code, told[-300:]))
 

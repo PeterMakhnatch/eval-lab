@@ -10,7 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 from subprocess import CompletedProcess
 
-from midgame import driver, runner, screen
+from midgame import driver, runner, screen, screen_server
 from midgame._sim_fakes import Result, patched
 from midgame._sim_harbor import PLAN, START, Harbor
 from midgame._sim_runner_world import RAISED_MB, FakeRunServer, Killed, RunWorld, changes
@@ -332,6 +332,7 @@ def check_server(result: Result, root: Path) -> None:
     result.require("runner.server", "1_lock_with_the_screen", good)
     for opened in (server, screens):
         opened.lock_file.close()
+    check_processes(result, root)
 
     def docker(*words: str) -> CompletedProcess:
         return CompletedProcess(words, 1, "[]", "Cannot connect to docker")
@@ -343,6 +344,71 @@ def check_server(result: Result, root: Path) -> None:
     except ServerError:
         good = True
     result.require("runner.server", "a_docker_error_is_no_missing_image", good)
+
+
+def process_cases(home: Path) -> tuple[tuple[tuple[str, ...], str, str], ...]:
+    python, tool, outside = f"{home}/venv/bin/python", f"{home}/venv/bin/harbor", "/opt/tools"
+    midgame = (python, "-B", "-m", "midgame.screen", "--home", str(home), "run")
+    return (
+        ((python, tool, "run", "-c", f"{home}/a.json", "-m", "x"), "/", "a"),
+        (("/usr/bin/python", f"{outside}/harbor", "run", "-c", "st-a.json"), str(home), "st-a"),
+        (("harbor", "run", "--config=st-b.json"), f"{home}/jobs", "st-b"),
+        (("harbor", "run", f"--config={home}/st-c.json"), "/", "st-c"),
+        (("python", "-m", "harbor.cli.main", "job", "start", "-c", "d.json"), str(home), "d"),
+        ((tool, "jobs", "resume", "-p", "jobs/st-a"), str(home), "process"),
+        (("choom", "-n", "1000", "--", tool, "run", "-c", f"{home}/e.json"), "/", "e"),
+        (("harbor", "run", "-c", "st-a.json"), f"{home}-other", ""),
+        (("harbor", "run", "-c", "st-a.json"), "", ""),
+        ((tool, "view", f"{home}/jobs"), str(home), ""),
+        ((python, "-m", "harbor.cli.main", "view", f"{home}/jobs"), str(home), ""),
+        (midgame, str(home), ""),
+        ((python, "-m", "midgame.runner", "run", "--home", str(home)), str(home), ""),
+        (("grep", "harbor", f"{home}/st-a.json"), str(home), ""),
+        ((python, f"{home}/st-a.json"), str(home), ""),
+    )
+
+
+def check_processes(result: Result, root: Path) -> None:
+    rng = random.Random(f"midgame-processes/{result.seed}")
+    for name in ("midgame", "harbor", "harbor.d"):
+        home, proc = root / name, root / f"proc-{name}"
+        cases = [*process_cases(home)]
+        rng.shuffle(cases)
+        for pid, (words, place, _) in enumerate(cases, 10):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "cmdline").write_bytes("\0".join(words).encode() + b"\0")
+            if place:
+                (proc / str(pid) / "cwd").symlink_to(place)
+        for places in (RunPlaces(str(home), ""), Places(str(home), "")):
+            found = Server(places, str(proc)).harbor_runs()
+            named = [
+                f"{job} {pid}" if job == "process" else job
+                for pid, (*_, job) in enumerate(cases, 10)
+            ]
+            wanted = [job for job in named if job]
+            good = sorted(found) == sorted(wanted)
+            result.require(
+                "runner.server", "real_harbor_runs_of_the_home", good, (name, found, wanted)
+            )
+        result.scenarios += 1
+
+
+def old_rule(words: list[str]) -> bool:
+    return any(Path(word).name == "harbor" or word.startswith("harbor.") for word in words)
+
+
+def planted_processes(result: Result) -> None:
+    bugs = (
+        (screen_server, "starts_runs", old_rule),
+        (Server, "is_of_home", lambda self, _, words: any(self.places.home in w for w in words)),
+    )
+    for bug in bugs:
+        planted = Result(result.seed)
+        with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw, patched(bug):
+            check_processes(planted, Path(raw).resolve())
+        seen = {violation.invariant for violation in planted.violations}
+        good = "real_harbor_runs_of_the_home" in seen
+        result.require("runner.planted", "a_wrong_process_rule_is_caught", good, (bug[1], seen))
 
 
 def planted_freeze(result: Result) -> None:
@@ -405,6 +471,7 @@ def check_limits(result: Result, root: Path) -> None:
 
 def runner_cases(result: Result) -> None:
     planted_freeze(result)
+    planted_processes(result)
     planted_limit(result)
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         check_server(result, Path(raw).resolve())

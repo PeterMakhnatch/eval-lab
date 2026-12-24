@@ -504,6 +504,11 @@
    "seed": 1,
    "invariant": "the_means_are_of_graded_runs",
    "found_with": "the review of 2026-12-24: an unknown mean was shown as 0"
+  },
+  {
+   "seed": 1,
+   "invariant": "real_harbor_runs_of_the_home",
+   "found_with": "the review of 2026-12-24: a run with a relative job file was missed, a viewer counted"
   }
  ],
  "statistics": {

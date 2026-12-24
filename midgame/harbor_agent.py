@@ -11,8 +11,18 @@ from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, Branch, ChatError, ClaudeChat, session_file
 from midgame.keep_one import KeepOne
-from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE, SYSTEM, Record, first_message, play
+from midgame.play import (
+    CHAT_FILE,
+    RECORD_FILE,
+    START_FILE,
+    SYSTEM,
+    Call,
+    Record,
+    first_message,
+    play,
+)
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap, wrap
+from midgame.stops import Signs, token_check
 
 DOCKER_TIMEOUT_SEC = 300
 KEEP_AFTER_COMPOSE_DOWN = "LABEL com.docker.compose.project=midgame-snapshot"
@@ -46,6 +56,7 @@ class MidgameAgent(BaseAgent):
         record_one: str | None = None,
         record_final: bool = False,
         strip_tags: bool = False,
+        first_request_check: bool = False,
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -58,7 +69,10 @@ class MidgameAgent(BaseAgent):
             raise ValueError("record_final works only with record_one")
         if not isinstance(strip_tags, bool):
             raise ValueError("strip_tags needs true or false")
+        if not isinstance(first_request_check, bool):
+            raise ValueError("first_request_check needs true or false")
         self.strip_tags = strip_tags
+        self.first_request_check = first_request_check
         self.record_final = bool(record_final)
         trial = self.logs_dir.parent.name
         self.run_tag = trial.lower().replace("__", "-")
@@ -122,6 +136,10 @@ class MidgameAgent(BaseAgent):
         branch = Branch(start["session"], start["message"])
         return Record(session, start["history"], start["step"]), branch, start["next_input_tokens"]
 
+    def check_tokens(self, first: Call, wanted: int) -> dict:
+        signs = Signs(**(first.signs or {}))
+        return token_check(first.input_tokens, signs, wanted, self.first_request_check)
+
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
@@ -145,13 +163,15 @@ class MidgameAgent(BaseAgent):
             await play(chat, execute, self.snapshot, record, self.steps_max, self.strip_tags)
             played = True
         finally:
+            record.ending = chat.watch.ending() if chat.failed else None
+            if branch and record.calls:
+                record.token_check = self.check_tokens(record.calls[0], expected)
             await self.end(chat, record, played)
         if self.keeper is not None and self.keeper.problems:
             raise RuntimeError(self.keeper.problems[0])
-        if branch and record.calls[0].input_tokens != expected:
-            raise ChatError(
-                f"the restored chat has {record.calls[0].input_tokens} tokens, not {expected}"
-            )
+        if record.token_check is not None and not record.token_check["good"]:
+            seen = record.token_check["seen"]
+            raise ChatError(f"the restored chat has {seen} tokens, not {expected}")
         if self.record or self.keeper is not None:
             shutil.copyfile(session_file(record.session), self.logs_dir / CHAT_FILE)
         context.n_input_tokens = record.tokens("input_tokens")

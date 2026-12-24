@@ -5,6 +5,7 @@ from typing import Protocol
 
 from midgame.chat import Reply
 from midgame.shell import Outcome, render
+from midgame.stops import was_stopped
 
 STEPS_MAX = 200
 START_FILE = "midgame.json"
@@ -52,6 +53,7 @@ class Call:
     input_tokens: int
     cached_tokens: int
     output_tokens: int
+    signs: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -74,12 +76,20 @@ class Record:
     outcome: str = "open"
     steps: list[Step] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
+    ending: dict | None = None
+    token_check: dict | None = None
 
     def tokens(self, name: str) -> int:
         return sum(getattr(call, name) for call in self.calls)
 
+    def first_reply_stopped(self) -> bool | None:
+        if self.calls:
+            return was_stopped(self.calls[0].signs)
+        return was_stopped(self.ending["signs"]) if self.ending else None
+
     def as_dict(self) -> dict:
         found = asdict(self)
+        found["first_reply_stopped"] = self.first_reply_stopped()
         for step in found["steps"]:
             if step["tags_removed"] is None:
                 del step["tags_removed"]
@@ -183,7 +193,7 @@ async def play(
     for index in range(record.first_step + 1, record.first_step + steps_max + 1):
         reply = await chat.ask(record.history[-1])
         tokens = (reply.input_tokens, reply.cached_tokens, reply.output_tokens)
-        record.calls.append(Call(reply.message, *tokens))
+        record.calls.append(Call(reply.message, *tokens, asdict(reply.signs)))
         record.history.append(reply.text)
         kind, command = parse(reply.text)
         if kind in LAST_LINES.values():

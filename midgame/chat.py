@@ -4,10 +4,11 @@ import json
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from midgame.runs import dig, number
+from midgame.stops import Signs, Watch
 
 LINE_BYTES_MAX = 8 * 1024 * 1024
 REPLY_TIMEOUT_SEC = 300
@@ -42,6 +43,7 @@ class Reply:
     input_tokens: int
     cached_tokens: int
     output_tokens: int
+    signs: Signs = Signs()
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,8 @@ class ClaudeChat:
         self.branch = branch
         self.quota_used: float | None = None
         self.process: asyncio.subprocess.Process | None = None
+        self.watch = Watch()
+        self.failed = False
 
     def command(self) -> list[str]:
         start = ["--session-id", self.session]
@@ -125,12 +129,20 @@ class ClaudeChat:
 
     async def ask(self, text: str) -> Reply:
         assert self.process is not None and self.process.stdin is not None
+        self.watch.begin()
+        self.failed = True
         self.process.stdin.write((json.dumps(user_event(text), ensure_ascii=False) + "\n").encode())
         await self.process.stdin.drain()
         try:
-            return await asyncio.wait_for(self.next_reply(), REPLY_TIMEOUT_SEC)
+            reply = await asyncio.wait_for(self.next_reply(), REPLY_TIMEOUT_SEC)
+            self.failed = False
+            return replace(reply, signs=self.watch.signs)
         except TimeoutError as error:
             raise ChatError(f"no reply in {REPLY_TIMEOUT_SEC} s") from error
+        except ChatError:
+            if self.process.stdout is not None:
+                await self.watch.rest(self.process.stdout)
+            raise
 
     def check_model(self, event: dict) -> str:
         assert event.get("type") == "assistant"
@@ -147,6 +159,7 @@ class ClaudeChat:
             if not line:
                 raise ChatError("the model process ended before its reply")
             event = json.loads(line)
+            self.watch.see(event)
             if event.get("type") == "assistant":
                 message = self.check_model(event)
             if event.get("type") == "rate_limit_event":

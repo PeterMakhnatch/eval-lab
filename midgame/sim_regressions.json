@@ -604,6 +604,21 @@
    "seed": 1,
    "invariant": "a_tag_goes",
    "found_with": "outside read: a quoted << looked like a heredoc and the closing tag after it stayed"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_reply_has_its_own_stops",
+   "found_with": "planted bug: a result without the field safety_stops counts as 0 stops"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_refusal_is_told_apart",
+   "found_with": "2 real refusals in stored runs: the record showed only that <synthetic> answered, as for each other service error"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_record_tells_the_token_check",
+   "found_with": "analysis: a safety stop in the first reply of KEEP doubles its input tokens, so the check of the total ends the run"
   }
  ],
  "statistics": {

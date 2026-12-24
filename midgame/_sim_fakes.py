@@ -430,10 +430,10 @@ def fake_services(trial: Trial, home: Path) -> Iterator[None]:
         return FakeClaude(trial, args, options) if program == "claude" else FakeDocker(trial, args)
 
     async def watched(
-        model: Any, execute: Any, snapshot: Any, record: play.Record, cap: int
+        model: Any, execute: Any, snapshot: Any, record: play.Record, cap: int, strip: bool
     ) -> None:
         trial.record = record
-        await play.play(model, execute, snapshot, record, cap)
+        await play.play(model, execute, snapshot, record, cap, strip)
 
     with patched(
         (asyncio, "create_subprocess_exec", spawn),

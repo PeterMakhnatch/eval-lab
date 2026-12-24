@@ -454,6 +454,11 @@
    "seed": 1,
    "invariant": "each_run_has_its_count",
    "found_with": "defect search: a reply without a command counted for the limit of 6 commands"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_tag_goes",
+   "found_with": "analysis of 96 own runs: a closing tag of the model at the end of a command stopped the shell with exit code 2"
   }
  ],
  "statistics": {

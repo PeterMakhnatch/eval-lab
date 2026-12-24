@@ -12,6 +12,9 @@ CHAT_FILE = "midgame-chat.jsonl"
 RECORD_FILE = "midgame-record.json"
 LAST_LINES = {"TASK COMPLETE": "done", "CANNOT COMPLETE": "quit"}
 BLOCK = re.compile(r"^```(?:bash|sh|shell)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
+CLOSING_TAG = re.compile(r"\s*</[A-Za-z][A-Za-z0-9_-]*>\s*\Z")
+HEREDOC = re.compile(r"""(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|<>()'"\\]+))""")
+TAGS_MAX = 8
 
 SYSTEM = """You are an engineer who solves a task in a Linux container through a shell.
 
@@ -55,6 +58,7 @@ class Step:
     stopped: str
     observation: str
     image: str
+    tags_removed: int | None = None
 
 
 @dataclass
@@ -70,7 +74,11 @@ class Record:
         return sum(getattr(call, name) for call in self.calls)
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        found = asdict(self)
+        for step in found["steps"]:
+            if step["tags_removed"] is None:
+                del step["tags_removed"]
+        return found
 
 
 def first_message(instruction: str) -> str:
@@ -87,12 +95,40 @@ def parse(text: str) -> tuple[str, str]:
     return (ends[-1], "") if ends else ("malformed", "")
 
 
+def in_heredoc(command: str) -> bool:
+    waiting: list[tuple[bool, str]] = []
+    for line in command.split("\n"):
+        if waiting:
+            tabs, end = waiting[0]
+            if (line.lstrip("\t") if tabs else line) == end:
+                waiting.pop(0)
+            continue
+        for found in HEREDOC.finditer(line):
+            waiting.append((bool(found[1]), found[2] or found[3] or found[4]))
+    return bool(waiting)
+
+
+def strip_closing_tags(command: str) -> tuple[str, int]:
+    if in_heredoc(command):
+        return command, 0
+    kept, removed = command, 0
+    for _ in range(TAGS_MAX):
+        shorter = CLOSING_TAG.sub("", kept)
+        if not shorter.strip():
+            return command, 0
+        if shorter == kept:
+            break
+        kept, removed = shorter, removed + 1
+    return kept, removed
+
+
 async def play(
     chat: Chat,
     execute: Callable[[str], Awaitable[Outcome]],
     snapshot: Callable[[int], Awaitable[str]],
     record: Record,
     steps_max: int,
+    strip_tags: bool = False,
 ) -> None:
     assert 0 < steps_max <= STEPS_MAX
     assert len(record.history) == 2 * record.first_step + 1, "a state ends with a user message"
@@ -105,11 +141,16 @@ async def play(
         if kind in LAST_LINES.values():
             record.outcome = kind
             break
+        removed = 0 if strip_tags else None
+        if strip_tags and kind == "command":
+            command, removed = strip_closing_tags(command)
         result = await execute(command) if kind == "command" else None
         observation = render(result) if result else REMINDER
         image = await snapshot(index)
         code, stopped = (result.code, result.stopped) if result else (None, "")
-        record.steps.append(Step(index, reply.text, command, code, stopped, observation, image))
+        record.steps.append(
+            Step(index, reply.text, command, code, stopped, observation, image, removed)
+        )
         record.history.append(observation)
     else:
         record.outcome = "cap"

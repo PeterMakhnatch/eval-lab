@@ -45,6 +45,7 @@ class MidgameAgent(BaseAgent):
         resume: bool = False,
         record_one: str | None = None,
         record_final: bool = False,
+        strip_tags: bool = False,
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -55,6 +56,9 @@ class MidgameAgent(BaseAgent):
             raise ValueError("record_one works only without record and without resume")
         if record_final and record_one is None:
             raise ValueError("record_final works only with record_one")
+        if not isinstance(strip_tags, bool):
+            raise ValueError("strip_tags needs true or false")
+        self.strip_tags = strip_tags
         self.record_final = bool(record_final)
         trial = self.logs_dir.parent.name
         self.run_tag = trial.lower().replace("__", "-")
@@ -138,7 +142,7 @@ class MidgameAgent(BaseAgent):
         await chat.open()
         played = False
         try:
-            await play(chat, execute, self.snapshot, record, self.steps_max)
+            await play(chat, execute, self.snapshot, record, self.steps_max, self.strip_tags)
             played = True
         finally:
             await self.end(chat, record, played)

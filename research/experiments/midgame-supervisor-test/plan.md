@@ -261,3 +261,15 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     the limit of 3,000 MB. The first one is the frozen verdict. A reader can discount the second one.
   - The runner ran against real Harbor for the first time at 8:26 PM ET. Pool job 1: 8 of 8 runs graded in 8 minutes; each run has 1 kept
     snapshot, 1 final image and its chat file; no image problems; lowest free disk 148.8 GB.
+- Moment pool and gates, read on Dec 23, 2026 at 9:51 PM ET (server log times in UTC are Dec 24, 01:26 to 02:51).
+  - Pool: 5 jobs, 40 of 40 runs graded, 0 lost, 74 minutes. Passes of 8 with the record option: `bn-fit-modify` 6, `code-from-image` 8.
+    The other 3 counts are in the pool export that the runner writes after batch B.
+    20 moments drawn, no task left at a draw. 55 unused snapshot images removed. Lowest free disk 140.5 GB.
+  - Final-state gate (`st-final`, 5 runs, 5 graded): each of the 5 tasks gets its recorded result again. All 5 pass.
+  - Size gate as frozen: the runner ended with exit 15 at 02:49:28 UTC, "code-from-image: gate failed: stored_state", largest 401 MB.
+    The other 4 tasks pass (`bn-fit-modify` largest 244 MB, the other 3 tasks 0 MB). This is the result that the note above predicted.
+  - I then installed the package of commit 58560a0dc on the server (the freeze check passed: 4 frozen items unchanged) and started the
+    runner 1 time with `--state-mb-max 3000`, without `--fewer`. Log lines of 02:51:14 UTC: "size limit: changed from 300 MB to 3000 MB",
+    "size limit for a stored state: 3000 MB (frozen value 300 MB)", then the gates again: all 5 tasks pass, with texts such as
+    "largest 401 MB: ... (limit 3000 MB, frozen value 300 MB)". Batch A started at 02:51:14 UTC with 5 tasks and 20 moments.
+  - The token gate of KEEP runs is unmeasured until the batches end, as planned.

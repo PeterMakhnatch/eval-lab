@@ -147,3 +147,61 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     (7.0 against 7.1), have no command timeouts, and take 65 s longer. No mechanism was found.
   - This test is built so that neither factor can favor a move: KEEP, CLEAR and RESTART of a batch run in 1 job without the record option, and
     RESTART always starts from the original image. Pool runs make a few snapshots each; their own results are not part of any comparison.
+- Screen, read on Dec 23, 2026 at 7:18 PM ET. 228 runs, 223 graded; 1.55 USD-equivalent for the 223 runs with a token count.
+  The scratch screen tool on the server ran it; `midgame/runs.py` of the landed package reads the same ledger and gives the same result.
+
+  | Task | Graded runs | Passes | Median commands | Runs with 6 or more commands | Result |
+  | --- | --- | --- | --- | --- | --- |
+  | `largest-eigenval` | 8 | 7 | 5 | 3 | out |
+  | `constraints-scheduling` | 8 | 8 | 2 | 0 | out |
+  | `reshard-c4-data` | 8 | 8 | 4 | 1 | out |
+  | `fix-ocaml-gc` | 8 | 8 | 24 | 8 | out |
+  | `mailman` | 8 | 0 | 24 | 8 | out |
+  | `polyglot-rust-c` | 8 | 1 | 1 | 0 | out |
+  | `configure-git-webserver` | 8 | 0 | 7 | 7 | out |
+  | `build-cython-ext` | 8 | 7 | 19 | 8 | out |
+  | `large-scale-text-editing` | 8 | 0 | 2 | 0 | out |
+  | `sqlite-db-truncate` | 8 | 8 | 5 | 2 | out |
+  | `circuit-fibsqrt` | 8 | 8 | 5 | 4 | out |
+  | `git-multibranch` | 8 | 0 | 14.5 | 7 | out |
+  | `merge-diff-arc-agi-task` | 7 | 7 | 10 | 7 | unmeasured |
+  | `polyglot-c-py` | 8 | 0 | 3 | 0 | out |
+  | `kv-store-grpc` | 8 | 0 | 12.5 | 7 | out |
+  | `bn-fit-modify` | 8 | 5 | 8 | 8 | **in band** |
+  | `financial-document-processor` | 8 | 7 | 9 | 8 | out |
+  | `regex-log` | 8 | 8 | 4 | 1 | out |
+  | `code-from-image` | 8 | 6 | 8.5 | 8 | **in band** |
+  | `pypi-server` | 8 | 0 | 11.5 | 7 | out |
+  | `sparql-university` | 8 | 8 | 6.5 | 5 | out |
+  | `cancel-async-tasks` | 8 | 5 | 3 | 2 | out |
+  | `tune-mjcf` | 8 | 4 | 15 | 8 | **in band** |
+  | `build-pmars` | 8 | 1 | 10.5 | 8 | out |
+  | `write-compressor` | 8 | 8 | 6 | 5 | out |
+  | `overfull-hbox` | 8 | 5 | 14 | 8 | **in band** |
+  | `path-tracing` | 8 | 0 | 10.5 | 8 | out |
+  | `query-optimize` | 8 | 4 | 6.5 | 8 | **in band** |
+
+  - **Stop criterion 5 is not met: 5 of 28 tasks are in band.** The test tasks in list order are `bn-fit-modify`, `code-from-image`, `tune-mjcf`,
+    `overfull-hbox` and `query-optimize`. The design is 5 tasks x 4 moments. No task in band is left as a replacement.
+  - 22 of the 28 tasks are at 0, 1, 7 or 8 passes. `cancel-async-tasks` has 5 passes, but only 2 runs with 6 or more commands, so it is out.
+  - Unmeasured: `merge-diff-arc-agi-task` has 7 passes of 7 graded runs. Its eighth run was lost 2 times. The task cannot be in band with 7 passes.
+  - Lost runs: 5 of 228. 2 answers came from no model, 2 requests had no reply in 300 s, and 1 run ended by the agent timeout of 900 s.
+    All 5 started between 5:11 PM and 5:37 PM ET. The 96 runs of the first 3 waves and the 64 runs of the last 2 waves had 0. No cause was found.
+  - Engine limit, not known before the screen: the engine stops the processes that a command leaves behind, so that the files are the whole
+    machine state. The agent is told so. 5 screened tasks have a verifier that needs a live server (`mailman`, `git-multibranch`,
+    `kv-store-grpc`, `configure-git-webserver`, `pypi-server`). 0 of their 40 graded runs pass; the verifier output shows a refused connection
+    or a failed request to localhost. The 1 `pypi-server` run that ended by the agent timeout (unmeasured by the frozen reading) has verifier
+    reward 1.0. These 5 results say nothing about the agent. They are "out" by the frozen rule and stay so. No test task is of this kind.
+  - Run endings of the 223 graded runs: 117 say "task complete" and pass, 61 say "task complete" and fail (19 of them in the 5 live-server
+    tasks), 32 give up and fail, 13 use all 24 commands (6 pass, 7 fail).
+  - Error in the description of `allowlist.json`, found on Dec 23, 2026 at 5:20 PM ET: the name filter for "small models" used the words
+    `haiku`, `mini` and `flash`. `mini` also matched each Gemini model and MiniMax. The public data hold no Haiku 5.5 submission.
+    The "small-model pass rate" of the list rule is therefore mostly a rate of Gemini models. The list and its hash are unchanged;
+    only the words "small-model" in the frozen text describe it wrongly.
+  - A free count that was possible before the freeze and was not made: on the public Terminal-Bench 2.0 leaderboard (66 submissions, tasks with
+    a guarded or risky subject in the name left out), 4,075 agent-task pairs have exactly 5 runs. 71.7% of them pass 0 of 5 or 5 of 5,
+    15.7% pass 1 or 4, 12.6% pass 2 or 3. By submission the share at 2 or 3 goes from 0% to 27.9%, median 14.0%.
+    For 28 tasks that is about 4 tasks between the ends. The list had no margin: 5 tasks in band was about an even chance before the first run.
+  - Same data, ceiling of "start the same agent again" with the verifier as a perfect oracle (median by submission): any pass in 2 runs is
+    7.3 points above 1 run, in 3 runs 10.6 points, in 5 runs 12.9 points (highest 24.3).
+  - `restart-check-3` started by itself at 7:18 PM ET. The moment pool waits for its reading by the rule above.

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from midgame import _sim_screen, screen, screen_listing
-from midgame._sim_fakes import Result, patched
+from midgame._sim_fakes import WEEKLY, Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, play
 from midgame._sim_screen_dry import measure_dry
 from midgame._sim_screen_files import measure_files
@@ -168,7 +168,8 @@ def round_digests(seed: int, mapped: bool) -> tuple[str, str]:
         for path in sorted(world.files):
             if "/configs/" in path:
                 configs.update((path + world.files[path]).encode())
-        seen: list[Any] = [told, world.files, sorted(world.images), sorted(world.truth.removed)]
+        kept = [[line for line in lines if WEEKLY not in line] for lines in told]
+        seen: list[Any] = [kept, world.files, sorted(world.images), sorted(world.truth.removed)]
         seen += [summary_of(world)] if mapped else []
         rounds.update(json.dumps(seen, sort_keys=True).encode())
     return configs.hexdigest(), rounds.hexdigest()

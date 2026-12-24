@@ -251,7 +251,9 @@ class Runner(Jobs):
             assert (self.desk.work / f"export-{kind}.jsonl.done").exists(), f"no export of {kind}"
         self.step("ready")
         self.remove()
-        self.server.say(READY)
+        blind = read_quota(self.server, self.places, self.since).blind
+        for line in [blind, READY] if blind else [READY]:
+            self.server.say(line)
         return DONE
 
 

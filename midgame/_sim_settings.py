@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from midgame import desk, export, freeze, runner, screen, settings, supervisor_verdict, table
-from midgame._sim_fakes import Result, patched
+from midgame._sim_fakes import WEEKLY, Result, patched
 from midgame._sim_runner import FAULTS, Test
 from midgame._sim_runner_world import FakeRunServer, changes
 from midgame._sim_screen_sign import BAD_SIGNS
@@ -155,7 +155,8 @@ def check_plain(result: Result) -> None:
             home, root_text = test.lab.home, str(test.lab.root)
             found["state"] = Path(test.world.places.state).read_text()
             found["table"] = json.dumps(sorted(map(str, shown(home / "jobs/st-a"))))
-            found["said"] = "\n".join(test.world.output).replace(root_text, "")
+            said = [line for line in test.world.output if WEEKLY not in line]
+            found["said"] = "\n".join(said).replace(root_text, "")
         digest = hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()[:16]
         good = digest == wanted and "settings" not in found["supervisor-test/tasks.json"]
         result.require("settings", "a_test_without_a_key_has_the_same_bytes", good, (name, digest))

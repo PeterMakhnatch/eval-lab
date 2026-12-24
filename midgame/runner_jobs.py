@@ -14,7 +14,6 @@ from midgame.screen import (
     BUSY,
     DISK,
     DISK_WATCH,
-    DISK_WATCH_MIN_MB,
     GUARD_TRIES,
     GUARD_WAIT_SEC,
     LAUNCH_GRACE_SEC,
@@ -25,12 +24,12 @@ from midgame.screen import (
     SERVER,
     SETUP,
     STOPPED,
-    WATCH_MARK,
     quota_problems,
 )
 from midgame.screen_guards import room_problems
 from midgame.screen_rows import read_quota
 from midgame.screen_server import Places, Server, ServerError
+from midgame.screen_state import DISK_WATCH_MIN_MB, WATCH_MARK
 
 NOT_FINAL, SAYS_STOP, NO_PERMISSION, TASK_LEFT, GATE_OPEN, DIED, LONG, RETRY_HELD = range(12, 20)
 CODES = {
@@ -178,11 +177,13 @@ class Jobs:
 
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []
+        told = ""
         for turn in range(GUARD_TRIES):
             self.check_stop()
             quota = read_quota(self.server, self.places, self.since)
-            if quota.blind and turn == 0:
+            if quota.blind not in ("", told):
                 self.server.say(quota.blind)
+            told = quota.blind
             problems = quota_problems(quota.value)
             if problems:
                 break

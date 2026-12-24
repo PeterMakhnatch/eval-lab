@@ -1,10 +1,9 @@
 import argparse
-import contextlib
 import json
 import os
 import re
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfoNotFoundError
@@ -18,7 +17,6 @@ from midgame.runs import (
 from midgame.screen_guards import busy_problems, disk_problems, memory_problems, quota_problems
 from midgame.screen_images import (
     MAP_HELP,
-    ImageMap,
     base_image,
     left_reason,
     names_image,
@@ -52,42 +50,24 @@ from midgame.screen_rows import (
     harvest,
     job_config,
     read_quota,
+    rows_quota,
     silent_runs,
     table,
 )
 from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import COUNT_HELP, SIGN_HELP
+from midgame.screen_state import ScreenState
 
-DISK_WATCH_MIN_MB = 5 * 1024
-DISK_NOTE_STEP_MB = 512
 GUARD_TRIES, GUARD_WAIT_SEC = 30, 60
 JOB_LIMIT_SEC, POLL_SEC = 3 * 3600, 30
 LAUNCH_GRACE_TRIES, LAUNCH_GRACE_SEC = 10, 3
 STARTS_MAX = 3
 LAST_CLEAN_TRIES = 5
 TURNS_MAX = 1000
-WATCH_MARK = "disk watch"
-Problem = str | tuple[int, str]
 GuardCheck = tuple[set[int], Callable[[], list[tuple[int, str]]]]
 
 
-class Screen:
-    def __init__(self, server: Server, places: Places, quota_since: datetime | None):
-        assert quota_since is None or quota_since.tzinfo is not None
-        self.server, self.places, self.quota_since = server, places, quota_since
-        self.tasks: tuple[str, ...] = ()
-        self.named: ImageMap = None
-        self.sign: str | None = None
-        self.real, self.strict = False, False
-        self.rows: list[dict] = []
-        self.state: dict = {}
-        self.fresh, self.saved = False, False
-        self.failed_starts = 0
-        self.told_changes: set[str] = set()
-        self.told_blind = False
-        self.watch_fired, self.stop_due = False, ""
-        self.disk_low: int | None = None
-
+class Screen(ScreenState):
     def load(self) -> None:
         listing = read_listing(self.server, self.places)
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
@@ -101,40 +81,10 @@ class Screen:
         self.state, self.saved = empty if text is None else parse_safely(text), text is not None
         check_state(self.places, listing, self.state, self.rows)
 
-    def save(self) -> None:
-        self.server.write(self.places.state, json.dumps(self.state, indent=1))
-        self.saved = True
-
-    def current(self) -> Job | None:
-        saved = self.state["current"]
-        if saved is None:
-            return None
-        fields = {key: saved[key] for key in ("name", "wave", "attempt", "samples")}
-        return Job(tasks=tuple(saved["tasks"]), **fields)
-
-    def unfinished(self) -> Job | None:
-        job = self.current()
-        return None if job and any(row["job"] == job.name for row in self.rows) else job
-
     def quota(self) -> float | None:
         quota = read_quota(self.server, self.places, self.quota_since)
-        if quota.blind and not self.told_blind:
-            self.server.say(quota.blind)
-        self.told_blind = self.told_blind or bool(quota.blind)
+        self.tell_blind(quota.blind)
         return quota.value
-
-    def tell(self, problems: Sequence[Problem]) -> None:
-        for problem in problems:
-            code, text = (SETUP, problem) if isinstance(problem, str) else problem
-            self.server.say(f"PROBLEM (exit code {code}): {text}")
-
-    @contextlib.contextmanager
-    def telling(self, problems: Sequence[Problem]) -> Iterator[None]:
-        try:
-            yield
-        except ServerError:
-            self.tell(problems)
-            raise
 
     def guard_problems(self, earlier: Sequence[tuple[int, str]] = ()) -> list[tuple[int, str]]:
         problems: list[tuple[int, str]] = []
@@ -158,16 +108,9 @@ class Screen:
             ({MEMORY}, lambda: memory_problems(self.server)),
         )
 
-    def stop_problems(self) -> list[tuple[int, str]]:
-        self.write_stop()
-        stop = self.server.read(self.places.stop)
-        if self.watch_fired or (stop or "").startswith(WATCH_MARK):
-            text = f"the disk watch made the stop file {self.places.stop}: {stop}"
-            return [(DISK_WATCH, text)]
-        return [] if stop is None else [(STOPPED, f"the stop file {self.places.stop} exists")]
-
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []
+        self.told_blind = ""
         for turn in range(GUARD_TRIES):
             problems = self.guard_problems(problems)
             if not problems:
@@ -328,33 +271,6 @@ class Screen:
             f"{job.name} started but wrote no process number, look at {self.places.log(job.name)}",
         )
 
-    def write_stop(self) -> None:
-        if self.stop_due and self.server.read(self.places.stop) is None:
-            self.server.write(self.places.stop, self.stop_due + "\n")
-        self.stop_due = ""
-
-    def watch_disk(self, job: Job) -> None:
-        free, current = self.server.disk_mb(), self.state["current"]
-        saved = current["disk_min_mb"]
-        if free < DISK_WATCH_MIN_MB and not self.watch_fired:
-            self.watch_fired, self.stop_due = (
-                True,
-                f"{WATCH_MARK}: only {free} MB of disk was free during {job.name}",
-            )
-            self.server.say(f"DISK WATCH: {self.stop_due}. No new job starts. {job.name} goes on")
-        try:
-            self.write_stop()
-            self.disk_low = free if self.disk_low is None else min(free, self.disk_low)
-            if (
-                saved is None
-                or free <= saved - DISK_NOTE_STEP_MB
-                or free < DISK_WATCH_MIN_MB <= saved
-            ):
-                current["disk_min_mb"] = free
-                self.save()
-        except ServerError as error:
-            self.server.say(f"{job.name}: the disk watch cannot write, it tries again: {error}")
-
     def wait_end(self, job: Job) -> None:
         started = moment(self.state["current"]["started"])
         assert started is not None
@@ -500,6 +416,7 @@ class Screen:
         for task, reason in self.state["cleaned"].items() if self.named is not None else ():
             if isinstance(reason, str):
                 self.server.say(f"IMAGE LEFT: {self.image(task)} {reason}")
+        self.tell_blind(rows_quota(self.rows, self.quota_since).blind)
         self.server.say(
             "the screen is complete\n" + table(self.tasks, self.rows, self.sign, self.real)
         )

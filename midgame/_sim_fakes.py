@@ -17,6 +17,7 @@ from midgame import chat, harbor_agent, play
 from midgame.shell import BASELINE, HEAD_BYTES, MARK, TAIL_BYTES
 
 MODEL = "claude-haiku-5-5"
+WEEKLY = "weekly value"
 OTHER_MODEL = "claude-sonnet-5-6"
 CLOCK_MAX_SEC = 1_000_000
 CHAT_FAULTS = {

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import random
 import tempfile
@@ -8,8 +9,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from midgame import chat, runner_jobs, screen_rows
-from midgame._sim_fakes import MODEL, Result, patched
+from midgame import chat, runner, runner_jobs, screen, screen_rows
+from midgame._sim_fakes import MODEL, WEEKLY, Result, patched
+from midgame._sim_runner import Test
 from midgame._sim_screen import SEED_STEP, FakeServer
 from midgame._sim_screen_dry import run_dry
 from midgame._sim_screen_ids import calm_world, run_act
@@ -20,7 +22,10 @@ from midgame.screen_server import Server
 NO_VALUE = "quota: no run showed a weekly value, the quota guard cannot work"
 OLD_VALUE = "quota: the newest run showed no weekly value, the guard uses the last known value"
 BEGIN = datetime(2026, 12, 24, 3, tzinfo=UTC)
+REAL_QUOTA, REAL_READ = screen_rows.newest_quota, screen_rows.read_quota
 TURNS, RUNS = 12, 6
+NOP, NO_RESULT = {"nop": True}, {"no result": True}
+BLIND: tuple[dict | None, ...] = ({"quota_used": None}, None, {}, NO_RESULT)
 
 
 class TalkProcess:
@@ -82,20 +87,27 @@ def put_run(home: Path, run: int, metadata: dict | None) -> None:
     folder = home / "jobs" / f"st-{run % 2}" / f"a__{run:07d}"
     folder.mkdir(parents=True)
     started = (BEGIN + timedelta(minutes=run)).isoformat()
-    found = {"started_at": started, "agent_result": {"metadata": metadata}}
+    agent = {"name": "nop"} if metadata == NOP else {"name": None}
+    known = {"metadata": None} if metadata == NOP else {"metadata": metadata}
+    result = {} if metadata == NO_RESULT else {"agent_result": known}
+    found = {"started_at": started, "config": {"agent": agent}} | result
     (folder / "result.json").write_text(json.dumps(found))
 
 
 class GuardServer(Server):
-    def __init__(self, places: RunPlaces):
+    def __init__(self, places: RunPlaces, during: list[dict | None] | None = None):
         super().__init__(places)
         self.told: list[str] = []
+        self.during = during or []
+        self.seen = 0
 
     def say(self, text: str) -> None:
         self.told.append(text)
 
     def sleep(self, seconds: float) -> None:
         assert seconds > 0
+        put_run(Path(self.places.home), 100 + self.seen, self.during[self.seen])
+        self.seen += 1
 
     def disk_mb(self) -> int:
         return 99_999
@@ -104,34 +116,96 @@ class GuardServer(Server):
         return 99_999
 
     def harbor_runs(self) -> list[str]:
-        return []
+        return ["st-x"] if self.seen < len(self.during) else []
+
+
+def line_after(runs: list[dict | None]) -> tuple[str, float | None]:
+    asked = [run for run in runs if run != NOP]
+    known = [run["quota_used"] for run in asked if run is not None and run not in BLIND]
+    if not known:
+        return NO_VALUE, None
+    return (f"{OLD_VALUE}, {float(known[-1]):.0%}" if asked[-1] in BLIND else ""), known[-1]
+
+
+def guard(
+    raw: str, before: list[dict | None], during: list[dict | None], since: datetime | None = None
+) -> tuple[int, list[str]]:
+    for run, metadata in enumerate(before):
+        put_run(Path(raw), run, metadata)
+    places = RunPlaces(raw, "")
+    server = GuardServer(places, during)
+    try:
+        Jobs(server, places, Path(raw), since).wait_guards()
+    except runner_jobs.Stop as stop:
+        return stop.code, server.told
+    return 0, server.told
 
 
 def check_runner_guard(result: Result) -> None:
     rng = random.Random(f"midgame-quota-guard/{result.seed}")
-    values = [rng.choice((None, None, "failed", 0.0, 0.1, 0.77, 0.79)) for _ in range(RUNS)]
+    values = (0.0, 0.1, 0.77, 0.79)
+    kinds = (*BLIND, NOP, *({"quota_used": value} for value in values))
+    runs = [rng.choice(kinds) for _ in range(RUNS)]
     for count in range(RUNS + 1):
-        seen, blind = None, False
         with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
-            for run, value in enumerate(values[:count]):
-                put_run(Path(raw), run, None if value == "failed" else {"quota_used": value})
-                if value != "failed":
-                    seen, blind = (seen if value is None else value), value is None
-            places = RunPlaces(raw, "")
-            server = GuardServer(places)
-            jobs = Jobs(server, places, Path(raw), None)
-            try:
-                jobs.wait_guards()
-                code = 0
-            except runner_jobs.Stop as stop:
-                code = stop.code
-        line = NO_VALUE if seen is None else f"{OLD_VALUE}, {float(cast(float, seen)):.0%}"
-        good = server.told == ([line] if blind else [])
-        case = (values[:count], server.told, code)
+            code, told = guard(raw, runs[:count], [])
+        line, seen = line_after(runs[:count])
+        case = (runs[:count], told, code)
+        good = told == ([line] if line else [])
         result.require("quota.guard", "a_run_without_a_value_is_told", good, case)
         good = code == (runner_jobs.QUOTA if seen == 0.79 else 0)
         result.require("quota.guard", "the_last_known_value_counts", good, case)
         result.scenarios += 1
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        late = BEGIN + timedelta(days=1)
+        code, told = guard(raw, [{"quota_used": 0.79}, {"quota_used": 0.1}], [], late)
+    good = (code, told) == (0, [NO_VALUE])
+    result.require("quota.guard", "a_run_without_a_value_is_told", good, (late, code, told))
+
+
+def check_wait(result: Result) -> None:
+    rng = random.Random(f"midgame-quota-wait/{result.seed}")
+    kinds = (*BLIND, NOP, {"quota_used": 0.0}, {"quota_used": 0.5})
+    starts: tuple[list[dict | None], ...] = ([], [{"quota_used": 0.3}], [None])
+    known = {"quota_used": 0.5}
+    for before in starts:
+        for blind in BLIND:
+            during = [*(rng.choice(kinds) for _ in range(RUNS)), known, NOP, known, blind]
+            polls = [line_after([*before, *during[:turn]])[0] for turn in range(len(during) + 1)]
+            wanted = [
+                line
+                for old, line in zip(["", *polls], polls, strict=False)
+                if line not in ("", old)
+            ]
+            with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+                code, told = guard(raw, before, during)
+            told = [line for line in told if not line.startswith("wait ")]
+            case = (before, during, told, wanted)
+            good = code == 0 and told == wanted
+            result.require("quota.wait", "a_lost_value_is_told_in_the_wait", good, case)
+            result.scenarios += 1
+
+
+def check_last_job(result: Result) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        test = Test(result, Path(raw).resolve() / "run", "plain", 0.0)
+        test.play()
+        paths = [*test.lab.home.glob("jobs/*/*/result.json")]
+        found = {path: json.loads(path.read_text()) for path in paths}
+        paths = [path for path in paths if found[path]["config"]["agent"].get("name") != "nop"]
+        paths.sort(key=lambda path: found[path]["started_at"])
+        for path in paths:
+            found[path]["agent_result"]["metadata"] = {"quota_used": 0.4}
+            path.write_text(json.dumps(found[path]))
+        for changed, wanted in (([], []), (paths[-1:], [f"{OLD_VALUE}, 40%"]), (paths, [NO_VALUE])):
+            for path in changed:
+                found[path]["agent_result"]["metadata"] = {}
+                path.write_text(json.dumps(found[path]))
+            said = len(test.world.output)
+            code, told = test.start(), test.world.output[said:]
+            lines = [line for line in told if WEEKLY in line]
+            good = code == screen.DONE and lines == wanted and told[-1] == runner.READY
+            result.require("quota.ready", "the_last_job_is_told", good, (code, told[-3:]))
 
 
 def forget(world: World, chosen: Callable[[str], bool]) -> None:
@@ -156,13 +230,14 @@ def check_screen_guard(result: Result) -> None:
     world = calm_world(result.seed * SEED_STEP, False)
     run_act(world, FakeServer(world))
     last = newest_folder(world)
-    lines = run_dry(world, FakeServer(world))[1]
-    good = not any("weekly value" in line for line in lines)
-    result.require("quota.screen", "a_known_value_needs_no_word", good, lines[-3:])
+    code, lines = run_dry(world, FakeServer(world))
+    good = code == screen.DONE and not any(WEEKLY in line for line in lines)
+    result.require("quota.screen", "a_known_value_needs_no_word", good, (code, lines[-3:]))
     forget(world, lambda path: path.startswith(last))
-    told = [line for line in run_dry(world, FakeServer(world))[1] if "weekly value" in line]
-    good = len(told) == 1 and told[0].startswith(OLD_VALUE)
-    result.require("quota.screen", "a_run_without_a_value_is_told", good, told)
+    code, lines = run_dry(world, FakeServer(world))
+    told = [line for line in lines if WEEKLY in line]
+    good = code == screen.DONE and len(told) == 1 and told[0].startswith(OLD_VALUE)
+    result.require("quota.screen", "a_run_without_a_value_is_told", good, (code, told))
     forget(world, lambda _: True)
     code, lines = run_dry(world, FakeServer(world))
     good = lines.count(NO_VALUE) == 1 and code == 0
@@ -170,10 +245,40 @@ def check_screen_guard(result: Result) -> None:
     result.scenarios += 1
 
 
+def check_screen_waits(result: Result) -> None:
+    plain = calm_world(result.seed * SEED_STEP, False)
+    run_act(plain, FakeServer(plain))
+    last = plain.truth.launches[-1]["job_name"]
+    for name in (last, ""):
+        world, real = calm_world(result.seed * SEED_STEP, False), World.result
+
+        def lost(self: World, trial: Any, real: Any = real, name: str = name) -> dict:
+            found = real(self, trial)
+            if name in ("", trial.job):
+                found["agent_result"]["metadata"].pop("quota_used")
+                trial.quota = None
+            return found
+
+        with patched((World, "result", lost)):
+            code, text = run_act(world, FakeServer(world))
+        lines = text.splitlines()
+        told = [line for line in lines if WEEKLY in line]
+        end = lines.index("the screen is complete") if "the screen is complete" in lines else 0
+        starts = len(world.truth.launches)
+        old = [f"{OLD_VALUE}, 10%"] * (0 if name else starts - 1)
+        good = code == screen.DONE and told[: len(old)] == old and len(told) == len(old) + 1
+        good = good and lines[end - 1].startswith(OLD_VALUE if name else NO_VALUE)
+        result.require("quota.screen", "each_blind_wait_is_told", good, (name, starts, told))
+        result.scenarios += 1
+
+
 def quota_world(result: Result) -> None:
     check_chat(result)
     check_runner_guard(result)
+    check_wait(result)
+    check_last_job(result)
     check_screen_guard(result)
+    check_screen_waits(result)
 
 
 def forgets(event: dict, _before: float | None) -> float:
@@ -181,15 +286,39 @@ def forgets(event: dict, _before: float | None) -> float:
     return float((windows.get("seven_day") or {}).get("utilization") or 0)
 
 
+def needs_a_null(rows: list, since: Any) -> Any:
+    seen = [reading for reading in rows if reading[1] is not None]
+    return REAL_QUOTA(seen, since) if seen else screen_rows.Quota(None, "")
+
+
+def always_known(server: Any, places: Any, since: Any) -> Any:
+    return screen_rows.Quota(REAL_READ(server, places, since).value, "")
+
+
 def quota_cases(result: Result) -> None:
+    waits, screens = check_wait, check_screen_waits
+    known = screen_rows.Quota(0.1, "")
     bugs = (
         ((chat, "weekly_use", forgets), check_chat, "the_last_known_value_stays"),
-        ((screen_rows, "shows_no_quota", lambda _: False), quota_world, "no_value_is_its_own"),
+        ((screen_rows, "newest_quota", needs_a_null), quota_world, "no_value_is_its_own_state"),
+        ((runner_jobs, "read_quota", always_known), waits, "a_lost_value_is_told_in_the_wait"),
+        ((runner, "read_quota", always_known), check_last_job, "the_last_job_is_told"),
+        ((screen, "read_quota", always_known), screens, "each_blind_wait_is_told"),
+        (
+            (screen_rows, "asks_no_model", lambda _: False),
+            waits,
+            "a_lost_value_is_told_in_the_wait",
+        ),
+        ((screen, "rows_quota", lambda *_: known), screens, "each_blind_wait_is_told"),
+        (
+            (screen, "quota_problems", lambda _: [(6, "x")]),
+            quota_world,
+            "a_known_value_needs_no_word",
+        ),
     )
     for bug, check, wanted in bugs:
         planted = Result(result.seed)
-        with patched(bug):
+        with patched(bug), contextlib.suppress(AssertionError, IndexError):
             check(planted)
         seen = {violation.invariant for violation in planted.violations}
-        good = any(name.startswith(wanted) for name in seen)
-        result.require("quota.planted", "a_planted_bug_is_caught", good, seen)
+        result.require("quota.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen))

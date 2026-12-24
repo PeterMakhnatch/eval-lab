@@ -479,6 +479,21 @@
    "seed": 1,
    "invariant": "the_told_way_gives_the_record",
    "found_with": "the review of 2026-12-24: no recovery for a batch that did not start"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_lost_value_is_told_in_the_wait",
+   "found_with": "the review of 2026-12-24: a value lost during the wait was not told"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_last_job_is_told",
+   "found_with": "the review of 2026-12-24: the last job without a weekly value was not told"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_blind_wait_is_told",
+   "found_with": "the review of 2026-12-24: the screen told a lost value 1 time only"
   }
  ],
  "statistics": {

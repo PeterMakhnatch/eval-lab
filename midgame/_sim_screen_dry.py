@@ -8,7 +8,7 @@ from datetime import timedelta
 from typing import Any, cast
 
 from midgame import screen
-from midgame._sim_fakes import Result, patched
+from midgame._sim_fakes import WEEKLY, Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, Killed, expected_config
 from midgame._sim_screen_ids import DyingServer, EndingServer, calm_world, run_act
 from midgame._sim_screen_world import HOME, START, World
@@ -320,7 +320,7 @@ def dry_digest(seed: int) -> str:
             for dry in (True, False):
                 world = troubled_world(seed, mapped, trouble)
                 code, lines = run_dry(world, FakeServer(world), dry)
-                kept = [line for line in lines if not line.startswith(NOTE)]
+                kept = [line for line in lines if not line.startswith(NOTE) and WEEKLY not in line]
                 seen.append([mapped, trouble, dry, code, kept, world.files])
     return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
 

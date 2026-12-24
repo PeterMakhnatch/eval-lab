@@ -144,6 +144,51 @@
    "seed": 1,
    "invariant": "a_wrong_map_is_refused",
    "found_with": "planted bug: 2 tasks with 1 image are accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_task_with_another_image_is_refused",
+   "found_with": "review: a docker_image line in the section metadata was accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_moved_tag_stays",
+   "found_with": "review: the tag points to another image at removal time and the tool removed it"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_job_is_checked_again",
+   "found_with": "review: a task file changed before the launch of a saved job"
+  },
+  {
+   "seed": 1,
+   "invariant": "only_a_listed_image_can_go",
+   "found_with": "review: python -O skipped the guard before a removal"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_changed_map_is_refused",
+   "found_with": "review: the summary did not compare the map with the saved state"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_wrong_map_is_refused",
+   "found_with": "review: the tag latest and the names midgame/... were accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_extra_key_is_refused_as_before",
+   "found_with": "review: a state without a map and with base_images null was accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_dotted_name_is_as_before",
+   "found_with": "review: the removal pattern refused the old image name of a task a..b"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_old_state_refuses_a_map",
+   "found_with": "review: a state of the old code continues only without a map"
   }
  ],
  "statistics": {
@@ -252,6 +297,9 @@
   }
  },
  "screen": {
-  "configs_without_a_map": "8cd452b90564451684eca15e6adea2a9f61b28281f671f28e4f1add50f52897d"
+  "configs_without_a_map": "8cd452b90564451684eca15e6adea2a9f61b28281f671f28e4f1add50f52897d",
+  "rounds_without_a_map": "a306823003cd7c83ec6fc1ebb0c3701567c3d68bce2f00030d384e7c1e725196",
+  "old_state": "{\n \"version\": 1,\n \"tasks\": [\n  \"git-multibranch\",\n  \"sparql-university\",\n  \"fix-ocaml-gc\",\n  \"path-tracing\",\n  \"pypi-server\",\n  \"code-from-image\",\n  \"cancel-async-tasks\",\n  \"path-tracing-reverse\",\n  \"polyglot-c-py\",\n  \"mailman\",\n  \"financial-document-processor\",\n  \"kv-store-grpc\",\n  \"query-optimize\",\n  \"largest-eigenval\",\n  \"regex\",\n  \"polyglot-rust-c\",\n  \"sqlite-db-truncate\",\n  \"circuit-fibsqrt\",\n  \"tune-mjcf\",\n  \"build-pmars\",\n  \"regex-log\",\n  \"constraints-scheduling\",\n  \"kv-store\",\n  \"bn-fit-modify\",\n  \"overfull-hbox\",\n  \"write-compressor\",\n  \"regex-logx\",\n  \"merge-diff-arc-agi-task\"\n ],\n \"current\": {\n  \"name\": \"screen-w01-a1\",\n  \"wave\": 1,\n  \"attempt\": 1,\n  \"tasks\": [\n   \"git-multibranch\",\n   \"sparql-university\",\n   \"fix-ocaml-gc\",\n   \"path-tracing\"\n  ],\n  \"samples\": 8,\n  \"started\": \"2026-12-24T03:00:00+00:00\",\n  \"timed_out\": false,\n  \"disk_min_mb\": null\n },\n \"launched\": [\n  \"screen-w01-a1\"\n ],\n \"jobs\": [],\n \"failed_starts\": {},\n \"cleaned\": {}\n}",
+  "old_state_continued": "bc25e9406dbd8a1dbb6844107270e5644d98086728d7884f2be59b33601b725e"
  }
 }

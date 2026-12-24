@@ -1,5 +1,6 @@
 import json
 import random
+import tomllib
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -136,6 +137,7 @@ class World:
         self.broken_until = START
         self.low: dict[str, tuple[datetime, datetime]] = {}
         self.named: dict[str, str] | None = None
+        self.moved: dict[str, str] = {}
         self.make_tasks(random.Random(f"{seed}/images"), mapped)
         self.make_strangers()
 
@@ -147,7 +149,18 @@ class World:
         return f"alexgshaw/{task}:20251031" if self.named is None else self.named[task]
 
     def image_in_config(self, task: str) -> str:
-        return self.files[f"{HOME}/tasks/{task}/task.toml"].split('"')[1]
+        config = tomllib.loads(self.files[f"{HOME}/tasks/{task}/task.toml"])
+        return config.get("environment", config)["docker_image"]
+
+    def image_ids(self) -> dict[str, str]:
+        return {name: self.moved.get(name, f"sha256:{name}") for name in self.images}
+
+    def move_tag(self) -> None:
+        own = sorted(self.images - self.strangers)
+        if self.named is not None and own and self.rng.random() < self.fault_rate / 5:
+            name = self.rng.choice(own)
+            self.moved[name] = f"sha256:other-{name}"
+            self.truth.counts["tag moved"] += 1
 
     def write_allowlist(self, **changes: Any) -> None:
         listing: dict[str, Any] = {"screen_order": self.tasks, "waves_of": 4}
@@ -168,8 +181,9 @@ class World:
                 else self.rng.choice((0.0, 0.05, 0.3, 0.95, 1.0))
             )
             self.lengths[task] = self.rng.choice((3, 6, 12, 24))
+            head = "" if self.named is None else f'[task]\nname = "lab/{task}"\n[environment]\n'
             self.files[f"{HOME}/tasks/{task}/task.toml"] = (
-                f'docker_image = "{self.image_of(task)}"\n'
+                f'{head}docker_image = "{self.image_of(task)}"\n'
             )
         self.write_allowlist()
         for path in ("venv/bin/harbor", "bridge.yaml", "tmp"):

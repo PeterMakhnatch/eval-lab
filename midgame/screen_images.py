@@ -1,16 +1,21 @@
 import re
+import tomllib
 from typing import Any
 
-from midgame.points import IMAGE_LINE
-from midgame.runs import TASKS_MAX
+from midgame.runs import TASKS_MAX, dig
 
 BASE_TAG = "20251031"
 IMAGE_NAME_MAX = 255
 REPOSITORY_PART = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 IMAGE_NAME = re.compile(
-    r"(?!(?:index\.)?docker\.io/|library/)"
-    rf"{REPOSITORY_PART}(?:/{REPOSITORY_PART})+:[A-Za-z0-9_][A-Za-z0-9._-]{{0,127}}"
+    r"(?!(?:index\.)?docker\.io/|library/|midgame/)"
+    rf"{REPOSITORY_PART}(?:/{REPOSITORY_PART})+:(?!latest\Z)[A-Za-z0-9_][A-Za-z0-9._-]{{0,127}}"
 )
+NAME_RULE = (
+    "it needs PUBLISHER/NAME:TAG without the tag latest, without docker.io/, library/ or midgame/"
+    " at the start and without a registry host with a port"
+)
+MAP_KEYS = {"base_images", "image_ids"}
 ImageMap = dict[str, str] | None
 
 
@@ -36,7 +41,8 @@ def map_problem(named: Any, tasks: tuple[str, ...]) -> str:
     for task in tasks:
         image = named[task]
         if not is_image_name(image):
-            return f"base_images has no usable image name for {task}: {str(image)[:80]!r}"
+            text = f"base_images has no usable image name for {task}: {str(image)[:80]!r}"
+            return f"{text}, {NAME_RULE}"
         if image in owners:
             return f"base_images gives {owners[image]} and {task} the same image {image}"
         owners[image] = task
@@ -54,5 +60,26 @@ def base_image(task: str, named: ImageMap) -> str:
 def names_image(config: str, image: str, named: ImageMap) -> bool:
     if named is None:
         return f'"{image}"' in config
-    lines = IMAGE_LINE.findall(config)
-    return len(lines) == 1 and lines[0].split("=", 1)[1].strip() == f'"{image}"'
+    try:
+        return dig(tomllib.loads(config), "environment", "docker_image") == image
+    except tomllib.TOMLDecodeError:
+        return False
+
+
+def state_problem(state: Any, named: ImageMap) -> str:
+    if named is None:
+        return ""
+    if dig(state, "base_images") != named:
+        return "base_images is not the map that this screen started with"
+    ids = dig(state, "image_ids")
+    usable = isinstance(ids, dict) and all(
+        task in named and isinstance(value, str) and value for task, value in ids.items()
+    )
+    return "" if usable else "the saved image IDs are not readable"
+
+
+def left_reason(found: str, known: str | None) -> str:
+    assert found
+    if known is None:
+        return "has no recorded image ID"
+    return "" if found == known else "changed since the start"

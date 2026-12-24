@@ -176,7 +176,17 @@ class FakeServer:
         self.flaky("images", 0.1)
         return self.step("images", lambda: sorted(self.world.images))
 
-    def remove_image(self, name: str, owned: frozenset[str]) -> bool:
+    def image_ids(self) -> dict[str, str]:
+        self.world.sure(self.world.named is not None, "a list without a map reads image IDs")
+        self.flaky("images", 0.1)
+        return self.step("images", self.world.image_ids)
+
+    def remove_image(self, name: str) -> bool:
+        self.world.sure(self.world.named is None, "a mapped image is removed without its check")
+        return self.step("remove", lambda: self.do_remove(name))
+
+    def remove_base_image(self, name: str, owned: frozenset[str]) -> bool:
+        self.world.sure(self.world.named is not None, "a list without a map has another removal")
         self.world.sure(
             owned == {self.world.image_of(task) for task in self.world.tasks},
             "the images that may go are not the base images of the list",
@@ -288,6 +298,7 @@ def check_remove(world: World, name: str) -> None:
     world.sure(
         name == world.image_of(owners[0]), f"removed another name than the base image {name}"
     )
+    world.sure(name not in world.moved, f"removed an image that changed since the start: {name}")
     label = recount(world, world.files[world.places.ledger])[owners[0]][0]
     world.sure(label in ("out", "unmeasured"), f"removed an image of {owners[0]}, which is {label}")
 
@@ -350,6 +361,12 @@ def check_always(world: World) -> None:
             )
 
 
+def is_named(image: str, printed: str) -> bool:
+    line = f"IMAGE LEFT: {image}"
+    known = (line, f"{line} changed since the start", f"{line} has no recorded image ID")
+    return any(text in known for text in printed.splitlines())
+
+
 def check_end(world: World, printed: str) -> None:
     answer = recount(world, world.files[world.places.ledger])
     labels = [answer[task][0] for task in world.tasks]
@@ -394,7 +411,7 @@ def check_end(world: World, printed: str) -> None:
         if label in ("out", "unmeasured"):
             left = world.truth.made[task] & world.images
             world.sure(
-                not left or f"IMAGE LEFT: {world.image_of(task)}" in printed.splitlines(),
+                not left or is_named(world.image_of(task), printed),
                 f"{task} is {label} and keeps an image in silence",
             )
 
@@ -402,6 +419,7 @@ def check_end(world: World, printed: str) -> None:
 def disturb(world: World) -> None:
     if world.calm:
         return
+    world.move_tag()
     for what in ("disk", "memory"):
         if world.rng.random() < world.fault_rate / 3:
             begin = world.clock + timedelta(minutes=world.rng.uniform(0, 60))
@@ -413,6 +431,9 @@ def disturb(world: World) -> None:
 
 
 def repair(world: World, code: int) -> None:
+    if code == screen.SETUP and world.moved:
+        world.moved.clear()
+        return
     known = (
         screen.BUSY,
         screen.DISK,

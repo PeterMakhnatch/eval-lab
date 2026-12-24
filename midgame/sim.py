@@ -18,7 +18,9 @@ from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
-from midgame._sim_screen_images import image_world, measure_screen
+from midgame._sim_screen_bugs import measure_screen
+from midgame._sim_screen_ids import id_world
+from midgame._sim_screen_images import image_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_verdict import verdict_world
@@ -40,6 +42,7 @@ WORLDS = (
     verdict_world,
     screen_world,
     image_world,
+    id_world,
     early_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -116,7 +119,7 @@ def run_screen(recorded: dict) -> Result:
         result.require("screen", "the_world_ends", False, f"{type(error).__name__}: {error}")
         return result
     good, text = table == recorded, json.dumps(table)
-    result.require("screen", "configs_without_a_map_keep_their_bytes", good, text)
+    result.require("screen", "a_list_without_a_map_is_as_before", good, text)
     return result
 
 

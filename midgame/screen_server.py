@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from midgame.screen_images import is_image_name
+from midgame.screen_images import BASE_TAG, is_image_name
 
 TERM_WAIT_SEC, KILL_WAIT_SEC = 180, 30
 FOLDERS_MAX = 5000
@@ -274,6 +274,21 @@ class Server:
             raise ServerError(f"docker cannot list images: {done.stderr.strip()[:200]}")
         return sorted(set(done.stdout.split()))
 
-    def remove_image(self, name: str, owned: frozenset[str]) -> bool:
-        assert name in owned and is_image_name(name), f"{name} is no base image of this screen"
+    def image_ids(self) -> dict[str, str]:
+        form = "{{.Repository}}:{{.Tag}} {{.ID}}"
+        done = self.docker("image", "ls", "--no-trunc", "--format", form)
+        if done.returncode != 0:
+            raise ServerError(f"docker cannot list images: {done.stderr.strip()[:200]}")
+        pairs = [line.split() for line in done.stdout.splitlines()]
+        if any(len(pair) != 2 for pair in pairs):
+            raise ServerError("docker gave an image list without IDs")
+        return {name: image_id for name, image_id in pairs}
+
+    def remove_image(self, name: str) -> bool:
+        assert re.fullmatch(rf"alexgshaw/[a-z0-9._-]+:{BASE_TAG}", name), name
+        return self.docker("image", "rm", name).returncode == 0
+
+    def remove_base_image(self, name: str, owned: frozenset[str]) -> bool:
+        if name not in owned or not is_image_name(name):
+            raise ServerError(f"refused to remove {name}: it is no base image of this screen")
         return self.docker("image", "rm", name).returncode == 0

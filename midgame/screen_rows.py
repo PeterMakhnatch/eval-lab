@@ -4,15 +4,20 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from midgame.runs import (
+    IN_BAND_GO,
+    LONG_COMMANDS,
     ROW_KEYS,
     Job,
     dig,
+    judge,
     moment,
+    next_job,
     number,
+    parse,
     reason_of,
     text_of,
 )
-from midgame.screen_server import Places
+from midgame.screen_server import Places, Server
 
 AT_ONCE = 3
 STEPS_MAX = 24
@@ -87,3 +92,41 @@ def job_config(places: Places, job: Job) -> dict:
         "agents": [agent],
         "tasks": [{"path": f"{places.home}/tasks/{task}"} for task in job.tasks],
     }
+
+
+def table(tasks: tuple[str, ...], rows: list[dict]) -> str:
+    verdicts = [judge(task, rows) for task in tasks]
+    lines = [f"{'task':32} graded passes median_commands runs_with_{LONG_COMMANDS}+ verdict"]
+    for item in verdicts:
+        median = "-" if item.median is None else f"{item.median:g}"
+        lines.append(
+            f"{item.task:32} {item.graded:6} {item.passes:6} {median:>15} {item.long_runs:12} {item.label}"
+        )
+    in_band = sum(item.label == "in band" for item in verdicts)
+    reasons = [row["unmeasured_reason"] for row in rows if not row["graded"]]
+    lines.append(
+        "unmeasured runs: "
+        + (", ".join(f"{name} {reasons.count(name)}" for name in sorted(set(reasons))) or "none")
+    )
+    if next_job(tasks, rows) is None:
+        lines.append(
+            f"FINAL VERDICT: {'go' if in_band >= IN_BAND_GO else 'stop'} ({in_band} tasks in band)"
+        )
+    else:
+        lines.append(f"NOT FINAL: {in_band} tasks in band until now")
+    return "\n".join(lines)
+
+
+def newest_quota(server: Server, places: Places, since: datetime | None) -> float | None:
+    newest: tuple[datetime, float] | None = None
+    for job in server.folders(places.jobs):
+        seen: list[tuple[datetime, float]] = []
+        for trial in server.folders(f"{places.jobs}/{job}"):
+            result = parse(server.read(f"{places.jobs}/{job}/{trial}/result.json"))
+            when, value = moment(dig(result, "started_at")), quota_of(result)
+            if when and value is not None and (since is None or when >= since):
+                seen.append((when, value))
+        if seen:
+            last = max(seen)
+            newest = last if newest is None else max(newest, last)
+    return newest[1] if newest else None

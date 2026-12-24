@@ -13,7 +13,9 @@ from midgame._sim_fakes import WEEKLY, Result, patched
 from midgame._sim_harbor import Harbor
 from midgame._sim_runner import FAULTS, Test
 from midgame._sim_runner_world import FakeRunServer, changes
-from midgame._sim_screen_sign import BAD_SIGNS
+from midgame._sim_screen import FakeServer
+from midgame._sim_screen_dry import run_dry
+from midgame._sim_screen_sign import BAD_SIGNS, wide_world
 from midgame._sim_table import AGENTS, put_trial, shown
 from midgame.moments import cells
 from midgame.screen_images import empty_state
@@ -22,6 +24,7 @@ from midgame.table import UNAVAILABLE
 
 KEY = "batch_start_sign"
 SIGN = "Test session starts"
+SCREEN_SIGN = "verifier_start_sign"
 AGENT = "agent_settings"
 OPTIONS = ("strip_tags", "first_request_check")
 BOTH: dict[str, Any] = {AGENT: {"first_request_check": True, "strip_tags": True}}
@@ -297,6 +300,32 @@ def check_values(result: Result) -> None:
         result.require("settings", "a_wrong_value_is_refused", good, (value, problem))
 
 
+def check_names(result: Result) -> None:
+    for name, value, good in (
+        ("root", "root session starts", False),
+        ("root", "The ROOT starts", False),
+        ("root", "rooted session starts", True),
+        ("ab", "ab session starts", True),
+    ):
+        for key in (KEY, SCREEN_SIGN):
+            with patched((Path, "home", staticmethod(lambda name=name: Path("/") / name))):
+                world = wide_world(result, False, 0)
+                world.write_allowlist(**{key: value})
+                code, lines = run_dry(world, FakeServer(world), good)
+                rows = f'{{"settings": {{"{key}": "{value}"}}}}'
+                refused = False
+                try:
+                    export.refuse_private(rows, (Path.home().name,))
+                except ValueError:
+                    refused = True
+            words = f"{key} is not usable, an export"
+            seen = (code == screen.SETUP, any(words in line for line in lines))
+            case = (name, key, value, code, lines[-1:], len(world.truth.launches))
+            result.require("settings", "a_name_in_a_sign_is_told_first", refused != good, case)
+            told_first = seen == (not good, not good) and not world.truth.launches
+            result.require("settings", "a_name_in_a_sign_is_told_first", told_first, case)
+
+
 def forgets(agent: dict, _options: Any) -> dict:
     return agent
 
@@ -312,6 +341,7 @@ def job_files(work: Path) -> list[Path]:
 
 def settings_cases(result: Result) -> None:
     check_values(result)
+    check_names(result)
     check_cell(result)
     check_plain(result)
     signed: dict[str, Any] = {KEY: SIGN}
@@ -324,6 +354,12 @@ def settings_cases(result: Result) -> None:
     check_late(result, {AGENT: {"strip_tags": False}})
     changed = "a_changed_setting_is_refused"
     ends = "the_test_ends_ready"
+    planted = Result(result.seed)
+    with patched((settings, "private_problem", lambda *_: "")):
+        check_names(planted)
+    seen = {violation.invariant for violation in planted.violations}
+    good = "a_name_in_a_sign_is_told_first" in seen
+    result.require("settings.planted", "a_planted_bug_is_caught", good, seen)
     for bug, given, wanted in (
         ((export, "has_sign", lambda *_: True), signed, "each_run_is_exported_once"),
         ((desk, "test_settings", lambda *_: {KEY: SIGN}), signed, changed),

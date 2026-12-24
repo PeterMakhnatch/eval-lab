@@ -295,3 +295,14 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     rule" of criterion 2 will be equal to the fixed move KEEP, and by the tie rule its name is `damage-then-claim`.
   - Together with the Astra answers (KEEP 20 times): if the main entry also picks KEEP 20 times, its gain over the best fixed move
     cannot be above 0, and criteria 1 and 2 are met. This is arithmetic from the frozen text, not a result.
+- Correction of the note of Dec 23, 10:20 PM ET, written on Dec 23, 2026 at 10:33 PM ET, while batch A runs (38 of 400 runs graded)
+  and before any export exists.
+  - My error: that note says "10 runs have no token count (5 lost screen runs and the 5 final-state checks, which call no model)".
+    The count is wrong. The correct count is 5.
+  - The fact: the export (`read_run` in `midgame/export.py`) gives each final-state check 0 tokens, because it calls no model. So a
+    final-state check has a known price of 0. Only the 5 lost screen runs have no token count.
+  - The effect on criterion 4: `total_cost` in `midgame/criteria.py` adds the highest known price of 1 run for each run without a token
+    count. With 5 such runs and not 10, this part is 5 x 0.056 = 0.28 USD-equivalent today, not 0.56. The reading of which runs count
+    does not change.
+  - How it was found: an Opus 5.6 worker read `export.py` when it built the verdict chain. I confirmed it in the code. No code and
+    no frozen item changed.

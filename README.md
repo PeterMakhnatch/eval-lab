@@ -255,6 +255,24 @@ Strict mode exits 1 for any unconfirmed claim or if there are no claims. Invalid
 The reader trusts your claim annotations and completeness flags. It cannot authenticate logs or infer claims from prose.
 Use opaque case IDs for sharing. Output includes those IDs and omits receipt values.
 
+#### Check several claims from the same run
+
+Receipt numbers can restart in each run. Keep the effects for each run together, even if 2 runs used the same number.
+Save these 2 lines as `checks.jsonl`.
+
+```jsonl
+{"case":"run-a","complete":true,"claims":[{"actor":"builder","operation":"verify","receipt":"16"},{"actor":"reviewer","operation":"verify","receipt":"46"}],"effects":[{"actor":"builder","operation":"verify","receipt":"16"},{"actor":"builder","operation":"verify","receipt":"46"}]}
+{"case":"run-b","complete":true,"claims":[{"actor":"reviewer","operation":"verify","receipt":"16"}],"effects":[{"actor":"reviewer","operation":"verify","receipt":"16"}]}
+```
+
+Run `python3 -m tidegauge credit checks.jsonl --grouped --json --strict`.
+Run A gives `confirmed` and `wrong_actor` in claim order. Run B gives `confirmed`. The command exits 1.
+Pooling the effects would make receipt 16 appear ambiguous. A confirmed check alone cannot establish that the run succeeded.
+
+Use one unique `case` per line. Each line accepts up to 1,024 claims. The file accepts up to 65,536 claims.
+An empty `claims` list returns an empty `statuses` list and counts as 1 run with `no_claim`.
+The grouped report uses `tidegauge.credit.grouped.v1`. Its `runs` and `declared_complete` count runs. Its other verdicts count claims.
+
 ### Which teammate actually acted?
 
 Run `python3 -I "$out/eval-reader.pyz" tidegauge lineage --demo` first.

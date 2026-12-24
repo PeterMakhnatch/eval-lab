@@ -220,6 +220,7 @@ def check_old_signed_state(result: Result) -> None:
         state = json.loads(world.files[world.places.state])
         for job in [*state["jobs"], *([state["current"]] if state["current"] else [])]:
             job.pop("ledger_sha256", None)
+            job.pop("pending_rows", None)
         world.files[world.places.state] = json.dumps(state)
         if kind is DyingServer:
             good = len(ledger_of(world)) > 0 and summary_of(world, FakeServer(world))[0] == 0

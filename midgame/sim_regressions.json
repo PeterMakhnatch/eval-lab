@@ -319,6 +319,16 @@
    "seed": 1,
    "invariant": "the_last_poll_is_told_1_time",
    "found_with": "review 3: a disk problem that a newer check had cleared was told as a present problem"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_saved_harvest_stays",
+   "found_with": "review 4: after a stop before the ledger write 1 read failure replaced the saved digest and started 1 more retry"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_job_out_of_order_is_refused",
+   "found_with": "review 4: a saved job without 1 task of its wave gave a ledger that ended each later command"
   }
  ],
  "statistics": {

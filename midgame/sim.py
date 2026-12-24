@@ -22,6 +22,7 @@ from midgame._sim_screen_bugs import measure_screen
 from midgame._sim_screen_dry import dry_world
 from midgame._sim_screen_ids import id_world
 from midgame._sim_screen_images import image_world
+from midgame._sim_screen_ledger import ledger_world
 from midgame._sim_screen_sign import sign_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
@@ -43,6 +44,7 @@ WORLDS = (
     keep_world,
     verdict_world,
     screen_world,
+    ledger_world,
     image_world,
     id_world,
     sign_world,

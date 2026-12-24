@@ -1,10 +1,10 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from midgame.runs import ROW_KEYS, TASKS_MAX, WAVE_SIZE, dig, moment, parse
+from midgame.runs import ROW_KEYS, TASKS_MAX, WAVE_SIZE, Job, dig, moment, next_job, parse
 from midgame.screen_images import MAP_KEYS, ImageMap, empty_state, map_problem, state_problem
 from midgame.screen_rows import table
 from midgame.screen_server import Places, Server, ServerError
@@ -16,7 +16,7 @@ EXIT_CODES = (SETUP, DISK, MEMORY, BUSY, QUOTA, NO_START, NO_GRADE, STOPPED, SER
 TASK_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 TRIAL_PREFIX_MAX = 32
 UNREADABLE = "an unreadable state"
-DIGEST_KEY = "ledger_sha256"
+DIGEST_KEY, PENDING_KEY = "ledger_sha256", "pending_rows"
 
 
 class Halt(Exception):
@@ -84,6 +84,25 @@ def is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
+def is_flat(row: dict) -> bool:
+    return isinstance(row["job"], str) and not any(
+        isinstance(value, dict | list) for value in row.values()
+    )
+
+
+def has_usable_rows(job: dict) -> bool:
+    if DIGEST_KEY not in job and PENDING_KEY not in job:
+        return True
+    rows = job.get(PENDING_KEY)
+    return (
+        isinstance(rows, list)
+        and len(rows) == len(job["tasks"]) * job["samples"]
+        and all(isinstance(row, dict) and tuple(row) == ROW_KEYS and is_flat(row) for row in rows)
+        and all(row["job"] == job["name"] and row["task"] in job["tasks"] for row in rows)
+        and rows_digest(rows) == job.get(DIGEST_KEY)
+    )
+
+
 def is_current(job: Any, listed: tuple[str, ...]) -> bool:
     tasks, low = dig(job, "tasks"), dig(job, "disk_min_mb")
     return (
@@ -98,12 +117,16 @@ def is_current(job: Any, listed: tuple[str, ...]) -> bool:
         and moment(dig(job, "started")) is not None
         and isinstance(job["timed_out"], bool)
         and (low is None or (isinstance(low, int) and not isinstance(low, bool)))
+        and has_usable_rows(job)
     )
 
 
 def has_usable_jobs(state: dict, listed: tuple[str, ...]) -> bool:
     jobs, current = state["jobs"], state["current"]
+    failed = state["failed_starts"]
     if not isinstance(jobs, list) or not (current is None or is_current(current, listed)):
+        return False
+    if not isinstance(failed, dict) or not all(is_count(count) for count in failed.values()):
         return False
     names = [dig(job, "name") for job in jobs] + ([] if current is None else [current["name"]])
     return all(isinstance(name, str) for name in names) and len(set(names)) == len(names)
@@ -134,6 +157,26 @@ def digest_problem(state: dict, rows: list[dict]) -> str:
     return ""
 
 
+def scheduled_job(tasks: tuple[str, ...], rows: list[dict], failed_starts: dict) -> Job | None:
+    job = next_job(tasks, rows)
+    failed = failed_starts.get(job.name, 0) if job else 0
+    return replace(job, name=f"{job.name}-s{failed + 1}") if job and failed else job
+
+
+def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> str:
+    current, finished = state["current"], {job["name"] for job in state["jobs"]}
+    if current is None:
+        return ""
+    before = [row for row in rows if row["job"] in finished]
+    job = scheduled_job(tasks, before, state["failed_starts"])
+    wanted = {} if job is None else {**asdict(job), "tasks": list(job.tasks)}
+    wrong = [key for key, value in wanted.items() if current[key] != value]
+    if wanted and not wrong:
+        return ""
+    text = f"the next job of this screen is {job.name if job else 'none'}"
+    return f"the saved job {current['name']} has a wrong {', '.join(wrong) or 'name'}: {text}"
+
+
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
     signed = listing.sign is not None
     empty = empty_state(listing.tasks, listing.named, listing.sign)
@@ -150,12 +193,13 @@ def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) 
     problem = listing.state_problem(state)
     if problem:
         raise Halt(SETUP, problem)
-    if signed and not all(isinstance(row["job"], str) for row in rows):
+    if signed and not all(is_flat(row) for row in rows):
         raise Halt(SETUP, f"{places.ledger} has a line that this tool did not write")
     finished, listed = {job["name"] for job in state["jobs"]}, {row["job"] for row in rows}
     if not finished <= listed or not listed <= finished | {dig(state["current"], "name")}:
         raise Halt(SETUP, "the ledger and the state file do not agree")
     problem = digest_problem(state, rows) if signed else ""
+    problem = problem or (schedule_problem(state, listing.tasks, rows) if signed else "")
     if problem:
         raise Halt(SETUP, problem)
 

@@ -5,7 +5,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -14,8 +14,8 @@ from midgame.runs import (
     Job,
     judge,
     moment,
-    next_job,
 )
+from midgame.screen_guards import disk_problems, memory_problems, quota_problems
 from midgame.screen_images import (
     MAP_HELP,
     ImageMap,
@@ -33,6 +33,7 @@ from midgame.screen_listing import (
     MEMORY,
     NO_GRADE,
     NO_START,
+    PENDING_KEY,
     QUOTA,
     SERVER,
     SETUP,
@@ -43,6 +44,7 @@ from midgame.screen_listing import (
     read_ledger,
     read_listing,
     rows_digest,
+    scheduled_job,
     summary,
 )
 from midgame.screen_rows import (
@@ -56,11 +58,8 @@ from midgame.screen_rows import (
 from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import SIGN_HELP
 
-QUOTA_LIMIT = 0.78
-DISK_START_MIN_MB = 20 * 1024
 DISK_WATCH_MIN_MB = 5 * 1024
 DISK_NOTE_STEP_MB = 512
-MEMORY_MIN_MB = 2000
 GUARD_TRIES, GUARD_WAIT_SEC = 30, 60
 JOB_LIMIT_SEC, POLL_SEC = 3 * 3600, 30
 LAUNCH_GRACE_TRIES, LAUNCH_GRACE_SEC = 10, 3
@@ -70,25 +69,6 @@ TURNS_MAX = 1000
 WATCH_MARK = "disk watch"
 Problem = str | tuple[int, str]
 GuardCheck = tuple[set[int], Callable[[], list[tuple[int, str]]]]
-
-
-def quota_problems(quota: float | None) -> list[tuple[int, str]]:
-    if quota is None or quota < QUOTA_LIMIT:
-        return []
-    text = f"the newest job used {quota:.0%} of the weekly quota, the limit is {QUOTA_LIMIT:.0%}"
-    return [(QUOTA, text)]
-
-
-def disk_problems(server: Server) -> list[tuple[int, str]]:
-    disk = server.disk_mb()
-    text = f"{disk} MB of disk is free, {DISK_START_MIN_MB} MB is necessary"
-    return [(DISK, text)] if disk < DISK_START_MIN_MB else []
-
-
-def memory_problems(server: Server) -> list[tuple[int, str]]:
-    memory = server.memory_mb()
-    text = f"{memory} MB of memory is available, {MEMORY_MIN_MB} MB is necessary"
-    return [(MEMORY, text)] if memory < MEMORY_MIN_MB else []
 
 
 def room_problems(server: Server) -> list[tuple[int, str]]:
@@ -287,9 +267,7 @@ class Screen:
             raise Halt(SETUP, f"{job.name} not started: {'; '.join(problems)}")
 
     def next_start(self) -> Job | None:
-        job = next_job(self.tasks, self.rows)
-        failed = self.state["failed_starts"].get(job.name, 0) if job else 0
-        return replace(job, name=f"{job.name}-s{failed + 1}") if job and failed else job
+        return scheduled_job(self.tasks, self.rows, self.state["failed_starts"])
 
     def prepare(self, job: Job) -> None:
         assert self.state["current"] is None
@@ -402,9 +380,28 @@ class Screen:
         lows = [low for low in (current["disk_min_mb"], self.disk_low) if low is not None]
         note = {"ended": self.server.now().isoformat(), "disk_min_mb": min(lows) if lows else None}
         assert job.name not in {done["name"] for done in self.state["jobs"]}
-        self.state["jobs"].append({**current, **note})
+        kept = {key: value for key, value in current.items() if key != PENDING_KEY}
+        self.state["jobs"].append({**kept, **note})
         self.state["current"], self.disk_low = None, None
         self.save()
+
+    def unwritten(self) -> list[dict]:
+        current = self.state["current"] or {}
+        written = any(row["job"] == current.get("name") for row in self.rows)
+        return [] if written else current.get(PENDING_KEY, [])
+
+    def measure(self, job: Job) -> list[dict]:
+        self.launch(job)
+        self.wait_end(job)
+        self.watch_ids(job)
+        rows = harvest(self.server, self.places, job, self.sign)
+        if all(row["trial"] is None for row in rows) and not self.state["current"]["timed_out"]:
+            self.count_failed_start(job)
+            return []
+        if self.sign is not None:
+            self.state["current"] |= {DIGEST_KEY: rows_digest(rows), PENDING_KEY: rows}
+            self.save()
+        return rows
 
     def finish_current(self) -> None:
         job = self.current()
@@ -413,16 +410,9 @@ class Screen:
         if any(row["job"] == job.name for row in self.rows):
             self.close(job)
             return
-        self.launch(job)
-        self.wait_end(job)
-        self.watch_ids(job)
-        rows = harvest(self.server, self.places, job, self.sign)
-        if all(row["trial"] is None for row in rows) and not self.state["current"]["timed_out"]:
-            self.count_failed_start(job)
+        rows = self.unwritten() or self.measure(job)
+        if not rows:
             return
-        if self.sign is not None:
-            self.state["current"][DIGEST_KEY] = rows_digest(rows)
-            self.save()
         self.server.write(
             self.places.ledger, "".join(json.dumps(row) + "\n" for row in self.rows + rows)
         )
@@ -526,6 +516,7 @@ class Screen:
 
     def dry_run(self) -> int:
         self.load()
+        self.rows += self.unwritten()
         current = self.unfinished()
         job = current or self.next_start()
         for start in range(0, len(self.tasks), WAVE_SIZE):

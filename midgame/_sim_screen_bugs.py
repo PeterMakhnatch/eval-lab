@@ -25,6 +25,7 @@ from midgame._sim_screen_images import (
     check_removal,
     check_task_files,
 )
+from midgame._sim_screen_ledger import measure_ledger
 from midgame._sim_screen_sign import measure_sign
 from midgame._sim_screen_world import World
 from midgame.points import IMAGE_LINE
@@ -185,6 +186,7 @@ def measure_screen(seed: int, result: Result) -> dict[str, str]:
     check_dotted_names(result)
     check_bugs(result)
     measure_sign(result)
+    measure_ledger(result)
     configs, unmapped = round_digests(seed, False)
     return {
         "configs_without_a_map": configs,

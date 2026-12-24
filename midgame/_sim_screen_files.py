@@ -36,9 +36,10 @@ def put(home: Path, files: Files) -> Path:
     return folder
 
 
-def chosen_tasks(folder: Path) -> tuple[list[str], str]:
+def chosen_tasks(folder: Path, told: io.StringIO | None = None) -> tuple[list[str], str]:
     try:
-        chosen = driver.choose_tasks(Desk(folder.parent, folder), folder / "ledger.jsonl", ())
+        with contextlib.redirect_stderr(told or io.StringIO()):
+            chosen = driver.choose_tasks(Desk(folder.parent, folder), folder / "ledger.jsonl", ())
     except (OSError, ValueError) as error:
         return [], f"{type(error).__name__}: {error}"
     return chosen["in_band"], ""
@@ -115,9 +116,31 @@ def check_files(result: Result, home: Path) -> None:
         result.scenarios += 1
 
 
+def check_signs(result: Result, home: Path) -> None:
+    for signed in (True, False):
+        world = wide_world(result, signed, 0)
+        run_act(world, FakeServer(world))
+        for place, batch in enumerate((None, world.sign, "Another session starts")):
+            listing = json.loads(world.files[world.places.allowlist])
+            listing |= {} if batch is None else {"batch_start_sign": batch}
+            files = files_of(world) | {"allowlist": json.dumps(listing)}
+            folder, told = put(home / f"{signed}-{place}", files), io.StringIO()
+            band, problem = chosen_tasks(folder, told)
+            lines = [line for line in told.getvalue().splitlines() if line.startswith("NOTE: ")]
+            names = [json.dumps(sign) if sign else "none" for sign in (world.sign, batch)]
+            wanted = [
+                f"NOTE: verifier_start_sign of the screen is {names[0]},"
+                f" batch_start_sign of the test is {names[1]}"
+            ]
+            good = lines == (wanted if world.sign != batch else []) and (band, problem) == ([], "")
+            result.require("screen.files", "2_signs_are_told", good, (names, lines, problem))
+            result.scenarios += 1
+
+
 def files_world(result: Result) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
-        check_files(result, Path(raw).resolve())
+        check_files(result, Path(raw).resolve() / "files")
+        check_signs(result, Path(raw).resolve())
 
 
 def refuses_all(allowlist: Path, _ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
@@ -139,6 +162,11 @@ def reads_no_state(allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list
 
 def measure_files(result: Result) -> None:
     own, plain = "the_own_ledger_is_read", "a_plain_screen_is_read_as_before"
+    scratch = Result(result.seed)
+    with patched((driver, "signs_line", lambda *_: "")):
+        files_world(scratch)
+    seen = {violation.invariant for violation in scratch.violations}
+    result.require("screen.files", "a_planted_bug_is_caught", "2_signs_are_told" in seen, seen)
     for target, bug, wanted in (
         (driver, reads_no_state, {"the_driver_refuses"}),
         (supervisor_verdict, reads_no_state, {"the_verdict_refuses"}),

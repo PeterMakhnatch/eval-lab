@@ -1,8 +1,9 @@
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from midgame.runs import check_rows, parse, read_screen
+from midgame.runs import check_rows, dig, parse, read_screen
 from midgame.screen_listing import (
     Halt,
     for_reading,
@@ -12,11 +13,13 @@ from midgame.screen_listing import (
 )
 from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import (
+    SIGN_KEY,
     changed_agent_problem,
     changed_count_problem,
     changed_design_problem,
     is_strict,
 )
+from midgame.settings import BATCH_SIGN_KEY
 
 STATE_FILE = "state.json"
 
@@ -44,6 +47,17 @@ def state_beside(ledger: Path) -> Any:
 def key_problem(state: Any) -> str:
     problem = changed_count_problem(state, False) or changed_agent_problem(state, None)
     return problem or changed_design_problem(state, None)
+
+
+def signs_line(allowlist: Path, ledger: Path, batch_sign: str | None) -> str:
+    listed = dig(parse(allowlist.read_text(encoding="utf-8")), SIGN_KEY)
+    screen_sign = listed or dig(state_beside(ledger), SIGN_KEY)
+    if screen_sign == batch_sign:
+        return ""
+    names = [json.dumps(sign) if sign else "none" for sign in (screen_sign, batch_sign)]
+    return (
+        f"NOTE: {SIGN_KEY} of the screen is {names[0]}, {BATCH_SIGN_KEY} of the test is {names[1]}"
+    )
 
 
 def read_screen_files(allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list[dict]]:

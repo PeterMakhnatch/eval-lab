@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
@@ -27,8 +28,17 @@ def _sha(text: str) -> str:
     return sha256(text.encode("utf-8")).hexdigest()
 
 
-def _prepare(task: TaskContent, original: str, donor: str, lost: str, failed: Sequence[str]
-             ) -> tuple[dict[str, Files], dict[str, str]]:
+def _verify_authors(original: str, donor: str, expected: Sequence[str]) -> None:
+    if not isinstance(expected, (tuple, list)) or len(expected) != 2 or not all(
+            isinstance(pin, str) and re.fullmatch("[0-9a-fA-F]{64}", pin) for pin in expected):
+        raise _Invalid("--expect-author-sha256 requires two digests of 64 hexadecimal digits each")
+    left, right = (pin.lower() for pin in expected)
+    if left == right or (left, right) != (_sha(original), _sha(donor)):
+        raise _Invalid("author answer bytes do not match --expect-author-sha256 in original, donor order")
+
+
+def _prepare(task: TaskContent, original: str, donor: str, lost: str, failed: Sequence[str],
+             expected_author_sha256: Sequence[str] | None) -> tuple[dict[str, Files], dict[str, str]]:
     allowed = {check.name for check in task.checks}
     if task.name == grader.WIRE:
         allowed.add("canonical")
@@ -37,6 +47,8 @@ def _prepare(task: TaskContent, original: str, donor: str, lost: str, failed: Se
     first, second = rescue.paths(task)
     left = rescue.unpack(original, [first], "author")
     right = rescue.unpack(donor, [first], "author")
+    if expected_author_sha256 is not None:
+        _verify_authors(original, donor, expected_author_sha256)
     prior = rescue.unpack(lost, [second], "lost")
     if left["note"] == right["note"] or left["files"] == right["files"]:
         raise _Invalid("supply two different author files with different notes")
@@ -50,8 +62,9 @@ def _prepare(task: TaskContent, original: str, donor: str, lost: str, failed: Se
     return dict(original=left["files"], donor=right["files"]), texts
 
 
-def prompts(task: TaskContent, original: str, donor: str, lost: str, failed: Sequence[str]) -> dict[str, str]:
-    return _prepare(task, original, donor, lost, failed)[1]
+def prompts(task: TaskContent, original: str, donor: str, lost: str, failed: Sequence[str], *,
+            expected_author_sha256: Sequence[str] | None = None) -> dict[str, str]:
+    return _prepare(task, original, donor, lost, failed, expected_author_sha256)[1]
 
 
 def _cell(task: TaskContent, files: Files) -> grader.Result:
@@ -105,8 +118,9 @@ def _summary(cells: dict[str, dict[str, grader.Result]], initial: grader.Result 
 
 
 def evaluate(task: TaskContent, original: str, donor: str, lost: str, failed: Sequence[str],
-             saved: Mapping[str, str], answers: Mapping[str, str]) -> grader.Result:
-    authors, texts = _prepare(task, original, donor, lost, failed)
+             saved: Mapping[str, str], answers: Mapping[str, str], *,
+             expected_author_sha256: Sequence[str] | None = None) -> grader.Result:
+    authors, texts = _prepare(task, original, donor, lost, failed, expected_author_sha256)
     if len(saved) != len(MODES) or len(answers) != len(MODES) or saved != texts or set(answers) != set(MODES):
         raise _Invalid("expected three byte-exact saved prompts and three receiver answers in blind, noted, swapped order")
     target = rescue.paths(task)[1:]
@@ -117,6 +131,7 @@ def evaluate(task: TaskContent, original: str, donor: str, lost: str, failed: Se
         for writer in WRITERS:
             cells[mode][writer] = _cell(task, authors[writer] | receivers[mode])
     return dict(task=task.name, image=grader.IMAGE, failed_checks=sorted(failed), initial_grade_verified=False,
+                author_answers_verified=expected_author_sha256 is not None,
                 saved_prompts_verified=True, input_sha256={key: _sha(value) for key, value in inputs.items()},
                 prompt_sha256={key: _sha(value) for key, value in texts.items()}, cells=cells, **_summary(cells))
 
@@ -144,6 +159,7 @@ def demo() -> grader.Result:
     saved = prompts(task, left, right, lost, failed)
     answers = {mode: readers[writer] for mode, writer in choices.items()}
     result = evaluate(task, left, right, lost, failed, saved, answers)
+    result.pop("author_answers_verified")
     cells = result["cells"]
     result.update(_summary(cells, initial))
     expected_checks = all(check["status"] == ("pass" if choices[m] == w else "fail")
@@ -179,11 +195,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                        help="grade these three receiver-only JSON answers")
     parser.add_argument("--verify-prompts", nargs=3, type=Path, metavar=filenames,
                         help="exact saved prompt files, required when grading")
+    parser.add_argument("--expect-author-sha256", action="append", nargs=2, metavar=("ORIGINAL_HEX", "DONOR_HEX"),
+                        help="require independently recorded SHA-256 digests of both exact author answer files")
     args = parser.parse_args(argv)
+    anchors = args.expect_author_sha256
+    if anchors is not None and len(anchors) != 1:
+        parser.error("supply --expect-author-sha256 only once")
+    pins = anchors[0] if anchors else None
     if (args.answers is None) != (args.verify_prompts is None):
         parser.error("use --answers and --verify-prompts together")
     inputs = (args.task, args.original, args.donor, args.lost, args.failed)
-    if args.demo and any(inputs):
+    if args.demo and (any(inputs) or pins is not None):
         parser.error("use --demo alone")
     if not args.demo and not all(inputs):
         parser.error("supply task, original, donor, lost and --failed")
@@ -195,11 +217,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         task = rescue.TASKS[args.task]
         original, donor, lost = (rescue._read(path) for path in (args.original, args.donor, args.lost))
         if args.prompt:
-            print(prompts(task, original, donor, lost, args.failed)[args.prompt], end="")
+            texts = prompts(task, original, donor, lost, args.failed, expected_author_sha256=pins)
+            print(texts[args.prompt], end="")
             return 0
         saved = {k: rescue._read(path) for k, path in zip(MODES, args.verify_prompts, strict=True)}
         answers = {k: rescue._read(path) for k, path in zip(MODES, args.answers, strict=True)}
-        result = evaluate(task, original, donor, lost, args.failed, saved, answers)
+        result = evaluate(task, original, donor, lost, args.failed, saved, answers, expected_author_sha256=pins)
     except _Invalid as error:
         parser.error(str(error))
     except (ValueError, RecursionError):

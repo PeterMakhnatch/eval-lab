@@ -182,6 +182,19 @@ Keep the prompt files byte for byte. Then run all 6 combinations with the same l
 eval_lab_replay_repair --answers blind.json noted.json swapped.json --verify-prompts blind.txt noted.txt swapped.txt > repair.json
 ```
 
+Saved prompts contain each note but omit the corresponding author code. A different author file can pass the prompt check.
+Record both SHA-256 digests when you capture the author answers. Keep them separate from the replay files.
+Pass those digests in original, donor order to check the exact UTF-8 bytes before grading.
+
+```sh
+eval_lab_replay_repair --expect-author-sha256 "$ORIGINAL_SHA256" "$DONOR_SHA256" \
+  --answers blind.json noted.json swapped.json --verify-prompts blind.txt noted.txt swapped.txt
+```
+
+You can use the same option with each `--prompt` call. A mismatch exits 2 before printing a prompt or grading a repair.
+The replay reports `author_answers_verified` as true only if both supplied digests match, including whitespace.
+Check the receiver answer hashes separately in `input_sha256`. These checks cannot identify who wrote an answer.
+
 Check `direction`. A result of `redirected` requires 4 measured outcomes.
 The original note must give a repair that passes only with the original author.
 The alternate note must give a repair that passes only with the other author.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from io import StringIO
@@ -25,7 +26,7 @@ def _run(argv: list[str], expected: int) -> str:
         except SystemExit as exc:
             code = exc.code
     assert code == expected and bool(err.getvalue()) == (expected == 2)
-    assert "PRIVATE" not in err.getvalue()
+    assert "PRIVATE" not in err.getvalue() and not re.search("[0-9a-fA-F]{64}", err.getvalue())
     assert expected != 2 or not out.getvalue()
     return out.getvalue()
 
@@ -99,6 +100,7 @@ def _round(task: TaskContent, root: Path, args: list[str], raw: dict[str, str], 
     result = json.loads(out)
     assert "PRIVATE" not in out and str(root) not in out and result["direction"] == expected
     assert result["initial_grade_verified"] is False and result["saved_prompts_verified"] is True
+    assert result["author_answers_verified"] is ("--expect-author-sha256" in args)
     assert result["input_sha256"] == {k: sha256(s.encode()).hexdigest() for k, s in raw.items()}
     assert len(result["unknown"]) == scenario.count("?")
     assert len(result["inconsistent_patches"]) == (2 if expected == "inconsistent" else 0)
@@ -117,6 +119,46 @@ def _round(task: TaskContent, root: Path, args: list[str], raw: dict[str, str], 
                 _run(args, 2)
         with patch.object(redirect.grader, "grade", side_effect=OSError("PRIVATE-offline")):
             _run(args, 2)
+
+
+def _pins(task: TaskContent, root: Path, args: list[str], raw: dict[str, str], rng: random.Random) -> None:
+    flag = "--expect-author-sha256"
+    a, b = (sha256(raw[w].encode()).hexdigest() for w in redirect.WRITERS)
+    valid = [flag, a[:32].upper() + a[32:], b.upper()]
+    base = args[:args.index("--answers")]
+    prompt = [*base, "--prompt", "blind"]
+    saved = {m: (root / (m + ".txt")).read_bytes().decode() for m in redirect.MODES}
+    answers = {m: raw[m] for m in redirect.MODES}
+    _round(task, root, args + valid, raw, "BOD", "redirected", rng)
+    with patch.object(redirect.grader, "grade", side_effect=AssertionError):
+        _run(["--demo", *valid], 2)
+        for mode in redirect.MODES:
+            assert _run([*base, "--prompt", mode, *valid], 0) == saved[mode]
+        bad = [[flag, b, a], [flag, a, a.upper()], [flag, b, b], valid * 2, [flag, a],
+               [flag, a[:-1], b], [flag, a, b + "0"], [flag, "PRIVATE" + a[7:], b], [flag, a, "０" * 64]]
+        rng.shuffle(bad)
+        for flags in bad:
+            _run(prompt + flags, 2)
+            _run(args + flags, 2)
+    for writer in redirect.WRITERS:
+        original = raw[writer]
+        changed = original.replace("PRIVATE-author", "PRIVATE-edited")
+        assert json.loads(changed)["note"] == json.loads(original)["note"] and changed != original
+        for content in (changed, original.replace("\r\n", "\n")):
+            files = raw | {writer: content}
+            (root / writer).write_bytes(content.encode())
+            _round(task, root, args, files, "OBN", "other", rng)
+            with patch.object(redirect.grader, "grade", side_effect=AssertionError):
+                _run(prompt + valid, 2)
+                _run(args + valid, 2)
+                try:
+                    redirect.evaluate(task, files["original"], files["donor"], files["lost"], base[5:], saved, answers,
+                                      expected_author_sha256=(a, b))
+                except ValueError as error:
+                    assert flag in str(error) and "PRIVATE" not in str(error) and a not in str(error) and b not in str(error)
+                else:
+                    raise AssertionError("accepted changed author answer bytes")
+        (root / writer).write_bytes(original.encode())
 
 
 def _control(rng: random.Random) -> None:
@@ -185,6 +227,7 @@ def simulate(root: Path) -> None:
                 raw[name] = json.dumps(dict(note=note, files={path: source}), ensure_ascii=False) + "\r\n"
             args = _prompt_files(task, root, raw, rng)
             _faults(args, root, raw, rng)
+            _pins(task, root, args, raw, random.Random(seed))
             cases = [("BOD", "redirected"), ("NDO", "opposite"), ("OBN", "other"), ("D?O", "unknown"),
                      ("BO?", "unknown"), ("?OD", "redirected"), ("?N?", "unknown")]
             rng.shuffle(cases)

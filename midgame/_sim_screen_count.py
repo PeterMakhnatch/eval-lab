@@ -1,13 +1,22 @@
 import json
 import random
+import sys
 import tempfile
 from functools import partial
 from pathlib import Path
 
-from midgame import screen, screen_listing, screen_rows
+from midgame import screen, screen_files, screen_listing, screen_rows, supervisor_verdict
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import FakeServer
-from midgame._sim_screen_files import DIFFER, chosen_tasks, files_of, put, verdict
+from midgame._sim_screen_files import (
+    DIFFER,
+    chosen_tasks,
+    counted_band,
+    files_of,
+    put,
+    says_band,
+    verdict,
+)
 from midgame._sim_screen_ids import DyingServer, EndingServer, run_act
 from midgame._sim_screen_images import refused
 from midgame._sim_screen_sign import BAND_TASKS, EVERY, summary_of, wide_world
@@ -16,6 +25,7 @@ from midgame._sim_screen_world import SIGN, Trial, World, plain_count
 KEY = "count_real_commands"
 RECORD = "/agent/midgame-record.json"
 CHANGED = f"{KEY} is not the value that this screen started with"
+ME = sys.modules[__name__]
 BAD_VALUES = (None, 0, 1, "true", [], {})
 REAL_MAX = 5
 WRONG_COUNT = "row['commands'] == world.count_of(trial)"
@@ -103,11 +113,24 @@ def check_refusals(result: Result) -> None:
             set_key(world, not before)
             refused(result, world, "a_changed_key_is_refused", CHANGED, EVERY)
             result.scenarios += 1
+
+
+def check_stop(result: Result) -> None:
     world = count_world(result, True)
-    code, _ = run_act(world, EndingMixedServer(world))
-    good = code != screen.DONE or bool(rows_in(world))
+    stopped, _ = run_act(world, EndingMixedServer(world))
+    kept = rows_in(world) if world.places.ledger in world.files else []
+    state = json.loads(world.files[world.places.state])
+    first = {trial.name for trial in world.trials() if trial.job == "screen-w01-a1"}
+    good = (
+        stopped is None and kept and first == {row["trial"] for row in kept} and state["jobs"] == []
+    )
     code, told = run_act(world, MixedServer(world))
-    result.require("screen.count", "a_stop_near_the_ledger", good and code == screen.DONE, told)
+    rows, wanted = rows_in(world), {trial.name: world.count_of(trial) for trial in world.trials()}
+    good = good and code == screen.DONE and rows[: len(kept)] == kept and len(rows) == len(wanted)
+    good = good and {row["trial"]: row["commands"] for row in rows} == wanted
+    case = (stopped, len(kept), code, told[-200:])
+    result.require("screen.count", "a_stop_near_the_ledger", bool(good), case)
+    result.scenarios += 1
 
 
 def check_readers(result: Result, home: Path) -> None:
@@ -119,12 +142,17 @@ def check_readers(result: Result, home: Path) -> None:
     good = code == screen.DONE and "commands: only the replies with a command that ran" in printed
     result.require("screen.count", "the_summary_tells_the_count", good, printed[-300:])
     folder = put(home, own)
-    good = chosen_tasks(folder) == ([], "") and verdict(folder)[0] == 0
-    result.require("screen.count", "the_own_ledger_is_read", good, verdict(folder))
+    bands = [counted_band(rows_in(world)) for world in (on, off)]
+    good = chosen_tasks(folder) == ([], "") and says_band(folder, bands[0]) and bands[1] > 0
+    folder = put(home, other)
+    good = good and len(chosen_tasks(folder)[0]) == bands[1] and says_band(folder, bands[1])
+    result.require("screen.count", "the_own_ledger_is_read", good, (bands, verdict(folder)))
     for change, words in (
         ({"ledger": other["ledger"]}, DIFFER),
         ({"ledger": other["ledger"], "state": other["state"]}, CHANGED),
         ({"state": None}, f"shows their {KEY}"),
+        ({"allowlist": other["allowlist"]}, CHANGED),
+        ({"allowlist": json.dumps({"screen_order": on.tasks, "waves_of": 4})}, CHANGED),
     ):
         folder = put(home, own | change)
         band, told = chosen_tasks(folder)
@@ -137,11 +165,20 @@ def check_readers(result: Result, home: Path) -> None:
 def counts_world(result: Result) -> None:
     check_counts(result)
     check_refusals(result)
+    check_stop(result)
+    check_files(result)
+
+
+REAL_COUNT = screen_rows.count_commands
+
+
+def check_files(result: Result) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         check_readers(result, Path(raw).resolve())
 
 
-REAL_COUNT = screen_rows.count_commands
+class LateDyingServer(MixedServer, DyingServer):
+    pass
 
 
 def counts_replies(found: object, record: object, _real: bool) -> int | float | None:
@@ -157,10 +194,14 @@ def count_cases(result: Result) -> None:
         ((screen_rows, "count_commands", counts_replies), WRONG_COUNT),
         ((screen_rows, "count_commands", counts_always_real), WRONG_COUNT),
         ((screen_listing, "changed_count_problem", lambda *_: ""), "a_changed_key_is_refused"),
+        ((screen_files, "changed_count_problem", lambda *_: ""), "another_count_is_refused"),
+        ((ME, "EndingMixedServer", MixedServer), "a_stop_near_the_ledger"),
+        ((ME, "EndingMixedServer", LateDyingServer), "a_stop_near_the_ledger"),
+        ((supervisor_verdict, "main", lambda _: 0), "the_own_ledger_is_read"),
     )
     for bug, wanted in bugs:
         planted, seen = Result(result.seed), set()
-        for check in (check_counts, check_refusals):
+        for check in (check_counts, check_refusals, check_stop, check_files):
             try:
                 with patched(bug):
                     check(planted)

@@ -509,6 +509,11 @@
    "seed": 1,
    "invariant": "real_harbor_runs_of_the_home",
    "found_with": "the review of 2026-12-24: a run with a relative job file was missed, a viewer counted"
+  },
+  {
+   "seed": 1,
+   "invariant": "another_count_is_refused",
+   "found_with": "the review of 2026-12-24: the readers took a ledger after its count key was removed"
   }
  ],
  "statistics": {

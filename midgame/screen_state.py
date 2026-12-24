@@ -24,6 +24,7 @@ class ScreenState:
         self.real, self.strict = False, False
         self.agent: dict | None = None
         self.hours: int | None = None
+        self.design: dict | None = None
         self.rows: list[dict] = []
         self.state: dict = {}
         self.fresh, self.saved = False, False

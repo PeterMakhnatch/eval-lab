@@ -123,7 +123,11 @@ def judge(task: str, rows: list[dict]) -> Verdict:
     return Verdict(task, len(graded), passes, long_runs, middle, label)
 
 
-def next_job(tasks: tuple[str, ...], rows: list[dict]) -> Job | None:
+def band_limits(design: dict | None) -> tuple[int, int]:
+    return (design["tasks"], design["tasks"]) if design else (IN_BAND_ENOUGH, IN_BAND_GO)
+
+
+def next_job(tasks: tuple[str, ...], rows: list[dict], enough: int = IN_BAND_ENOUGH) -> Job | None:
     in_band = 0
     for start in range(0, len(tasks), WAVE_SIZE):
         wave, group = start // WAVE_SIZE + 1, tasks[start : start + WAVE_SIZE]
@@ -131,8 +135,8 @@ def next_job(tasks: tuple[str, ...], rows: list[dict]) -> Job | None:
         fresh = [verdict.label == "not run" for verdict in verdicts]
         if any(fresh):
             assert all(fresh), f"wave {wave} is only partly in the ledger"
-            enough = in_band >= IN_BAND_ENOUGH
-            return None if enough else Job(f"screen-w{wave:02d}-a1", wave, 1, group, RUNS_PER_TASK)
+            name = f"screen-w{wave:02d}-a1"
+            return None if in_band >= enough else Job(name, wave, 1, group, RUNS_PER_TASK)
         missing = {
             verdict.task: RUNS_PER_TASK - verdict.graded
             for verdict in verdicts

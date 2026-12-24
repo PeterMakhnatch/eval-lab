@@ -38,7 +38,7 @@ from midgame.points import (
     write_state,
     write_whole,
 )
-from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, in_band, next_job
+from midgame.runs import IN_BAND_ENOUGH, IN_BAND_GO, band_limits, in_band, next_job
 from midgame.screen_files import read_screen_files
 from midgame.settings import RECORD_KEY
 
@@ -57,20 +57,21 @@ GATES = ("final_state", "stored_state", "tokens")
 
 def choose_tasks(desk: Desk, ledger: Path, without: tuple[str, ...]) -> dict:
     order, rows = read_screen_files(desk.experiment / "allowlist.json", ledger)
-    if next_job(order, rows) is not None:
+    settings, design = desk.settings, desk.design
+    enough, least = band_limits(design)
+    if next_job(order, rows, enough) is not None:
         raise ValueError("the screen is not finished")
     if not set(without) <= set(order):
         raise ValueError("a task that leaves is not in the allowlist")
     band = in_band(order, rows)
-    size = IN_BAND_ENOUGH if len(band) >= IN_BAND_ENOUGH else IN_BAND_GO
+    size = enough if len(band) >= enough else least
     left = [task for task in band if task not in without]
-    tasks = left[:size] if len(band) >= IN_BAND_GO else []
-    settings = desk.settings
+    tasks = left[:size] if len(band) >= least else []
     chosen = {
         "in_band": band,
         "without": list(without),
         "design_tasks": size,
-        "moments_per_task": MOMENTS[size],
+        "moments_per_task": design["moments"] if design else MOMENTS[size],
         "tasks": tasks,
     }
     return chosen | ({RECORD_KEY: settings} if settings else {})
@@ -449,11 +450,11 @@ def check_design(desk: Desk, table: dict, fewer: bool) -> None:
 
 def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
     assert batch in ("a", "b")
-    agents = desk.agents("keep", "fresh")
+    agents, runs = desk.agents("keep", "fresh"), (desk.design or {}).get("runs", RUNS)
     if batch == "b":
         first = json.loads(desk.job("a").read_text(encoding="utf-8"))
-        assert first["agents"] == agents and first["n_samples"] == RUNS
-        return new_job(desk, "b", [Path(task["path"]) for task in first["tasks"]], agents, RUNS)
+        assert first["agents"] == agents and first["n_samples"] == runs
+        return new_job(desk, "b", [Path(task["path"]) for task in first["tasks"]], agents, runs)
     table, staying = desk.read("gates"), {}
     saved = saved_state_mb(desk)
     if saved is not None:
@@ -469,7 +470,7 @@ def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
         staying[task] = drawn
     if not staying:
         raise ValueError("no task is left")
-    return new_job(desk, "a", batch_states(desk, staying), agents, RUNS)
+    return new_job(desk, "a", batch_states(desk, staying), agents, runs)
 
 
 def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:

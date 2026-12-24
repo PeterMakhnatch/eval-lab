@@ -75,6 +75,10 @@ class SettingsTest(Test):
             server.lock_file.close()
         return code, " | ".join(world.output[said:])
 
+    def first_task(self) -> str:
+        path = self.lab.home / "supervisor-test" / "tasks.json"
+        return json.loads(path.read_text())["tasks"][0] if path.exists() else self.lab.band[0]
+
     def refused(self, given: dict[str, Any], words: str, invariant: str) -> None:
         self.give(given)
         before, sizes = self.files(), self.world.places.sizes
@@ -87,7 +91,7 @@ class SettingsTest(Test):
             ("gates", "--sizes", sizes),
             ("batch", "b"),
             ("again", "a"),
-            ("pool", self.lab.band[0]),
+            ("pool", self.first_task()),
         ):
             with patched(*changes(self.world)):
                 code, _, told = self.lab.run(*command)

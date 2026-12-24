@@ -4,7 +4,7 @@ from typing import Any
 
 from midgame.export import refuse_private
 from midgame.runs import dig, parse
-from midgame.screen_sign import AGENT_KEY, sign_problem
+from midgame.screen_sign import AGENT_KEY, DESIGN_KEY, design_problem, sign_problem
 
 BATCH_SIGN_KEY = "batch_start_sign"
 AGENT_OPTIONS = ("strip_tags", "first_request_check")
@@ -24,6 +24,8 @@ def settings_problem(listing: Any) -> str:
     if not isinstance(listing, dict):
         return ""
     problem = agent_problem(listing[AGENT_KEY]) if AGENT_KEY in listing else ""
+    if not problem and DESIGN_KEY in listing:
+        problem = design_problem(listing[DESIGN_KEY], listing.get("screen_order"))
     if problem or BATCH_SIGN_KEY not in listing:
         return problem
     problem = sign_problem(listing[BATCH_SIGN_KEY], BATCH_SIGN_KEY)
@@ -42,7 +44,7 @@ def settings_of(listing: Any) -> Settings:
         raise ValueError(f"the allow-list: {problem}")
     if not isinstance(listing, dict):
         return {}
-    return {key: listing[key] for key in (BATCH_SIGN_KEY, AGENT_KEY) if key in listing}
+    return {key: listing[key] for key in (BATCH_SIGN_KEY, AGENT_KEY, DESIGN_KEY) if key in listing}
 
 
 def set_agent(agent: dict, options: dict | None) -> dict:

@@ -4,17 +4,29 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
-from midgame.runs import ROW_KEYS, TASKS_MAX, WAVE_SIZE, Job, dig, moment, next_job, parse
+from midgame.runs import (
+    ROW_KEYS,
+    TASKS_MAX,
+    WAVE_SIZE,
+    Job,
+    band_limits,
+    dig,
+    moment,
+    next_job,
+    parse,
+)
 from midgame.screen_images import MAP_KEYS, ImageMap, empty_state, map_problem, state_problem
 from midgame.screen_rows import table
 from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import (
     AGENT_KEY,
     COUNT_KEY,
+    DESIGN_KEY,
     HOURS_KEY,
     SIGN_KEY,
     changed_agent_problem,
     changed_count_problem,
+    changed_design_problem,
     changed_hours_problem,
     changed_sign_problem,
     count_problem,
@@ -32,7 +44,7 @@ UNREADABLE = "an unreadable text"
 DIFFERENCE = "the ledger and the state file do not agree"
 AGAIN = "Run the command again if a screen runs now"
 PAIR_READS = 4
-KEYS = (SIGN_KEY, COUNT_KEY, AGENT_KEY, HOURS_KEY)
+KEYS = (SIGN_KEY, COUNT_KEY, AGENT_KEY, HOURS_KEY, DESIGN_KEY)
 DIGEST_KEY, PENDING_KEY = "ledger_sha256", "pending_rows"
 
 
@@ -51,10 +63,12 @@ class Listing:
     real: bool = False
     agent: dict | None = None
     hours: int | None = None
+    design: dict | None = None
 
     @property
     def is_strict(self) -> bool:
-        return self.sign is not None or self.real or self.agent is not None
+        given = (self.sign, self.agent, self.design)
+        return self.real or any(value is not None for value in given)
 
     @property
     def is_plain(self) -> bool:
@@ -62,12 +76,15 @@ class Listing:
 
     @property
     def empty(self) -> dict[str, Any]:
-        return empty_state(self.tasks, self.named, self.sign, self.real, self.agent, self.hours)
+        return empty_state(
+            self.tasks, self.named, self.sign, self.real, self.agent, self.hours, self.design
+        )
 
     def state_problem(self, state: Any) -> str:
         problem = changed_sign_problem(state, self.sign) or changed_count_problem(state, self.real)
         problem = problem or changed_agent_problem(state, self.agent)
         problem = problem or changed_hours_problem(state, self.hours)
+        problem = problem or changed_design_problem(state, self.design)
         return problem or state_problem(state, self.named)
 
 
@@ -97,7 +114,15 @@ def read_listing(server: Server, places: Places) -> Listing:
         raise Halt(SETUP, f"{places.allowlist}: {problem}")
     named, sign = listing.get("base_images"), listing.get(SIGN_KEY)
     agent, hours = listing.get(AGENT_KEY), listing.get(HOURS_KEY)
-    return Listing(tuple(tasks), named, sign, listing.get(COUNT_KEY, False), agent, hours)
+    return Listing(
+        tuple(tasks),
+        named,
+        sign,
+        listing.get(COUNT_KEY, False),
+        agent,
+        hours,
+        listing.get(DESIGN_KEY),
+    )
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
@@ -196,18 +221,22 @@ def digest_problem(state: dict, rows: list[dict]) -> str:
     return ""
 
 
-def scheduled_job(tasks: tuple[str, ...], rows: list[dict], failed_starts: dict) -> Job | None:
-    job = next_job(tasks, rows)
+def scheduled_job(
+    tasks: tuple[str, ...], rows: list[dict], failed_starts: dict, design: dict | None = None
+) -> Job | None:
+    job = next_job(tasks, rows, band_limits(design)[0])
     failed = failed_starts.get(job.name, 0) if job else 0
     return replace(job, name=f"{job.name}-s{failed + 1}") if job and failed else job
 
 
-def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> str:
+def schedule_problem(
+    state: dict, tasks: tuple[str, ...], rows: list[dict], design: dict | None = None
+) -> str:
     current, finished = state["current"], {job["name"] for job in state["jobs"]}
     if current is None:
         return ""
     before = [row for row in rows if row["job"] in finished]
-    job = scheduled_job(tasks, before, state["failed_starts"])
+    job = scheduled_job(tasks, before, state["failed_starts"], design)
     wanted = {} if job is None else {**asdict(job), "tasks": list(job.tasks)}
     wrong = [key for key, value in wanted.items() if current[key] != value]
     if wanted and not wrong:
@@ -219,9 +248,7 @@ def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> s
 
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
     signed, empty = listing.is_strict, listing.empty
-    bound = {SIGN_KEY, COUNT_KEY, AGENT_KEY, HOURS_KEY} | (
-        set() if listing.named is None else MAP_KEYS
-    )
+    bound = {*KEYS} | (set() if listing.named is None else MAP_KEYS)
     if (
         not isinstance(state, dict)
         or (set(state) ^ set(empty)) - bound
@@ -240,7 +267,9 @@ def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) 
     if not finished <= listed or not listed <= finished | {dig(state["current"], "name")}:
         raise Halt(SETUP, f"{DIFFERENCE}. {AGAIN}" if signed else DIFFERENCE)
     problem = digest_problem(state, rows) if signed else ""
-    problem = problem or (schedule_problem(state, listing.tasks, rows) if signed else "")
+    problem = problem or (
+        schedule_problem(state, listing.tasks, rows, listing.design) if signed else ""
+    )
     if problem:
         raise Halt(SETUP, problem)
 
@@ -274,7 +303,8 @@ def signed_pair(
 
 
 def orphan_problem(places: Places, listing: Listing, rows: list[dict]) -> str:
-    key = COUNT_KEY if listing.real else AGENT_KEY
+    key = AGENT_KEY if listing.agent is not None else DESIGN_KEY
+    key = COUNT_KEY if listing.real else key
     key = key if listing.sign is None else SIGN_KEY
     text = f"{places.ledger} has rows, but no {places.state} shows their {key}"
     return f"{DIFFERENCE}: {text}. {AGAIN}" if rows else ""
@@ -303,4 +333,14 @@ def summary(server: Server, places: Places) -> None:
         if problem:
             raise Halt(SETUP, problem)
         rows = read_ledger(server, places, listing.tasks)
-    print(table(listing.tasks, rows, listing.sign, listing.real, listing.agent, listing.hours))
+    print(
+        table(
+            listing.tasks,
+            rows,
+            listing.sign,
+            listing.real,
+            listing.agent,
+            listing.hours,
+            listing.design,
+        )
+    )

@@ -59,7 +59,7 @@ class Harbor:
         self.short: set[str] = set()
         self.quota: float | None = None
         self.quota_reset = 0
-        self.runs = 0
+        self.runs, self.enough = 0, 8
         self.sign: str | None = None
         self.first_check = False
         self.sign_rng = random.Random(f"midgame-batch-sign/{result.seed}")
@@ -112,7 +112,7 @@ class Harbor:
             passes, long_runs = inside if task in chosen else self.rng.choice(cases)
             plans[task] = [(run < passes, run < long_runs) for run in range(RUNS_PER_TASK)]
         for _ in range(4 * len(self.tasks)):
-            job = next_job(tuple(self.tasks), rows)
+            job = next_job(tuple(self.tasks), rows, self.enough)
             if job is None:
                 break
             for task in job.tasks:

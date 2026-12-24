@@ -65,8 +65,8 @@ def decide(
         main_gain(moments, opus),
         rule_gap(moments, opus, rules),
         clear_wins(moments, design),
-        total_cost([*screen[1], *runs], design.tasks),
-        screen_result(*screen),
+        total_cost([*screen[1], *runs], design.plan),
+        screen_result(*screen, design.given),
     ]
 
 
@@ -87,10 +87,10 @@ def read_exports(data: Path) -> dict[str, list[dict]]:
     return tables
 
 
-def show_end(criteria: list[Criterion]) -> None:
+def show_end(criteria: list[Criterion], design: Design) -> None:
     for item in criteria:
         print(f"criterion {item.number}: {item.state}: {item.text}")
-    print(final_line(criteria))
+    print(final_line(criteria, design))
 
 
 def report(args: argparse.Namespace) -> None:
@@ -108,7 +108,7 @@ def report(args: argparse.Namespace) -> None:
         absent = [f"export-{kind}.jsonl" for kind in KINDS if kind not in exports]
         check_rows([*screen[1], *paid, *more])
         print(f"no test task is left; exports that do not exist: {', '.join(absent) or 'none'}")
-        show_end(decide(chosen, [], {}, {}, screen, [*paid, *more]))
+        show_end(decide(chosen, [], {}, {}, screen, [*paid, *more]), chosen)
         return
     if len(exports) != len(KINDS):
         raise ValueError(f"not each export exists, only {', '.join(exports) or 'none'}")
@@ -124,7 +124,7 @@ def report(args: argparse.Namespace) -> None:
     print(f"validity gates: {len({m.task for m in moments})} tasks stay, {len(moments)} moments")
     show_unmeasured(moments, supervisors)
     show_table(moments, supervisors, rules)
-    show_end(decide(design, moments, supervisors, rules, screen, runs))
+    show_end(decide(design, moments, supervisors, rules, screen, runs), design)
 
 
 def main(argv: list[str]) -> int:

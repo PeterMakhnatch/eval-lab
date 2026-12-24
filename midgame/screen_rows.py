@@ -7,11 +7,11 @@ from zoneinfo import ZoneInfo
 
 from midgame.export import VERIFIER_LOGS
 from midgame.runs import (
-    IN_BAND_GO,
     LONG_COMMANDS,
     NOT_STARTED,
     ROW_KEYS,
     Job,
+    band_limits,
     dig,
     has_disk_sign,
     judge,
@@ -184,7 +184,9 @@ def table(
     real: bool = False,
     agent: dict | None = None,
     hours: int | None = None,
+    design: dict | None = None,
 ) -> str:
+    enough, least = band_limits(design)
     verdicts = [judge(task, rows) for task in tasks]
     lines = [f"{'task':32} graded passes median_commands runs_with_{LONG_COMMANDS}+ verdict"]
     for item in verdicts:
@@ -206,9 +208,11 @@ def table(
         lines.append(f"agent settings: {json.dumps(agent)}")
     if hours is not None:
         lines.append(f"job time limit: {hours} hours")
-    if next_job(tasks, rows) is None:
+    if design is not None:
+        lines.append(f"design of the test: {json.dumps(design)}")
+    if next_job(tasks, rows, enough) is None:
         lines.append(
-            f"FINAL VERDICT: {'go' if in_band >= IN_BAND_GO else 'stop'} ({in_band} tasks in band)"
+            f"FINAL VERDICT: {'go' if in_band >= least else 'stop'} ({in_band} tasks in band)"
         )
     else:
         lines.append(f"NOT FINAL: {in_band} tasks in band until now")

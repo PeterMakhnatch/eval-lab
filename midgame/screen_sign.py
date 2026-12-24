@@ -27,6 +27,14 @@ HOURS_HELP = (
     f" screen that runs longer is stopped. Without the key the limit is {HOURS_FROZEN} hours. Another"
     " value is refused after the start."
 )
+DESIGN_KEY = "test_design"
+DESIGN_BOUNDS = {"tasks": (5, 40), "moments": (1, 8), "runs": (6, 16)}
+BATCH_RUNS_MAX = 5000
+DESIGN_HELP = (
+    f"The allow-list key {DESIGN_KEY} is optional: tasks, moments for each task and runs for each move"
+    " of the test. The screen then ends when it has that number of tasks in band. Another value is"
+    " refused after the start."
+)
 COUNT_HELP = (
     f"The allow-list key {COUNT_KEY} is optional, true or false: with true, the commands of a run are"
     " its replies with a command that ran, a reply without a command does not count, and a run"
@@ -65,8 +73,38 @@ def changed_sign_problem(state: Any, sign: str | None) -> str:
 
 def is_strict(listing: Any) -> bool:
     return isinstance(listing, dict) and (
-        SIGN_KEY in listing or AGENT_KEY in listing or listing.get(COUNT_KEY, False) is not False
+        any(key in listing for key in (SIGN_KEY, AGENT_KEY, DESIGN_KEY))
+        or listing.get(COUNT_KEY, False) is not False
     )
+
+
+def design_problem(design: Any, order: Any) -> str:
+    text = f"{DESIGN_KEY} is not usable"
+    wanted = " and ".join(f"{key} {low} to {most}" for key, (low, most) in DESIGN_BOUNDS.items())
+    if not isinstance(design, dict) or set(design) != set(DESIGN_BOUNDS):
+        return f"{text}: it needs {wanted}"
+    if not all(
+        type(design[key]) is int and low <= design[key] <= most
+        for key, (low, most) in DESIGN_BOUNDS.items()
+    ):
+        return f"{text}: it needs {wanted}"
+    runs = design["tasks"] * 2 * (design["moments"] + 1) * design["runs"]
+    if runs > BATCH_RUNS_MAX:
+        return f"{text}: a batch has {runs} runs, the limit is {BATCH_RUNS_MAX}"
+    if isinstance(order, list) and design["tasks"] > len(order):
+        return f"{text}: the list has only {len(order)} tasks"
+    return ""
+
+
+def changed_design_problem(state: Any, design: dict | None) -> str:
+    return changed_value_problem(state, DESIGN_KEY, design)
+
+
+def changed_value_problem(state: Any, key: str, value: Any) -> str:
+    if not isinstance(state, dict):
+        return "" if value is None else "the state file is not readable"
+    same = state.get(key) == value and (key in state) == (value is not None)
+    return "" if same else f"{key} is not the value that this screen started with"
 
 
 def hours_problem(listing: dict) -> str:
@@ -77,17 +115,11 @@ def hours_problem(listing: dict) -> str:
 
 
 def changed_hours_problem(state: Any, hours: int | None) -> str:
-    if not isinstance(state, dict):
-        return "" if hours is None else "the state file is not readable"
-    same = state.get(HOURS_KEY) == hours and (HOURS_KEY in state) == (hours is not None)
-    return "" if same else f"{HOURS_KEY} is not the value that this screen started with"
+    return changed_value_problem(state, HOURS_KEY, hours)
 
 
 def changed_agent_problem(state: Any, agent: dict | None) -> str:
-    if not isinstance(state, dict):
-        return "" if agent is None else "the state file is not readable"
-    same = state.get(AGENT_KEY) == agent and (AGENT_KEY in state) == (agent is not None)
-    return "" if same else f"{AGENT_KEY} is not the value that this screen started with"
+    return changed_value_problem(state, AGENT_KEY, agent)
 
 
 def count_problem(listing: dict) -> str:

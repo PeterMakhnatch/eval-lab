@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from midgame.runs import check_rows
+from midgame.runs import check_rows, dig
+from midgame.screen_sign import DESIGN_KEY
+from midgame.settings import RECORD_KEY
 from midgame.verdict import MOVES, Counts, count, read_rows
 
 GRADED_MIN = 6
@@ -32,10 +34,15 @@ class Design:
     tasks: int
     leaves: dict[str, str]
     names: dict[str, str]
+    given: dict | None = None
+
+    @property
+    def plan(self) -> int | None:
+        return self.tasks if self.given is None else None
 
     @property
     def moments(self) -> int:
-        return self.tasks * DESIGNS[self.tasks]
+        return self.tasks * (self.given["moments"] if self.given else DESIGNS[self.tasks])
 
 
 def read_design(data: Path) -> Design:
@@ -49,8 +56,9 @@ def read_design(data: Path) -> Design:
             leaves[task] = table[task]["leaves"]
             continue
         names |= {moment["state"]: task for moment in drawn["moments"]}
-    assert chosen["design_tasks"] in DESIGNS
-    return Design(chosen["design_tasks"], leaves, names)
+    size, given = chosen["design_tasks"], dig(chosen, RECORD_KEY, DESIGN_KEY)
+    assert size in DESIGNS if given is None else size == given["tasks"]
+    return Design(size, leaves, names, given)
 
 
 def read_export(path: Path) -> list[dict]:

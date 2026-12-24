@@ -23,7 +23,7 @@ from midgame.runner_jobs import (
     read_state,
     time_limit,
 )
-from midgame.runs import moment, next_job, read_screen
+from midgame.runs import band_limits, moment, next_job, read_screen
 from midgame.screen import BUSY, DONE, GUARD_WAIT_SEC, SERVER, SETUP
 from midgame.screen_rows import read_quota
 from midgame.screen_server import Server, ServerError
@@ -119,7 +119,7 @@ class Runner(Jobs):
             return None
         listed = (self.experiment / "allowlist.json").read_text(encoding="utf-8")
         order, rows = read_screen(listed, self.server.read(ledger) or "")
-        if next_job(order, rows) is not None:
+        if next_job(order, rows, band_limits(self.desk.design)[0]) is not None:
             raise Stop(NOT_FINAL, f"the screen is not final: {ledger}")
         chosen = driver.choose_tasks(desk, Path(ledger), ())
         if not chosen["tasks"]:

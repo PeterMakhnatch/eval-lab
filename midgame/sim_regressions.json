@@ -539,6 +539,11 @@
    "seed": 1,
    "invariant": "the_first_request_is_saved",
    "found_with": "the fourth job: a moment kept the doubled total of a stopped reply"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_screen_ends_with_its_tasks",
+   "found_with": "the fourth job: the screen ended at 8 tasks in band for a test of another size"
   }
  ],
  "statistics": {

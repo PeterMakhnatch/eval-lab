@@ -55,7 +55,14 @@ from midgame.screen_rows import (
     table,
 )
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import AGENT_HELP, COUNT_HELP, HOURS_FROZEN, HOURS_HELP, SIGN_HELP
+from midgame.screen_sign import (
+    AGENT_HELP,
+    COUNT_HELP,
+    DESIGN_HELP,
+    HOURS_FROZEN,
+    HOURS_HELP,
+    SIGN_HELP,
+)
 from midgame.screen_state import ScreenState
 
 GUARD_TRIES, GUARD_WAIT_SEC = 30, 60
@@ -73,6 +80,7 @@ class Screen(ScreenState):
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.real, self.strict, empty = listing.real, listing.is_strict, listing.empty
         self.agent, self.hours = listing.agent, listing.hours
+        self.design = listing.design
         if self.strict:
             state, self.rows = settled_pair(self.server, self.places, listing)
             self.state, self.saved = empty if state is None else state, state is not None
@@ -212,7 +220,7 @@ class Screen(ScreenState):
             raise Halt(SETUP, f"{job.name} not started: {'; '.join(problems)}")
 
     def next_start(self) -> Job | None:
-        return scheduled_job(self.tasks, self.rows, self.state["failed_starts"])
+        return scheduled_job(self.tasks, self.rows, self.state["failed_starts"], self.design)
 
     def prepare(self, job: Job) -> None:
         assert self.state["current"] is None
@@ -422,7 +430,9 @@ class Screen(ScreenState):
         self.tell_blind(rows_quota(self.rows, self.quota_since).blind)
         self.server.say(
             "the screen is complete\n"
-            + table(self.tasks, self.rows, self.sign, self.real, self.agent, self.hours)
+            + table(
+                self.tasks, self.rows, self.sign, self.real, self.agent, self.hours, self.design
+            )
         )
         return DONE
 
@@ -493,7 +503,7 @@ def act(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m midgame.screen",
-        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP} {AGENT_HELP} {HOURS_HELP}",
+        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP} {AGENT_HELP} {HOURS_HELP} {DESIGN_HELP}",
         allow_abbrev=False,
     )
     parser.add_argument("command", nargs="?", choices=("run", "summary"))

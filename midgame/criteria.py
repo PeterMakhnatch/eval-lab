@@ -14,7 +14,7 @@ from midgame.bounds import (
     score_span,
 )
 from midgame.moments import Design, Moment
-from midgame.runs import IN_BAND_GO, in_band, next_job
+from midgame.runs import band_limits, in_band, next_job
 from midgame.verdict import MOVES
 
 GAIN_MIN = Fraction(5, 100)
@@ -103,7 +103,7 @@ def wins(moment: Moment, move: str, best: dict[str, list[str]]) -> tuple[bool, b
 
 
 def clear_wins(moments: list[Moment], design: Design) -> Criterion:
-    limit, missing = WINS_MIN[design.tasks], design.moments - len(moments)
+    limit, missing = WINS_MIN.get(design.plan or 0), design.moments - len(moments)
     assert missing >= 0, "there are more moments than the plan has"
     sure, open_ones = [], []
     for task in sorted({moment.task for moment in moments}):
@@ -121,6 +121,8 @@ def clear_wins(moments: list[Moment], design: Design) -> Criterion:
         f" batches (limit {limit}): {', '.join(sure) or 'none'}; open because of unmeasured"
         f" cells: {', '.join(open_ones) or 'none'}; moments of tasks that left: {missing}"
     )
+    if limit is None:
+        return Criterion(3, UNMEASURED, text)
     return Criterion(3, state_of(most < limit, len(sure) >= limit), text)
 
 
@@ -136,13 +138,16 @@ def price(row: dict) -> int | None:
     )
 
 
-def total_cost(rows: list[dict], design_tasks: int) -> Criterion:
+def total_cost(rows: list[dict], plan: int | None) -> Criterion:
     prices = [price(row) for row in rows]
     known = [value for value in prices if value is not None]
-    unknown, spent, limit = len(prices) - len(known), sum(known), COST_MAX[design_tasks]
+    unknown, spent, limit = len(prices) - len(known), sum(known), COST_MAX.get(plan or 0)
     if unknown and not any(known):
         text = f"{unknown} of {len(rows)} runs have no token count and no run has a price"
         return Criterion(4, UNMEASURED, f"{text}: no estimate is possible")
+    if limit is None:
+        text = f"{spent / UNITS:.2f} USD-equivalent for {len(rows)} runs (limit None)"
+        return Criterion(4, UNMEASURED, f"{text}; {unknown} runs have no token count")
     text = (
         f"{spent / UNITS:.2f} USD-equivalent for {len(rows)} runs (limit {limit // UNITS});"
         f" {unknown} runs have no token count"
@@ -157,15 +162,18 @@ def total_cost(rows: list[dict], design_tasks: int) -> Criterion:
     return Criterion(4, state_of(spent > limit, good), text)
 
 
-def screen_result(tasks: tuple[str, ...], rows: list[dict]) -> Criterion:
-    band, ended = in_band(tasks, rows), next_job(tasks, rows) is None
-    state = NOT_MET if len(band) >= IN_BAND_GO else MET if ended else UNMEASURED
+def screen_result(tasks: tuple[str, ...], rows: list[dict], given: dict | None = None) -> Criterion:
+    enough, least = band_limits(given)
+    band, ended = in_band(tasks, rows), next_job(tasks, rows, enough) is None
+    state = NOT_MET if len(band) >= least else MET if ended else UNMEASURED
     end = "ended" if ended else "is not finished"
-    return Criterion(5, state, f"{len(band)} tasks in band (limit {IN_BAND_GO}), the screen {end}")
+    return Criterion(5, state, f"{len(band)} tasks in band (limit {least}), the screen {end}")
 
 
-def final_line(criteria: list[Criterion]) -> str:
+def final_line(criteria: list[Criterion], design: Design | None = None) -> str:
     assert [item.number for item in criteria] == [1, 2, 3, 4, 5]
+    if design is not None and design.plan is None:
+        return f"VERDICT: none, the frozen plan has no limits for the design {design.given}"
     named = {
         state: ", ".join(str(item.number) for item in criteria if item.state == state)
         for state in (MET, UNMEASURED)

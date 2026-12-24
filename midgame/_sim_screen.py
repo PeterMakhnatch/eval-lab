@@ -294,7 +294,7 @@ def check_launch(world: World, job: str, config: dict, server: FakeServer) -> No
         world.sure(config["n_samples"] == 8 - graded[task], "wrong number of runs")
     if job.split("-")[2] == "a1":
         in_band = sum((label == "in band" for label, _ in truth.values()))
-        world.sure(in_band < 8, "the screen goes on after 8 tasks in band")
+        world.sure(in_band < world.enough, "the screen goes on after 8 tasks in band")
 
 
 def check_remove(world: World, name: str) -> None:
@@ -396,9 +396,9 @@ def check_end(world: World, printed: str) -> None:
         "'retry' not in labels and all(('not run' not in wave for wave in ran))",
     )
     world.sure(waves[: len(ran)] == ran, "waves[:len(ran)] == ran")
-    world.sure(len(ran) == len(waves) or in_band >= 8, "the screen ended early")
+    world.sure(len(ran) == len(waves) or in_band >= world.enough, "the screen ended early")
     world.sure(
-        sum(label == "in band" for wave in ran[:-1] for label in wave) < 8,
+        sum(label == "in band" for wave in ran[:-1] for label in wave) < world.enough,
         "the screen ended late",
     )
     notes = {

@@ -87,8 +87,12 @@ Picture = dict[str, str]
 
 
 class Test:
+    task_count, enough = 12, 8
+    band_wanted: int | None = None
+
     def __init__(self, result: Result, root: Path, name: str, faults: float, kills: float = 0.0):
-        self.name, self.lab = name, Harbor(result, root, 12)
+        self.name, self.lab = name, Harbor(result, root, self.task_count)
+        self.lab.enough = self.enough
         self.lab.fault_rate = faults
         self.rng = random.Random(f"midgame-runner/{name}/{result.seed}")
         self.world = RunWorld(self.lab, name, self.rng)
@@ -103,6 +107,7 @@ class Test:
     def prepare(self) -> None:
         lab, hour = self.lab, timedelta(hours=1)
         band = {"says_stop": 4, "fewer": 5, "late_fewer": 5, "fewer_twice": 5}.get(self.name, 6)
+        band = self.band_wanted or band
         for _ in range(SCREENS_MAX):
             self.whole = lab.screen(band).read_text()
             if len(lab.band) == band:

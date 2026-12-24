@@ -1,3 +1,4 @@
+import math
 import random
 from collections import Counter
 from fractions import Fraction
@@ -8,14 +9,15 @@ from midgame.moments import Moment
 from midgame.verdict import DRAWS, MOVES, limits
 
 SEED = "midgame-supervisor-test-1/interval"
-UNIT = 720_720
+CELL_RUNS_MAX = 32
+UNIT = math.lcm(*range(1, CELL_RUNS_MAX + 1))
 PAIRS = [(move, other) for move in MOVES for other in MOVES if move != other]
 Sums = tuple[int, ...]
 
 
 def whole(value: Fraction) -> int:
     scaled = value * UNIT
-    assert scaled.denominator == 1, "a cell has at most 16 runs"
+    assert scaled.denominator == 1, f"a cell has at most {CELL_RUNS_MAX} runs"
     return int(scaled)
 
 

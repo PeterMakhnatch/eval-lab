@@ -160,7 +160,7 @@ class World:
         has_sign = self.sign_rng.random() < 0.5 if signed is None else signed
         self.sign = self.sign_rng.choice(SIGNS) if has_sign else None
         self.agent: dict[str, bool] = {}
-        self.hours = 3
+        self.hours, self.enough = 3, 8
         self.silent_share: float | None = None
         self.make_tasks(random.Random(f"{seed}/images"), mapped)
         self.make_strangers()

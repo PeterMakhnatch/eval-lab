@@ -7,7 +7,7 @@ from pathlib import Path
 from midgame import freeze
 from midgame.export import AS_IT_IS, Run, job_ended, job_runs, scan
 from midgame.points import move_agents, write_job, write_whole
-from midgame.screen_sign import AGENT_KEY
+from midgame.screen_sign import AGENT_KEY, DESIGN_KEY
 from midgame.settings import BATCH_SIGN_KEY, Settings, check_agents, set_agent, test_settings
 
 SEED = "midgame-supervisor-test-1"
@@ -55,6 +55,10 @@ class Desk:
     def agents(self, *moves: str) -> list[dict]:
         options = self.settings.get(AGENT_KEY)
         return [set_agent(agent, options) for agent in move_agents(MODEL, STEPS_MAX, moves)]
+
+    @property
+    def design(self) -> dict | None:
+        return self.settings.get(DESIGN_KEY)
 
     @property
     def states(self) -> Path:

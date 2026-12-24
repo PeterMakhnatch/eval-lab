@@ -12,6 +12,7 @@ from midgame._sim_screen_sign import BAND_TASKS, wide_world
 from midgame._sim_screen_world import World
 from midgame.desk import Desk
 from midgame.runs import in_band, read_screen
+from midgame.screen_files import read_screen_files
 
 DIFFER = "the ledger and the state file do not agree"
 Files = dict[str, str | None]
@@ -43,15 +44,31 @@ def chosen_tasks(folder: Path) -> tuple[list[str], str]:
     return chosen["in_band"], ""
 
 
-def verdict_text(folder: Path) -> str:
+def counted_band(rows: list[dict]) -> int:
+    count = 0
+    for task in {row["task"] for row in rows}:
+        mine = [row for row in rows if row["task"] == task and row["graded"]]
+        passed = [row["reward"] for row in mine].count(1.0)
+        count += len(mine) == 8 and 2 <= passed <= 6 and sum(r["commands"] > 5 for r in mine) > 3
+    return count
+
+
+def verdict(folder: Path) -> tuple[int, str]:
     home, told = folder.parent, io.StringIO()
-    words = [str(home / "no-data"), "--allowlist", str(folder / "allowlist.json")]
+    data = home / "supervisor-test"
+    data.mkdir(exist_ok=True)
+    (data / "tasks.json").write_text(json.dumps({"tasks": [], "design_tasks": 5}))
+    words = [str(data), "--allowlist", str(folder / "allowlist.json")]
     words += ["--ledger", str(folder / "ledger.jsonl")]
     words += ["--supervisors", str(home), "--states", str(home)]
     with contextlib.redirect_stderr(told), contextlib.redirect_stdout(told):
         code = supervisor_verdict.main(words)
-    assert code == 1
-    return told.getvalue()
+    return code, told.getvalue()
+
+
+def says_band(folder: Path, count: int) -> bool:
+    code, told = verdict(folder)
+    return code == 0 and f": {count} tasks in band (limit 5), the screen ended\n" in told
 
 
 def check_files(result: Result, home: Path) -> None:
@@ -69,27 +86,32 @@ def check_files(result: Result, home: Path) -> None:
         ({"state": None}, DIFFER),
         ({"state": "{"}, "is not readable"),
         ({"ledger": text + "[" * 25_000}, "has a line that this tool did not write"),
-        ({"ledger": None}, "FileNotFoundError"),
+        ({"ledger": None}, "screen/ledger.jsonl does not exist"),
     )
     folder = put(home, own)
-    good = chosen_tasks(folder) == ([], "") and "ValueError" not in verdict_text(folder)
-    result.require("screen.files", "the_own_ledger_is_read", good, verdict_text(folder))
+    none = counted_band([json.loads(line) for line in text.splitlines()])
+    good = chosen_tasks(folder) == ([], "") and none == 0 and says_band(folder, none)
+    result.require("screen.files", "the_own_ledger_is_read", good, verdict(folder))
     for change, words in cases:
         folder = put(home, own | change)
         band, told = chosen_tasks(folder)
         case = (words, band, told[:300])
         result.require("screen.files", "the_driver_refuses", words in told and not band, case)
-        told = verdict_text(folder)
-        result.require("screen.files", "the_verdict_refuses", words in told, (words, told[:300]))
+        code, told = verdict(folder)
+        good = code == 1 and words in told
+        result.require("screen.files", "the_verdict_refuses", good, (words, code, told[:300]))
         result.scenarios += 1
     rows = [json.loads(line) for line in ledger.splitlines()]
     wanted = in_band(tuple(plain.tasks), rows)
     good = read_screen(foreign["allowlist"], ledger) == (tuple(plain.tasks), rows)
-    result.require("screen.files", "a_band_exists", good and len(wanted) > 0, wanted)
+    result.require(
+        "screen.files", "a_band_exists", good and len(wanted) == counted_band(rows) > 0, wanted
+    )
     for state in (foreign["state"], own["state"], None, "{", "[" * 25_000):
         folder = put(home, foreign | {"state": state})
-        good = chosen_tasks(folder) == (wanted, "") and DIFFER not in verdict_text(folder)
-        result.require("screen.files", "a_plain_screen_is_read_as_before", good, str(state)[:80])
+        good = chosen_tasks(folder) == (wanted, "") and says_band(folder, len(wanted))
+        case = (str(state)[:80], len(wanted), verdict(folder))
+        result.require("screen.files", "a_plain_screen_is_read_as_before", good, case)
         result.scenarios += 1
 
 
@@ -98,18 +120,35 @@ def files_world(result: Result) -> None:
         check_files(result, Path(raw).resolve())
 
 
+def refuses_all(allowlist: Path, _ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
+    raise ValueError(f"another refusal of {allowlist}")
+
+
+def misses_a_folder(_allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
+    raise FileNotFoundError(f"{ledger.parent.parent} has no data folder")
+
+
+def finds_no_band(allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
+    order, rows = read_screen_files(allowlist, ledger)
+    return order, [row | {"reward": 0.0} for row in rows]
+
+
 def reads_no_state(allowlist: Path, ledger: Path) -> tuple[tuple[str, ...], list[dict]]:
     return read_screen(allowlist.read_text(), ledger.read_text())
 
 
 def measure_files(result: Result) -> None:
-    for target, wanted in (
-        (driver, "the_driver_refuses"),
-        (supervisor_verdict, "the_verdict_refuses"),
+    own, plain = "the_own_ledger_is_read", "a_plain_screen_is_read_as_before"
+    for target, bug, wanted in (
+        (driver, reads_no_state, {"the_driver_refuses"}),
+        (supervisor_verdict, reads_no_state, {"the_verdict_refuses"}),
+        (supervisor_verdict, refuses_all, {own, plain, "the_verdict_refuses"}),
+        (supervisor_verdict, misses_a_folder, {own, plain, "the_verdict_refuses"}),
+        (supervisor_verdict, finds_no_band, {plain}),
+        (driver, finds_no_band, {plain}),
     ):
         scratch = Result(result.seed)
-        bug = patched((target, "read_screen_files", reads_no_state))
-        with bug, contextlib.suppress(RecursionError):
+        with patched((target, "read_screen_files", bug)), contextlib.suppress(RecursionError):
             files_world(scratch)
         seen = {violation.invariant for violation in scratch.violations}
-        result.require("screen.files", "a_planted_bug_is_caught", wanted in seen, seen)
+        result.require("screen.files", "a_planted_bug_is_caught", wanted <= seen, (wanted, seen))

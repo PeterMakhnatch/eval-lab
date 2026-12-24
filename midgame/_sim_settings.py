@@ -311,7 +311,7 @@ def check_names(result: Result) -> None:
             with patched((Path, "home", staticmethod(lambda name=name: Path("/") / name))):
                 world = wide_world(result, False, 0)
                 world.write_allowlist(**{key: value})
-                code, lines = run_dry(world, FakeServer(world), good)
+                code, lines = run_dry(world, FakeServer(world))
                 rows = f'{{"settings": {{"{key}": "{value}"}}}}'
                 refused = False
                 try:

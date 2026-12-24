@@ -5,7 +5,7 @@ import random
 import tempfile
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,10 +16,12 @@ from midgame._sim_quota import TalkProcess
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import RECORD_FILE, START_FILE
 from midgame.stops import (
+    BAD_NUMBER,
     CONFLICT,
     NO_NUMBERS,
     NO_RESULT,
     NOT_USABLE,
+    OLD_SIGNS,
     SYNTHETIC,
     WRONG_SUM,
     Signs,
@@ -31,21 +33,28 @@ CATEGORY = "reasoning_extraction"
 TALK_KINDS = (
     *("plain", "plain", "stop", "stop", "listed", "part_listed", "half", "no_numbers", "old"),
     *("reset", "turned", "one_and_two", "hidden_stop", "no_usage"),
+    *("two_counts", "lost_count", "no_names", "zero_row", "bad_row", "bad_part", "bad_answer"),
 )
 ENDS = (
     *("refusal", "late_refusal", "overloaded", "status", "other_model", "no_text", "cut"),
     *("fallback_then_overloaded", "refusal_then_error", "refusal_then_success", "refusal_text"),
+    *("only_the_signal", "signal_then_answer", "refusal_then_same", "switch_then_error"),
     "broken_rest",
 )
 AGENT_KINDS = (
     *("clean", "stop", "wrong_stop", "last_fits", "no_numbers", "sum_fits", "half", "turned"),
-    *("old", "one", "one_wrong", "negative", "refusal", "overloaded", "refusal_text"),
+    *("old", "one", "one_wrong", "refused_one", "two_answers", "negative", "late_negative"),
+    *("refusal", "overloaded", "broken_close", "refusal_text"),
 )
 UNKNOWN = {
-    **dict.fromkeys(("no_numbers", "sum_fits", "old", "one_wrong", "negative"), NO_NUMBERS),
-    **{"half": WRONG_SUM, "turned": CONFLICT},
+    **dict.fromkeys(("no_numbers", "sum_fits", "old", "one_wrong", "refused_one"), NO_NUMBERS),
+    **{"half": WRONG_SUM, "turned": CONFLICT, "two_answers": NOT_USABLE, "negative": BAD_NUMBER},
 }
-ENDINGS = {"refusal": "refusal", "refusal_text": "refusal", "overloaded": "service_error"}
+ENDINGS = {
+    **dict.fromkeys(("refusal", "refusal_text", "refused_one"), "refusal"),
+    **dict.fromkeys(("overloaded", "broken_close"), "service_error"),
+}
+FAILED = ("refusal", "overloaded", "broken_close")
 PROBLEMS = {
     "bad": "the restored chat has",
     "unknown": "the first request is not known",
@@ -96,6 +105,35 @@ def failed_events(error: str | None, status: int, total: int | None) -> list[dic
     return [*(said if error else []), result_of(usage_of([0]), total, **words)]
 
 
+STRANGE = (
+    *("two_counts", "lost_count", "no_names", "zero_row", "bad_row", "bad_part"),
+    "bad_answer",
+)
+
+
+def strange_reply(kind: str, turn: int, usage: dict, says: list) -> tuple[dict, list]:
+    if kind not in STRANGE:
+        return usage, says
+    name = f"m{turn}"
+    unnamed = [answer(name, count) for count in (40, 60)]
+    for event in unnamed:
+        del event["message"]["id"]
+    bad = answer(name, 100)
+    bad["message"]["usage"]["output_tokens"] = 1.5
+    says = {
+        "two_counts": [answer(name, 40), answer(name, 60)],
+        "lost_count": [answer(name, 40), answer(name, None), answer("other", None)],
+        "no_names": unnamed,
+        "bad_answer": [bad],
+    }.get(kind, [answer(name, None)])
+    rows = {"lost_count": rows_of([60, 40]), "zero_row": rows_of([0, 100])}
+    rows |= {"bad_row": [{"type": "message", "input_tokens": -1, "cache_read_input_tokens": 101}]}
+    usage = usage_of([100]) | ({"iterations": rows[kind]} if kind in rows else {})
+    if kind == "bad_part":
+        usage |= {"input_tokens": -1, "cache_read_input_tokens": 101}
+    return usage, says
+
+
 class Story:
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
@@ -108,9 +146,9 @@ class Story:
         return None if before is None else count
 
     def reply(self, kind: str, turn: int) -> tuple[list[dict], Signs]:
-        one = kind in ("plain", "reset", "one_and_two", "hidden_stop")
+        one = kind in ("plain", "reset", "one_and_two", "hidden_stop", *STRANGE)
         count = 0 if one else self.rng.randint(1, 2)
-        first = self.rng.randint(100, 9000)
+        first = 100 if kind == "one_and_two" else self.rng.randint(100, 9000)
         inputs = [first + 20 * part for part in range(count + 1)]
         usage, says = usage_of(inputs), [answer(f"m{turn}", None)]
         each = [answer(f"m{turn}-{part}", size) for part, size in enumerate(inputs)]
@@ -130,23 +168,24 @@ class Story:
         if kind == "turned":
             says = each[::-1]
         if kind == "one_and_two":
-            says = [answer(f"m{turn}-{part}", part * 10 + 40) for part in range(2)]
+            says = [answer(f"m{turn}-{part}", part * 20 + 40) for part in range(2)]
         if kind == "no_usage":
             says = [answer(f"m{turn}-{part}", None) for part in range(count + 1)]
-        reasons: dict[str, str | None] = {
-            "half": WRONG_SUM,
-            "no_numbers": NO_NUMBERS,
-            "no_usage": NOT_USABLE,
-        }
-        reasons |= dict.fromkeys(("turned", "one_and_two"), CONFLICT)
+        usage, says = strange_reply(kind, turn, usage, says)
+        reasons: dict[str, str | None] = {"half": WRONG_SUM, "no_numbers": NO_NUMBERS}
+        reasons |= dict.fromkeys(("no_usage", "zero_row"), NOT_USABLE)
+        reasons |= dict.fromkeys(("turned", "one_and_two", "two_counts"), CONFLICT)
+        reasons |= dict.fromkeys(("lost_count", "no_names"), CONFLICT)
+        reasons |= dict.fromkeys(("bad_row", "bad_part", "bad_answer"), BAD_NUMBER)
         reasons |= {"hidden_stop": CONFLICT if seen else None}
         events = [*says, result_of(usage, self.total)]
         if reasons.get(kind):
-            return events, Signs(seen, requests_unknown=reasons[kind])
+            bad = ("input_tokens",) if kind == "bad_part" else ()
+            return events, Signs(seen, requests_unknown=reasons[kind], bad_numbers=bad)
         return events, Signs(seen, False, None, count + 1, first, None)
 
     def end(self, kind: str) -> tuple[list[dict], dict]:
-        refused = "refusal" in kind
+        refused = "refusal" in kind or kind in SIGNALS
         ended = kind not in ("cut", "broken_rest")
         category = CATEGORY if kind == "refusal" else None
         seen = self.told(refused * self.rng.randint(1, 2)) if ended else None
@@ -157,6 +196,7 @@ class Story:
         return end_events(kind, category, self.total), ending
 
 
+SIGNALS = ("only_the_signal", "signal_then_answer", "switch_then_error")
 END_WORDS = {
     "refusal": ("refusal", "invalid_request", None),
     "refusal_then_success": ("refusal", "invalid_request", None),
@@ -177,8 +217,13 @@ def end_events(kind: str, category: str | None, total: int) -> list[dict]:
     stopped["message"] |= declines
     overloaded = failed_events("overloaded", 529, total)
     fallback = {"type": "system", "subtype": "model_refusal_fallback"}
-    failed = {"is_error": True, "subtype": "error_during_execution"}
+    signal = {"type": "system", "subtype": "model_refusal_no_fallback"}
+    failure = result_of(none, total, is_error=True, subtype="error_during_execution")
     return {
+        "only_the_signal": [signal, failure],
+        "signal_then_answer": [signal, answer("e", None), failure],
+        "refusal_then_same": [stopped, answer("e", None), failure],
+        "switch_then_error": [fallback, answer("e", None), failure],
         "refusal": declined_events(category, total),
         "late_refusal": [answer("e", None), result_of(none, total, is_error=True, **declines)],
         "overloaded": overloaded,
@@ -187,7 +232,7 @@ def end_events(kind: str, category: str | None, total: int) -> list[dict]:
         "no_text": [answer("e", None), result_of(none, total, result=" ")],
         "cut": [],
         "fallback_then_overloaded": [fallback, *overloaded],
-        "refusal_then_error": [stopped, result_of(none, total, **failed)],
+        "refusal_then_error": [stopped, failure],
         "refusal_then_success": [*declined_events(None, total)[1:2], result_of(none, total)],
         "refusal_text": [answer("e", None), result_of(none, total, **declines)],
         "broken_rest": [other],
@@ -230,7 +275,7 @@ def check_talk(result: Result) -> None:
         error = asyncio.run(failure_of(talk))
         case = (kinds, last, talk.ending(), ending)
         result.require("stops.talk", "a_refusal_is_told_apart", talk.ending() == ending, case)
-        good = error.startswith("ChatError: ") != (last == "refusal_text")
+        good = error.startswith("ChatError: ") if last != "refusal_text" else error == ""
         good = good and ("claude-other-1" in error) == (last in ("other_model", "broken_rest"))
         result.require("stops.talk", "the_first_error_stays", good, (last, error))
         result.scenarios += 1
@@ -247,26 +292,33 @@ def first_inputs(kind: str, tokens: int) -> list[int]:
     return known.get(kind, [tokens] if one_request(kind) else [tokens, tokens + 20])
 
 
+BARE = ("old", "one", "one_wrong", "refused_one", "two_answers", "negative", "late_negative")
+
+
 def one_request(kind: str) -> bool:
-    return kind in ("clean", "old", "one", "one_wrong", "negative", "refusal_text")
+    return kind in ("clean", "refusal_text", *BARE)
 
 
-def changed_result(kind: str) -> Callable[..., None]:
+def changed_result(kind: str, sent: list[int]) -> Callable[..., None]:
     def result_event(self: FakeClaude, text: str, tokens: int, *, failed: bool = False) -> None:
         assert not failed
-        inputs = first_inputs(kind, tokens) if self.trial.asked == 1 else [tokens]
+        asked, refused = self.trial.asked, kind in ("refusal_text", "refused_one")
+        inputs = first_inputs(kind, tokens) if asked == 1 else [tokens]
+        sent.append(inputs[0])
         usage = usage_of(inputs)
         if kind == "half":
             usage["iterations"] = rows_of(inputs[-1:])
-        elif kind not in ("no_numbers", "sum_fits", "old", "one", "one_wrong", "negative"):
+        elif kind not in ("no_numbers", "sum_fits", *BARE):
             usage["iterations"] = rows_of(inputs)
-        if kind == "negative" and self.trial.asked == 1:
-            usage = {"input_tokens": -1, "output_tokens": 5}
-        if kind == "turned" and self.trial.asked == 1:
+        if (kind, asked) in (("negative", 1), ("late_negative", 2)):
+            usage = {"input_tokens": -1, "cache_read_input_tokens": tokens + 1, "output_tokens": 5}
+        if kind == "turned" and asked == 1:
             for part, count in enumerate(inputs[::-1]):
                 self.emit(answer(f"t{part}", count))
-        told = None if kind == "old" else int(not one_request(kind) or kind == "refusal_text")
-        words = {"stop_reason": "refusal"} if kind == "refusal_text" else {}
+        if kind == "two_answers":
+            self.emit(answer("t", None))
+        told = None if kind == "old" else int(not one_request(kind))
+        words = {"stop_reason": "refusal"} if refused else {}
         self.emit(result_of(usage, told, result=text, **words))
 
     return result_event
@@ -282,6 +334,11 @@ async def fails(self: FakeClaude, _text: str) -> None:
         self.emit(event)
 
 
+def breaks(self: FakeClaude) -> None:
+    self.finish(0)
+    raise ConnectionResetError("the pipe is closed")
+
+
 def without_faults(lab: Lab, problem: str = "") -> Any:
     make = Lab.new_trial
 
@@ -294,11 +351,11 @@ def without_faults(lab: Lab, problem: str = "") -> Any:
 
 
 def wanted_check(kind: str, option: bool, saved: int) -> dict | None:
-    if kind in ("refusal", "overloaded"):
+    if kind in FAILED:
         return None
-    inputs = [-1] if kind == "negative" else first_inputs(kind, saved)
-    listed = option and kind not in UNKNOWN and kind != "one"
-    seen = inputs[0] if listed else sum(inputs)
+    inputs = first_inputs(kind, saved)
+    listed = option and kind not in (*UNKNOWN, *BARE)
+    seen = inputs[0] if listed else None if kind == "negative" else sum(inputs)
     unknown = option and kind in UNKNOWN
     return {
         "mode": "first_request" if listed else "total",
@@ -310,28 +367,33 @@ def wanted_check(kind: str, option: bool, saved: int) -> dict | None:
 
 
 def check_move(result: Result, lab: Lab, state: Path, move: str, kind: str, option: bool) -> None:
-    changes = {"refusal": refuses, "overloaded": fails}
-    change = (FakeClaude, "answer", changes[kind]) if kind in changes else None
-    change = change or (FakeClaude, "result_event", changed_result(kind))
+    change, sent = (FakeClaude, "answer", refuses if kind == "refusal" else fails), []
+    if kind not in FAILED:
+        change = (FakeClaude, "result_event", changed_result(kind, sent))
+    close = (FakeClaude, "close", breaks if kind == "broken_close" else FakeClaude.close)
     start = state / "environment" / START_FILE
     saved = json.loads(start.read_text())["next_input_tokens"] if move == "keep" else 0
     check = wanted_check(kind, option, saved) if move == "keep" else None
-    problem = "failed" if kind in changes else (check or {"outcome": "good"})["outcome"]
+    problem = "failed" if kind in FAILED else (check or {"outcome": "good"})["outcome"]
     problem = "" if problem == "good" else problem
     words = {"steps_max": 6, "resume": move == "keep"}
     words |= {"first_request_check": True} if option else {}
     job, before = lab.root / "jobs" / f"stops-{lab.trials}", len(lab.result.violations)
     texts = (_sim_agent, "FAULTS", _sim_agent.FAULTS | PROBLEMS)
-    with patched(change, texts, without_faults(lab, problem)):
+    with patched(change, close, texts, without_faults(lab, problem)):
         run_trial(lab, job, state, {"model_name": MODEL, "kwargs": words}, move)
     path = next(job.glob(f"*/agent/{RECORD_FILE}"), None)
     result.require("stops.agent", "a_bad_count_still_leaves_a_record", path is not None, kind)
     if path is None:
         return
     record = json.loads(path.read_text())
-    told = json.loads((path.parents[1] / "result.json").read_text())["exception_info"]
-    stops = {"clean": False, "overloaded": False, "old": None}
-    stops |= dict.fromkeys(("one", "one_wrong", "negative"), False)
+    outside = json.loads((path.parents[1] / "result.json").read_text())
+    told = outside["exception_info"]
+    stops: dict[str, bool | None] = dict.fromkeys(
+        ("clean", "overloaded", "broken_close", *BARE), False
+    )
+    stops |= {"old": None, "refused_one": True}
+    broken = record["cleanup_problem"]
     ending = (record["ending"] or {}).get("kind")
     unknown = (told or {}).get("exception_type") == "FirstRequestUnknownError"
     name = f"the_record_tells_{'the_token_check' if move == 'keep' else 'a_stop'}"
@@ -340,27 +402,45 @@ def check_move(result: Result, lab: Lab, state: Path, move: str, kind: str, opti
         ("the_record_tells_a_stop", record["first_reply_stopped"], stops.get(kind, True)),
         ("the_record_tells_the_ending", ending, ENDINGS.get(kind)),
         ("an_unknown_count_has_its_own_error", unknown, problem == "unknown"),
+        ("a_cleanup_problem_stands_beside", bool(broken), kind == "broken_close"),
         ("the_trial_keeps_its_rules", lab.result.violations[before:], []),
     ):
         case = (kind, option, move, seen, wanted)
         result.require("stops.agent", invariant, seen == wanted, case)
-    check_count(result, record, kind, saved)
+    check_count(result, record, kind, sent)
+    check_bad_number(result, record, outside, kind)
     result.scenarios += 1
 
 
-def check_count(result: Result, record: dict, kind: str, saved: int) -> None:
+def check_count(result: Result, record: dict, kind: str, sent: list[int]) -> None:
     count, reason = first_request_count(record, 0)
-    known = kind not in (*UNKNOWN, "one", "refusal", "overloaded")
-    good = (count is None) != known and (count is None) == bool(reason)
-    good = good and (
-        not known
-        or not saved
-        or not record["token_check"]
-        or count == (first_inputs(kind, saved)[0])
-    )
-    result.require("stops.agent", "one_function_gives_the_first_count", good, (kind, count, reason))
+    known = kind not in (*UNKNOWN, *BARE, *FAILED)
+    good = (count, reason) == (sent[0], "") if known else count is None and bool(reason)
+    case = (kind, count, reason, sent[:1])
+    result.require("stops.agent", "one_function_gives_the_first_count", good, case)
     late = first_request_count(record, len(record["calls"]))[0]
     result.require("stops.agent", "no_reply_has_no_count", late is None, late)
+    for call in record["calls"]:
+        call["signs"].pop("version")
+    older = first_request_count(record, 0)
+    good = older == (None, OLD_SIGNS) if record["calls"] else older[0] is None
+    result.require("stops.agent", "older_signs_are_not_verified", good, older)
+
+
+def check_bad_number(result: Result, record: dict, outside: dict, kind: str) -> None:
+    wanted = {"negative": 0, "late_negative": 1}.get(kind)
+    found = [
+        place
+        for place, call in enumerate(record["calls"])
+        if call["input_tokens"] is None and call["signs"]["bad_numbers"] == ["input_tokens"]
+    ]
+    good = found == ([wanted] if wanted is not None and wanted < len(record["calls"]) else [])
+    spent = (outside["agent_result"] or {}).get("n_input_tokens")
+    sizes = [call["input_tokens"] for call in record["calls"]]
+    if outside["exception_info"] is None:
+        good = good and spent == (None if None in sizes else sum(sizes))
+    good = good and all(size is None or size > 0 for size in sizes)
+    result.require("stops.agent", "a_bad_number_is_unknown", good, (kind, sizes, spent))
 
 
 def check_moves(result: Result) -> None:
@@ -411,13 +491,37 @@ def zero_when_missing(value: Any) -> int:
     return value if type(value) is int else 0
 
 
-def takes_the_last(total: int, sources: list[list[int | None]]) -> tuple[list[int], str | None]:
-    inputs, reason = AGREED(total, sources)
+def takes_the_last(*words: Any) -> tuple[list[int], str | None]:
+    inputs, reason = AGREED(*words)
     return inputs[::-1], reason
 
 
-def first_source(total: int, sources: list[list[int | None]]) -> tuple[list[int], str | None]:
-    return AGREED(total, [source for source in sources if source][:1])
+def first_source(total: int, listed: list, said: list) -> tuple[list[int], str | None]:
+    return AGREED(total, listed, [] if listed else said)
+
+
+def without_guard(**words: Any) -> Callable[..., dict]:
+    def check(total: int, signs: Signs, wanted: int, first_request: bool) -> dict:
+        return CHECK(total, replace(signs, **words), wanted, first_request)
+
+    return check
+
+
+def keeps_only_the_category(self: stops.Watch, event: Any) -> None:
+    before = self.cause
+    SEE(self, event)
+    if event.get("type") == "system":
+        self.cause = before
+
+
+def forgets_the_refusal(self: stops.Watch, event: dict) -> None:
+    SEE_ANSWER(self, event)
+    if not event.get("error") and event["message"].get("stop_reason") is None:
+        self.cause = None
+
+
+def negative_as_it_came(usage: dict) -> tuple:
+    return (usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0), 0, 5
 
 
 def guesses(total: int, signs: Signs, wanted: int, first_request: bool) -> dict:
@@ -425,13 +529,14 @@ def guesses(total: int, signs: Signs, wanted: int, first_request: bool) -> dict:
     return check | {"outcome": "good" if check["seen"] == wanted else "bad"}
 
 
-def stops_at_a_bad_count(total: int, signs: Signs, wanted: int, first_request: bool) -> dict:
-    assert total >= 0
+def stops_at_a_bad_count(total: Any, signs: Signs, wanted: int, first_request: bool) -> dict:
+    assert total is not None
     return CHECK(total, signs, wanted, first_request)
 
 
 SUPPRESS = contextlib.suppress
 AGREED, CHECK = stops.agreed_inputs, stops.token_check
+SEE, SEE_ANSWER = stops.Watch.see, stops.Watch.see_answer
 
 
 def stops_cases(result: Result) -> None:
@@ -445,7 +550,18 @@ def stops_cases(result: Result) -> None:
         ((stops, "agreed_inputs", takes_the_last), check_moves, first),
         ((stops, "agreed_inputs", first_source), check_talk, own),
         ((stops.contextlib, "suppress", only_the_clock), check_talk, "the_first_error_stays"),
+        ((stops.Watch, "see", keeps_only_the_category), check_talk, apart),
+        ((stops.Watch, "see_answer", forgets_the_refusal), check_talk, apart),
+        ((stops, "fits", lambda *_: True), check_talk, own),
+        ((chat, "spent_of", negative_as_it_came), check_moves, "a_bad_number_is_unknown"),
         ((harbor_agent, "token_check", guesses), check_moves, first),
+        ((harbor_agent, "token_check", without_guard(refused=False)), check_moves, first),
+        ((harbor_agent, "token_check", without_guard(stops=0)), check_moves, first),
+        (
+            (harbor_agent, "token_check", without_guard(requests_unknown=NO_NUMBERS)),
+            check_moves,
+            first,
+        ),
         ((harbor_agent, "token_check", stops_at_a_bad_count), check_moves, left),
         ((play, "was_stopped", lambda _: False), check_moves, "the_record_tells_a_stop"),
     ):

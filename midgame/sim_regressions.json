@@ -649,6 +649,36 @@
    "seed": 1,
    "invariant": "the_first_error_stays",
    "found_with": "outside read 2: a closed pipe in the read after a failed call replaced the first error"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_text_that_belongs_to_the_command_stays",
+   "found_with": "outside read 3: an arithmetic shift and an escaped < hid a real heredoc or an open quote"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_reply_has_its_own_stops",
+   "found_with": "outside read 3: a negative number, 2 numbers under one message id and messages without an id still gave a first request"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_number_is_unknown",
+   "found_with": "outside read 3: a negative token number was subtracted from the good numbers of the run"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_refusal_is_told_apart",
+   "found_with": "outside read 3: an assistant event without a stop reason erased a refusal"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_cleanup_problem_stands_beside",
+   "found_with": "outside read 3: an error in the close replaced the first model error"
+  },
+  {
+   "seed": 1,
+   "invariant": "older_signs_are_not_verified",
+   "found_with": "outside read 3: a first count from an older record passed as verified"
   }
  ],
  "statistics": {

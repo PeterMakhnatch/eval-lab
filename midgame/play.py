@@ -15,12 +15,12 @@ LAST_LINES = {"TASK COMPLETE": "done", "CANNOT COMPLETE": "quit"}
 BLOCK = re.compile(r"^```(?:bash|sh|shell)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
 CLOSING_TAG = re.compile(r"\s*(</[A-Za-z][A-Za-z0-9_-]*>)\s*\Z")
 HEREDOC = re.compile(
-    r"""(?<!<)<<(?!<)(?:(-?)[ \t]*((?:'[^'\n]*'|"[^"\\\n$`]*"|\\.|[^\s;&|<>()'"\\$`])+)(?=[\s;&|<>()]|\Z))?"""
+    r"""(?<!<)<<(?!<)(?:(-?)[ \t]*(?![0-9])((?:'[^'\n]*'|"[^"\\\n$`]*"|\\.|[\w.+-])+)(?=[\s;&|<>()]|\Z))?"""
 )
 WORD_PART = re.compile(r"""'([^']*)'|"([^"]*)"|\\(.)|([^'"\\])""")
-NOT_UNDERSTOOD = re.compile(r"""[`#]|\$[({'"]""")
+NOT_UNDERSTOOD = re.compile(r"""[`#]|\$[\[({'"]|\(\(|[<>]\(|\\<|\blet\s""")
 ODD_BACKSLASHES = re.compile(r"(?<!\\)(?:\\\\)*\\\Z")
-CUT_OPERATORS = ("", "<", "$")
+BLANKS = (" ", "\t")
 TAGS_MAX = 8
 
 SYSTEM = """You are an engineer who solves a task in a Linux container through a shell.
@@ -51,9 +51,9 @@ class Chat(Protocol):
 @dataclass(frozen=True)
 class Call:
     message: str
-    input_tokens: int
-    cached_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    cached_tokens: int | None
+    output_tokens: int | None
     signs: dict | None = None
 
 
@@ -79,9 +79,11 @@ class Record:
     calls: list[Call] = field(default_factory=list)
     ending: dict | None = None
     token_check: dict | None = None
+    cleanup_problem: str | None = None
 
-    def tokens(self, name: str) -> int:
-        return sum(getattr(call, name) for call in self.calls)
+    def tokens(self, name: str) -> int | None:
+        counts = [getattr(call, name) for call in self.calls]
+        return None if None in counts else sum(counts)
 
     def first_reply_stopped(self) -> bool | None:
         if self.calls:
@@ -136,7 +138,7 @@ def heredocs(line: str, quote: str) -> tuple[list[Heredoc], str] | None:
             found.append(Heredoc(bool(start[1]), end, end == start[2]))
             skip = place + 2
     continued = quote != "'" and ODD_BACKSLASHES.search(line)
-    if continued and (found or line[:-1][-1:] in CUT_OPERATORS):
+    if continued and (found or not line[:-1].endswith(BLANKS)):
         return None
     return None if found and quote else (found, quote)
 

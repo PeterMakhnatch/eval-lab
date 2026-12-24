@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from midgame.runs import dig, number
-from midgame.stops import Signs, Watch
+from midgame.stops import Signs, Watch, spent_of
 
 LINE_BYTES_MAX = 8 * 1024 * 1024
 REPLY_TIMEOUT_SEC = 300
@@ -40,9 +40,9 @@ class ChatError(RuntimeError):
 class Reply:
     text: str
     message: str
-    input_tokens: int
-    cached_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    cached_tokens: int | None
+    output_tokens: int | None
     signs: Signs = Signs()
 
 
@@ -86,11 +86,7 @@ def read_reply(event: dict, message: str) -> Reply:
     if not text.strip() or not message:
         raise ChatError("model call returned no text")
     usage = event.get("usage") or {}
-    cached = int(usage.get("cache_read_input_tokens") or 0)
-    written = int(usage.get("cache_creation_input_tokens") or 0)
-    fresh = int(usage.get("input_tokens") or 0)
-    spent = int(usage.get("output_tokens") or 0)
-    return Reply(text, message, cached + written + fresh, cached, spent)
+    return Reply(text, message, *spent_of(usage))
 
 
 class ClaudeChat:

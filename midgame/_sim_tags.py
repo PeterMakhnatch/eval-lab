@@ -37,6 +37,15 @@ PLAIN = (
     "echo 'a<<b' <<A 'c'\nx\nA",
 )
 LEFT = (
+    "(( n = 1 << 2 ))\ncat <<'END</invoke>'\n2\nEND</invoke>",
+    "grep -v \\<<<'END</invoke>'\nbody\nEND</invoke>",
+    "(( n = 1 << 2 ))\necho 'open\n2\n</invoke>",
+    "(\\\n( n = 1 << m ))\ncat <<'END</invoke>'\nm\nEND</invoke>",
+    "n=$(( 1 << m ))\ncat <<'END</invoke>'\nm\nEND</invoke>",
+    "n=$[ 1 << m ]\ncat <<'END</invoke>'\nm\nEND</invoke>",
+    "a[1<<m]=3\ncat <<'END</invoke>'\nm]=3\nEND</invoke>",
+    "let n=1<<m\ncat <<'END</invoke>'\nm\nEND</invoke>",
+    "cat <(cat <<A)\necho 'open\nA\n</invoke>",
     "cat <<$'X</invoke>'\n$X</invoke>\nX</invoke>",
     "cat <<A \\\n<<'</invoke>'\nA\nbody\n</invoke>",
     "cat <\\\n<A\n</invoke>",
@@ -51,7 +60,6 @@ LEFT = (
     "echo `pwd`</invoke>",
     "echo a # b\necho c</invoke>",
     'cat <<"E\\OF"\ntext\nE\\OF\n</invoke>',
-    "cat <<'end </html>'\nx\nend </html>",
     "cat <<'</b>'\nx\n</b>",
     "cat <<'E </a> </b>'\nx\nE </a> </b>",
     "cat <<E'OF'\nE\n</br>",
@@ -111,14 +119,15 @@ def cases(rng: random.Random) -> list[tuple[str, str, int]]:
         tail = "".join(f"{rng.choice(GAPS)}{rng.choice(TAGS)}" for _ in range(count))
         gap = "\n" if command.count("\n") else rng.choice(GAPS)
         found += [(command, command, 0), (f"{command}{gap}{tail}", command, count)]
-    many = play.TAGS_MAX + 2
-    found.append((f"ls{'</br>' * many}", "ls</br></br>", play.TAGS_MAX))
+    found.append((f"ls{'</br>' * 10}", "ls</br></br>", 8))
     return found + [(command, command, 0) for command in LEFT]
 
 
 def check_play(result: Result) -> None:
     rng = random.Random(f"midgame-tags/{result.seed}")
     table = cases(rng)
+    commands = [given for given, _, _ in table]
+    result.require("play.tags", "each_case_counts_once", len(set(commands)) == len(commands))
     rng.shuffle(table)
     texts = [f"Next.\n```bash\n{given}\n```" for given, _, _ in table]
     texts.insert(3, "no command here")
@@ -176,6 +185,7 @@ def tags_cases(result: Result) -> None:
     for bug, wanted in (
         ((play, "fixed_length", lambda _: 0), stays),
         ((play, "strip_closing_tags", lambda command: (command, 0)), "a_tag_goes"),
+        ((play, "TAGS_MAX", 9), "a_tag_goes"),
     ):
         planted = Result(result.seed)
         with patched(bug):

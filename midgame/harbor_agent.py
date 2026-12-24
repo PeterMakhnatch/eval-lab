@@ -116,7 +116,12 @@ class MidgameAgent(BaseAgent):
 
     async def end(self, chat: ClaudeChat, record: Record, played: bool) -> None:
         try:
-            await chat.close()
+            try:
+                await chat.close()
+            except Exception as error:
+                record.cleanup_problem = f"{type(error).__name__}: {str(error)[:200]}"
+                if played:
+                    raise
             if self.keeper is not None:
                 await self.keeper.finish(len(record.calls), self.record_final and played)
         finally:
@@ -177,7 +182,8 @@ class MidgameAgent(BaseAgent):
         if check["outcome"] == "unknown":
             raise FirstRequestUnknownError(f"the first request is not known: {check['reason']}")
         if check["outcome"] == "bad":
-            raise ChatError(f"the restored chat has {check['seen']} tokens, not {expected}")
+            seen = "an unknown number of" if check["seen"] is None else check["seen"]
+            raise ChatError(f"the restored chat has {seen} tokens, not {expected}")
         if self.record or self.keeper is not None:
             shutil.copyfile(session_file(record.session), self.logs_dir / CHAT_FILE)
         context.n_input_tokens = record.tokens("input_tokens")

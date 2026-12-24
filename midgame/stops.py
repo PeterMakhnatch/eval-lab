@@ -16,13 +16,17 @@ SWITCHED = "model_refusal_fallback"
 REFUSAL_EVENTS = ("model_refusal_no_fallback", SWITCHED)
 CATEGORY_KEYS = ("api_refusal_category", "apiRefusalCategory")
 INPUT_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+USAGE_KEYS = (*INPUT_KEYS, "output_tokens")
+SIGNS_VERSION = 3
 PLAIN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,59}")
 NO_RESULT = "no result event"
 NO_NUMBERS = "no numbers per request"
 WRONG_SUM = "the numbers per request do not add up to the total"
 NOT_USABLE = "more than one request, without usable numbers"
 CONFLICT = "the numbers per request do not agree"
+BAD_NUMBER = "a number is negative or not an integer"
 NOT_RECORDED = "no signs in the record"
+OLD_SIGNS = "the signs in the record are from an older version"
 
 
 @dataclass(frozen=True)
@@ -33,6 +37,8 @@ class Signs:
     requests: int | None = None
     first_input_tokens: int | None = None
     requests_unknown: str | None = NO_RESULT
+    bad_numbers: tuple[str, ...] = ()
+    version: int = SIGNS_VERSION
 
 
 def count_of(value: Any) -> int | None:
@@ -43,19 +49,34 @@ def name_of(value: Any) -> str | None:
     return value if isinstance(value, str) and PLAIN_NAME.fullmatch(value) else None
 
 
+def bad_numbers(usage: Any) -> tuple[str, ...]:
+    found = [(key, dig(usage, key)) for key in USAGE_KEYS]
+    return tuple(key for key, value in found if value is not None and count_of(value) is None)
+
+
+def valid_request(value: Any) -> int | None:
+    return count_of(value) or None
+
+
 def input_of(usage: Any) -> int | None:
-    if not isinstance(usage, dict) or count_of(usage.get("input_tokens")) is None:
+    if dig(usage, "input_tokens") is None or bad_numbers(usage):
         return None
-    counts = [count_of(usage.get(key) or 0) for key in INPUT_KEYS]
-    return None if None in counts else sum(count or 0 for count in counts)
+    return valid_request(sum(usage.get(key) or 0 for key in INPUT_KEYS))
 
 
-def listed_inputs(usage: Any) -> list[int | None]:
+def spent_of(usage: Any) -> tuple[int | None, int | None, int | None]:
+    bad = bad_numbers(usage)
+    fresh, cached, written, spent = (dig(usage, key) or 0 for key in USAGE_KEYS)
+    return (
+        None if set(bad) & set(INPUT_KEYS) else fresh + cached + written,
+        None if "cache_read_input_tokens" in bad else cached,
+        None if "output_tokens" in bad else spent,
+    )
+
+
+def rows_in(usage: Any) -> list:
     rows = dig(usage, "iterations")
-    if not isinstance(rows, list):
-        return []
-    known = [input_of(row) if dig(row, "type") == "message" else None for row in rows]
-    return known[: REQUESTS_MAX + 1]
+    return rows[: REQUESTS_MAX + 1] if isinstance(rows, list) else []
 
 
 def fits(part: list[int | None], whole: list[int]) -> bool:
@@ -69,23 +90,23 @@ def fits(part: list[int | None], whole: list[int]) -> bool:
     return True
 
 
-def agreed_inputs(total: int, sources: list[list[int | None]]) -> tuple[list[int], str | None]:
-    told = [source for source in sources if any(count is not None for count in source)]
-    known = [[count for count in source if count is not None] for source in told]
+def agreed_inputs(
+    total: int | None, listed: list[int | None], said: list[int | None]
+) -> tuple[list[int], str | None]:
+    if None in listed:
+        return [], NOT_USABLE
+    if not listed and all(count is None for count in said):
+        return [], NO_NUMBERS if len(said) <= 1 else NOT_USABLE
+    known = [[count for count in source if count is not None] for source in (listed, said)]
     full = [
         counts
-        for counts, source in zip(known, told, strict=True)
-        if len(counts) == len(source) <= REQUESTS_MAX and sum(counts) == total
+        for counts, source in zip(known, (listed, said), strict=True)
+        if 0 < len(counts) == len(source) <= REQUESTS_MAX and sum(counts) == total
     ]
-    if not told:
-        return [], NO_NUMBERS if all(len(source) <= 1 for source in sources) else NOT_USABLE
-    if not full or total == 0:
+    if not full:
         return [], WRONG_SUM
-    if any(counts != full[0] for counts in full):
-        return [], CONFLICT
-    if not all(fits(source, full[0]) for source in sources):
-        return [], CONFLICT
-    return full[0], None
+    agreed = all(counts == full[0] for counts in full) and fits(listed, full[0])
+    return (full[0], None) if agreed and fits(said, full[0]) else ([], CONFLICT)
 
 
 class Watch:
@@ -101,6 +122,10 @@ class Watch:
         self.error: str | None = None
         self.status: int | None = None
         self.inputs: dict[str, int | None] = {}
+        self.unnamed = 0
+        self.problem: str | None = None
+        self.refused_name: str | None = None
+        self.recovered = False
 
     @property
     def refused(self) -> bool:
@@ -109,7 +134,7 @@ class Watch:
     def see(self, event: Any) -> None:
         kind = dig(event, "type")
         if kind == "system" and dig(event, "subtype") in REFUSAL_EVENTS:
-            self.cause = REFUSAL
+            self.cause, self.recovered = REFUSAL, False
             self.switched = dig(event, "subtype") == SWITCHED
             told = [name_of(dig(event, key)) for key in CATEGORY_KEYS]
             self.category = told[0] or told[1] or self.category
@@ -123,16 +148,27 @@ class Watch:
         error, own = name_of(dig(event, "error")), dig(message, "model") != SYNTHETIC
         self.category = name_of(dig(message, "stop_details", "category")) or self.category
         self.error = error or self.error
+        name = dig(message, "id")
         if dig(message, "stop_reason") == REFUSAL:
-            self.cause = REFUSAL
+            self.cause, self.recovered, self.refused_name = REFUSAL, False, name
         elif error or not own:
             self.cause = SERVICE
-        elif not self.switched:
-            self.cause = None
-        name = dig(message, "id")
-        if own and isinstance(name, str) and len(self.inputs) <= REQUESTS_MAX:
-            count = input_of(dig(message, "usage"))
-            self.inputs[name] = count if self.inputs.get(name, count) == count else None
+        elif isinstance(name, str) and name != self.refused_name:
+            self.recovered = not self.switched
+        if own:
+            self.see_usage(name, dig(message, "usage"))
+
+    def see_usage(self, name: Any, usage: Any) -> None:
+        count, named = input_of(usage), isinstance(name, str)
+        self.unnamed += not named
+        key = name if named else f"unnamed {self.unnamed}"
+        before = self.inputs.get(key)
+        if bad_numbers(usage):
+            self.problem = BAD_NUMBER
+        elif None not in (before, count) and before != count:
+            self.problem = self.problem or CONFLICT
+        if key in self.inputs or len(self.inputs) <= REQUESTS_MAX:
+            self.inputs[key] = before if count is None else count
 
     def see_result(self, event: dict) -> None:
         self.ended = True
@@ -143,16 +179,24 @@ class Watch:
             self.cause = REFUSAL
         elif not self.good and (self.status is not None or self.cause is None):
             self.cause = SERVICE
+        elif self.good and self.recovered:
+            self.cause = None
         now, before = count_of(dig(event, "safety_stops")), self.total
         self.total = now
         known = now is not None and before is not None and now >= before
         stops = (now or 0) - (before or 0) if known else None
-        found = self.requests(dig(event, "usage"), stops)
-        self.signs = Signs(stops, self.refused, self.category, *found)
+        usage = dig(event, "usage")
+        found = self.requests(usage, stops)
+        self.signs = Signs(stops, self.refused, self.category, *found, bad_numbers(usage))
 
     def requests(self, usage: Any, stops: int | None) -> tuple[int | None, int | None, str | None]:
-        sources = [listed_inputs(usage), [*self.inputs.values()]]
-        inputs, reason = agreed_inputs(input_of(usage) or 0, sources)
+        rows, said = rows_in(usage), [*self.inputs.values()]
+        if self.problem == BAD_NUMBER or any(bad_numbers(part) for part in (usage, *rows)):
+            return None, None, BAD_NUMBER
+        if self.problem or (self.unnamed and sum(count is not None for count in said) > 1):
+            return None, None, CONFLICT
+        listed = [input_of(row) if dig(row, "type") == "message" else None for row in rows]
+        inputs, reason = agreed_inputs(input_of(usage), listed, said)
         if inputs and len(inputs) < (stops or 0) + (not self.refused):
             return None, None, CONFLICT
         return (len(inputs), inputs[0], None) if inputs else (None, None, reason)
@@ -192,12 +236,14 @@ def first_request_count(record: Any, reply: int) -> tuple[int | None, str]:
     signs = dig(calls[reply], "signs") if isinstance(calls, list) and reply < len(calls) else None
     if signs is None:
         return None, NOT_RECORDED
-    count = count_of(dig(signs, "first_input_tokens"))
+    if dig(signs, "version") != SIGNS_VERSION:
+        return None, OLD_SIGNS
+    count = valid_request(dig(signs, "first_input_tokens"))
     return (count, "") if count else (None, str(dig(signs, "requests_unknown") or NO_NUMBERS))
 
 
-def token_check(total: int, signs: Signs, wanted: int, first_request: bool) -> dict:
-    first = signs.first_input_tokens
+def token_check(total: int | None, signs: Signs, wanted: int, first_request: bool) -> dict:
+    first = valid_request(signs.first_input_tokens)
     if not first_request or first is not None:
         seen, reason = (first if first_request else total), None
         outcome = "good" if seen == wanted else "bad"

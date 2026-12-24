@@ -13,8 +13,11 @@ from midgame._sim_fakes import Result, patched
 from midgame._sim_runner import FAULTS, Test
 from midgame._sim_runner_world import FakeRunServer, changes
 from midgame.desk import Desk
+from midgame.runner_jobs import RunPlaces
+from midgame.screen_server import Server
 
 LIMITS = (300, 3000, 5000)
+REAL_ACT = runner.act
 TOLD_WAY = re.compile(r"or run driver (gates [^()]+) \(N is the limit")
 PROBES = {
     "fewer": {"fewer with a new limit", "fewer with the same limit"},
@@ -379,6 +382,10 @@ def refuses_without_a_runner(desk: Desk, given: int | None) -> int:
     return given or driver.STATE_MB_FROZEN
 
 
+def ends_with_2(server: Server, places: RunPlaces, options: Namespace) -> int:
+    return max(REAL_ACT(server, places, options), screen.SETUP)
+
+
 def limit_cases(result: Result) -> None:
     for name in PROBES:
         limit_test(result, name)
@@ -396,6 +403,7 @@ def limit_cases(result: Result) -> None:
         (driver, "check_table", lambda *_: None, stale),
         (driver, "check_table", lambda *_: None, "a_stale_table_writes_no_batch"),
         (runner.Runner, "check_stop", lambda _: None, stop),
+        (runner, "act", ends_with_2, "the_told_way_gives_the_record"),
     )
     for target, name, bug, wanted in bugs:
         planted = Result(result.seed)

@@ -23,6 +23,7 @@ NO_VALUE = "quota: no run showed a weekly value, the quota guard cannot work"
 OLD_VALUE = "quota: the newest run showed no weekly value, the guard uses the last known value"
 BEGIN = datetime(2026, 12, 24, 3, tzinfo=UTC)
 REAL_QUOTA, REAL_READ = screen_rows.newest_quota, screen_rows.read_quota
+REAL_DRY = screen.Screen.dry_run
 TURNS, RUNS = 12, 6
 NOP, NO_RESULT = {"nop": True}, {"no result": True}
 BLIND: tuple[dict | None, ...] = ({"quota_used": None}, None, {}, NO_RESULT)
@@ -295,8 +296,12 @@ def always_known(server: Any, places: Any, since: Any) -> Any:
     return screen_rows.Quota(REAL_READ(server, places, since).value, "")
 
 
+def ends_with_2(self: Any) -> int:
+    return max(REAL_DRY(self), screen.SETUP)
+
+
 def quota_cases(result: Result) -> None:
-    waits, screens = check_wait, check_screen_waits
+    waits, screens, dry = check_wait, check_screen_waits, check_screen_guard
     known = screen_rows.Quota(0.1, "")
     bugs = (
         ((chat, "weekly_use", forgets), check_chat, "the_last_known_value_stays"),
@@ -310,11 +315,8 @@ def quota_cases(result: Result) -> None:
             "a_lost_value_is_told_in_the_wait",
         ),
         ((screen, "rows_quota", lambda *_: known), screens, "each_blind_wait_is_told"),
-        (
-            (screen, "quota_problems", lambda _: [(6, "x")]),
-            quota_world,
-            "a_known_value_needs_no_word",
-        ),
+        ((screen.Screen, "dry_run", ends_with_2), dry, "a_known_value_needs_no_word"),
+        ((screen.Screen, "dry_run", ends_with_2), dry, "a_run_without_a_value_is_told"),
     )
     for bug, check, wanted in bugs:
         planted = Result(result.seed)

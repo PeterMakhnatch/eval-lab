@@ -120,7 +120,7 @@ def cases(rng: random.Random) -> list[tuple[str, str, int]]:
         gap = "\n" if command.count("\n") else rng.choice(GAPS)
         found += [(command, command, 0), (f"{command}{gap}{tail}", command, count)]
     found.append((f"ls{'</br>' * 10}", "ls</br></br>", 8))
-    return found + [(command, command, 0) for command in LEFT]
+    return list(dict.fromkeys(found + [(command, command, 0) for command in LEFT]))
 
 
 def check_play(result: Result) -> None:

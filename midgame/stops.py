@@ -110,7 +110,9 @@ def agreed_inputs(
 
 
 class Watch:
-    def __init__(self) -> None:
+    def __init__(self, model: str) -> None:
+        assert model
+        self.model = model
         self.total: int | None = 0
         self.begin()
 
@@ -152,9 +154,10 @@ class Watch:
         if dig(message, "stop_reason") == REFUSAL:
             self.cause, self.recovered, self.refused_name = REFUSAL, False, name
         elif error or not own:
-            self.cause = SERVICE
+            self.cause, self.recovered = SERVICE, False
         elif isinstance(name, str) and name != self.refused_name:
-            self.recovered = not self.switched
+            asked = dig(message, "model") == self.model
+            self.recovered = self.recovered or (asked and not self.switched)
         if own:
             self.see_usage(name, dig(message, "usage"))
 

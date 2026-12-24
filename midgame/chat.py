@@ -99,7 +99,7 @@ class ClaudeChat:
         self.branch = branch
         self.quota_used: float | None = None
         self.process: asyncio.subprocess.Process | None = None
-        self.watch = Watch()
+        self.watch = Watch(model)
         self.failed = False
 
     def command(self) -> list[str]:

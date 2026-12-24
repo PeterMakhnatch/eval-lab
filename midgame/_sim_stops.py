@@ -39,7 +39,7 @@ ENDS = (
     *("refusal", "late_refusal", "overloaded", "status", "other_model", "no_text", "cut"),
     *("fallback_then_overloaded", "refusal_then_error", "refusal_then_success", "refusal_text"),
     *("only_the_signal", "signal_then_answer", "refusal_then_same", "switch_then_error"),
-    "broken_rest",
+    *("broken_rest", "answer_then_overloaded", "refusal_then_other"),
 )
 AGENT_KINDS = (
     *("clean", "stop", "wrong_stop", "last_fits", "no_numbers", "sum_fits", "half", "turned"),
@@ -190,12 +190,14 @@ class Story:
         category = CATEGORY if kind == "refusal" else None
         seen = self.told(refused * self.rng.randint(1, 2)) if ended else None
         reason = NO_NUMBERS if ended else NO_RESULT
+        reason = NOT_USABLE if kind == "refusal_then_other" else reason
         signs = Signs(seen, refused, category, requests_unknown=reason)
         name, error, status = END_WORDS.get(kind, ("refusal", None, None))
         ending = {"kind": name, "error": error, "api_error_status": status, "signs": asdict(signs)}
         return end_events(kind, category, self.total), ending
 
 
+OTHERS = ("other_model", "broken_rest", "refusal_then_other")
 SIGNALS = ("only_the_signal", "signal_then_answer", "switch_then_error")
 END_WORDS = {
     "refusal": ("refusal", "invalid_request", None),
@@ -207,12 +209,15 @@ END_WORDS = {
     "status": ("service_error", None, 529),
     "overloaded": ("service_error", "overloaded", 529),
     "fallback_then_overloaded": ("service_error", "overloaded", 529),
+    "answer_then_overloaded": ("service_error", "overloaded", None),
 }
 
 
 def end_events(kind: str, category: str | None, total: int) -> list[dict]:
     none, declines = usage_of([0]), {"stop_reason": "refusal"}
     other = {"type": "assistant", "uuid": "o", "message": {"model": "claude-other-1"}}
+    named = {"type": "assistant", "uuid": "b", "message": {"model": "claude-other-1", "id": "b"}}
+    passed = result_of(none, total, stop_reason=None)
     stopped = answer("e", None)
     stopped["message"] |= declines
     overloaded = failed_events("overloaded", 529, total)
@@ -236,6 +241,8 @@ def end_events(kind: str, category: str | None, total: int) -> list[dict]:
         "refusal_then_success": [*declined_events(None, total)[1:2], result_of(none, total)],
         "refusal_text": [answer("e", None), result_of(none, total, **declines)],
         "broken_rest": [other],
+        "answer_then_overloaded": [answer("e", None), overloaded[0], passed],
+        "refusal_then_other": [stopped, named, passed],
     }[kind]
 
 
@@ -276,7 +283,7 @@ def check_talk(result: Result) -> None:
         case = (kinds, last, talk.ending(), ending)
         result.require("stops.talk", "a_refusal_is_told_apart", talk.ending() == ending, case)
         good = error.startswith("ChatError: ") if last != "refusal_text" else error == ""
-        good = good and ("claude-other-1" in error) == (last in ("other_model", "broken_rest"))
+        good = good and ("claude-other-1" in error) == (last in OTHERS)
         result.require("stops.talk", "the_first_error_stays", good, (last, error))
         result.scenarios += 1
 
@@ -520,6 +527,18 @@ def forgets_the_refusal(self: stops.Watch, event: dict) -> None:
         self.cause = None
 
 
+def recovers_after_an_error(self: stops.Watch, event: dict) -> None:
+    before = self.recovered
+    SEE_ANSWER(self, event)
+    self.recovered = self.recovered or (before and bool(event.get("error")))
+
+
+def trusts_each_model(self: stops.Watch, event: dict) -> None:
+    own = event["message"].get("model") != SYNTHETIC
+    words = {"message": event["message"] | {"model": MODEL}} if own else {}
+    SEE_ANSWER(self, event | words)
+
+
 def negative_as_it_came(usage: dict) -> tuple:
     return (usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0), 0, 5
 
@@ -552,6 +571,8 @@ def stops_cases(result: Result) -> None:
         ((stops.contextlib, "suppress", only_the_clock), check_talk, "the_first_error_stays"),
         ((stops.Watch, "see", keeps_only_the_category), check_talk, apart),
         ((stops.Watch, "see_answer", forgets_the_refusal), check_talk, apart),
+        ((stops.Watch, "see_answer", recovers_after_an_error), check_talk, apart),
+        ((stops.Watch, "see_answer", trusts_each_model), check_talk, apart),
         ((stops, "fits", lambda *_: True), check_talk, own),
         ((chat, "spent_of", negative_as_it_came), check_moves, "a_bad_number_is_unknown"),
         ((harbor_agent, "token_check", guesses), check_moves, first),

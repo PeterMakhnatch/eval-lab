@@ -679,6 +679,16 @@
    "seed": 1,
    "invariant": "older_signs_are_not_verified",
    "found_with": "outside read 3: a first count from an older record passed as verified"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_refusal_is_told_apart",
+   "found_with": "outside read 4: an answer before a service error let a good result erase the error"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_refusal_is_told_apart",
+   "found_with": "outside read 4: an answer of another model erased a refusal"
   }
  ],
  "statistics": {

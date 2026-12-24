@@ -388,6 +388,11 @@ def check_record(desk: Desk, table: dict[str, dict]) -> None:
     if table_mb(table) is None:
         text = "no size is measured, so the new gates.json names no size limit for batch a"
         raise ValueError(f"{text}: give the sizes of its images with --sizes")
+    states = {task: row["stored_state"] for task, row in table.items() if "stored_state" in row}
+    unknown = [f"{task} ({why})" for task, (state, why) in states.items() if state == UNMEASURED]
+    if unknown:
+        text = f"no limit is written, these tasks have no size: {'; '.join(unknown)}"
+        raise ValueError(f"{text}: give the sizes of all their images with --sizes")
     if gates_mb(desk) is not None:
         return
     drawn = draws(desk)

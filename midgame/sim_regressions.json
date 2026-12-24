@@ -49,6 +49,31 @@
    "seed": 1,
    "invariant": "a_task_leaves_for_its_size_only_over_the_limit",
    "found_with": "planted bug: the second gate step forgets the raised limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_shuffle_keeps_the_passes_of_each_stratum",
+   "found_with": "planted bug: the shuffle ignores the strata"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_later_command_changes_nothing",
+   "found_with": "planted bug: the signs at command k also read command k + 1"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_left_out_run_is_never_used",
+   "found_with": "planted bug: the split is chosen with the left-out run"
+  },
+  {
+   "seed": 1,
+   "invariant": "false_finds_are_rare",
+   "found_with": "planted bug: the maximum covers 1 split of each command, not all"
+  },
+  {
+   "seed": 1,
+   "invariant": "false_finds_are_rare",
+   "found_with": "planted bug: all runs count as 1 stratum"
   }
  ],
  "statistics": {
@@ -89,5 +114,41 @@
   "commits_10_steps": 3.01,
   "commits_11_steps": 2.893,
   "commits_12_steps": 3.1
+ },
+ "early": {
+  "null": {
+   "found": 0.0383,
+   "found_to_index": 0.075,
+   "earlier": 0.0217,
+   "exact": 0.015
+  },
+  "confound": {
+   "found": 0.05,
+   "found_to_index": 0.0533,
+   "earlier": 0.0233,
+   "exact": 0.0267
+  },
+  "length": {
+   "found": 0.0467,
+   "found_to_index": 0.1133,
+   "earlier": 0.0267,
+   "exact": 0.0133
+  },
+  "weak": {
+   "found": 0.09,
+   "found_to_index": 0.1267,
+   "earlier": 0.0133,
+   "exact": 0.0633
+  },
+  "strong": {
+   "found": 1.0,
+   "found_to_index": 1.0,
+   "earlier": 0.015,
+   "exact": 0.985
+  },
+  "bugs": {
+   "drawn_maxima_null": 0.33,
+   "stratum_of_confound": 1.0
+  }
  }
 }

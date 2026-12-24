@@ -10,6 +10,7 @@ from pathlib import Path
 from midgame._sim_agent import agent_world
 from midgame._sim_cases import report_cases
 from midgame._sim_driver import driver_case, driver_world
+from midgame._sim_early import FALSE_FIND_MAX, early_world, measure_early
 from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
@@ -36,6 +37,7 @@ WORLDS = (
     keep_world,
     verdict_world,
     screen_world,
+    early_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
 SLOW_SEEDS = 3
@@ -43,7 +45,8 @@ SLOW_SEEDS = 3
 
 def read_regressions() -> dict:
     saved = json.loads(REGRESSIONS.read_text(encoding="utf-8"))
-    assert set(saved) == {"seeds", "statistics", "draws"} and len(saved["seeds"]) <= REGRESSIONS_MAX
+    assert set(saved) == {"seeds", "statistics", "draws", "early"}
+    assert len(saved["seeds"]) <= REGRESSIONS_MAX
     for row in saved["seeds"]:
         assert set(row) == {"seed", "invariant", "found_with"}
         assert type(row["seed"]) is int and 0 <= row["seed"] <= SEED_MAX
@@ -102,6 +105,24 @@ def run_draws(recorded: dict) -> Result:
     return result
 
 
+def run_early(recorded: dict) -> Result:
+    result = Result(STATS_SEED)
+    try:
+        table = measure_early(STATS_SEED, result)
+    except Exception as error:
+        result.require("early", "the_world_ends", False, f"{type(error).__name__}: {error}")
+        return result
+    text = json.dumps(table)
+    result.require("early", "measured_rates_are_the_recorded_rates", table == recorded, text)
+    print(
+        f"Early signs: false finds {table['null']['found']:.1%} with no effect,"
+        f" {table['confound']['found']:.1%} with a confound, {table['length']['found']:.1%} when only"
+        f" the length counts (limit {FALSE_FIND_MAX:.0%}); a strong planted command is found in"
+        f" {table['strong']['exact']:.1%}, too early in {table['strong']['earlier']:.1%}."
+    )
+    return result
+
+
 def run_case() -> Result:
     result = Result(CASE_SEED)
     for case in (report_cases, driver_case, runner_cases):
@@ -148,6 +169,7 @@ def check() -> int:
     results.append(run_pilot(None))
     results.append(run_case())
     results.append(run_draws(saved["draws"]))
+    results.append(run_early(saved["early"]))
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]
     for violation in violations:

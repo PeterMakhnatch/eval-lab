@@ -262,14 +262,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("candidate", type=Path, nargs="?", help="assembled JSON containing note and both files")
     group.add_argument("--controls", action="store_true", help="run gold, alternative, seed and both crossed pairs")
+    parser.add_argument("--require-pass", action="store_true",
+                        help="require a functional pass for a candidate. A measured failure then exits 1 instead of 0. "
+                             "An unknown result always exits 1.")
     args = parser.parse_args(argv)
+    if args.controls and args.require_pass:
+        parser.error("--require-pass applies only to a candidate and cannot be used with --controls")
     try:
         c = TASKS[args.task]
         result = controls(c) if args.controls else grade(c, candidate(c, args.candidate))
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         parser.error("invalid candidate or Docker invocation failed")
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["passed"] is not None and (not args.controls or result["passed"]) else 1
+    if args.controls or args.require_pass:
+        return int(result["passed"] is not True)
+    return int(result["passed"] is None)
 
 
 def run_dst(root: Path) -> None:

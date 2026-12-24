@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import random
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -142,6 +144,65 @@ def _acceptance_drift(seed: int) -> None:
         assert data["missing_or_ambiguous_summary"] == missing, (seed, index)
 
 
+def _cli(args: list[str], responses: list[tuple[int, str] | OSError], expected: int) -> str:
+    output, errors = StringIO(), StringIO()
+    with patch.object(grade, "_run", side_effect=responses) as run, redirect_stdout(output), redirect_stderr(errors):
+        try:
+            code = grade.main(args)
+        except SystemExit as exc:
+            assert expected == exc.code == 2 and not output.getvalue() and "error:" in errors.getvalue()
+        else:
+            assert expected == code and expected in (0, 1) and not errors.getvalue()
+            assert output.getvalue().count("\n") == 1
+    assert run.call_count == len(responses)
+    return output.getvalue()
+
+
+def _candidate_exits(path: Path, rng: random.Random) -> None:
+    task = grade.WIRE
+    source = rng.randbytes(20).hex()
+    files = {name: source for name in grade.paths(grade.TASKS[task])}
+    path.write_text(json.dumps(dict(note=source, files=files)), encoding="utf8")
+    good = (0, "...\nRan 8 tests in 0.01s\n\nOK\n")
+    rejected = (1, "FAIL: test_round_trip (suite)\nRan 8 tests in 0.01s\n\nFAILED (failures=1)\n")
+    smoke = (0, "..\nRan 2 tests in 0.01s\n\nOK\n")
+    probe = (0, "F" + "C" * (len(grade.PROBES) - 1))
+    cases = [(good, True, 0, 0), (rejected, False, 0, 1), ((124, ""), None, 1, 1), ((0, ""), None, 1, 1)]
+    rng.shuffle(cases)
+    args = [task, str(path)]
+    for hidden, passed, default, required in cases:
+        normal = _cli(args, [hidden, smoke, probe], default)
+        strict = args.copy()
+        strict.insert(rng.randrange(3), "--require-pass")
+        assert _cli(strict, [hidden, smoke, probe], required) == normal
+        row = json.loads(normal)
+        assert row["passed"] is passed and row["diagnostic"]["status"] == "fail"
+        assert row["task"] == task and source not in normal
+    for options in ([], ["--require-pass"]):
+        assert not _cli([*args, *options], [OSError("runner unavailable")], 2)
+    path.write_text("{}", encoding="utf8")
+    for options in ([], ["--require-pass"]):
+        assert not _cli([*args, *options], [], 2)
+    assert not _cli([task, "--require-pass"], [], 2)
+    assert not _cli([*args, "--controls"], [], 2)
+
+
+def _control_exits(rng: random.Random) -> None:
+    task = "service-id-partition"
+    good = (0, "...\nRan 5 tests in 0.01s\n\nOK\n")
+    rejected = (1, "FAIL: test_full_bursts (suite)\nRan 5 tests in 0.01s\n\nFAILED (failures=1)\n")
+    smoke = (0, ".\nRan 1 test in 0.01s\n\nOK\n")
+    cases = [(rejected, False, 0), (good, True, 1), ((124, ""), None, 1)]
+    rng.shuffle(cases)
+    for seed_result, seed_pass, expected in cases:
+        body = _cli([task, "--controls"], [good, smoke, good, smoke, seed_result, smoke,
+                                           rejected, smoke, rejected, smoke], expected)
+        row = json.loads(body)
+        assert row["passed"] is (expected == 0) and row["controls"]["seed"]["passed"] is seed_pass
+    assert not _cli([task, "--controls", "--require-pass"], [], 2)
+    assert not _cli(["--require-pass", task, "--controls"], [], 2)
+
+
 def simulate(root: Path) -> None:
     assert len(grade.TASKS) == len(grade.NAMES) == 6
     for seed in SEEDS:
@@ -153,6 +214,9 @@ def simulate(root: Path) -> None:
             folder = root / str(seed) / c.name
             folder.mkdir(parents=True)
             _candidates(folder, c, rng)
+            if c.name == grade.WIRE:
+                _candidate_exits(folder / "gate.json", random.Random(seed))
+                _control_exits(random.Random(seed))
             _checks(c, rng)
             cmd = grade._command(folder, "simulation", c.checks[0].argv)
             for item in (grade.IMAGE, "--network=none", "--pull=never", "--read-only", "--cap-drop=ALL",

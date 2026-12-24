@@ -57,6 +57,17 @@ If the visible smoke check passes but a hidden check fails, `attribution.accepta
 Read `attribution.failed_tests` for the names of tests that failed. The report separates timeouts from unmeasured checks.
 A null result means the runner could not establish a score. An absent or duplicate test summary cannot establish a pass.
 
+By default, candidate grading exits 0 for either a measured pass or a measured failure.
+When a later step requires a functional pass, add `--require-pass`.
+
+```sh
+python3 -m repo_suites.rescue_grade "$task" candidate.json --require-pass > grade.json
+```
+
+The JSON stays the same. A functional pass exits 0. A failed or unknown grade exits 1.
+An invalid input or a Docker invocation error exits 2. The option cannot be combined with `--controls`.
+Ledger diagnostics remain separate from the functional grade.
+
 These assignments use the coding problems from the Repo Suites Harbor packages. They model a break in communication after a patch.
 The offline runner does not start a Harbor trial, stop a live process, or award credit for Git actions.
 Compare several matched runs before drawing conclusions about the effect of the note.

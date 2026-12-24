@@ -8,7 +8,7 @@ from typing import Any
 
 from midgame import driver
 from midgame.desk import check_dead, new_job, pool_agent, test_tasks
-from midgame.disk import rule_of
+from midgame.disk import list_of, rule_of
 from midgame.export import job_ended, job_rows
 from midgame.runner_jobs import (
     CODES,
@@ -271,13 +271,15 @@ class Runner(Jobs):
         return DONE
 
 
-def progress(server: Server, places: RunPlaces, state: dict) -> list[str]:
-    job = state["job"]
+def progress(
+    server: Server, places: RunPlaces, state: dict, experiment: Path | None = None
+) -> list[str]:
+    job, home = state["job"], Path(places.home)
     path = Path(places.config(job))
     if not job or not path.exists():
         return ["job in work: none"]
-    sign = recorded_settings(Path(places.home) / "supervisor-test").get(BATCH_SIGN_KEY)
-    rule = rule_of(Path(places.home), job, Path(places.home) / "screen" / "allowlist.json")
+    sign = recorded_settings(home / "supervisor-test").get(BATCH_SIGN_KEY)
+    rule = rule_of(home, job, list_of(home, experiment))
     rows, folder = job_rows(path, sign, rule), f"{places.jobs}/{job}"
     done = [
         row
@@ -297,7 +299,9 @@ def progress(server: Server, places: RunPlaces, state: dict) -> list[str]:
     ]
 
 
-def status(server: Server, places: RunPlaces, since: datetime | None) -> int:
+def status(
+    server: Server, places: RunPlaces, since: datetime | None, experiment: Path | None = None
+) -> int:
     state, path = read_state(server, places), Path(places.home) / "supervisor-test" / "tasks.json"
     chosen: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     quota = read_quota(server, places, since)
@@ -306,7 +310,7 @@ def status(server: Server, places: RunPlaces, since: datetime | None) -> int:
         f"step: {state['step'] or 'not started'}",
         f"test tasks: {', '.join(chosen.get('tasks', [])) or 'not chosen'}",
         f"tasks that left: {', '.join(chosen.get('without', [])) or 'none'}",
-        *progress(server, places, state),
+        *progress(server, places, state, experiment),
         f"jobs declared dead: {', '.join(state['ended']) or 'none'}",
         *limit_lines(state),
         *settings_lines(recorded_settings(path.parent)),
@@ -323,7 +327,7 @@ def act(server: Server, places: RunPlaces, options: argparse.Namespace) -> int:
     since = moment(options.quota_since)
     try:
         if options.command == "status":
-            return status(server, places, since)
+            return status(server, places, since, options.experiment)
         if not server.lock():
             raise Stop(BUSY, "another copy of this tool or the screen runs")
         runner = Runner(server, places, options.experiment.resolve(), since)

@@ -33,8 +33,14 @@ def lows_of(log: str | None) -> dict[str, int]:
 
 
 def rule_of(home: Path, job: str, listing: Path) -> DiskRule:
-    lows = lows_of(read_text(home / "runner" / "disk.log"))
-    return DiskRule(counts_words(read_text(listing)), lows.get(job))
+    if counts_words(read_text(listing)):
+        return DiskRule(words=True)
+    return DiskRule(low_mb=lows_of(read_text(home / "runner" / "disk.log")).get(job))
+
+
+def list_of(home: Path, experiment: Path | None) -> Path:
+    own = None if experiment is None else experiment / "allowlist.json"
+    return own if own is not None and own.exists() else home / "screen" / "allowlist.json"
 
 
 def is_disk(rule: DiskRule, result: Any, record_text: str | None, *logs: str | None) -> bool:

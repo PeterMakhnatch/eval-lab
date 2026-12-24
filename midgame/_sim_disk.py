@@ -5,11 +5,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from midgame import disk, export, runs, screen_rows
+from midgame import disk, export, runner, runs, screen_rows, table
 from midgame._sim_fakes import Result, patched
 from midgame._sim_table import AGENTS, shown
 from midgame.desk import Desk
 from midgame.disk import DiskRule
+from midgame.runner_jobs import RunPlaces
 from midgame.runs import Job, judge, next_job
 from midgame.screen_rows import harvest
 from midgame.screen_server import Places, Server
@@ -171,6 +172,51 @@ def check_export(result: Result) -> None:
             result.scenarios += 1
 
 
+def graded_by(home: Path, experiment: Path | None) -> tuple[int, int]:
+    out, words = io.StringIO(), [] if experiment is None else ["--experiment", str(experiment)]
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        table.main([str(home / "jobs" / "st-a"), *words])
+    places = RunPlaces(str(home), "")
+    state = {"job": "st-a", "started": {}}
+    told = runner.progress(Server(places, str(home / "proc")), places, state, experiment)
+    counted = out.getvalue().splitlines()[1].split("/")[1].split()[0]
+    return int(counted), int(told[1].split("graded ")[1].split(",")[0])
+
+
+def check_lists(result: Result) -> None:
+    frozen = "frozen"
+    for own, other, log, wanted in (
+        (frozen, "{}", "t st-a 9000\n", RUNS - 1),
+        ("{}", frozen, "t st-a 9000\n", RUNS),
+        (None, frozen, "t st-a 9000\n", RUNS - 1),
+        (None, None, "t st-a 9000\n", RUNS),
+        (frozen, "{}", None, RUNS - 1),
+    ):
+        with (
+            tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw,
+            patched((disk, "counts_words", lambda text: text == frozen)),
+        ):
+            home = Path(raw).resolve()
+            put_job(home, "ENOSPC", "agent", "")
+            for folder in ("runner", "screen", "experiment", "proc"):
+                (home / folder).mkdir()
+            for folder, text in (("experiment", own), ("screen", other)):
+                if text is not None:
+                    (home / folder / "allowlist.json").write_text(text)
+            if log is None:
+                (home / "runner" / "disk.log").mkdir()
+            else:
+                (home / "runner" / "disk.log").write_text(log)
+            try:
+                found: Any = graded_by(home, home / "experiment")
+            except OSError as error:
+                found = type(error).__name__
+            case = (own, other, log, found, wanted)
+            good = found == (wanted, wanted)
+            result.require("disk.lists", "the_list_of_the_test_gives_the_rule", good, case)
+            result.scenarios += 1
+
+
 def check_frozen_list(result: Result) -> None:
     path = Path(__file__).parent.parent / FROZEN
     text = path.read_text(encoding="utf-8")
@@ -184,7 +230,17 @@ def disk_world(result: Result) -> None:
     check_evidence(result)
     check_log(result)
     check_export(result)
+    check_lists(result)
     check_frozen_list(result)
+
+
+def screen_list(home: Path, _experiment: Path | None) -> Path:
+    return home / "screen" / "allowlist.json"
+
+
+def reads_the_log_first(home: Path, job: str, listing: Path) -> DiskRule:
+    lows = disk.lows_of(disk.read_text(home / "runner" / "disk.log"))
+    return DiskRule(disk.counts_words(disk.read_text(listing)), lows.get(job))
 
 
 def reads_words(_rule: DiskRule, _result: Any, *texts: str | None) -> bool:
@@ -208,10 +264,14 @@ def disk_cases(result: Result) -> None:
         ((export, "is_disk", forgets_the_measure), export_bug),
         ((screen_rows, "is_disk", forgets_the_verifier), words),
         ((screen_rows, "is_disk", lambda *_: False), "a_harness_error_is_a_disk_loss"),
+        ((table, "list_of", screen_list), "the_list_of_the_test_gives_the_rule"),
+        ((runner, "list_of", screen_list), "the_list_of_the_test_gives_the_rule"),
+        ((table, "rule_of", reads_the_log_first), "the_list_of_the_test_gives_the_rule"),
         ((disk, "WORD_LISTS", frozenset()), "only_the_frozen_list_counts_words"),
     ):
         planted = Result(result.seed)
+        check = check_lists if wanted.startswith("the_list") else disk_world
         with patched(bug):
-            disk_world(planted)
+            check(planted)
         seen = {violation.invariant for violation in planted.violations}
         result.require("disk.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen))

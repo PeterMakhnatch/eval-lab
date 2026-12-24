@@ -1,9 +1,10 @@
+import argparse
 import os
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from midgame.disk import DiskRule, rule_of
+from midgame.disk import DiskRule, list_of, rule_of
 from midgame.export import AS_IT_IS, checks_first, job_runs, move_of, read_json, read_run, scan
 from midgame.runs import dig, text_of
 from midgame.settings import BATCH_SIGN_KEY, RECORD_FILE, recorded_settings
@@ -42,10 +43,14 @@ def folder_of(given: Path) -> Path:
     return plain if has_job else plain.resolve()
 
 
-def rows_of(given: Path) -> list[dict]:
+def rows_of(given: Path, experiment: Path | None = None) -> list[dict]:
     folder = folder_of(given)
     home = folder.parent.parent
-    sign, rule = sign_of(folder), rule_of(home, folder.name, home / "screen" / "allowlist.json")
+    listing = list_of(home, experiment)
+    sign, rule = sign_of(folder), rule_of(home, folder.name, listing)
+    if folder.name.startswith("st-") and listing.parent != experiment:
+        text = f"{folder.name}: the rule for a full disk is that of {listing}"
+        print(f"{text}, --experiment FOLDER gives that of the test", file=sys.stderr)
     path = folder.parent.parent / f"{folder.name}.json"
     job = read_json(path)[0]
     jobs = text_of(dig(job, "jobs_dir"))
@@ -63,10 +68,14 @@ def mean(rows: list[dict], key: str) -> str:
     return f"{sum(known) / len(known):.{MEANS[key]}f}" if known else UNAVAILABLE
 
 
-def main(jobs: list[str]) -> None:
+def main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="python -m midgame.table", allow_abbrev=False)
+    parser.add_argument("jobs", nargs="*", type=Path, help="job folders")
+    parser.add_argument("--experiment", type=Path, help="folder of the test with allowlist.json")
+    options = parser.parse_args(argv)
     groups = defaultdict(list)
-    for job in jobs:
-        for row in rows_of(Path(job)):
+    for job in options.jobs:
+        for row in rows_of(job, options.experiment):
             groups[row["state"], row["move"]].append(row)
     print(f"{'state':44} {'move':8} {'pass':>7} {'lost':>4} {'calls':>6} {'in':>9} {'out':>7}")
     for (state, move), rows in sorted(groups.items()):

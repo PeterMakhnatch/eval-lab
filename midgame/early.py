@@ -89,6 +89,7 @@ class Report:
     verdict: str
     sentence: str
     method: str | None = None
+    exact: bool | None = None
     left_out: str | None = None
     pass_rate: float | None = None
     first_index: int | None = None
@@ -261,15 +262,21 @@ def method_of(null: Null, seed: int) -> str:
     )
 
 
-def notes_of(commands_max: int, tasks: int) -> list[str]:
+def notes_of(commands_max: int, tasks: int, drawn: bool) -> list[str]:
+    seed = [
+        "Draws: fix the seed before you see the data. With 1 fixed seed the level holds on average"
+        " over data sets, not for each possible pattern of signs."
+    ]
     return [
+        *(seed if drawn else ()),
         "p to k: corrected for all signs of commands 1 to k. p all: corrected for all signs of all"
         " commands; only p all can give a find.",
         "The test moves passes only between runs of the same stratum and the same number of"
         f" commands. All runs with {commands_max} or more commands are 1 class. A different"
         " --commands-max can change the result.",
-        f"The level {LEVEL} applies to each task alone. Tasks tested: {tasks}. With no sign in any"
-        f" task, about {tasks} x {LEVEL} = {tasks * LEVEL:.2f} false finds are possible.",
+        f"The level {LEVEL} applies to each task alone. Tasks tested: {tasks}. If no sign exists in"
+        f" any task and the test is calibrated, {tasks} x {LEVEL} = {tasks * LEVEL:.2f} is the"
+        " expected upper limit of the number of false finds.",
         "The test assumes that such runs are exchangeable. Runs that share an event (the same"
         " image fault, the same hour) can break this.",
     ]
@@ -295,6 +302,7 @@ def analyse(task: str, runs: list[Run], commands_max: int, draws: int, seed: int
         verdict="early sign found" if first else "no early sign found",
         sentence=sentence_of(rows[first - 1]) if first else absence_of(table.size),
         method=method_of(null, seed),
+        exact=null.exact,
         left_out=left_out_line(rows[first - 1]) if first else None,
         pass_rate=passed / table.size,
         first_index=first,
@@ -349,21 +357,33 @@ def show(report: Report) -> list[str]:
     return lines
 
 
+def fresh_seed() -> int:
+    return random.SystemRandom().randint(0, SEED_MAX)
+
+
+def seed_of(text: str) -> tuple[int, str]:
+    if text == "fresh":
+        return fresh_seed(), "fresh"
+    if not (text.isascii() and text.isdigit() and len(text) <= 20 and int(text) <= SEED_MAX):
+        raise argparse.ArgumentTypeError("use an unsigned 64-bit whole number or the word fresh")
+    return int(text), "given"
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m midgame.early")
     parser.add_argument("runs", type=Path, help=f"1 JSON object for each line; {NEEDED}")
     text = f"commands to read of each run, {COMMAND_CHARS} characters of each"
     parser.add_argument("--commands-max", type=int, default=COMMANDS_DEFAULT, help=text)
     parser.add_argument("--draws", type=int, default=DRAWS_DEFAULT)
-    parser.add_argument("--seed", type=int, default=1)
+    text = "a whole number that you fix before you see the data, or fresh: a new seed, printed"
+    parser.add_argument("--seed", type=seed_of, required=True, help=text)
     parser.add_argument("--json", action="store_true", help="print the same content as JSON")
     args = parser.parse_args(argv)
     if not 1 <= args.commands_max <= COMMANDS_MAX:
         parser.error(f"use --commands-max from 1 to {COMMANDS_MAX}")
     if not DRAWS_MIN <= args.draws <= DRAWS_MAX:
         parser.error(f"use --draws from {DRAWS_MIN} to {DRAWS_MAX}")
-    if not 0 <= args.seed <= SEED_MAX:
-        parser.error("use an unsigned 64-bit seed")
+    seed, source = args.seed
     try:
         runs = read_runs(args.runs, args.commands_max)
     except (OSError, ValueError) as error:
@@ -372,12 +392,13 @@ def main(argv: list[str]) -> int:
     tasks: dict[str, list[Run]] = {}
     for run in sorted(runs, key=lambda run: run.task):
         tasks.setdefault(run.task, []).append(run)
-    options = (args.commands_max, args.draws, args.seed)
+    options = (args.commands_max, args.draws, seed)
     reports = [analyse(task, mine, *options) for task, mine in tasks.items()]
-    settings = {"commands_max": args.commands_max, "draws": args.draws, "seed": args.seed}
-    settings |= {"level": LEVEL, "side_min": SIDE_MIN, "runs_min": RUNS_MIN}
+    settings = {"commands_max": args.commands_max, "draws": args.draws, "seed": seed}
+    settings |= {"seed_source": source, "level": LEVEL, "side_min": SIDE_MIN, "runs_min": RUNS_MIN}
     settings["command_chars"] = COMMAND_CHARS
-    notes = notes_of(args.commands_max, sum(bool(report.rows) for report in reports))
+    drawn = any(report.exact is False for report in reports)
+    notes = notes_of(args.commands_max, sum(bool(report.rows) for report in reports), drawn)
     if args.json:
         content = {
             "settings": settings,

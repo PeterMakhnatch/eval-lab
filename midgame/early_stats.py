@@ -3,6 +3,8 @@ import random
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import chain, combinations, product
+from operator import mul
+from typing import NamedTuple
 
 from midgame.early_signs import kind_of, signs_of
 
@@ -48,6 +50,36 @@ class Table:
     splits: tuple[tuple[Split, ...], ...]
 
 
+class Strength(NamedTuple):
+    value: float
+    up: int
+    down: int
+
+
+ZERO = Strength(0.0, 0, 1)
+
+
+class Best(NamedTuple):
+    strength: Strength
+    sign: int
+    split: Split | None
+
+
+class Weight(NamedTuple):
+    split: Split
+    mask: int
+    shares: list[int]
+    spreads: list[int]
+
+
+@dataclass(frozen=True)
+class Scale:
+    cells: list[int]
+    whole: int
+    square: int
+    weights: list[Weight]
+
+
 @dataclass(frozen=True)
 class Choice:
     index: int
@@ -62,7 +94,7 @@ class Choice:
 class Null:
     exact: bool
     count: int
-    maxima: list[list[float]]
+    maxima: list[list[Strength]]
 
 
 def signs_at(run: Run, index: int) -> dict[str, frozenset[str]]:
@@ -126,35 +158,48 @@ def build_table(runs: list[Run], commands_max: int) -> Table:
     return Table(len(runs), rewards, places, shuffles, tuple(reach), splits)
 
 
-def z_of(mask: int, reach: int, rewards: int, strata: Iterable[int]) -> float:
-    assert mask & ~reach == 0, "a run with the sign did not reach the command"
-    excess = variance = 0.0
-    for stratum in strata:
-        cell = reach & stratum
-        runs = cell.bit_count()
-        if runs < 2:
-            continue
-        having, passed = (mask & cell).bit_count(), (rewards & cell).bit_count()
-        excess += (mask & cell & rewards).bit_count() - having * passed / runs
-        spread = having * (runs - having) * passed * (runs - passed)
-        variance += spread / (runs * runs * (runs - 1))
-    z = round(excess / math.sqrt(variance), 9) if variance > 0 else 0.0
-    assert math.isfinite(z)
-    return z
+def above(one: Strength, other: Strength) -> bool:
+    if one.value != other.value:
+        return one.value > other.value
+    return one.up * other.down > other.up * one.down
 
 
-def strongest(table: Table, index: int, left: int) -> tuple[float, Split | None]:
+def scale_of(table: Table, index: int, left: int) -> Scale:
     assert 1 <= index <= len(table.reach) and left.bit_count() <= 1
-    keep = ~left
-    reach, best = table.reach[index - 1] & keep, (0.0, None)
-    strata = [mask for _, mask in table.strata]
+    reach = table.reach[index - 1] & ~left
+    cells = [reach & mask for _, mask in table.strata]
+    sizes = [cell.bit_count() for cell in cells]
+    squares = [size * size * (size - 1) for size in sizes]
+    whole = math.lcm(*(size for size in sizes if size))
+    square = math.lcm(*(value for value in squares if value))
+    parts = [whole // size if size else 0 for size in sizes]
+    square_parts = [square // value if value else 0 for value in squares]
+    weights = []
     for split in table.splits[index - 1]:
-        having = (split.mask & keep).bit_count()
-        if SIDE_MIN <= having <= reach.bit_count() - SIDE_MIN:
-            z = z_of(split.mask & keep, reach, table.rewards, strata)
-            if abs(z) > abs(best[0]):
-                best = (z, split)
-    assert (best[1] is None) == (best[0] == 0)
+        mask = split.mask & reach
+        if SIDE_MIN <= mask.bit_count() <= reach.bit_count() - SIDE_MIN:
+            having = [(mask & cell).bit_count() for cell in cells]
+            shares = [n * part for n, part in zip(having, parts, strict=True)]
+            mixed = [n * (size - n) for n, size in zip(having, sizes, strict=True)]
+            spreads = [n * part for n, part in zip(mixed, square_parts, strict=True)]
+            weights.append(Weight(split, mask, shares, spreads))
+    return Scale(cells, whole, square, weights)
+
+
+def strongest(scale: Scale, rewards: int) -> Best:
+    passed = [(rewards & cell).bit_count() for cell in scale.cells]
+    mixed = [n * (c.bit_count() - n) for n, c in zip(passed, scale.cells, strict=True)]
+    best, low = Best(ZERO, 0, None), 0.0
+    for split, mask, shares, spreads in scale.weights:
+        variance = sum(map(mul, spreads, mixed))
+        if variance == 0:
+            continue
+        excess = scale.whole * (mask & rewards).bit_count() - sum(map(mul, shares, passed))
+        up, down = excess * excess * scale.square, variance * scale.whole * scale.whole
+        value = up / down
+        if value >= low and above(strength := Strength(value, up, down), best.strength):
+            best, low = Best(strength, 1 if excess > 0 else -1, split), value
+    assert (best.split is None) == (best.strength.up == 0)
     return best
 
 
@@ -166,24 +211,6 @@ def shuffled(table: Table, rng: random.Random) -> int:
             drawn |= 1 << bit
     assert drawn.bit_count() == table.rewards.bit_count()
     return drawn
-
-
-def weights_of(table: Table) -> list[list[tuple[int, list[float], list[float]]]]:
-    weights = []
-    for reach, splits in zip(table.reach, table.splits, strict=True):
-        cells = [reach & mask for _, mask in table.strata]
-        sizes = [cell.bit_count() for cell in cells]
-        rows = []
-        for split in splits:
-            shares, spreads = [], []
-            for cell, size in zip(cells, sizes, strict=True):
-                having = (split.mask & cell).bit_count()
-                shares.append(having / size if size else 0.0)
-                spread = having * (size - having)
-                spreads.append(spread / (size * size * (size - 1)) if size > 1 else 0.0)
-            rows.append((split.mask, shares, spreads))
-        weights.append(rows)
-    return weights
 
 
 def placements_of(table: Table) -> int:
@@ -201,21 +228,15 @@ def every_placement(table: Table) -> Iterator[int]:
         yield sum(chain.from_iterable(chosen))
 
 
-def maxima_of(table: Table, placements: Iterable[int]) -> list[list[float]]:
-    strata, weights = [mask for _, mask in table.strata], weights_of(table)
-    maxima: list[list[float]] = [[] for _ in table.reach]
+def maxima_of(table: Table, placements: Iterable[int]) -> list[list[Strength]]:
+    scales = [scale_of(table, index, 0) for index in range(1, len(table.reach) + 1)]
+    maxima: list[list[Strength]] = [[] for _ in scales]
     for rewards in placements:
-        most = 0.0
-        for place, reach in enumerate(table.reach):
-            cells = [reach & mask for mask in strata]
-            passed = [(rewards & cell).bit_count() for cell in cells]
-            mixed = [n * (c.bit_count() - n) for n, c in zip(passed, cells, strict=True)]
-            for mask, shares, spreads in weights[place]:
-                variance = math.sumprod(spreads, mixed)
-                if variance > 0:
-                    excess = (mask & rewards).bit_count() - math.sumprod(shares, passed)
-                    most = max(most, excess * excess / variance)
-            maxima[place].append(math.sqrt(most))
+        most = ZERO
+        for place, scale in enumerate(scales):
+            strength = strongest(scale, rewards).strength
+            most = strength if above(strength, most) else most
+            maxima[place].append(most)
     assert len({len(values) for values in maxima}) == 1 and maxima[0]
     return maxima
 
@@ -254,10 +275,10 @@ def upper_bound(reached: int, draws: int) -> float:
     return high
 
 
-def p_values(z: float, index: int, null: Null) -> tuple[float, float, float | None]:
-    assert 1 <= index <= len(null.maxima) and math.isfinite(z)
+def p_values(strength: Strength, index: int, null: Null) -> tuple[float, float, float | None]:
+    assert 1 <= index <= len(null.maxima) and strength.down > 0
     near, whole = (
-        sum(value >= abs(z) - 1e-6 for value in null.maxima[place]) for place in (index - 1, -1)
+        sum(not above(strength, value) for value in null.maxima[place]) for place in (index - 1, -1)
     )
     p_search = p_value(whole, null)
     drawn = not null.exact and p_search <= LEVEL
@@ -277,9 +298,11 @@ def has_comparison(table: Table, index: int) -> bool:
 def choices_of(table: Table, null: Null) -> list[Choice]:
     choices = []
     for index in range(1, len(table.reach) + 1):
-        z, split = strongest(table, index, 0)
+        strength, sign, split = strongest(scale_of(table, index, 0), table.rewards)
+        z = sign * math.sqrt(strength.value)
         ready = has_comparison(table, index)
-        choices.append(Choice(index, z, split, *(p_values(z, index, null) if ready else ())))
+        found = p_values(strength, index, null) if ready else ()
+        choices.append(Choice(index, z, split, *found))
     return choices
 
 
@@ -305,7 +328,7 @@ def left_out_right(table: Table, index: int) -> int:
             continue
         others = reach & ~left
         guess = majority(table.rewards, others, False)
-        _, split = strongest(table, index, left)
+        split = strongest(scale_of(table, index, left), table.rewards).split
         if split is not None:
             side = split.mask if split.mask & left else ~split.mask
             guess = majority(table.rewards, side & others, guess)

@@ -109,6 +109,16 @@
    "seed": 1,
    "invariant": "each_state_has_its_name",
    "found_with": "review 2: signs constant inside each stratum were named zero association"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_weaker_placement_is_not_a_tie",
+   "found_with": "review 3: a tolerance of 1e-6 counted a weaker placement as a tie, p 0.10 for 0.05"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_level_holds_on_average",
+   "found_with": "review 3: with seed 1 alone, 20 runs with 7 passes give a find for an exact p of 0.0573"
   }
  ],
  "statistics": {
@@ -155,7 +165,8 @@
    "found": 0.01,
    "low_p": 0.0317,
    "low_p_to_index": 0.055,
-   "earlier": 0.0167,
+   "earlier": 0.0067,
+   "low_p_earlier": 0.0167,
    "exact": 0.0033
   },
   "confound": {
@@ -163,34 +174,39 @@
    "low_p": 0.0033,
    "low_p_to_index": 0.0067,
    "earlier": 0.0,
+   "low_p_earlier": 0.0,
    "exact": 0.0
   },
   "length": {
    "found": 0.0,
    "low_p": 0.02,
    "low_p_to_index": 0.0233,
-   "earlier": 0.0067,
+   "earlier": 0.0,
+   "low_p_earlier": 0.0067,
    "exact": 0.0
   },
   "stops": {
    "found": 0.01,
    "low_p": 0.0167,
    "low_p_to_index": 0.03,
-   "earlier": 0.0033,
+   "earlier": 0.0,
+   "low_p_earlier": 0.0033,
    "exact": 0.0
   },
   "weak": {
    "found": 0.04,
    "low_p": 0.08,
    "low_p_to_index": 0.125,
-   "earlier": 0.02,
+   "earlier": 0.01,
+   "low_p_earlier": 0.02,
    "exact": 0.03
   },
   "strong": {
    "found": 1.0,
    "low_p": 1.0,
    "low_p_to_index": 1.0,
-   "earlier": 0.015,
+   "earlier": 0.005,
+   "low_p_earlier": 0.015,
    "exact": 0.995
   },
   "stopped_48_runs": {
@@ -199,6 +215,9 @@
   "known_495_placements": {
    "exact": 0.0,
    "drawn": 0.0
+  },
+  "seeds_20_runs": {
+   "found": 0.0029
   },
   "bugs": {
    "maxima_of_null": 0.36,

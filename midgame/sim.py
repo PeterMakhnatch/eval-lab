@@ -10,7 +10,8 @@ from pathlib import Path
 from midgame._sim_agent import agent_world
 from midgame._sim_cases import report_cases
 from midgame._sim_driver import driver_case, driver_world
-from midgame._sim_early import FALSE_FIND_MAX, early_world, measure_early
+from midgame._sim_early import FALSE_FIND_MAX, measure_early
+from midgame._sim_early_world import early_world
 from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
@@ -119,7 +120,8 @@ def run_early(recorded: dict) -> Result:
         f" {table['confound']['low_p']:.1%} with a confound, {table['length']['low_p']:.1%} when only"
         f" the length counts, {table['stops']['low_p']:.1%} when passing runs stop early"
         f" (limit {FALSE_FIND_MAX:.0%}); a strong planted command is found in"
-        f" {table['strong']['exact']:.1%}, too early in {table['strong']['earlier']:.1%}."
+        f" {table['strong']['exact']:.1%}, too early in {table['strong']['earlier']:.1%}"
+        f" (before the bound check: {table['strong']['low_p_earlier']:.1%})."
     )
     return result
 

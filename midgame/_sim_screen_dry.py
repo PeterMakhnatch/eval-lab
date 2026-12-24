@@ -1,5 +1,6 @@
 import contextlib
 import hashlib
+import itertools
 import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -8,13 +9,15 @@ from typing import Any, cast
 
 from midgame import screen
 from midgame._sim_fakes import Result, patched
-from midgame._sim_screen import SEED_STEP, FakeServer
-from midgame._sim_screen_ids import DyingServer, calm_world, run_act
+from midgame._sim_screen import SEED_STEP, FakeServer, Killed, expected_config
+from midgame._sim_screen_ids import DyingServer, EndingServer, calm_world, run_act
 from midgame._sim_screen_world import HOME, START, World
 from midgame.runs import next_job
 from midgame.screen_server import Server, ServerError
 
 NOTE = "NOTE: "
+REAL_LOOK = screen.Screen.look_dry
+REAL_GUARDS = screen.Screen.guard_problems
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,45 @@ CASES = (
 )
 
 
+GUARD_CASES = (
+    *(("disk memory", 2, broken, (3, 4)) for broken in ("stop", "disk", "memory")),
+    *(("disk memory", 4, broken, (3, 4)) for broken in ("stop", "disk", "memory")),
+    ("memory, disk 1 time", 3, "stop", (4,)),
+    ("memory, disk 1 time", 3, "disk", (4,)),
+    ("1 time", 2, "state", ()),
+    ("1 time", 2, "config", ()),
+)
+LOST_RUNS = (0, 1, 1, 2)
+
+
+class PartialServer(FakeServer):
+    def do_launch(self, job: str) -> None:
+        super().do_launch(job)
+        left = dict(zip(self.world.tasks, LOST_RUNS, strict=False)) if "-a1" in job else {}
+        for trial in self.world.processes[job].trials:
+            if left.get(trial.task, 0) > 0:
+                left[trial.task] -= 1
+                trial.fault = "exception"
+
+
+class PartialEndingServer(PartialServer, EndingServer):
+    pass
+
+
+class PartialStoppedServer(PartialServer):
+    def write(self, path: str, text: str) -> None:
+        super().write(path, text)
+        if path == self.world.places.ledger:
+            self.world.stop_at = self.world.clock
+
+
+class PartialDyingServer(PartialServer):
+    def launch(self, job: str) -> None:
+        if "-a2" in job:
+            raise Killed(job)
+        super().launch(job)
+
+
 class BrokenServer(FakeServer):
     def __init__(self, world: World, broken: str):
         super().__init__(world)
@@ -71,6 +113,8 @@ class BrokenServer(FakeServer):
     def write(self, path: str, text: str) -> None:
         if path == self.world.places.state:
             self.fail("state")
+        if "/configs/" in path:
+            self.fail("config")
         super().write(path, text)
 
     def read(self, path: str) -> str | None:
@@ -79,6 +123,24 @@ class BrokenServer(FakeServer):
         if path == f"{HOME}/tasks/{self.world.tasks[3]}/task.toml":
             self.fail("last file")
         return super().read(path)
+
+
+class LaterBrokenServer(BrokenServer):
+    def __init__(self, world: World, broken: str, poll: int):
+        super().__init__(world, broken)
+        self.poll, self.polls = poll, 1
+
+    def fail(self, name: str) -> None:
+        if self.polls >= self.poll:
+            super().fail(name)
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        self.polls += seconds == screen.GUARD_WAIT_SEC
+
+    def disk_mb(self) -> int:
+        free = super().disk_mb()
+        return free if free >= 20480 else free - self.polls
 
 
 def troubled_world(seed: int, mapped: bool, trouble: str) -> World:
@@ -116,6 +178,61 @@ def check_told(result: Result) -> None:
         good = good and len(told) == len(heads)
         good = good and all(map(str.startswith, told, heads)) and not world.truth.launches
         result.require("screen.dry", "a_found_problem_is_told", good, (case, code, lines[-4:]))
+        result.scenarios += 1
+
+
+def check_polls(result: Result) -> None:
+    for trouble, poll, broken, wanted in GUARD_CASES:
+        world = calm_world(result.seed * SEED_STEP, False)
+        short, long = timedelta(seconds=30), timedelta(days=9)
+        world.low["disk"] = (START, START + (short if "1 time" in trouble else long))
+        world.low["memory"] = (START, START + (short if trouble == "1 time" else long))
+        server = LaterBrokenServer(world, broken, poll)
+        code, lines = run_dry(world, server, False)
+        told = [line for line in lines if line.startswith("PROBLEM ")]
+        heads = [f"PROBLEM (exit code {number}): " for number in wanted]
+        good = code == screen.SERVER and len(told) == len(heads) and server.polls == poll
+        good = good and all(map(str.startswith, sorted(told), heads))
+        good = good and not world.truth.launches and lines[-1].startswith("EXIT 10: ")
+        case = (trouble, poll, broken, code, lines[-5:])
+        result.require("screen.dry", "the_last_poll_is_told_1_time", good, case)
+        if broken == "memory":
+            newest = f"PROBLEM (exit code 3): {20479 - poll} MB of disk is free"
+            result.require(
+                "screen.dry", "the_newest_value_is_told", told[0].startswith(newest), case
+            )
+        result.scenarios += 1
+
+
+def preview_of(lines: list[str]) -> str:
+    text, mark = "\n".join(lines), "\nnext job file: "
+    begin = text.index(mark) + len(mark)
+    _, end = json.JSONDecoder().raw_decode(text, begin)
+    return text[begin:end]
+
+
+def check_retry(result: Result) -> None:
+    kinds = (PartialEndingServer, PartialStoppedServer, PartialDyingServer)
+    for kind, mapped in itertools.product(kinds, (True, False)):
+        world = calm_world(result.seed * SEED_STEP, mapped)
+        run_act(world, kind(world))
+        world.stop_at = None
+        world.images &= world.strangers
+        files, tasks = dict(world.files), world.tasks[1:3]
+        code, notes, lines = notes_of(world)
+        wanted = [
+            f"{NOTE}{task}: docker does not list {world.image_of(task)} here" for task in tasks
+        ]
+        good = notes == (wanted if mapped else []) and code == screen.DONE and world.files == files
+        case = (kind.__name__, mapped, code, notes)
+        result.require("screen.dry", "a_retry_has_its_own_notes", good, case)
+        shown = preview_of(lines)
+        good = shown == expected_config("screen-w01-a2-n1", tasks, 1)
+        good = good and ("in progress: None" in lines) == (kind is not PartialDyingServer)
+        result.require("screen.dry", "a_dry_run_shows_the_real_next_job", good, shown[:200])
+        run_act(world, FakeServer(world))
+        good = [json.loads(shown)] == world.truth.launches[1:2]
+        result.require("screen.dry", "the_next_start_runs_the_shown_job", good, case)
         result.scenarios += 1
 
 
@@ -164,7 +281,9 @@ def dry_digest(seed: int) -> str:
 
 def dry_world(result: Result) -> None:
     check_told(result)
+    check_polls(result)
     check_notes(result)
+    check_retry(result)
 
 
 def tells_late(self: Any) -> int:
@@ -185,11 +304,22 @@ def notes_nothing(self: Any, tasks: tuple[str, ...], job: Any) -> list[str]:
     return self.look(tasks)[0]
 
 
+def notes_no_retry(self: Any, tasks: tuple[str, ...], job: Any) -> list[str]:
+    return REAL_LOOK(self, tasks, None if job and job.attempt == 2 else job)
+
+
+def forgets_the_last_poll(self: Any, earlier: Sequence[Any] = ()) -> list[tuple[int, str]]:
+    return REAL_GUARDS(self)
+
+
 def measure_dry(seed: int, result: Result) -> str:
     bugs = (
         ("dry_run", tells_late, check_told, "a_found_problem_is_told"),
         ("telling", tells_nothing, check_told, "a_found_problem_is_told"),
         ("look_dry", notes_nothing, check_notes, "an_absent_image_is_a_note"),
+        ("look_dry", notes_no_retry, check_retry, "a_retry_has_its_own_notes"),
+        ("unfinished", screen.Screen.current, check_retry, "a_dry_run_shows_the_real_next_job"),
+        ("guard_problems", forgets_the_last_poll, check_polls, "the_last_poll_is_told_1_time"),
     )
     for name, bug, check, wanted in bugs:
         scratch = Result(seed)

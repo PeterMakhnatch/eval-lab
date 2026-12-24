@@ -129,6 +129,10 @@ class Screen:
         fields = {key: saved[key] for key in ("name", "wave", "attempt", "samples")}
         return Job(tasks=tuple(saved["tasks"]), **fields)
 
+    def unfinished(self) -> Job | None:
+        job = self.current()
+        return None if job and any(row["job"] == job.name for row in self.rows) else job
+
     def quota(self) -> float | None:
         return newest_quota(self.server, self.places, self.quota_since)
 
@@ -145,10 +149,14 @@ class Screen:
             self.tell(problems)
             raise
 
-    def guard_problems(self) -> list[tuple[int, str]]:
+    def guard_problems(self, earlier: Sequence[tuple[int, str]] = ()) -> list[tuple[int, str]]:
         problems: list[tuple[int, str]] = []
-        with self.telling(problems):
+        try:
             self.find_guard_problems(problems)
+        except ServerError:
+            again = {code for code, _ in problems}
+            self.tell([*problems, *(old for old in earlier if old[0] not in again)])
+            raise
         return problems
 
     def find_guard_problems(self, problems: list[tuple[int, str]]) -> None:
@@ -170,7 +178,7 @@ class Screen:
     def wait_guards(self) -> None:
         problems: list[tuple[int, str]] = []
         for turn in range(GUARD_TRIES):
-            problems = self.guard_problems()
+            problems = self.guard_problems(problems)
             if not problems:
                 return
             if problems[0][0] in (DISK_WATCH, STOPPED, QUOTA):
@@ -502,12 +510,13 @@ class Screen:
 
     def dry_run(self) -> int:
         self.load()
-        job = self.current() or next_job(self.tasks, self.rows)
+        current = self.unfinished()
+        job = current or next_job(self.tasks, self.rows)
         for start in range(0, len(self.tasks), WAVE_SIZE):
             self.server.say(
                 f"wave {start // WAVE_SIZE + 1}: {', '.join(self.tasks[start : start + WAVE_SIZE])}"
             )
-        self.server.say(f"in progress: {self.current()}")
+        self.server.say(f"in progress: {current}")
         self.server.say(
             "next job file: "
             + (json.dumps(job_config(self.places, job), indent=1) if job else "none")

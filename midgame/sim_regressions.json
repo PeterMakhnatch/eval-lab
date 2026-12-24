@@ -279,6 +279,21 @@
    "seed": 1,
    "invariant": "a_plain_summary_ignores_the_state",
    "found_with": "review 2: a state file of 25000 opening brackets ended a plain summary"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_dry_run_shows_the_real_next_job",
+   "found_with": "review 2: after a stop between the ledger and the state the dry run showed the finished job as the next job"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_last_poll_is_told_1_time",
+   "found_with": "review 2: poll 1 found low disk and low memory, poll 2 failed and no problem was told"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_retry_has_its_own_notes",
+   "found_with": "planted bug: no notes on a retry"
   }
  ],
  "statistics": {

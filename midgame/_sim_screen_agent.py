@@ -6,6 +6,7 @@ from typing import Any
 from midgame import screen, screen_files, screen_listing, screen_rows
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import FakeServer
+from midgame._sim_screen_dry import run_dry
 from midgame._sim_screen_files import chosen_tasks, counted_band, files_of, put, says_band, verdict
 from midgame._sim_screen_ids import DyingServer, run_act
 from midgame._sim_screen_images import refused
@@ -23,6 +24,7 @@ BAD_KEYS = (
     {"strip": False},
     {"first_request_check": 1},
 )
+NEXT = "next job file: "
 WRONG_CONFIG = "the job config has other bytes"
 
 
@@ -101,10 +103,46 @@ def check_readers(result: Result) -> None:
             result.scenarios += 1
 
 
+def check_old_config(result: Result) -> None:
+    changes = ("agent", "samples", "half", "none", "")
+    for options, chosen in ((None, changes[:1]), (TAGS[True], changes)):
+        for change in chosen:
+            world = agent_world(result, options)
+            run_act(world, DyingServer(world))
+            path = world.places.config("screen-w01-a1")
+            text = world.files[path]
+            config = json.loads(text)
+            if change == "agent":
+                config["agents"][0]["kwargs"]["strip_tags"] = options is None
+            if change == "samples":
+                config["n_samples"] += 1
+            world.files[path] = json.dumps(config, indent=1) if change != "half" else text[:40]
+            if change == "none":
+                world.files.pop(path)
+            server = FakeServer(world)
+            code, told = run_act(world, server)
+            case = (options, change, code, told[-300:])
+            if not change:
+                good = code == screen.DONE
+                result.require("screen.agent", "the_own_job_file_goes_on", good, case)
+                continue
+            good = code == screen.SETUP and "is not the job file that the saved" in told
+            good = good and not world.truth.launches
+            result.require("screen.agent", "a_changed_job_file_does_not_start", good, case)
+            shown = run_dry(world, FakeServer(world))[1]
+            begin, end = shown.index(f"{NEXT}{{"), shown.index("}")
+            world.files[path] = "\n".join(shown[begin : end + 1]).removeprefix(NEXT)
+            code, told = run_act(world, FakeServer(world))
+            good = code == screen.DONE
+            result.require("screen.agent", "the_told_way_starts_the_job", good, case)
+            result.scenarios += 1
+
+
 def agents_world(result: Result) -> None:
     check_configs(result)
     check_refusals(result)
     check_readers(result)
+    check_old_config(result)
 
 
 def forgets(agent: dict, _options: Any) -> dict:
@@ -121,11 +159,12 @@ def agent_cases(result: Result) -> None:
         ((screen_rows, "set_agent", forgets), WRONG_CONFIG),
         ((screen_rows, "set_agent", gives_tags_only), WRONG_CONFIG),
         ((screen_listing, "changed_agent_problem", lambda *_: ""), "a_changed_agent_is_refused"),
+        ((screen.Screen, "check_config", lambda *_: None), WRONG_CONFIG),
         ((screen_files, "changed_agent_problem", lambda *_: ""), "another_agent_is_refused"),
     )
     for bug, wanted in bugs:
         planted, seen = Result(result.seed), set()
-        for check in (check_configs, check_refusals, check_readers):
+        for check in (check_configs, check_refusals, check_readers, check_old_config):
             try:
                 with patched(bug):
                     check(planted)

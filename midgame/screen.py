@@ -259,6 +259,15 @@ class Screen(ScreenState):
         written = (self.server.read(self.places.pid(job.name)) or "").strip()
         return bool(written) or self.server.exists(f"{self.places.jobs}/{job.name}")
 
+    def check_config(self, job: Job) -> None:
+        path = self.places.config(job.name)
+        if not self.fresh and parse_safely(self.server.read(path)) != job_config(
+            self.places, job, self.agent
+        ):
+            text = f"{path} is not the job file that the saved settings of this screen give"
+            way = "--dry-run prints the right one, write it there"
+            raise Halt(SETUP, f"{job.name} not started: {text}: {way}")
+
     def launch(self, job: Job) -> None:
         for _ in range(0 if self.fresh else LAUNCH_GRACE_TRIES):
             if self.was_launched(job):
@@ -268,6 +277,7 @@ class Screen(ScreenState):
         if not self.fresh:
             self.wait_guards()
         self.recheck(job)
+        self.check_config(job)
         if not self.fresh:
             self.state["current"]["started"] = self.server.now().isoformat()
             self.save()

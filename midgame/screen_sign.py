@@ -15,9 +15,10 @@ SIGN_HELP = (
 )
 AGENT_KEY = "agent_settings"
 AGENT_HELP = (
-    f"The allow-list key {AGENT_KEY} is optional: a map of the agent options strip_tags, true or"
-    " false. It goes into each job file of the screen, and the same allow-list gives it to the"
-    " pool, the 2 batches and the retries of the test. Another value is refused after the start."
+    f"The allow-list key {AGENT_KEY} is optional: a map of the agent options strip_tags and"
+    " first_request_check, each true or false. It goes into each job file of the screen, and the"
+    " same allow-list gives it to the pool, the 2 batches and the retries of the test. Another"
+    " value is refused after the start."
 )
 HOURS_KEY = "job_limit_hours"
 HOURS_FROZEN, HOURS_MAX = 3, 24

@@ -529,6 +529,11 @@
    "seed": 1,
    "invariant": "a_job_has_its_time",
    "found_with": "the third job: a job of the screen was stopped at 3 hours for each option"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_agent_has_the_settings",
+   "found_with": "the third job: the option first_request_check was refused as an agent setting"
   }
  ],
  "statistics": {

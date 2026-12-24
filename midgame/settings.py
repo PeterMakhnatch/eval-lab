@@ -7,7 +7,7 @@ from midgame.runs import dig, parse
 from midgame.screen_sign import AGENT_KEY, sign_problem
 
 BATCH_SIGN_KEY = "batch_start_sign"
-AGENT_OPTIONS = ("strip_tags",)
+AGENT_OPTIONS = ("strip_tags", "first_request_check")
 RECORD_KEY = "settings"
 RECORD_FILE = "tasks.json"
 Settings = dict[str, Any]

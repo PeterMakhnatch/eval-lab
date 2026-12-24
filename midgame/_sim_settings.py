@@ -22,6 +22,8 @@ from midgame.table import UNAVAILABLE
 KEY = "batch_start_sign"
 SIGN = "Test session starts"
 AGENT = "agent_settings"
+OPTIONS = ("strip_tags", "first_request_check")
+BOTH: dict[str, Any] = {AGENT: {"first_request_check": True, "strip_tags": True}}
 TAGS: dict[str, Any] = {KEY: SIGN, AGENT: {"strip_tags": True}}
 SCREEN_KEYS = (AGENT, "test_design")
 LOST = "verifier_not_started"
@@ -115,7 +117,8 @@ def check_rows(test: SettingsTest, given: dict[str, Any]) -> None:
         named = all(row.get("settings") == given for row in rows)
         sure("each_exported_run_names_the_settings", named, rows[0])
     silent = sum(row["reason"] == LOST for row in test.lab.truth)
-    sure("each_silent_run_is_unmeasured", seen[LOST] == silent > 0, (seen, silent))
+    good = seen[LOST] == silent and (silent > 0) == (KEY in given)
+    sure("each_silent_run_is_unmeasured", good, (seen, silent))
     for batch in ("a", "b"):
         jobs, home = [f"st-{batch}"], test.lab.home
         rows = [row for row in rows_of(test, batch) if row["job"] == jobs[0]]
@@ -147,7 +150,8 @@ def check_jobs(test: SettingsTest, given: dict[str, Any]) -> None:
             nop = agent.get("name") == "nop"
             found = {key: agent["kwargs"].get(key) for key in wanted} if not nop else {}
             good = agent == {"name": "nop"} if nop else found == wanted
-            good = good and ("strip_tags" in agent.get("kwargs", {})) == (not nop and bool(wanted))
+            kept = {key: True for key in OPTIONS if key in agent.get("kwargs", {})}
+            good = good and (nop or set(kept) == set(wanted))
             test.world.sure("each_agent_has_the_settings", good, (path.name, agent))
             names |= set() if nop else {path.stem.split("-again-")[0].split("-task")[0]}
     test.world.sure("each_kind_of_job_is_seen", names == {"st-pool", "st-a", "st-b"}, names)
@@ -260,6 +264,11 @@ def forgets(agent: dict, _options: Any) -> dict:
     return agent
 
 
+def gives_tags_only(agent: dict, options: dict | None) -> dict:
+    kept = {key: value for key, value in (options or {}).items() if key == "strip_tags"}
+    return {**agent, "kwargs": agent["kwargs"] | kept}
+
+
 def settings_cases(result: Result) -> None:
     check_values(result)
     check_cell(result)
@@ -268,6 +277,8 @@ def settings_cases(result: Result) -> None:
     play_settings(result, signed, [{KEY: "another sign"}, {KEY: SIGN.upper()}, {}])
     others = [{**TAGS, AGENT: {"strip_tags": False}}, {KEY: SIGN}, {AGENT: TAGS[AGENT]}]
     play_settings(result, TAGS, others)
+    others = [{AGENT: {"strip_tags": True}}, {AGENT: {"first_request_check": True}}, {}]
+    play_settings(result, BOTH, others)
     check_late(result, signed)
     check_late(result, {AGENT: {"strip_tags": False}})
     changed = "a_changed_setting_is_refused"
@@ -276,6 +287,7 @@ def settings_cases(result: Result) -> None:
         ((export, "has_sign", lambda *_: True), signed, "each_run_is_exported_once"),
         ((desk, "test_settings", lambda *_: {KEY: SIGN}), signed, changed),
         ((desk, "set_agent", forgets), TAGS, ends),
+        ((desk, "set_agent", gives_tags_only), BOTH, ends),
         ((desk, "check_agents", lambda *_: None), TAGS, "a_job_with_another_agent_is_refused"),
         ((table, "recorded_settings", lambda _: {}), signed, "the_hand_table_agrees"),
     ):

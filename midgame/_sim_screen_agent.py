@@ -15,8 +15,14 @@ from midgame._sim_screen_world import World
 KEY = "agent_settings"
 CHANGED = f"{KEY} is not the value that this screen started with"
 TAGS = {True: {"strip_tags": True}, False: {"strip_tags": False}}
+BOTH = {"first_request_check": True, "strip_tags": True}
 BAD_VALUES = (None, {}, [], True, "strip_tags", {"strip_tags": 1}, {"strip_tags": None})
-BAD_KEYS = ({"steps_max": True}, {"strip_tags": True, "resume": True}, {"strip": False})
+BAD_KEYS = (
+    {"steps_max": True},
+    {"strip_tags": True, "resume": True},
+    {"strip": False},
+    {"first_request_check": 1},
+)
 WRONG_CONFIG = "the job config has other bytes"
 
 
@@ -32,7 +38,7 @@ def give(world: World, options: dict | None) -> None:
 
 
 def check_configs(result: Result) -> None:
-    for options in (None, *TAGS.values()):
+    for options in (None, *TAGS.values(), BOTH, {"first_request_check": True}):
         world = agent_world(result, options)
         code, told = run_act(world, FakeServer(world))
         kwargs = [config["agents"][0]["kwargs"] for config in world.truth.launches]
@@ -58,11 +64,14 @@ def check_refusals(result: Result) -> None:
         world = agent_world(result, None)
         world.write_allowlist(**{KEY: value})
         refused(result, world, "a_wrong_setting_is_refused", f"{KEY} is not usable", EVERY)
-    for before, after in ((None, True), (True, None), (True, False), (False, None)):
+    changes = [(None, TAGS[True]), (TAGS[True], None), (TAGS[True], TAGS[False])]
+    changes += [(TAGS[False], None), (BOTH, TAGS[True]), (TAGS[True], BOTH)]
+    changes += [(BOTH, {**BOTH, "first_request_check": False})]
+    for before, after in changes:
         for kind in (FakeServer, DyingServer):
-            world = agent_world(result, None if before is None else TAGS[before])
+            world = agent_world(result, before)
             run_act(world, kind(world))
-            give(world, None if after is None else TAGS[after])
+            give(world, after)
             refused(result, world, "a_changed_agent_is_refused", CHANGED, EVERY)
             result.scenarios += 1
 
@@ -103,9 +112,15 @@ def forgets(agent: dict, _options: Any) -> dict:
     return agent
 
 
+def gives_tags_only(agent: dict, options: Any) -> dict:
+    kept = {key: value for key, value in (options or {}).items() if key == "strip_tags"}
+    return {**agent, "kwargs": agent["kwargs"] | kept}
+
+
 def agent_cases(result: Result) -> None:
     bugs = (
         ((screen_rows, "set_agent", forgets), WRONG_CONFIG),
+        ((screen_rows, "set_agent", gives_tags_only), WRONG_CONFIG),
         ((screen_listing, "changed_agent_problem", lambda *_: ""), "a_changed_agent_is_refused"),
         ((screen_files, "changed_agent_problem", lambda *_: ""), "another_agent_is_refused"),
     )

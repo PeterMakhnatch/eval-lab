@@ -897,3 +897,261 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     - The pilot is no test of the rules, because their author read the pilot first. Checked in plan.md: "The rules were written after their author read the"
     - The results of the live-server tasks of the screen say nothing about the agent. Checked in plan.md: "state. The agent is told so. 5 screened tasks"
   - What this work adds: at the same frozen moments of coding-agent runs, we compare three moves (continue the chat, new chat on the current files, restart), then measure all three again with new runs after a first batch fixes the choice. No claim of first. Checked in plan.md: "sentence, after 3 earlier works were read in full"
+- The other numbers of the supervisor test, recorded on Dec 24, 2026 at 6:23 PM ET. The verdict exists: "stop, on 4 of 5
+  tasks" in both readings. This note changes no criterion and no verdict.
+  - What this note is. The results note names 5 other looks at the data and gives the result of look 3 only. It says: "I will
+    add a later dated note to this plan with the other numbers." This is that note. It gives looks 1, 2, 4 and 5. It also
+    gives a recomputed interval end, a bound for criterion 4 and a connection check. Then come the errors of the day of the
+    results, limits of words on the page, and the later analyses.
+  - These looks are exploratory. I named them on Dec 24, 2026 before 2:45 PM ET, after partial results. I ran them on the
+    fetched data of both batches. None is a criterion, and none can change the verdict. Each output of a look is a file of
+    the operator outside the repository.
+  - An outside read of this note. Astra read a draft of this note and said "CORRECT FIRST" with 14 findings. I corrected its
+    1 contradiction, its 2 wrong numbers and its 1 false sentence. For the other findings I added a limit or a missing fact.
+    No read followed these corrections.
+  - Look 1, lost runs by move. Exploratory, chosen after partial results, not a criterion; it cannot change the verdict.
+    - The question. The plan makes each run with an exception unmeasured. Harbor still grades a run after an agent timeout,
+      and the export keeps that reward. If the lost runs of a move fail more often than its graded runs, its pass rate from
+      the graded runs is too high.
+    - The table pools batch A and batch B and all 5 tasks. A lost run is a run that is not graded. Each move has 2 pass
+      rates: from the graded runs only, and from each run with a reward.
+      - KEEP: 324 runs, 320 graded, 4 lost (1 at the token check, 3 with another exception). Of these, 1 has reward 1 and 3
+        have reward 0. The pass rates are 67.2% and 66.7%.
+      - CLEAR: 325 runs, 320 graded, 5 lost (1 with an agent timeout, 4 with another exception). All 5 have reward 0. The
+        pass rates are 65.3% and 64.3%.
+      - RESTART: 162 runs, 160 graded, 2 lost (both with another exception). Of these, 1 has reward 0 and 1 has no reward.
+        The pass rates are 64.4% and 64.0%.
+    - No lost run has the reason "disk": the count is 0 for each move.
+    - Over all tasks, the printed pass rates of a move differ by 1.0 point or less. The exact difference for CLEAR is a
+      little above that. The largest difference for a single task and move is 2.7 points: CLEAR on overfull-hbox, 87.5%
+      against 84.8%.
+    - The threshold. I fixed it on Dec 24, 2026 at 2:42 PM ET. If the pass rates of a move differ by 3 points or more, I say
+      so beside the verdict. At that time I had read no export of a batch, except the number of rows of the export of batch
+      A. I had seen progress counts of runs with a reward and of passes. No difference reaches 3 points.
+  - Look 2, stops by the safety classifier of the model service, by batch and move. Exploratory, chosen after partial
+    results, not a criterion; it cannot change the verdict.
+    - The method. No file of a run holds a count of stops. The tool of the operator infers a stop from the token numbers in
+      the run record. A stopped reply has about 2 times the input tokens. So each count here is an inference.
+    - Batch A. KEEP: 160 runs, 0 with a stop. CLEAR: 162 runs, 1 with a stop; that run is graded and does not pass. RESTART:
+      81 runs, 0 with a stop.
+    - Batch B. KEEP: 164 runs, 2 with a stop, and neither run is graded. CLEAR: 163 runs, 2 with a stop; both runs are graded
+      and 1 passes. RESTART: 81 runs, 0 with a stop.
+    - The 2 KEEP runs with a stop. The first ended at the token check; it is the run of look 5. The second ended with a
+      refusal or another error of the service. Also in batch B, the table counts 1 more KEEP run under "no record". It is the
+      run without a reply of look 5: its record holds no token number.
+    - An end by a refusal or another error of the service ("local end") is not counted as a stop. 3 runs have such an end: 1
+      CLEAR run of batch A, and 1 KEEP run and 1 RESTART run of batch B.
+    - The moments. The exports have 20 moments, and each has a readable stored chat. 0 stored chats hold a stop. 0 moments
+      have a stop in the reply right after the frozen step. So no detected stop made a saved token number of a moment too
+      high. The tool cannot detect each stop.
+    - The cross-check with the saved chats. 487 runs have a saved chat: 325 CLEAR runs and 162 RESTART runs. A KEEP run saves
+      no chat, so its count comes from the token numbers alone. The saved chats end with a refusal in 1 CLEAR run and in 1
+      RESTART run.
+    - The chat count and the token count differ in 2 runs. They are the 2 CLEAR runs of batch B with a stop, at the moments
+      `overfull-hbox-nbxuw44-s19` and `query-optimize-ymeiubv-s8`. There the token numbers show 1 stop, and the saved chat
+      shows 0 stops. So a saved chat confirms only the stop of the CLEAR run of batch A.
+    - What it cannot show. The table has the grades with and without a stop. It cannot show an effect of a stop, because a
+      run with more replies has more chances for a stop.
+  - Look 4, the largest possible gain of a supervisor over the best fixed move (the ceiling). Exploratory, chosen after
+    partial results, not a criterion; it cannot change the verdict.
+    - The tool of the operator used 4 tasks and 16 moments, and it left out 0 moments. It warns: "only 4 tasks. An interval
+      by task needs 12 or more. Read each interval as a rough guide."
+    - It gives 4 estimates, in points over the best fixed move. Each has a 90% interval by task or a matched range.
+      - Way (a): +3.1 (-4.8 to +16.9). Pick the best move of each moment by 1 batch, score it on the other batch, and take
+        the mean of both directions. The tool calls it too low.
+      - Way (b): +11.1 (+3.2 to +16.7). Pick and score on the same batch. The tool calls it too high.
+      - Way (c): +8.9 (-9.4 to +17.6). It takes the spread of the rates between moments and between tasks, and it removes the
+        run noise.
+      - Way (d): +8.3 (+3.3 to +13.6). It comes from made-up tests of the same size with a known ceiling: the 600 of 40,000
+        tests that look most like this data.
+    - The tool prints: "CEILING: about 8 points (range 3 to 14)". It also prints: "The range holds the 8-point mark, and N is
+      above it: this data does not decide." The mark of about 8 points is my go or no-go mark for a later test of a
+      supervisor gain.
+    - Limits. The range rests on the assumptions of the made-up tests. In made-up tests with 4 tasks, the range of way (d)
+      held the true ceiling in 87.9% of tests as a mean. In the worst case it held it in 48.5% of tests. The tool had read no
+      real data before this run.
+  - Look 5, the token gate case. Exploratory, chosen after partial results, not a criterion; it cannot change the verdict.
+    The gate itself is part of the plan, and its result stays: code-from-image leaves the test in each reading.
+    - Batch A: 403 rows, 160 KEEP rows. In all 160, the first token count is equal to the saved number of the moment. 0 rows
+      fail the token check.
+    - Batch B: 408 rows, 164 KEEP rows. 162 have the saved number, 1 has another number, and 1 has no number. 1 row fails the
+      token check.
+    - The row with another number is the run that fails the gate: `code-from-image-gmpgqcz-s5__m6HaNRT`, KEEP, attempt 1. Its
+      first token count is 5,474, and the saved number of the moment is 2,715. The ratio is 2.016. The run has reward 1, 3
+      commands and 4 replies, and it is not graded. Look 2 marks 1 stop in this run.
+    - What the ratio suggests. A reply that the classifier stops has 2 requests, and the program adds their tokens. A ratio
+      near 2 fits a stop in the first reply. This is an inference: no record shows the token count of the first request
+      alone.
+    - The row with no number is `bn-fit-modify-3gpkajv-s3__VKJaV3K`, KEEP, attempt 1. The export row shows 0 commands, 0
+      replies, no token number, reward 0 and the exception `ChatError`. The run is not graded. Look 2 shows "no record" for 1
+      KEEP run of this moment in batch B. The export does not show why the run has no reply.
+    - This run does not change the token gate of bn-fit-modify: the gate passes with 64 graded KEEP runs and no wrong count.
+      It changes no score, because it is not graded.
+    - Only KEEP has this check. CLEAR and RESTART have no check of the first token count, so only KEEP can lose a run in this
+      way. KEEP runs with a failed token check: 0 in batch A, 1 in batch B.
+  - An interval end of a reference row. The second reader of read 1 of the evidence found it, after the verdict. The reads
+    are below. No criterion uses this row.
+    - The row is "always clear", and the column is the gain over the fixed move that is best in batch A. The results note
+      prints +0.8 (-4.7 to +3.9).
+    - This reader counted all 256 redraws of the 4 tasks and got -6.2 for the lower end. A worker wrote a new script that
+      recomputes the end from the export files of both batches. I ran it, and it gives -6.2 (exactly -6.25). The upper end is
+      +3.9 in both counts.
+    - Why the printed end differs. The package makes 2,000 draws with a fixed seed text, and it takes value 101 from below as
+      the lower end. 13 of the 256 redraws are at -6.25 or below: that is 5.08%, just above 5%. In the 2,000 draws of the
+      package, only 99 are at -6.25 or below. So value 101 is the next higher value, -4.7. The script gives -4.7 with the
+      seed text of the package.
+    - What this means. The printed end is right for the frozen method, and the exact end is lower. The plan fixes 2,000
+      draws, but not the seed and not the percentile method. The plan reads this interval as a rough limit.
+    - The second reader of read 1 reports that the 15 other interval ends that it recomputed are equal to the exact values. I
+      did not check these 15.
+    - How rough the interval is. A simulation of Dec 24, 2026 that read no real run data gives the rate of false alarms. The
+      case is a difference of 2 moves with a true difference of 0. The package interval then excludes 0 in 23.2% to 28.3% of
+      made-up tests with 4 tasks. So I call no interval that excludes 0 a finding.
+  - Criterion 4, a gap in the recorded price. Criterion 4 stays "not met".
+    - The results note gives 8.28 USD-equivalent for 1,244 runs. With the highest known price for each of the 6 runs without
+      a token count, it gives 8.61. The limit is 15. "Not met" needs a total under 80% of the limit, which is 12.0.
+    - The gap. After the verdict, Astra read a later branch of the agent code and found a gap in the cost path. It called the
+      gap a must fix. The code of this test has the same gap. When the last reply of a run ends with an error, the usage of
+      that reply is not in the recorded price.
+    - The bound. A run that ends with an error is a lost run. The 1,244 runs have 16 lost runs: 5 of the screen, 3 of batch A
+      and 8 of batch B. I assume that a reply of this kind costs no more than the highest known price of a whole run, which
+      is 0.0560 USD-equivalent.
+    - 16 x 0.0560 = 0.896, and 8.61 + 0.896 = 9.506 USD-equivalent. This is under 12.0. These inputs are rounded. The outside
+      read of this note recomputed the bound from the 1,244 rows and got 9.509. I did not check that value. The bound counts
+      6 runs again: the 6 runs without a token count already have the highest known price in the 8.61.
+  - The connection check of Dec 24, 2026. The results note does not name it, so I name it here. My runner notes required it
+    in the results note, so this was an omission of mine.
+    - At 12:51 PM ET I made 4 calls on the server, 1 for each of the 4 Claude supervisor models. By my log, the prompt held
+      no test data, said that this is a connection check, and asked for a fixed answer form. The saved output does not hold
+      the prompt. Each call used 42 output tokens.
+    - The purpose was to see the form of the model name in the usage report before the real calls. The supervisor tool
+      accepted all 4 replies.
+    - These 4 calls are not supervisor answers. By my decision of 12:50 PM ET they write no file in the folder of the answers
+      and no call counter. I made no separate check of this. The first Claude supervisor command of the test started at 3:53
+      PM ET.
+  - What went wrong on the day of the results, and what I changed after the verdict existed. My log has the verdict on Dec
+    24, 2026 at 4:03 PM ET.
+    - An extra output file at the fetch step. I gave the fetch step an output file of my own, with the name of the file that
+      the step writes. The files and the code fit this account, but no record holds my command. The step moved my file aside
+      and wrote its own file: the list of the 265 fetched files with their hash values. My file holds only the 8 lines that
+      the step printed. This had no effect on the data: at 4:36 PM ET I logged that all 265 data files equal the fetch
+      manifest.
+    - The first chain repair: the page builder. Step 33 stopped with exit 1. The builder had no path for a task that fails
+      both the size gate and the token gate. In the frozen reading, code-from-image is such a task. The built page held the
+      false sentence "No task is above 300 MB", and a check of the step stopped it.
+      - A worker repaired the builder with a patch of 12 files. The step then ended with exit 0 and "PASS: 3321 checks".
+      - Proof that no number changed: the text of the old page and of the new page differs in 1 block only. There, 1 false
+        sentence became 3 true sentences. All 265 data files equal the fetch manifest.
+      - Astra read the patch and said "FIX FIRST" with 4 points that it called must fix. I repaired none, because none can
+        change a number of the real page. The first is about a short page, and the real page is the full page. The second and
+        the third are about cases that this data does not have: a state above 3,000 MB and an unmeasured size. The largest
+        state is 401 MB. The fourth is about a weaker check; my comparison of the old and the new page text and the outside
+        reads cover it. These points stay as limits of the builder.
+    - The second chain repair: the evidence step. Step 36 stopped on the real data. Its check for private text took the
+      40-character git revision of this public repository for a key. The revision is in the stamp line of a step output, and
+      the rehearsals had no such line.
+      - The step wrote no folder, and no number is affected. A worker added 1 pattern for the exact stamp line and 7 new
+        refusal cases. Only 3 files of the chain changed. The step then ended with exit 0 and 41 files.
+    - Both repairs came after I knew the verdict. My log says so at 4:36 PM ET and at 4:43 PM ET.
+    - My hand texts after the verdict. I wrote the lead of the page, and I added part 5 to the text on the changes. Part 5 is
+      about the token gate.
+    - 3 errors in my first fill of the results note. My own check of the fields that I fill by hand found them, and I
+      corrected them before the outside read.
+      - A field said that no tool changed later. But the choices report had 6 repair rounds after its first delivery.
+      - The field on the early signs did not name the 2 commits after the plan note, `6904f125c` and `4e3aa4be0`.
+      - A field said that I named the fifth look after the step look. I named it at 2:42 PM ET, before that step, as the
+        other 4 looks.
+    - A wrong model name in my log. On Dec 24, 2026, I started some workers from 4:07 PM ET without a model option. Each of
+      them ran on Fable 5.2, the model of my session, but my log called several of them Opus 5.6 workers. A worker found
+      this, and I checked it in the session records. 2 sentences of this plan name an Opus 5.6 worker: the worker that read
+      `export.py`, and the worker of the second verdict tool. Both are about earlier workers, and both are right. My report
+      to the owner said "8 Opus workers". The right count was 2 Opus workers and 6 Fable workers, and I sent a correction. 3
+      reviews had the model of their author. Each needs a read by another model before I rely on it.
+    - The outside reads of the evidence, with my corrections. A reader gets a folder with the step outputs, the note and the
+      page text.
+      - Read 1 had 2 readers. Astra ran in a sealed session with only the evidence folder. The second reader was a new worker
+        that got the same folder. No record shows that it opened nothing else. The first was Astra, a model of another
+        company. The second ran on Fable 5.2, the same model as my session. My log called the second reader an Opus 5.6
+        worker. That was wrong, and the name of its answer file still says "opus". Each said "CORRECT FIRST". Astra wrote:
+        "Both reported verdicts are correct." It had 37 findings: 1 of the kind "wrong number", 17 "no source", 7
+        "unsupported sentence" and 12 notes. The second reader wrote: "No number of page.txt or note.md is wrong against its
+        source." Its findings: 0 of the kind "wrong number", 7 "no source", 5 "unsupported sentence" and 18 notes. The 1
+        "wrong number" of Astra is the line of `verdicts.txt` below.
+      - After read 1, I made 5 corrections in my 2 hand texts. I started them while the second reader still worked. The page
+        said that the frozen words would keep code-from-image. That was false: with the frozen limit of 300 MB the task also
+        fails the size gate. The note said "No change of the method after the results" for the early signs. That was false: 2
+        commits came after partial results of batch A. The note said that no number of the 5 looks is in it. That was false:
+        the result of look 3 is in it. A plan quote in the note did not fit its sentence, and I replaced it. On the page I
+        also marked a sentence as a look after the results.
+      - Read 2, by Astra, said "CORRECT FIRST" again. It wrote: "Both experimental verdicts hold. All 5 corrections appear in
+        the diffs. I found no new wrong measurement. I found 2 claims that conflict with the supplied records." It had 10
+        findings. I made 8 replacements in the note and 2 in the page text.
+      - The errors that read 2 found. The note said that a later note "gives" the other numbers, before that note existed.
+        The note and the page said that I had seen no export of a batch. But I had read the number of rows of the export of
+        batch A. The text on the early signs was too broad. I changed no text for 3 of the 10 findings. For the first of
+        them, the note was right; my list of sources had confused the author time and the commit time. The second was about a
+        change that my list of corrections did not name. The third is the line of `verdicts.txt` below.
+      - Read 3, by Astra, was a confirm read of my corrections after read 2. It said "CORRECT FIRST". It had 6 findings: 1
+        contradiction, 3 of the kind "not shown" and 2 notes. The contradiction was an error of mine: a sentence of the
+        results note said that each reply is 1 step. The plan and the code say that a command or a malformed reply is 1 step.
+        A reply that ends the run is no step. I corrected that sentence and changed no other text. Read 4, by Astra, was a
+        confirm read of that sentence alone. It said "NUMBERS HOLD". It also had a single finding of the kind "partly shown",
+        about my reason for a higher count of page checks.
+    - An unclear line of a step output that I did not change. Line 2 of `verdicts.txt` says: "as frozen (300 MB): these tasks
+      leave: none". A script of mine writes this line. It lists only a task that leaves in the frozen reading in addition,
+      that is, a task that stays with the 3,000 MB limit. No such task exists. The gate file has the full state: 1 task,
+      code-from-image, leaves in each reading. Read 1 and read 2 named this line. Astra called it a wrong number both times,
+      because the line does not say that it lists only additional tasks. With that meaning the value is right. My list of
+      corrections after read 1 said that the first readers found no wrong number. That was not exact, and read 2 said so.
+  - Limits of words that a tool wrote and that I did not change after the verdict. The readers named them. I do not change a
+    tool after the verdict for wording. So these sentences stay, and a reader must know their limits. A number in this part
+    that the results note does not hold is exploratory: I looked at it after the results.
+    - Page: "For each pick, the score is how often new runs of 24 steps with that move pass." 24 steps is the limit of a run,
+      not its length. 781 of 800 graded runs ended with "done" or "quit", and 19 ended at the limit.
+    - Page: "Here those pass rates give more than the chat alone." The row "selected by batch A" gains +4.7 points, with an
+      interval of -5.5 to +6.6 that holds 0. That is a single observed score. It does not show that pass rates give more than
+      a chat in general.
+    - Page: "The row "Selected by batch A" is 4.7 points above the best fixed move: the best move differs between moments."
+      The gain is right. The words after the colon say more than the row shows. The interval holds 0, and criterion 3 finds 0
+      moments where the same move wins in both batches.
+    - Page: "Criteria 1 and 2 are met, so the test gives no reason to run the larger test." The verdict says only that the
+      plan stops. Criterion 1 is biased toward stop. Opus picked KEEP at 16 of 16 moments, so its gain cannot be above 0,
+      whatever batch B shows.
+    - Page: "An extra calculation that uses only the 16 moments that stay meets criterion 3." The page says that the plan
+      does not use it. The page does not call it exploratory, and it does not say when I chose to show it.
+    - Results note, a field that a step fills: "Does Opus pick KEEP at each moment: No". The "No" is about all 20 moments,
+      and 4 of them had no question, because their task left. At the 16 moments that count, Opus picked KEEP each time.
+    - Results note, the fields on the other direction and on the source of a moment. They use 20 moments, with the 4 moments
+      of the task that left, and they give 72.2%, +9.7 and +0.635. The step output also has the values for the 16 moments
+      that stay: 65.2%, +10.5 and +0.633.
+  - Later analyses, made after the verdict. They are exploratory and in-sample: they use the same 16 moments, and I knew each
+    result of the test when I chose them. They cannot change the verdict.
+    - What the supervisors stated. Each answer states a number for each of the 3 moves. A worker made the analysis. I checked
+      the numbers below with scripts of my own, except where a point says "not checked by me".
+      - KEEP has the highest stated number in 79 of 80 answers. These are the answers of the 5 supervisors without base rates
+        at the 16 moments. In the other answer, KEEP ties for the highest number.
+      - The mean of stated KEEP minus stated RESTART, in points: Opus 8.9, Astra 12.1, Fable 14.6, Sonnet 15.5, Haiku 21.9.
+        The measured rates are 54.7% for KEEP and 57.8% for RESTART in batch B, and 63.3% and 54.7% in batch A.
+      - A rule without a model: RESTART before step 8 of the moment, else KEEP. Its score is 65.2% in batch A and 66.0% in
+        batch B. The best fixed move is KEEP with 63.3% in batch A, and RESTART with 57.8% in batch B.
+      - A stricter check: each task gets the step limit that batch A of the 3 other tasks selects. The score in batch B is
+        then 60.9%.
+      - Where the gain of the rule is. Over always KEEP in batch B, the rule gains +11.3 points over the 16 moments. The
+        largest gain is in a single task: +20.3 points in query-optimize. A number of the worker, not checked by me: batch A
+        alone selects the same limit, step 8.
+      - The analysis found this rule after I knew the results, on the moments that it scores. It is a hypothesis for the next
+        test, and it is no result of this test. A known weak point: an early moment is close to a restart, so RESTART costs
+        little there.
+    - A supervisor that may run read-only commands on the files of a moment before it picks. The tool is a prototype. Its dry
+      run made no model call, and I have started no real run, so this trial has no result yet.
+  - What the next test must fix. This is a list, not a plan.
+    - More tasks. The frozen text says: a headline needs 8 or more untouched tasks, 60 or more moments, and a 90% interval by
+      task that excludes 0. With 4 tasks, look 4 could not decide.
+    - Lost runs: count a run that timed out by its reward, or report both pass rates.
+    - The token check: check the first request only, and check it for all 3 moves.
+    - Stops: keep a stop count for each reply in the run record.
+    - RESTART: start it from a snapshot of step 0, so that the image and the move are not tied.
+    - Images: check the volumes of each task image, because a snapshot holds no volume.
+    - Disk: use a rule that reads the real disk state, not words in a command output.
+    - Price: put the usage of a reply that ends with an error into the price, or mark the cost of that run as unknown.
+    - The interval: use a method with a measured false-alarm rate, and call no interval that excludes 0 a finding.

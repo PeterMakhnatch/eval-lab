@@ -294,6 +294,21 @@
    "seed": 1,
    "invariant": "a_retry_has_its_own_notes",
    "found_with": "planted bug: no notes on a retry"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_job_has_its_own_rows",
+   "found_with": "review 3: the ledger of a complete unsigned screen with equal job names changed the verdict of a signed screen from stop to go"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_broken_current_job_is_refused",
+   "found_with": "review 3: a saved job without a usable name or field ended the tool with a TypeError or a KeyError"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_deep_state_is_refused",
+   "found_with": "review 3: without the optional keys a state file of 25000 opening brackets ended run and the dry run"
   }
  ],
  "statistics": {

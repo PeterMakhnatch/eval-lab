@@ -5,16 +5,17 @@ from typing import cast
 
 from midgame import screen, screen_listing, screen_rows, screen_sign
 from midgame._sim_fakes import Result, patched
-from midgame._sim_screen import SEED_STEP, FakeServer, play
+from midgame._sim_screen import SEED_STEP, FakeServer, Killed, play
 from midgame._sim_screen_ids import DyingServer, EndingServer, calm_world, run_act
 from midgame._sim_screen_images import refused
 from midgame._sim_screen_world import HOME, SIGN, SIGNS, World, recount
 from midgame.runs import DISK_SIGNS, dig, parse, read_screen, reason_of
 from midgame.screen_server import Places, Server, ServerError
 
-SIGN_ROUNDS = 5
+SIGN_ROUNDS = 20
 STARTS_MAX = 20
 TURNS_MAX = 50
+BAND_TASKS = 7
 RUNS = (("run", False), ("run", True))
 EVERY = (*RUNS, ("summary", False))
 GOOD_SIGNS = ("test session starts", "x" * 8, "x" * 120, "===== $(a) [b] .* =")
@@ -32,6 +33,13 @@ class DeafServer(FakeServer):
         if path.endswith(self.deaf_to):
             raise ServerError(f"cannot read {path} in the simulation")
         return super().read(path)
+
+
+class UnwrittenServer(FakeServer):
+    def write(self, path: str, text: str) -> None:
+        if path == self.world.places.ledger:
+            raise Killed("the digest is written, the ledger is not")
+        super().write(path, text)
 
 
 class DeafToErrorsServer(DeafServer):
@@ -159,6 +167,123 @@ def check_other_ledger(result: Result) -> None:
         result.scenarios += 1
 
 
+def wide_world(result: Result, signed: bool, in_band: int) -> World:
+    sizes = (len(signed_world(result, False, turn).tasks) for turn in range(TURNS_MAX))
+    turn = next(turn for turn, size in enumerate(sizes) if size > 8 and size % 4 == 0)
+    world = signed_world(result, signed, turn)
+    world.rates = {task: 0.5 * (index < in_band) for index, task in enumerate(world.tasks)}
+    world.lengths = dict.fromkeys(world.tasks, 12)
+    return world
+
+
+def ledger_of(world: World) -> str:
+    code, _ = run_act(world, FakeServer(world))
+    assert code == screen.DONE
+    return world.files[world.places.ledger]
+
+
+def first_job(ledger: str) -> str:
+    return "".join(f"{line}\n" for line in ledger.splitlines() if '"screen-w01-a1"' in line)
+
+
+def check_digests(result: Result) -> None:
+    foreign, short = wide_world(result, False, BAND_TASKS), wide_world(result, False, 0)
+    short.tasks = short.tasks[:2]
+    short.write_allowlist()
+    whole = ledger_of(foreign)
+    first, part = first_job(whole), first_job(ledger_of(short))
+    words, invariant = "the ledger and the state file do not agree: ", "each_job_has_its_own_rows"
+    for kind, text in ((FakeServer, whole), (EndingServer, first), (EndingServer, part)):
+        world = wide_world(result, True, 0)
+        run_act(world, kind(world))
+        kept = world.files[world.places.ledger]
+        names = [{json.loads(line)["job"] for line in lines.splitlines()} for lines in (kept, text)]
+        good = names[0] == names[1] and kept != text
+        result.require("screen.sign", "the_job_names_are_equal", good, names)
+        world.files[world.places.ledger] = text
+        refused(result, world, invariant, words, EVERY)
+        world.files[world.places.ledger] = kept
+        good = ledger_of(world).startswith(kept)
+        result.require("screen.sign", "its_own_ledger_is_accepted", good, kind.__name__)
+        result.scenarios += 1
+    for text in (first, part):
+        world = wide_world(result, True, 0)
+        run_act(world, DyingServer(world))
+        world.files[world.places.ledger] = text
+        refused(result, world, invariant, "has no ledger_sha256", EVERY)
+
+
+def check_old_signed_state(result: Result) -> None:
+    for kind in (FakeServer, EndingServer, DyingServer):
+        world = wide_world(result, True, 0)
+        run_act(world, kind(world))
+        state = json.loads(world.files[world.places.state])
+        for job in [*state["jobs"], *([state["current"]] if state["current"] else [])]:
+            job.pop("ledger_sha256", None)
+        world.files[world.places.state] = json.dumps(state)
+        if kind is DyingServer:
+            good = len(ledger_of(world)) > 0 and summary_of(world, FakeServer(world))[0] == 0
+            result.require("screen.sign", "a_signed_state_without_rows_goes_on", good)
+        else:
+            words = "an older version of this tool wrote them"
+            refused(result, world, "an_old_signed_state_is_refused", words, EVERY)
+
+
+def check_digest_stops(result: Result) -> None:
+    calm = ledger_of(wide_world(result, True, 0))
+    for kind in (EndingServer, UnwrittenServer):
+        world = wide_world(result, True, 0)
+        run_act(world, kind(world))
+        state = json.loads(world.files[world.places.state])
+        good = len(state["current"]["ledger_sha256"]) == 64 and not state["jobs"]
+        good = good and (world.places.ledger in world.files) == (kind is EndingServer)
+        good = good and summary_of(world, FakeServer(world))[0] == screen.DONE
+        good = (
+            good and len(ledger_of(world)) > 0 and len(calm.splitlines()) == len(ledger_rows(world))
+        )
+        jobs = json.loads(world.files[world.places.state])["jobs"]
+        good = good and all(len(job["ledger_sha256"]) == 64 for job in jobs)
+        result.require("screen.sign", "a_stop_near_the_ledger_goes_on", good, kind.__name__)
+
+
+def check_broken_current(result: Result) -> None:
+    world = signed_world(result, True)
+    run_act(world, DyingServer(world))
+    text = world.files[world.places.state]
+    state = json.loads(text)
+    job, task = state["current"], world.tasks[0]
+    wrong = [{"name": []}, {}, 42, [], "x", True, {"name": job["name"]}]
+    wrong += [{key: value for key, value in job.items() if key != left} for left in job]
+    values = {
+        "name": (None, 1, []),
+        **dict.fromkeys(("wave", "attempt", "samples"), (None, 0, True, "1", 1.5, [])),
+        "tasks": (None, [], task, [1], [[]], ["another"], [task, task]),
+        "started": (None, 5, "soon", []),
+        "timed_out": (None, 0, "no"),
+        "disk_min_mb": (True, "9", 1.5, []),
+    }
+    wrong += [job | {key: value} for key, found in values.items() for value in found]
+    for current in wrong:
+        world.files[world.places.state] = json.dumps(state | {"current": current})
+        refused(result, world, "a_broken_current_job_is_refused", "is not readable", EVERY)
+    world.files[world.places.state] = json.dumps(state | {"jobs": [job]})
+    refused(result, world, "a_broken_current_job_is_refused", "is not readable", EVERY)
+    result.scenarios += len(wrong)
+    world.files[world.places.state] = text
+    row = json.loads(ledger_of(wide_world(result, True, 0)).splitlines()[0]) | {"task": task}
+    for name in ([], {}, None, 1):
+        world.files[world.places.ledger] = json.dumps(row | {"job": name}) + "\n"
+        words = "has a line that this tool did not write"
+        refused(result, world, "a_broken_job_name_is_refused", words, EVERY)
+
+
+def check_deep_state(result: Result) -> None:
+    for text in DEEP_TEXTS:
+        world = signed_world(result, False)
+        world.files[world.places.state] = text
+        refused(result, world, "a_deep_state_is_refused", "is not readable", RUNS)
+
+
 def check_unsaved_end(result: Result) -> None:
     world = signed_world(result, True)
     run_act(world, EndingServer(world))
@@ -258,6 +383,11 @@ def sign_world(result: Result) -> None:
     check_plain_summary(result)
     check_lost_state(result)
     check_other_ledger(result)
+    check_digests(result)
+    check_old_signed_state(result)
+    check_digest_stops(result)
+    check_broken_current(result)
+    check_deep_state(result)
     check_unsaved_end(result)
     check_literal_signs(result)
     check_same_sign(result)
@@ -334,6 +464,9 @@ def check_sign_bugs(result: Result) -> None:
         (screen_listing, "saved_state", ignores_a_removal, check_changed_sign, changed),
         (screen_listing, "saved_state", loses_the_state, check_lost_state, "rows_without_a_state"),
         (screen_listing, "check_state", lambda *_: None, check_other_ledger, "another_ledger"),
+        (screen_listing, "digest_problem", lambda *_: "", check_digests, "each_job_has_its_own"),
+        (screen_listing, "is_current", lambda *_: True, check_broken_current, "a_broken_current"),
+        (screen, "parse_state", parse, check_deep_state, "a_deep_state_is_refused"),
         (screen_listing, "parse_state", parse, check_plain_summary, "a_plain_summary"),
         (screen_sign, "DISK_SIGNS", (), check_signs, "a_sign_of_a_full_disk_is_refused"),
         (screen_rows, "has_sign", grades_no_file, signed_rounds, grade),

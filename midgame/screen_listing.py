@@ -1,8 +1,10 @@
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
 
-from midgame.runs import ROW_KEYS, TASKS_MAX, WAVE_SIZE, dig, parse
+from midgame.runs import ROW_KEYS, TASKS_MAX, WAVE_SIZE, dig, moment, parse
 from midgame.screen_images import MAP_KEYS, ImageMap, empty_state, map_problem, state_problem
 from midgame.screen_rows import table
 from midgame.screen_server import Places, Server, ServerError
@@ -14,6 +16,7 @@ EXIT_CODES = (SETUP, DISK, MEMORY, BUSY, QUOTA, NO_START, NO_GRADE, STOPPED, SER
 TASK_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 TRIAL_PREFIX_MAX = 32
 UNREADABLE = "an unreadable state"
+DIGEST_KEY = "ledger_sha256"
 
 
 class Halt(Exception):
@@ -77,19 +80,69 @@ def parse_state(text: str | None) -> Any:
         return UNREADABLE
 
 
-def has_job_names(state: dict) -> bool:
-    jobs = state["jobs"]
-    return isinstance(jobs, list) and all(isinstance(dig(job, "name"), str) for job in jobs)
+def is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def is_current(job: Any, listed: tuple[str, ...]) -> bool:
+    tasks, low = dig(job, "tasks"), dig(job, "disk_min_mb")
+    return (
+        isinstance(job, dict)
+        and {"timed_out", "disk_min_mb"} <= set(job)
+        and isinstance(dig(job, "name"), str)
+        and all(is_count(dig(job, key)) for key in ("wave", "attempt", "samples"))
+        and isinstance(tasks, list)
+        and len(tasks) > 0
+        and all(isinstance(task, str) and task in listed for task in tasks)
+        and len(set(tasks)) == len(tasks)
+        and moment(dig(job, "started")) is not None
+        and isinstance(job["timed_out"], bool)
+        and (low is None or (isinstance(low, int) and not isinstance(low, bool)))
+    )
+
+
+def has_usable_jobs(state: dict, listed: tuple[str, ...]) -> bool:
+    jobs, current = state["jobs"], state["current"]
+    if not isinstance(jobs, list) or not (current is None or is_current(current, listed)):
+        return False
+    names = [dig(job, "name") for job in jobs] + ([] if current is None else [current["name"]])
+    return all(isinstance(name, str) for name in names) and len(set(names)) == len(names)
+
+
+def rows_digest(rows: list[dict]) -> str:
+    assert rows and len({row["job"] for row in rows}) == 1
+    return hashlib.sha256("".join(json.dumps(row) + "\n" for row in rows).encode()).hexdigest()
+
+
+def digest_problem(state: dict, rows: list[dict]) -> str:
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(row["job"], []).append(row)
+    for job in [*state["jobs"], *([state["current"]] if state["current"] else [])]:
+        name, saved = job["name"], job.get(DIGEST_KEY)
+        if name in groups and saved is None:
+            return (
+                f"the ledger has rows of {name}, but the state file has no {DIGEST_KEY} of them:"
+                " another screen or an older version of this tool wrote them. A signed screen"
+                " cannot go on from them, start it again in a new home folder"
+            )
+        if name in groups and saved != rows_digest(groups[name]):
+            return (
+                f"the ledger and the state file do not agree: the rows of {name} are not the rows"
+                " that this screen wrote"
+            )
+    return ""
 
 
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
+    signed = listing.sign is not None
     empty = empty_state(listing.tasks, listing.named, listing.sign)
     bound = {SIGN_KEY} | (set() if listing.named is None else MAP_KEYS)
     if (
         not isinstance(state, dict)
         or (set(state) ^ set(empty)) - bound
         or state["version"] != 1
-        or (listing.sign is not None and not has_job_names(state))
+        or (signed and not has_usable_jobs(state, listing.tasks))
     ):
         raise Halt(SETUP, f"{places.state} is not readable")
     if state["tasks"] != list(listing.tasks):
@@ -97,9 +150,14 @@ def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) 
     problem = listing.state_problem(state)
     if problem:
         raise Halt(SETUP, problem)
+    if signed and not all(isinstance(row["job"], str) for row in rows):
+        raise Halt(SETUP, f"{places.ledger} has a line that this tool did not write")
     finished, listed = {job["name"] for job in state["jobs"]}, {row["job"] for row in rows}
     if not finished <= listed or not listed <= finished | {dig(state["current"], "name")}:
         raise Halt(SETUP, "the ledger and the state file do not agree")
+    problem = digest_problem(state, rows) if signed else ""
+    if problem:
+        raise Halt(SETUP, problem)
 
 
 def saved_state(server: Server, places: Places, listing: Listing) -> Any:

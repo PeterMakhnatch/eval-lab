@@ -15,7 +15,6 @@ from midgame.runs import (
     judge,
     moment,
     next_job,
-    parse,
 )
 from midgame.screen_images import (
     MAP_HELP,
@@ -27,6 +26,7 @@ from midgame.screen_images import (
 )
 from midgame.screen_listing import (
     BUSY,
+    DIGEST_KEY,
     DISK,
     DISK_WATCH,
     DONE,
@@ -42,6 +42,7 @@ from midgame.screen_listing import (
     parse_state,
     read_ledger,
     read_listing,
+    rows_digest,
     summary,
 )
 from midgame.screen_rows import (
@@ -113,9 +114,8 @@ class Screen:
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
-        read = parse if listing.is_plain else parse_state
         empty = empty_state(self.tasks, self.named, self.sign)
-        self.state, self.saved = empty if text is None else read(text), text is not None
+        self.state, self.saved = empty if text is None else parse_state(text), text is not None
         check_state(self.places, listing, self.state, self.rows)
 
     def save(self) -> None:
@@ -407,6 +407,9 @@ class Screen:
         if all(row["trial"] is None for row in rows) and not self.state["current"]["timed_out"]:
             self.count_failed_start(job)
             return
+        if self.sign is not None:
+            self.state["current"][DIGEST_KEY] = rows_digest(rows)
+            self.save()
         self.server.write(
             self.places.ledger, "".join(json.dumps(row) + "\n" for row in self.rows + rows)
         )

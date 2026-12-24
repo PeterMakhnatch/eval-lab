@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfoNotFoundError
 
 from midgame.disk import DiskRule
+from midgame.processes import SEEN
 from midgame.runs import (
     WAVE_SIZE,
     Job,
@@ -477,6 +478,7 @@ class Screen(ScreenState):
         self.server.say(
             f"quota: {self.quota()}, disk: {self.server.disk_mb()} MB, memory: {self.server.memory_mb()} MB"
         )
+        self.server.say(SEEN)
         self.server.say("nothing was started" + ("" if problems else ", all guards pass"))
         return problems[0][0] if problems else DONE
 

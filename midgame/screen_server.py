@@ -10,13 +10,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from midgame import processes
 from midgame.screen_images import BASE_TAG, is_image_name
 
 TERM_WAIT_SEC, KILL_WAIT_SEC = 180, 30
 FOLDERS_MAX = 5000
-RUN_WORDS = {("run",), ("exec",)} | {
-    (group, verb) for group in ("job", "jobs", "trial", "trials") for verb in ("start", "resume")
-}
 LAUNCH = 'echo $$ > "$1"; exec choom -n 1000 -- "$2" run -c "$3"'
 
 
@@ -66,19 +64,6 @@ class Places:
 
     def log(self, job: str) -> str:
         return f"{self.folder}/logs/{job}.log"
-
-
-def starts_runs(words: list[str]) -> bool:
-    for place, word in enumerate(words):
-        module = word == "-m"
-        if not module and Path(word).name != "harbor":
-            continue
-        rest = words[place + 1 :]
-        if module and not (rest and (rest[0] == "harbor" or rest[0].startswith("harbor."))):
-            return False
-        told = rest[1:] if module else rest
-        return any(tuple(told[:size]) in RUN_WORDS for size in (1, 2))
-    return False
 
 
 class Server:
@@ -236,24 +221,18 @@ class Server:
                 continue
             except OSError as error:
                 raise ServerError(f"cannot look at process {name}: {error}") from error
-            words = raw.decode("utf-8", errors="replace").split("\0")
-            if starts_runs(words) and self.is_of_home(name, words):
-                jobs = [Path(word.split("=")[-1]).stem for word in words if word.endswith(".json")]
-                found.append(jobs[0] if jobs else f"process {name}")
+            told = processes.run_words(raw.decode("utf-8", errors="replace").split("\0"))
+            if told and processes.is_of_home(self.places.home, self.folder_of(name), told):
+                found.append(processes.job_of(told, name))
         return found
 
-    def is_of_home(self, name: str, words: list[str]) -> bool:
-        inside = f"{self.places.home}/"
-        if any(word.split("=")[-1].startswith(inside) for word in words):
-            return True
+    def folder_of(self, name: str) -> str | None:
         try:
-            place = os.readlink(self.proc / name / "cwd")
+            return os.readlink(self.proc / name / "cwd")
         except (FileNotFoundError, ProcessLookupError):
-            return False
+            return None
         except OSError as error:
             raise ServerError(f"cannot look at process {name}: {error}") from error
-        homes = {self.places.home, os.path.realpath(self.places.home)}
-        return any(f"{place}/".startswith(f"{home}/") for home in homes)
 
     def signal(self, job: str, number: int, group: bool) -> None:
         pid = self.pid(job)

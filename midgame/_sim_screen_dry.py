@@ -12,6 +12,7 @@ from midgame._sim_fakes import WEEKLY, Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, Killed, expected_config
 from midgame._sim_screen_ids import DyingServer, EndingServer, calm_world, run_act
 from midgame._sim_screen_world import HOME, START, World
+from midgame.processes import SEEN
 from midgame.runs import next_job
 from midgame.screen_server import Server, ServerError
 
@@ -284,7 +285,8 @@ def check_failed_starts(result: Result) -> None:
 
 def notes_of(world: World) -> tuple[int, list[str], list[str]]:
     code, lines = run_dry(world, FakeServer(world))
-    return code, [line for line in lines if line.startswith(NOTE)], lines
+    world.sure(lines.count(SEEN) == 1, "a dry run tells what the guard sees")
+    return code, [line for line in lines if line.startswith(NOTE) and line != SEEN], lines
 
 
 def check_notes(result: Result) -> None:

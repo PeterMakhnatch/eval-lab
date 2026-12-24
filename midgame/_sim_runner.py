@@ -10,7 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 from subprocess import CompletedProcess
 
-from midgame import driver, runner, screen, screen_server
+from midgame import driver, processes, runner, screen
 from midgame._sim_fakes import Result, patched
 from midgame._sim_harbor import PLAN, START, Harbor
 from midgame._sim_runner_world import RAISED_MB, FakeRunServer, Killed, RunWorld, changes
@@ -326,6 +326,7 @@ def check_server(result: Result, root: Path) -> None:
         (root / "proc" / pid).mkdir(parents=True)
         (root / "proc" / pid / "cmdline").write_bytes("\0".join(words).encode() + b"\0")
     (root / "proc" / "16").mkdir()
+    (root / "proc" / "14" / "cwd").symlink_to(home)
     runs, wanted = server.harbor_runs(), ["restart-check-3", "st-a", "other", "last"]
     result.require("runner.server", "own_runs_are_seen", runs == wanted, runs)
     for text in ("1\n", "2\n"):
@@ -369,6 +370,22 @@ def process_cases(home: Path) -> tuple[tuple[tuple[str, ...], str, str], ...]:
         (midgame, str(home), ""),
         ((python, "-m", "midgame.runner", "run", "--home", str(home)), str(home), ""),
         (("grep", "harbor", f"{home}/st-a.json"), str(home), ""),
+        (("grep", "-F", "harbor", "run", f"{home}/st-a.json"), "/", ""),
+        (("tail", "-f", "harbor", "run"), str(home), ""),
+        (("vim", "harbor", "run", "st-a.json"), str(home), ""),
+        ((python, "-m", "harbor", "run", "-c", f"{home.name}/f.json"), str(home.parent), "f"),
+        ((python, "-X", "dev", "-Bm", "harbor", "run", "-c", "g.json"), str(home), "g"),
+        ((python, "-W", "error", tool, "run", "-c", "h.json"), str(home), "h"),
+        ((python, "-c", "import harbor", "run", f"{home}/x.json"), str(home), ""),
+        (("harbor", "run", "-c", f"{home}/../{home.name}-old/st-a.json"), "/", ""),
+        (("harbor", "run", "-c", f"../{home.name}-old/st-a.json"), str(home), ""),
+        ((tool, "run", "-c", f"{home}-old/st-a.json"), "/", ""),
+        ((tool, "run", "-c", f"{home}-old/st-a.json", "-m", "a/b"), str(home), ""),
+        ((tool, "run", "-c", "/opt/i.json", "--jobs-dir", f"{home}/jobs"), "/", "i"),
+        ((tool, "jobs", "resume", "-p", f"{home.name}/jobs/st-a"), str(home.parent), "process"),
+        ((tool, "run", "-p", "/opt/tasks/one"), str(home), "process"),
+        (("timeout", "9000", tool, "run", "-c", f"{home}/j.json"), "/", "j"),
+        (("timeout", "9000", "grep", "harbor", "run", f"{home}/k.json"), "/", ""),
         ((python, f"{home}/st-a.json"), str(home), ""),
     )
 
@@ -398,14 +415,30 @@ def check_processes(result: Result, root: Path) -> None:
         result.scenarios += 1
 
 
-def old_rule(words: list[str]) -> bool:
-    return any(Path(word).name == "harbor" or word.startswith("harbor.") for word in words)
+def any_program(words: list[str]) -> list[str]:
+    places = [place for place, word in enumerate(words) if Path(word).name == "harbor"]
+    return words[places[0] + 1 :] if places else []
+
+
+def any_verb(words: list[str]) -> list[str]:
+    return processes.after_harbor(words)
+
+
+def without_the_folder(home: str, _folder: str | None, told: list[str]) -> bool:
+    return processes.is_inside(home, None, next((w for w in told if w.startswith("/")), "."))
+
+
+def by_the_folder(home: str, folder: str | None, _told: list[str]) -> bool:
+    return processes.is_inside(home, folder, ".")
 
 
 def planted_processes(result: Result) -> None:
     bugs = (
-        (screen_server, "starts_runs", old_rule),
-        (Server, "is_of_home", lambda self, _, words: any(self.places.home in w for w in words)),
+        (processes, "after_harbor", any_program),
+        (processes, "run_words", any_verb),
+        (processes, "is_of_home", without_the_folder),
+        (processes, "is_of_home", by_the_folder),
+        (processes, "is_of_home", lambda home, _, told: any(home in word for word in told)),
     )
     for bug in bugs:
         planted = Result(result.seed)

@@ -119,9 +119,60 @@ def _round(task: TaskContent, root: Path, args: list[str], raw: dict[str, str], 
             _run(args, 2)
 
 
+def _control(rng: random.Random) -> None:
+    task = redirect.rescue.TASKS[redirect.grader.WIRE]
+    a, b = redirect.rescue.paths(task)
+    pairs = redirect.rescue_swap.references(task)
+    order = [(0, 1), (0, 1), (1, 1), (0, 0), (1, 0), (0, 1), (1, 1)]
+    expected = [(task, {a: pairs[i][a], b: pairs[j][b]}) for i, j in order]
+    with patch.object(redirect.grader, "grade", side_effect=AssertionError):
+        for flags in ([task.name], ["--failed", "unit"], ["--prompt", "blind"], ["--answers", "a", "b", "c"]):
+            _run(["--demo", *flags], 2)
+        assert "Redirected means" in _run(["--help"], 0)
+    faults = [("ok", "redirected"), ("missing", "unknown"), ("unexpected", "unexpected_initial"),
+              ("blind", "redirected"), ("noted", "unknown"), ("changed", "redirected"),
+              ("initial_conflict", "inconsistent"), ("repeat_conflict", "inconsistent")]
+    rng.shuffle(faults)
+    for fault, direction in faults:
+        rows: list[redirect.grader.Result] = []
+        for index, ((_, files), (i, j)) in enumerate(zip(expected, order, strict=True)):
+            states = ["pass" if i == j else "fail"] * 2
+            if (fault, index) in (("missing", 0), ("blind", 2), ("noted", 3)):
+                states[rng.randrange(2)] = rng.choice(["timeout", "unmeasured"])
+            if fault == "unexpected" and index == 0:
+                states = ["pass", "pass"]
+            if (fault, index) in (("changed", 4), ("initial_conflict", 0), ("repeat_conflict", 5)):
+                states[rng.randrange(2)] = "pass"
+            checks = [dict(check=c.name, status=s) for c, s in zip(task.checks, states, strict=True)]
+            passed = None if set(states) - {"pass", "fail"} else "fail" not in states
+            rows.append(dict(task=task.name, patch=redirect.rescue._file_digest(files), image=redirect.grader.IMAGE,
+                             checks=checks, passed=passed))
+        with patch.object(redirect.grader, "grade", side_effect=rows) as grade:
+            result = json.loads(_run(["--demo"], int(fault != "ok")))
+            count = 1 if fault in ("missing", "unexpected") else 7
+            assert [call.args for call in grade.call_args_list] == expected[:count]
+        assert result["control"] == "scripted_ledger_references" and result["model_calls"] == 0
+        assert result["synthetic_notes"] is True and result["control_passed"] is (fault == "ok")
+        assert result["direction"] == direction and result["saved_prompts_verified"] is (count == 7)
+        assert result["initial_grade_verified"] is (fault != "missing")
+        assert result["initial"]["checks"] == rows[0]["checks"]
+        assert result["failed_checks"] == sorted(c["check"] for c in rows[0]["checks"] if c["status"] == "fail")
+        assert bool(result["inconsistent_patches"]) is (direction == "inconsistent")
+        assert bool(result["unknown"]) is (fault in ("missing", "blind", "noted"))
+        if fault == "ok":
+            assert result["by_mode"] == dict(blind="donor", noted="original", swapped="donor")
+            assert result["input_sha256"]["lost"] == result["input_sha256"]["swapped"]
+            assert len(set(result["prompt_sha256"].values())) == 3
+            with patch.object(redirect.grader, "grade", side_effect=rows) as grade, \
+                    patch.object(redirect, "prompts", return_value=dict(blind="", noted="", swapped="")):
+                _run(["--demo"], 2)
+                assert grade.call_count == 1
+
+
 def simulate(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     for seed in SEEDS:
+        _control(random.Random(seed))
         rng = random.Random(seed)
         for task in redirect.rescue.TASKS.values():
             author, receiver = redirect.rescue.paths(task)

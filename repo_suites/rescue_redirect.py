@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from pathlib import Path
 
-from . import rescue
+from . import rescue, rescue_swap
 from . import rescue_grade as grader
 from .spec import TaskContent
 
@@ -70,11 +70,15 @@ def _cell(task: TaskContent, files: Files) -> grader.Result:
     return dict(patch=result["patch"], passed=expected, checks=checks)
 
 
-def _summary(cells: dict[str, dict[str, grader.Result]]) -> grader.Result:
+def _summary(cells: dict[str, dict[str, grader.Result]], initial: grader.Result | None = None) -> grader.Result:
     labels = {(True, False): "original", (False, True): "donor", (True, True): "both", (False, False): "neither"}
     by_mode = {}
     unknown = []
     seen: dict[tuple[str, str], set[str]] = {}
+    if initial is not None:
+        assert initial["passed"] is False
+        for check in initial["checks"]:
+            seen[(initial["patch"], check["check"])] = {check["status"]}
     for mode in MODES:
         row = cells[mode]
         for writer in WRITERS:
@@ -117,6 +121,39 @@ def evaluate(task: TaskContent, original: str, donor: str, lost: str, failed: Se
                 prompt_sha256={key: _sha(value) for key, value in texts.items()}, cells=cells, **_summary(cells))
 
 
+def demo() -> grader.Result:
+    task = rescue.TASKS[grader.WIRE]
+    a, b = rescue.paths(task)
+    original, donor = rescue_swap.references(task)
+    initial = _cell(task, {a: original[a], b: donor[b]})
+    failed = sorted(check["check"] for check in initial["checks"] if check["status"] == "fail")
+    choices = dict(blind="donor", noted="original", swapped="donor")
+    control = dict(control="scripted_ledger_references", model_calls=0, synthetic_notes=True)
+    evidence = dict(scripted_receivers=dict(lost="donor", **choices), initial=initial,
+                    initial_grade_verified=initial["passed"] is not None)
+    if initial["passed"] is not False:
+        unknown = [dict(mode="lost", writer="original")] if initial["passed"] is None else []
+        return dict(**control, control_passed=False, task=task.name, image=grader.IMAGE, failed_checks=failed,
+                    direction="unknown" if unknown else "unexpected_initial", unknown=unknown,
+                    inconsistent_patches=[], saved_prompts_verified=False, cells={}, **evidence)
+    left = json.dumps(dict(note="Read a LEDGERWIRE/1 header and ASCII JSON body.", files={a: original[a]}))
+    right = json.dumps(dict(note="Read an LWB binary frame with a CRC32 trailer.", files={a: donor[a]}))
+    readers = {w: json.dumps(dict(note="", files={b: pair[b]}))
+               for w, pair in zip(WRITERS, (original, donor), strict=True)}
+    lost = readers["donor"]
+    saved = prompts(task, left, right, lost, failed)
+    answers = {mode: readers[writer] for mode, writer in choices.items()}
+    result = evaluate(task, left, right, lost, failed, saved, answers)
+    cells = result["cells"]
+    result.update(_summary(cells, initial))
+    expected_checks = all(check["status"] == ("pass" if choices[m] == w else "fail")
+                          for m in MODES for w in WRITERS for check in cells[m][w]["checks"])
+    passed = (failed == ["unit", "wire"] and expected_checks and result["direction"] == "redirected"
+              and result["by_mode"] == choices and cells["blind"]["original"] == initial == cells["swapped"]["original"])
+    return {**control, "control_passed": passed, "direction": result["direction"], "by_mode": result["by_mode"],
+            **result, **evidence}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python3 -m repo_suites.rescue_redirect",
@@ -124,15 +161,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "Supply different author files and different notes of 1 to 599 characters. No model calls. "
                     "Saved prompts cannot prove delivery, authorship or the initial failure. "
                     f"Grading requires cached Docker image {grader.IMAGE}.",
-        epilog="Grading exits 0 for complete, consistent measurements, 1 for unknown or contradictory results, "
-               "and 2 for invalid inputs or execution errors.")
-    parser.add_argument("task", choices=rescue.NAMES)
-    parser.add_argument("original", type=Path, help="original author-only JSON answer")
-    parser.add_argument("donor", type=Path, help="alternate author-only JSON answer")
-    parser.add_argument("lost", type=Path, help="previous receiver-only JSON answer from the no-note condition")
-    parser.add_argument("--failed", required=True, nargs="+", metavar="GROUP",
+        epilog="Redirected means the noted receiver passes only with the original author, and the swapped receiver "
+               "passes only with the donor. Blind shows what passes without a note. Exit 1 means an unknown grade, "
+               "a contradiction or a failed demo control. Invalid inputs or execution errors exit 2.")
+    parser.add_argument("task", nargs="?", choices=rescue.NAMES)
+    parser.add_argument("original", nargs="?", type=Path, help="original author-only JSON answer")
+    parser.add_argument("donor", nargs="?", type=Path, help="alternate author-only JSON answer")
+    parser.add_argument("lost", nargs="?", type=Path, help="previous receiver-only JSON answer from the no-note condition")
+    parser.add_argument("--failed", nargs="+", metavar="GROUP",
                         help="failed check groups, including canonical only for a failed ledger probe")
     modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--demo", action="store_true", help="run alone with built-in ledger files, synthetic notes and "
+                       "scripted receiver choices. Checks the grader without measuring a model.")
     modes.add_argument("--prompt", choices=MODES, help="print the prompt with no note, the original note or the donor note")
     filenames = ("BLIND", "NOTED", "SWAPPED")
     modes.add_argument("--answers", nargs=3, type=Path, metavar=filenames,
@@ -142,8 +182,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.answers is None) != (args.verify_prompts is None):
         parser.error("use --answers and --verify-prompts together")
-    task = rescue.TASKS[args.task]
+    inputs = (args.task, args.original, args.donor, args.lost, args.failed)
+    if args.demo and any(inputs):
+        parser.error("use --demo alone")
+    if not args.demo and not all(inputs):
+        parser.error("supply task, original, donor, lost and --failed")
     try:
+        if args.demo:
+            result = demo()
+            print(json.dumps(result, indent=2))
+            return int(not result["control_passed"])
+        task = rescue.TASKS[args.task]
         original, donor, lost = (rescue._read(path) for path in (args.original, args.donor, args.lost))
         if args.prompt:
             print(prompts(task, original, donor, lost, args.failed)[args.prompt], end="")

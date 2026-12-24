@@ -137,6 +137,18 @@ Both commands preserve the grades. A repeated patch hash cannot authenticate the
 
 ## Does the repair follow the handoff note?
 
+Start with a scripted control. This command uses the two built-in ledger implementations and the same cached Docker image as `rescue_grade`.
+It needs no answer files or model access.
+
+```sh
+python3 -m repo_suites.rescue_redirect --demo
+```
+
+The control pairs the wrong reader with a writer and checks that the pair fails.
+It then grades 3 scripted readers against both writers. The expected output has `control_passed` set to `true` and `direction` set to `redirected`.
+The notes and reader choices are scripted. Use your own model answers to test agent behavior.
+The control exits 1 if any expected result is missing or different.
+
 Keep a receiver's failed file and the failed check groups fixed. Find two authors who chose different file formats for the same task.
 Save their original JSON answers as `original.json` and `donor.json`. Save the failed receiver answer as `lost.json`.
 Use the actual failed group names. This example assumes the ledger receiver failed both `unit` and `wire`.

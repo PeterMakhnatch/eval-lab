@@ -306,3 +306,32 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     does not change.
   - How it was found: an Opus 5.6 worker read `export.py` when it built the verdict chain. I confirmed it in the code. No code and
     no frozen item changed.
+- 3 exploratory analyses, named on Dec 23, 2026 at 10:40 PM ET, while batch A runs (44 of 400 runs graded) and before an export of a batch exists.
+  - None of them is a criterion and none can change the verdict. They are named after partial results: my progress check showed me
+    the pass counts of the first 44 runs of batch A (at most 1 KEEP run and 1 CLEAR run for each moment, at most 2 RESTART runs
+    for each task). So their choice can depend on these runs, and on no later run.
+  - Early signs. Tool: `midgame.early`, in work on a branch today. Its method is fixed here: the signs are "runs PROGRAM" and
+    "names FILE", at command k or by command k; the statistic is the Mantel-Haenszel z over the strata, and its maximum over all signs
+    and all commands; the null moves rewards only between runs of the same stratum and the same number of commands (8 or more is 1
+    class); a find needs the p-value for all commands at or below the level. A change of the method after this note will be named
+    in the results note with its reason. Input: for each
+    of the 5 tasks the runs from the origin that the ledger and the exports count: the screen (8), the moment pool (8), the RESTART
+    runs of batch A (16) and of batch B (16). Strata: these 4 job groups, so no pass rate pools screen runs with RESTART runs. Runs
+    that are not graded are left out and their count is reported. Settings: 8 commands, level 0.05, seed 1, 2000 draws where the
+    tool does not count all placements. Each task is tested alone, and the level is not corrected for the 5 tasks. A missing find
+    is not evidence that no sign exists.
+  - The other direction of the row "selected by batch A" of the verdict table, with the same functions (`first_choice` and `numbers`
+    in `midgame/scores.py`) and the 2 batch letters exchanged. A moment gets the move that alone can be the best on batch B; a moment
+    without such a move is treated as a missing answer, as in the table. The score is on batch A, against the best fixed move of
+    batch B over all 20 moments. Each moment has the same weight, and an unmeasured cell counts as 0% to 100%. This is a second
+    estimate of the gain of a choice by moment from the runs of 1 batch (8 KEEP runs and 8 CLEAR runs for each moment, 16 RESTART
+    runs for each task). It is not an upper bound.
+  - The source of a moment. For each of the 20 moments: the reward of the pool run that it comes from (pass or not, from the pool
+    export), and KEEP minus RESTART: the pass rate of the graded KEEP runs of the moment minus the pass rate of the graded RESTART
+    runs of its task, each over both batches together. I report the table of the 20 moments, the Spearman rank correlation over the
+    moments (mean ranks for ties), and for each task the mean difference of its moments from passing and from failing pool runs.
+    No test and no p-value. The 4 moments of a task share 1 RESTART rate, so inside a task only the KEEP rate differs. A moment with
+    fewer than 6 graded runs of a move in a batch is left out and named. If all pool runs have the same reward, or all differences
+    are equal, the correlation is not defined, and I report that. A task whose moments come only from passing runs, or only from
+    failing runs, has no comparison inside the task, and I name it. The numbers show an association only.
+  - Each other look at the data will be marked as chosen after the results.

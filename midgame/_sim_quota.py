@@ -299,20 +299,28 @@ def newest_folder(world: World) -> str:
     return max(seen)[1]
 
 
+class WholeServer(FakeServer):
+    def do_launch(self, job: str) -> None:
+        super().do_launch(job)
+        process = self.world.processes[job]
+        for trial in process.trials:
+            trial.end = min(trial.end, process.end - timedelta(minutes=1))
+
+
 def check_screen_guard(result: Result) -> None:
     world = calm_world(result.seed * SEED_STEP, False)
-    run_act(world, FakeServer(world))
+    run_act(world, WholeServer(world))
     last = newest_folder(world)
-    code, lines = run_dry(world, FakeServer(world))
+    code, lines = run_dry(world, WholeServer(world))
     good = code == screen.DONE and not any(WEEKLY in line for line in lines)
     result.require("quota.screen", "a_known_value_needs_no_word", good, (code, lines[-3:]))
     forget(world, lambda path: path.startswith(last))
-    code, lines = run_dry(world, FakeServer(world))
+    code, lines = run_dry(world, WholeServer(world))
     told = [line for line in lines if WEEKLY in line]
     good = code == screen.DONE and len(told) == 1 and told[0].startswith(OLD_VALUE)
     result.require("quota.screen", "a_run_without_a_value_is_told", good, (code, told))
     forget(world, lambda _: True)
-    code, lines = run_dry(world, FakeServer(world))
+    code, lines = run_dry(world, WholeServer(world))
     good = lines.count(NO_VALUE) == 1 and code == 0
     result.require("quota.screen", "no_value_is_its_own_state", good, lines[-4:])
     result.scenarios += 1
@@ -320,7 +328,7 @@ def check_screen_guard(result: Result) -> None:
 
 def last_job(seed: int) -> tuple[str, int]:
     world = calm_world(seed, False)
-    run_act(world, FakeServer(world))
+    run_act(world, WholeServer(world))
     rows = map(json.loads, world.files[world.places.ledger].splitlines())
     begun = [row for row in rows if row["started_utc"] is not None]
     last = max(begun, key=lambda row: row["started_utc"])["job"]
@@ -344,7 +352,7 @@ def check_screen_waits(result: Result) -> None:
             return found
 
         with patched((World, "result", lost)):
-            code, text = run_act(world, FakeServer(world))
+            code, text = run_act(world, WholeServer(world))
         lines = text.splitlines()
         told = [line for line in lines if WEEKLY in line]
         end = lines.index("the screen is complete") if "the screen is complete" in lines else 0

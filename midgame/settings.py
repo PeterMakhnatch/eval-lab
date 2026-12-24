@@ -34,10 +34,11 @@ def settings_problem(listing: Any) -> str:
     problem = agent_problem(listing[AGENT_KEY]) if AGENT_KEY in listing else ""
     if not problem and DESIGN_KEY in listing:
         problem = design_problem(listing[DESIGN_KEY], listing.get("screen_order"))
-    for key in (SIGN_KEY, BATCH_SIGN_KEY):
-        if not problem and key in listing:
-            problem = sign_problem(listing[key], key) or private_problem(listing[key], key)
-    return problem
+    if not problem and BATCH_SIGN_KEY in listing:
+        problem = sign_problem(listing[BATCH_SIGN_KEY], BATCH_SIGN_KEY)
+    signs = [key for key in (SIGN_KEY, BATCH_SIGN_KEY) if isinstance(listing.get(key), str)]
+    problems = [problem, *(private_problem(listing[key], key) for key in signs)]
+    return next(filter(None, problems), "")
 
 
 def settings_of(listing: Any) -> Settings:

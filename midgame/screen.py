@@ -52,7 +52,7 @@ from midgame.screen_rows import (
     eastern_hour,
     harvest,
     job_config,
-    newest_quota,
+    read_quota,
     silent_runs,
     table,
 )
@@ -72,10 +72,6 @@ Problem = str | tuple[int, str]
 GuardCheck = tuple[set[int], Callable[[], list[tuple[int, str]]]]
 
 
-def room_problems(server: Server) -> list[tuple[int, str]]:
-    return [*disk_problems(server), *memory_problems(server)]
-
-
 class Screen:
     def __init__(self, server: Server, places: Places, quota_since: datetime | None):
         assert quota_since is None or quota_since.tzinfo is not None
@@ -88,6 +84,7 @@ class Screen:
         self.fresh, self.saved = False, False
         self.failed_starts = 0
         self.told_changes: set[str] = set()
+        self.told_blind = False
         self.watch_fired, self.stop_due = False, ""
         self.disk_low: int | None = None
 
@@ -120,7 +117,11 @@ class Screen:
         return None if job and any(row["job"] == job.name for row in self.rows) else job
 
     def quota(self) -> float | None:
-        return newest_quota(self.server, self.places, self.quota_since)
+        quota = read_quota(self.server, self.places, self.quota_since)
+        if quota.blind and not self.told_blind:
+            self.server.say(quota.blind)
+        self.told_blind = self.told_blind or bool(quota.blind)
+        return quota.value
 
     def tell(self, problems: Sequence[Problem]) -> None:
         for problem in problems:

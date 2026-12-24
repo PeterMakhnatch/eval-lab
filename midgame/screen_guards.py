@@ -23,3 +23,7 @@ def memory_problems(server: Server) -> list[tuple[int, str]]:
     memory = server.memory_mb()
     text = f"{memory} MB of memory is available, {MEMORY_MIN_MB} MB is necessary"
     return [(MEMORY, text)] if memory < MEMORY_MIN_MB else []
+
+
+def room_problems(server: Server) -> list[tuple[int, str]]:
+    return [*disk_problems(server), *memory_problems(server)]

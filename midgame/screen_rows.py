@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,6 +29,12 @@ STEPS_MAX = 24
 MODEL = "claude-haiku-5-5"
 TRIAL_NAME = re.compile(r"(.+)__([A-Za-z0-9]{7})")
 QUOTA_MESSAGE = re.compile(r"stopped at (\d+)% of the weekly quota")
+
+
+@dataclass(frozen=True)
+class Quota:
+    value: float | None
+    blind: str
 
 
 def eastern_hour(when: datetime) -> int:
@@ -176,16 +183,27 @@ def table(tasks: tuple[str, ...], rows: list[dict], sign: str | None) -> str:
     return "\n".join(lines)
 
 
-def newest_quota(server: Server, places: Places, since: datetime | None) -> float | None:
+def shows_no_quota(result: Any) -> bool:
+    metadata = dig(result, "agent_result", "metadata")
+    return isinstance(metadata, dict) and metadata.get("quota_used", 0) is None
+
+
+def read_quota(server: Server, places: Places, since: datetime | None) -> Quota:
     newest: tuple[datetime, float] | None = None
+    blind: datetime | None = None
     for job in server.folders(places.jobs):
-        seen: list[tuple[datetime, float]] = []
         for trial in server.folders(f"{places.jobs}/{job}"):
             result = parse(server.read(f"{places.jobs}/{job}/{trial}/result.json"))
             when, value = moment(dig(result, "started_at")), quota_of(result)
-            if when and value is not None and (since is None or when >= since):
-                seen.append((when, value))
-        if seen:
-            last = max(seen)
-            newest = last if newest is None else max(newest, last)
-    return newest[1] if newest else None
+            if when is None or (since is not None and when < since):
+                continue
+            if value is not None:
+                newest = max(newest or (when, value), (when, value))
+            elif shows_no_quota(result):
+                blind = max(blind or when, when)
+    if blind is None or (newest is not None and newest[0] >= blind):
+        return Quota(newest[1] if newest else None, "")
+    if newest is None:
+        return Quota(None, "quota: no run showed a weekly value, the quota guard cannot work")
+    text = "quota: the newest run showed no weekly value, the guard uses the last known value"
+    return Quota(newest[1], f"{text}, {newest[1]:.0%}")

@@ -26,10 +26,10 @@ from midgame.screen import (
     SETUP,
     STOPPED,
     WATCH_MARK,
-    newest_quota,
     quota_problems,
-    room_problems,
 )
+from midgame.screen_guards import room_problems
+from midgame.screen_rows import read_quota
 from midgame.screen_server import Places, Server, ServerError
 
 NOT_FINAL, SAYS_STOP, NO_PERMISSION, TASK_LEFT, GATE_OPEN, DIED, LONG, RETRY_HELD = range(12, 20)
@@ -180,7 +180,10 @@ class Jobs:
         problems: list[tuple[int, str]] = []
         for turn in range(GUARD_TRIES):
             self.check_stop()
-            problems = quota_problems(newest_quota(self.server, self.places, self.since))
+            quota = read_quota(self.server, self.places, self.since)
+            if quota.blind and turn == 0:
+                self.server.say(quota.blind)
+            problems = quota_problems(quota.value)
             if problems:
                 break
             busy = self.server.harbor_runs()

@@ -24,7 +24,8 @@ from midgame.runner_jobs import (
     time_limit,
 )
 from midgame.runs import moment, next_job, read_screen
-from midgame.screen import BUSY, DONE, GUARD_WAIT_SEC, SERVER, SETUP, newest_quota
+from midgame.screen import BUSY, DONE, GUARD_WAIT_SEC, SERVER, SETUP
+from midgame.screen_rows import read_quota
 from midgame.screen_server import Server, ServerError
 
 READY = "READY: ask the supervisors, then run the verdict"
@@ -266,7 +267,7 @@ def progress(server: Server, places: RunPlaces, state: dict) -> list[str]:
 def status(server: Server, places: RunPlaces, since: datetime | None) -> int:
     state, path = read_state(server, places), Path(places.home) / "supervisor-test" / "tasks.json"
     chosen: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    quota = newest_quota(server, places, since)
+    quota = read_quota(server, places, since)
     stop = server.read(places.stop)
     lines = [
         f"step: {state['step'] or 'not started'}",
@@ -276,7 +277,8 @@ def status(server: Server, places: RunPlaces, since: datetime | None) -> int:
         f"jobs declared dead: {', '.join(state['ended']) or 'none'}",
         *limit_lines(state),
         f"free disk: {server.disk_mb()} MB, lowest {min(state['disk_min_mb'].values(), default='-')}",
-        f"newest quota value: {'unknown' if quota is None else f'{quota:.1%}'}",
+        f"newest quota value: {'unknown' if quota.value is None else f'{quota.value:.1%}'}",
+        *([quota.blind] if quota.blind else []),
         f"stop file: {'none' if stop is None else stop.strip() or 'empty'}",
     ]
     print("\n".join(lines))

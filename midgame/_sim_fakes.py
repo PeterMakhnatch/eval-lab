@@ -336,6 +336,8 @@ class FakeClaude(FakeProcess):
         used = 0.85 if fault == "quota" else 0.35
         windows = {"seven_day": {"utilization": used}}
         self.emit({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}})
+        windows = {"five_hour": {"utilization": 0.2}}
+        self.emit({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": windows}})
         if fault == "silent":
             return
         if fault == "ended":

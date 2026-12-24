@@ -16,6 +16,7 @@ from midgame._sim_fakes import FAULTS, Result
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_limits import limit_cases
+from midgame._sim_quota import quota_cases, quota_world
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
@@ -55,6 +56,7 @@ WORLDS = (
     sign_world,
     dry_world,
     early_world,
+    quota_world,
     spread_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -171,7 +173,7 @@ def run_spread(recorded: dict) -> Result:
 
 def run_case() -> Result:
     result = Result(CASE_SEED)
-    for case in (report_cases, driver_case, runner_cases, limit_cases, spread_cases):
+    for case in (report_cases, driver_case, runner_cases, limit_cases, quota_cases, spread_cases):
         try:
             case(result)
         except Exception as error:

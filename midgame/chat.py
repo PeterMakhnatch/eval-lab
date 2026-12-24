@@ -7,6 +7,8 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
+from midgame.runs import dig, number
+
 LINE_BYTES_MAX = 8 * 1024 * 1024
 REPLY_TIMEOUT_SEC = 300
 EVENTS_PER_REPLY_MAX = 2000
@@ -62,6 +64,12 @@ def user_event(text: str) -> dict:
     }
 
 
+def weekly_use(event: dict, before: float | None) -> float | None:
+    assert event.get("type") == "rate_limit_event"
+    told = number(dig(event, "rate_limit_info", "unifiedWindows", "seven_day", "utilization"))
+    return before if told is None else float(told)
+
+
 def read_reply(event: dict, message: str) -> Reply:
     assert event.get("type") == "result"
     if event.get("is_error") or event.get("subtype") != "success":
@@ -87,7 +95,7 @@ class ClaudeChat:
         self.system = system
         self.session = session
         self.branch = branch
-        self.quota_used = 0.0
+        self.quota_used: float | None = None
         self.process: asyncio.subprocess.Process | None = None
 
     def command(self) -> list[str]:
@@ -138,8 +146,7 @@ class ClaudeChat:
             if event.get("type") == "assistant":
                 message = self.check_model(event)
             if event.get("type") == "rate_limit_event":
-                windows = event["rate_limit_info"].get("unifiedWindows") or {}
-                self.quota_used = float((windows.get("seven_day") or {}).get("utilization") or 0)
+                self.quota_used = weekly_use(event, self.quota_used)
             if event.get("type") == "result":
                 return read_reply(event, message)
         raise ChatError(f"more than {EVENTS_PER_REPLY_MAX} events without a reply")

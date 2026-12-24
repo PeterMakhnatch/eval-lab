@@ -419,6 +419,11 @@
    "seed": 1,
    "invariant": "gates_takes_the_remembered_limit",
    "found_with": "review of the option --state-mb-max: gates by hand used 300 MB and wrote gates.json again"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_last_known_value_stays",
+   "found_with": "defect search: a rate-limit event without the weekly value set the known quota to 0"
   }
  ],
  "statistics": {

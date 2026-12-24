@@ -127,8 +127,9 @@ class MidgameAgent(BaseAgent):
         chat = ClaudeChat(model, SYSTEM, session=record.session, branch=branch)
 
         async def execute(command: str) -> Outcome:
-            if chat.quota_used >= QUOTA_STOP:
-                raise ChatError(f"stopped at {chat.quota_used:.0%} of the weekly quota")
+            used = chat.quota_used
+            if used is not None and used >= QUOTA_STOP:
+                raise ChatError(f"stopped at {used:.0%} of the weekly quota")
             limit = COMMAND_TIMEOUT_SEC + 60
             result = await environment.exec(wrap(command, self.baseline), timeout_sec=limit)
             return unwrap((result.stdout or "") + (result.stderr or ""), result.return_code)

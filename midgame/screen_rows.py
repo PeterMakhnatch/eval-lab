@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from midgame.disk import DiskRule, is_disk, words_line
 from midgame.export import VERIFIER_LOGS
 from midgame.runs import (
     LONG_COMMANDS,
@@ -143,9 +144,15 @@ def read_logs(server: Server, place: str, sign: str | None) -> dict[str, str | N
 
 
 def harvest(
-    server: Server, places: Places, job: Job, sign: str | None, real: bool = False
+    server: Server,
+    places: Places,
+    job: Job,
+    sign: str | None,
+    real: bool = False,
+    rule: DiskRule | None = None,
 ) -> list[dict]:
     found: dict[str, list[dict]] = {task: [] for task in job.tasks}
+    shown = 0
     for trial in server.folders(f"{places.jobs}/{job.name}"):
         task = task_of(trial, job.tasks)
         if task is None:
@@ -155,9 +162,16 @@ def harvest(
         text = server.read(f"{place}/result.json")
         notes = server.read(f"{place}/agent/midgame-record.json")
         logs = read_logs(server, place, sign)
-        disk, started = has_disk_sign(notes, *logs.values()), has_sign(logs[OUTPUT_LOG], sign)
-        row = make_row(job, task, trial, parse(text), parse(notes), disk, started, real)
+        result, texts = parse(text), (notes, *logs.values())
+        disk, started = (
+            is_disk(rule or DiskRule(), result, *texts),
+            has_sign(logs[OUTPUT_LOG], sign),
+        )
+        row = make_row(job, task, trial, result, parse(notes), disk, started, real)
+        shown += row["graded"] and has_disk_sign(*texts)
         found[task].append(row)
+    if shown:
+        server.say(words_line(job.name, shown))
     rows = []
     for task, mine in found.items():
         mine.sort(

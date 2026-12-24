@@ -190,6 +190,11 @@ def measure_screen(seed: int, result: Result) -> dict[str, str]:
     measure_sign(result)
     measure_ledger(result)
     measure_files(result)
+    with patched((screen_listing, "counts_words", lambda _: True), (World, "words", True)):
+        return recorded_rounds(seed, result)
+
+
+def recorded_rounds(seed: int, result: Result) -> dict[str, str]:
     configs, unmapped = round_digests(seed, False)
     return {
         "configs_without_a_map": configs,

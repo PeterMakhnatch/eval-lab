@@ -8,6 +8,7 @@ from typing import Any
 
 from midgame import driver
 from midgame.desk import check_dead, new_job, pool_agent, test_tasks
+from midgame.disk import rule_of
 from midgame.export import job_ended, job_rows
 from midgame.runner_jobs import (
     CODES,
@@ -266,7 +267,8 @@ def progress(server: Server, places: RunPlaces, state: dict) -> list[str]:
     if not job or not path.exists():
         return ["job in work: none"]
     sign = recorded_settings(Path(places.home) / "supervisor-test").get(BATCH_SIGN_KEY)
-    rows, folder = job_rows(path, sign), f"{places.jobs}/{job}"
+    rule = rule_of(Path(places.home), job, Path(places.home) / "screen" / "allowlist.json")
+    rows, folder = job_rows(path, sign, rule), f"{places.jobs}/{job}"
     done = [
         row
         for row in rows

@@ -4,6 +4,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from midgame.disk import counts_words
 from midgame.runs import (
     ROW_KEYS,
     TASKS_MAX,
@@ -64,6 +65,7 @@ class Listing:
     agent: dict | None = None
     hours: int | None = None
     design: dict | None = None
+    words: bool = False
 
     @property
     def is_strict(self) -> bool:
@@ -89,7 +91,8 @@ class Listing:
 
 
 def read_listing(server: Server, places: Places) -> Listing:
-    listing = parse(server.read(places.allowlist))
+    text = server.read(places.allowlist)
+    listing = parse(text)
     tasks = dig(listing, "screen_order")
     if (
         not isinstance(tasks, list)
@@ -122,6 +125,7 @@ def read_listing(server: Server, places: Places) -> Listing:
         agent,
         hours,
         listing.get(DESIGN_KEY),
+        counts_words(text),
     )
 
 

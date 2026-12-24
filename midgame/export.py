@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from midgame.disk import DiskRule, is_disk
 from midgame.play import RECORD_FILE
 from midgame.runs import NOT_STARTED, dig, has_disk_sign, moment, number, reason_of, text_of
 from midgame.screen_sign import OUTPUT_LOG, VERIFIER_LOGS, has_sign
@@ -33,6 +34,7 @@ class Run:
     path: Path | None
     row: dict
     record: Any
+    disk_words: bool = False
 
 
 def read_file(path: Path) -> bytes | None:
@@ -148,14 +150,17 @@ def read_run(
     broken: bool = False,
     sign: str | None = None,
     checked: bool = False,
+    rule: DiskRule | None = None,
 ) -> Run:
     result = record = None
-    disk, started = False, True
+    disk, started, words = False, True, False
     if folder is not None:
         result, bad, _ = read_json(folder / "result.json")
         record, cut, notes = read_json(folder / "agent" / RECORD_FILE)
         logs = {log: read_log(folder / "verifier" / log) for log in VERIFIER_LOGS}
-        disk, broken = has_disk_sign(notes, *logs.values()), broken or bad or cut
+        texts = (notes, *logs.values())
+        disk, words = is_disk(rule or DiskRule(), result, *texts), has_disk_sign(*texts)
+        broken = broken or bad or cut
         started = has_sign(logs[OUTPUT_LOG], sign)
     reason = why_unmeasured(result, record, move, disk, broken, checked)
     reason = NOT_STARTED if reason is None and not started else reason
@@ -187,7 +192,7 @@ def read_run(
         "cache_tokens": spent[1],
         "output_tokens": spent[2],
     }
-    return Run(folder, row, record)
+    return Run(folder, row, record, words and reason is None)
 
 
 def expected_cells(job: dict) -> dict[tuple[str, str], int]:
@@ -199,7 +204,7 @@ def expected_cells(job: dict) -> dict[tuple[str, str], int]:
     return cells
 
 
-def job_runs(path: Path, sign: str | None = None) -> list[Run]:
+def job_runs(path: Path, sign: str | None = None, rule: DiskRule | None = None) -> list[Run]:
     job = json.loads(path.read_text(encoding="utf-8"))
     name, folder = job["job_name"], Path(job["jobs_dir"]) / job["job_name"]
     attempt, cells = 2 if "-again-" in name else 1, expected_cells(job)
@@ -220,7 +225,9 @@ def job_runs(path: Path, sign: str | None = None) -> list[Run]:
         if cell not in found or Path(place).resolve() not in paths:
             raise ValueError(f"{name}/{trial.name} belongs to no run of the job file")
         checked = checks_first(dig(config, "agent"))
-        run = read_run(name, attempt, trial, *cell, broken=bad, sign=sign, checked=checked)
+        run = read_run(
+            name, attempt, trial, *cell, broken=bad, sign=sign, checked=checked, rule=rule
+        )
         found[cell].append(run)
     everything = []
     for cell, runs in found.items():
@@ -232,8 +239,8 @@ def job_runs(path: Path, sign: str | None = None) -> list[Run]:
     return everything
 
 
-def job_rows(path: Path, sign: str | None = None) -> list[dict]:
-    return [run.row for run in job_runs(path, sign)]
+def job_rows(path: Path, sign: str | None = None, rule: DiskRule | None = None) -> list[dict]:
+    return [run.row for run in job_runs(path, sign, rule)]
 
 
 def job_ended(path: Path) -> bool:

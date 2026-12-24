@@ -455,7 +455,7 @@ def ignores_a_removal(server: Server, places: Places, listing: screen_listing.Li
 
 
 def check_sign_bugs(result: Result) -> None:
-    grade, reason = "wrong graded value", "wrong reason for a run with fault 'disk"
+    grade, reason = "wrong graded value", "wrong reason for a run with fault"
     changed = "a_changed_sign_is_refused"
     bugs = (
         (screen_rows, "has_sign", lambda *_: True, signed_rounds, grade),

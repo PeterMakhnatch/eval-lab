@@ -8,8 +8,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from midgame import desk, export, freeze, runner, screen, settings, supervisor_verdict, table
+from midgame import desk, disk, export, freeze, runner, screen, settings, supervisor_verdict, table
 from midgame._sim_fakes import WEEKLY, Result, patched
+from midgame._sim_harbor import Harbor
 from midgame._sim_runner import FAULTS, Test
 from midgame._sim_runner_world import FakeRunServer, changes
 from midgame._sim_screen_sign import BAD_SIGNS
@@ -215,11 +216,11 @@ def check_plain(result: Result) -> None:
         with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
             root = Path(raw).resolve() / "run"
             test = Test(Result(PLAIN_SEED), root, name, FAULTS)
-            found = test.play()
-            home, root_text = test.lab.home, str(test.lab.root)
+            with patched((disk, "counts_words", lambda _: True), (Harbor, "words", True)):
+                found, cells = test.play(), sorted(map(str, shown(test.lab.home / "jobs/st-a")))
+            root_text = str(test.lab.root)
             found["state"] = Path(test.world.places.state).read_text()
-            table = json.dumps(sorted(map(str, shown(home / "jobs/st-a"))))
-            found["table"] = table.replace(NO_MEANS, "0.0 0 0")
+            found["table"] = json.dumps(cells).replace(NO_MEANS, "0.0 0 0")
             said = [line for line in test.world.output if WEEKLY not in line]
             found["said"] = "\n".join(said).replace(root_text, "")
         digest = hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()[:16]

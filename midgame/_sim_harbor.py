@@ -41,6 +41,8 @@ TOKENS = (100_000, 60_000, 9_000)
 
 
 class Harbor:
+    words = False
+
     def __init__(self, result: Result, root: Path, tasks: int) -> None:
         self.result, self.root = result, root
         self.rng = random.Random(f"midgame-driver/{result.seed}")
@@ -62,6 +64,7 @@ class Harbor:
         self.runs, self.enough = 0, 8
         self.sign: str | None = None
         self.first_check = False
+        self.disk_rng = random.Random(f"midgame-disk/{result.seed}")
         self.sign_rng = random.Random(f"midgame-batch-sign/{result.seed}")
         self.experiment.mkdir(parents=True)
         listing = {"screen_order": self.tasks, "waves_of": WAVE_SIZE}
@@ -185,13 +188,19 @@ class Harbor:
         error = {"exception_type": "ChatError", "exception_message": "no reply"}
         if failed_tokens and rng.random() < 0.5:
             error["exception_message"] = "the restored chat has 9 tokens, not 8"
+        shown = fault == "disk" and not self.words
+        if shown and self.disk_rng.random() < 0.5:
+            shown, text = False, self.disk_rng.choice(DISK_TEXTS)
+            error = {"exception_type": "OSError", "exception_message": f"docker: {text}"}
+        full = fault == "disk" and not shown and not self.words
+        told = "" if shown else fault
         spent: dict[str, Any] = dict(
             zip(("n_input_tokens", "n_cache_tokens", "n_output_tokens"), TOKENS, strict=True)
         )
         if self.quota is not None:
             early = self.runs <= self.quota_reset
             spent["metadata"] = {"quota_used": 0.79 if early else self.quota}
-        broken = failed_tokens or fault == "exception"
+        broken = failed_tokens or full or fault == "exception"
         self.first_check = move == "keep" and export.checks_first(agent)
         self.write_record(place, move, fault, broken, first)
         rewards = {} if fault == "no_reward" else {"reward": float(passed)}
@@ -206,10 +215,10 @@ class Harbor:
         }
         if fault != "missing":
             (place / "result.json").write_text(json.dumps(result))
-        reason = "exception" if failed_tokens and fault != "disk" else fault
+        reason = "exception" if failed_tokens and told != "disk" else told
         if self.sign is not None and self.write_sign(place, move) and not reason:
             reason = "verifier_not_started"
-        if fault != "disk" and (place.name in self.cut or failed_tokens and fault == "missing"):
+        if told != "disk" and (place.name in self.cut or failed_tokens and fault == "missing"):
             reason = "missing"
         self.truth.append(self.true_run(folder, state, move, reason, passed) | {"trial": name})
 
@@ -218,7 +227,7 @@ class Harbor:
         path = place / "verifier" / "test-stdout.txt"
         silent = move != export.AS_IT_IS and self.sign_rng.random() < 0.2
         if path.parent.exists():
-            return False
+            return not self.words
         path.parent.mkdir()
         good = f"Downloading uv\n=== {self.sign.upper()} ===\n1 failed"
         text = self.sign_rng.choice(NO_NETWORK) if silent else good

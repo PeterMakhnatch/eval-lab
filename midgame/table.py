@@ -3,6 +3,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from midgame.disk import DiskRule, rule_of
 from midgame.export import AS_IT_IS, checks_first, job_runs, move_of, read_json, read_run, scan
 from midgame.runs import dig, text_of
 from midgame.settings import BATCH_SIGN_KEY, recorded_settings
@@ -18,7 +19,7 @@ def sign_of(folder: Path) -> str | None:
     return known.get(BATCH_SIGN_KEY)
 
 
-def row_of(folder: Path, sign: str | None = None) -> dict:
+def row_of(folder: Path, sign: str | None = None, rule: DiskRule | None = None) -> dict:
     config, bad, _ = read_json(folder / "config.json")
     if config is None:
         config = dig(read_json(folder / "result.json")[0], "config")
@@ -27,22 +28,24 @@ def row_of(folder: Path, sign: str | None = None) -> dict:
     move = AS_IT_IS if place is None else move_of(state, dig(config, "agent"))
     broken = bad or place is None
     checked, name = checks_first(dig(config, "agent")), folder.parent.name
-    return read_run(name, 1, folder, state, move, broken=broken, sign=sign, checked=checked).row
+    given = {"broken": broken, "sign": sign, "checked": checked, "rule": rule}
+    return read_run(name, 1, folder, state, move, **given).row
 
 
 def rows_of(given: Path) -> list[dict]:
     folder = Path(os.path.abspath(given))
-    sign = sign_of(folder)
+    home = folder.parent.parent
+    sign, rule = sign_of(folder), rule_of(home, folder.name, home / "screen" / "allowlist.json")
     path = folder.parent.parent / f"{folder.name}.json"
     job = read_json(path)[0]
-    home = text_of(dig(job, "jobs_dir"))
-    if home is not None and (Path(home) / str(dig(job, "job_name"))).resolve() == folder.resolve():
-        return [run.row for run in job_runs(path, sign)]
+    jobs = text_of(dig(job, "jobs_dir"))
+    if jobs is not None and (Path(jobs) / str(dig(job, "job_name"))).resolve() == folder.resolve():
+        return [run.row for run in job_runs(path, sign, rule)]
     runs = [entry for entry in scan(folder) if entry.is_dir() and not entry.is_symlink()]
     if not runs:
         raise ValueError(f"{folder} has no runs")
     print(f"{folder.name}: no job file at {path}, absent runs are not counted", file=sys.stderr)
-    return [row_of(entry, sign) for entry in runs]
+    return [row_of(entry, sign, rule) for entry in runs]
 
 
 def mean(rows: list[dict], key: str) -> str:

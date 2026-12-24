@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from midgame import freeze
+from midgame.disk import rule_of
 from midgame.export import AS_IT_IS, Run, job_ended, job_runs, scan
 from midgame.points import move_agents, write_job, write_whole
 from midgame.screen_sign import AGENT_KEY, DESIGN_KEY
@@ -38,7 +39,8 @@ class Desk:
                 name = path.stem
                 raise ValueError(f"not finished: {name} (--ended {name} when it is dead)")
             self.check_agents(path)
-            self.seen[path] = job_runs(path, self.settings.get(BATCH_SIGN_KEY))
+            rule = rule_of(self.home, path.stem, self.experiment / "allowlist.json")
+            self.seen[path] = job_runs(path, self.settings.get(BATCH_SIGN_KEY), rule)
         return self.seen[path]
 
     @property

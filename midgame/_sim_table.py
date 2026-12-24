@@ -11,12 +11,12 @@ from midgame._sim_fakes import Result, patched
 FAULTS = {
     "timeout": "AgentTimeoutError",
     "exception": "RuntimeError",
-    "disk": None,
+    "disk": "OSError",
     "no result": None,
     "half result": None,
     "no reward": None,
 }
-KINDS = ("pass", "fail", *FAULTS, "absent")
+KINDS = ("pass", "fail", "words", *FAULTS, "absent")
 AGENTS = {
     "keep": {"name": None, "kwargs": {"resume": "keep"}},
     "clear": {"name": None, "kwargs": {}},
@@ -40,15 +40,15 @@ def put_trial(
     call = {"message": "m", "input_tokens": 1000, "cached_tokens": 500, "output_tokens": 90}
     record = {"outcome": "done", "steps": []} | ({"calls": [call] * cost[0]} if cost else {})
     (folder / "agent" / "midgame-record.json").write_text(json.dumps(record))
-    log = "tar: No space left on device" if kind == "disk" else "1 failed"
+    log = "tar: No space left on device" if kind == "words" else "1 failed"
     (folder / "verifier" / "test-stdout.txt").write_text(log)
     names = ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
-    error = FAULTS.get(kind)
+    error, told = FAULTS.get(kind), "no space left on device" if kind == "disk" else "stopped"
     rewards = {} if kind == "no reward" else {"reward": float(kind == "pass")}
     result = {
         "config": config,
         "started_at": "2026-12-24T03:00:00+00:00",
-        "exception_info": {"exception_type": error} if error else None,
+        "exception_info": {"exception_type": error, "exception_message": told} if error else None,
         "verifier_result": {"rewards": rewards},
         "agent_result": dict(zip(names, cost[1], strict=True)) if cost else None,
     }
@@ -100,7 +100,7 @@ def fill(rng: random.Random, home: Path, name: str, states: list[str]) -> tuple[
                 cost = cost_of(rng, state, move)
                 if kind != "absent":
                     put_trial(home, name, state, move, kind, run, cost)
-                graded += [cost] if kind in ("pass", "fail") else []
+                graded += [cost] if kind in ("pass", "fail", "words") else []
             passed, lost = kinds.count("pass"), SAMPLES - len(graded)
             whole[state, move] = (passed, len(graded), lost)
             part[state, move] = (passed, len(graded), lost - kinds.count("absent"))

@@ -81,6 +81,7 @@ DISK_TEXTS = (
     "write failed: ENOSPC",
 )
 
+FULL_MB = 1024
 SIGN = "Test session starts"
 OTHER_SIGN = "Verifier 2 is Ready (a.*b)"
 SIGNS = (SIGN, OTHER_SIGN)
@@ -131,6 +132,8 @@ def plain_count(trial: Trial) -> int:
 
 
 class World:
+    words = False
+
     def __init__(self, seed: int, mapped: bool | None = None, signed: bool | None = False):
         self.rng = random.Random(seed)
         self.places = Places(HOME, f"{HOME}/screen/allowlist.json")
@@ -295,10 +298,12 @@ class World:
             "test-stdout.txt": "1 passed, invalid signature, there is enough free space",
             "test-stderr.txt": "",
         }
-        if trial.fault == "disk_verifier":
+        if trial.fault == "disk_verifier" and (self.words or self.sign is None):
             logs[sorted(logs)[trial.steps % 2]] = self.rng.choice(DISK_TEXTS)
         elif self.sign is not None:
             logs = self.signed_logs(trial)
+            if trial.fault == "disk_verifier" and "test-stdout.txt" in logs:
+                logs["test-stdout.txt"] += self.rng.choice(DISK_TEXTS)
         self.files |= {f"{place}/verifier/{log}": text for log, text in logs.items()}
         text = json.dumps(self.result(trial))
         if trial.fault == "half":
@@ -409,17 +414,25 @@ class World:
         return 20479 if begin <= self.clock < end else 20480
 
     def expected_reason(self, trial: Trial) -> str | None:
+        low = self.noted_low(trial.job)
+        if not self.words and trial.began and low is not None and low < FULL_MB:
+            return "disk"
         if not trial.ended or trial.fault in ("missing", "half"):
             return "missing"
         named = {
-            "disk_record": "disk",
-            "disk_verifier": "disk",
+            "disk_record": "disk" if self.words else None,
+            "disk_verifier": "disk" if self.words else None,
             "reward_invalid": "reward_invalid",
             "no_reward": "no_reward",
         }
         if trial.fault in ("exception", "no_login", "quota"):
             return "exception"
-        return named.get(trial.fault, "verifier_not_started" if trial.silent else None)
+        return named.get(trial.fault) or ("verifier_not_started" if trial.silent else None)
+
+    def noted_low(self, job: str) -> int | None:
+        state = json.loads(self.files.get(self.places.state) or "{}")
+        notes = [*state.get("jobs", []), state.get("current") or {}]
+        return next((note["disk_min_mb"] for note in notes if note.get("name") == job), None)
 
     def make_trial(self, task: str, job: str, fault: str) -> Trial:
         name = f"{task}__{''.join(self.rng.choice(ALPHABET) for _ in range(7))}"
@@ -440,7 +453,7 @@ class World:
         ]
 
     def real_grade(self, trial: Trial) -> bool:
-        return trial.ended and trial.fault in ("", "no_record") and not trial.silent
+        return trial.ended and self.expected_reason(trial) is None
 
     def reboot(self) -> None:
         for process in self.processes.values():

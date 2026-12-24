@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfoNotFoundError
 
+from midgame.disk import DiskRule
 from midgame.runs import (
     WAVE_SIZE,
     Job,
@@ -80,7 +81,7 @@ class Screen(ScreenState):
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.real, self.strict, empty = listing.real, listing.is_strict, listing.empty
         self.agent, self.hours = listing.agent, listing.hours
-        self.design = listing.design
+        self.design, self.words = listing.design, listing.words
         if self.strict:
             state, self.rows = settled_pair(self.server, self.places, listing)
             self.state, self.saved = empty if state is None else state, state is not None
@@ -321,7 +322,8 @@ class Screen(ScreenState):
         self.launch(job)
         self.wait_end(job)
         self.watch_ids(job)
-        rows = harvest(self.server, self.places, job, self.sign, self.real)
+        rule = DiskRule(self.words, self.state["current"]["disk_min_mb"])
+        rows = harvest(self.server, self.places, job, self.sign, self.real, rule)
         if all(row["trial"] is None for row in rows) and not self.state["current"]["timed_out"]:
             self.count_failed_start(job)
             return []

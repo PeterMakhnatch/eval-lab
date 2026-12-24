@@ -11,6 +11,7 @@ from midgame._sim_agent import agent_world
 from midgame._sim_busy import busy_cases, busy_world
 from midgame._sim_cases import report_cases
 from midgame._sim_design import design_cases, design_world
+from midgame._sim_disk import disk_cases, disk_world
 from midgame._sim_driver import driver_case, driver_world
 from midgame._sim_early import FALSE_FIND_MAX, measure_early
 from midgame._sim_early_world import early_world
@@ -73,6 +74,7 @@ WORLDS = (
     hours_world,
     design_world,
     first_world,
+    disk_world,
     tags_world,
     spread_world,
 )
@@ -203,6 +205,7 @@ def run_case() -> Result:
         hours_cases,
         design_cases,
         first_cases,
+        disk_cases,
         tags_cases,
         settings_cases,
         spread_cases,

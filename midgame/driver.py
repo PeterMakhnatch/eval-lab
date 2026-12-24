@@ -27,6 +27,7 @@ from midgame.desk import (
     test_tasks,
     write_again,
 )
+from midgame.disk import words_line
 from midgame.export import refuse_free_text, refuse_private, scan
 from midgame.play import START_FILE
 from midgame.points import (
@@ -480,6 +481,10 @@ def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:
     if not kinds:
         raise ValueError(f"there is no {kind} job")
     rows = [row for part in kinds for row in rows_of(desk, part, dead)]
+    paths = [path for part in kinds for path in desk.jobs(part)]
+    shown = sum(run.disk_words for path in paths for run in desk.runs(path, dead))
+    if shown:
+        print(words_line(kind, shown), file=sys.stderr)
     refuse_free_text(rows)
     settings = desk.settings
     rows = [row | {RECORD_KEY: settings} for row in rows] if settings else rows

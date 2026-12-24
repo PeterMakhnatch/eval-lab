@@ -55,11 +55,11 @@ from midgame.screen_rows import (
     table,
 )
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import AGENT_HELP, COUNT_HELP, SIGN_HELP
+from midgame.screen_sign import AGENT_HELP, COUNT_HELP, HOURS_FROZEN, HOURS_HELP, SIGN_HELP
 from midgame.screen_state import ScreenState
 
 GUARD_TRIES, GUARD_WAIT_SEC = 30, 60
-JOB_LIMIT_SEC, POLL_SEC = 3 * 3600, 30
+POLL_SEC = 30
 LAUNCH_GRACE_TRIES, LAUNCH_GRACE_SEC = 10, 3
 STARTS_MAX = 3
 LAST_CLEAN_TRIES = 5
@@ -72,7 +72,7 @@ class Screen(ScreenState):
         listing = read_listing(self.server, self.places)
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.real, self.strict, empty = listing.real, listing.is_strict, listing.empty
-        self.agent = listing.agent
+        self.agent, self.hours = listing.agent, listing.hours
         if self.strict:
             state, self.rows = settled_pair(self.server, self.places, listing)
             self.state, self.saved = empty if state is None else state, state is not None
@@ -275,8 +275,9 @@ class Screen(ScreenState):
     def wait_end(self, job: Job) -> None:
         started = moment(self.state["current"]["started"])
         assert started is not None
-        deadline = started + timedelta(seconds=JOB_LIMIT_SEC)
-        for _ in range(JOB_LIMIT_SEC // POLL_SEC + 2):
+        hours = self.hours or HOURS_FROZEN
+        deadline = started + timedelta(hours=hours)
+        for _ in range(hours * 3600 // POLL_SEC + 2):
             if not self.server.alive(job.name):
                 return
             self.watch_disk(job)
@@ -284,7 +285,7 @@ class Screen(ScreenState):
             if self.server.now() >= deadline:
                 break
             self.server.sleep(POLL_SEC)
-        self.server.say(f"{job.name}: longer than {JOB_LIMIT_SEC // 3600} hours, stop it")
+        self.server.say(f"{job.name}: longer than {hours} hours, stop it")
         self.state["current"]["timed_out"] = True
         self.save()
         if not self.server.stop(job.name):
@@ -421,7 +422,7 @@ class Screen(ScreenState):
         self.tell_blind(rows_quota(self.rows, self.quota_since).blind)
         self.server.say(
             "the screen is complete\n"
-            + table(self.tasks, self.rows, self.sign, self.real, self.agent)
+            + table(self.tasks, self.rows, self.sign, self.real, self.agent, self.hours)
         )
         return DONE
 
@@ -492,7 +493,7 @@ def act(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m midgame.screen",
-        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP} {AGENT_HELP}",
+        epilog=f"{MAP_HELP} {SIGN_HELP} {COUNT_HELP} {AGENT_HELP} {HOURS_HELP}",
         allow_abbrev=False,
     )
     parser.add_argument("command", nargs="?", choices=("run", "summary"))

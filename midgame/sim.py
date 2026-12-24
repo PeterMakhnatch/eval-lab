@@ -26,6 +26,7 @@ from midgame._sim_screen_bugs import measure_screen
 from midgame._sim_screen_count import count_cases, counts_world
 from midgame._sim_screen_dry import dry_world
 from midgame._sim_screen_files import files_world
+from midgame._sim_screen_hours import hours_cases, hours_world
 from midgame._sim_screen_ids import id_world
 from midgame._sim_screen_images import image_world
 from midgame._sim_screen_ledger import ledger_world
@@ -67,6 +68,7 @@ WORLDS = (
     table_world,
     counts_world,
     agents_world,
+    hours_world,
     tags_world,
     spread_world,
 )
@@ -194,6 +196,7 @@ def run_case() -> Result:
         table_cases,
         count_cases,
         agent_cases,
+        hours_cases,
         tags_cases,
         settings_cases,
         spread_cases,

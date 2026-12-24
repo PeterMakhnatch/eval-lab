@@ -3,7 +3,7 @@ import tomllib
 from typing import Any
 
 from midgame.runs import TASKS_MAX, dig
-from midgame.screen_sign import AGENT_KEY, COUNT_KEY, SIGN_KEY
+from midgame.screen_sign import AGENT_KEY, COUNT_KEY, HOURS_KEY, SIGN_KEY
 
 BASE_TAG = "20251031"
 IMAGE_NAME_MAX = 255
@@ -81,6 +81,7 @@ def empty_state(
     sign: str | None,
     real: bool = False,
     agent: dict | None = None,
+    hours: int | None = None,
 ) -> dict[str, Any]:
     state: dict[str, Any] = {
         "version": 1,
@@ -94,6 +95,7 @@ def empty_state(
     state |= {} if sign is None else {SIGN_KEY: sign}
     state |= {COUNT_KEY: True} if real else {}
     state |= {} if agent is None else {AGENT_KEY: agent}
+    state |= {} if hours is None else {HOURS_KEY: hours}
     return state if named is None else state | {"base_images": named, "image_ids": {}}
 
 

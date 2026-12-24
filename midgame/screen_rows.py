@@ -183,6 +183,7 @@ def table(
     sign: str | None,
     real: bool = False,
     agent: dict | None = None,
+    hours: int | None = None,
 ) -> str:
     verdicts = [judge(task, rows) for task in tasks]
     lines = [f"{'task':32} graded passes median_commands runs_with_{LONG_COMMANDS}+ verdict"]
@@ -203,6 +204,8 @@ def table(
         lines.append("commands: only the replies with a command that ran")
     if agent is not None:
         lines.append(f"agent settings: {json.dumps(agent)}")
+    if hours is not None:
+        lines.append(f"job time limit: {hours} hours")
     if next_job(tasks, rows) is None:
         lines.append(
             f"FINAL VERDICT: {'go' if in_band >= IN_BAND_GO else 'stop'} ({in_band} tasks in band)"

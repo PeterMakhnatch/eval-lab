@@ -19,6 +19,13 @@ AGENT_HELP = (
     " false. It goes into each job file of the screen, and the same allow-list gives it to the"
     " pool, the 2 batches and the retries of the test. Another value is refused after the start."
 )
+HOURS_KEY = "job_limit_hours"
+HOURS_FROZEN, HOURS_MAX = 3, 24
+HOURS_HELP = (
+    f"The allow-list key {HOURS_KEY} is optional, a whole number from 1 to {HOURS_MAX}: a job of the"
+    f" screen that runs longer is stopped. Without the key the limit is {HOURS_FROZEN} hours. Another"
+    " value is refused after the start."
+)
 COUNT_HELP = (
     f"The allow-list key {COUNT_KEY} is optional, true or false: with true, the commands of a run are"
     " its replies with a command that ran, a reply without a command does not count, and a run"
@@ -59,6 +66,20 @@ def is_strict(listing: Any) -> bool:
     return isinstance(listing, dict) and (
         SIGN_KEY in listing or AGENT_KEY in listing or listing.get(COUNT_KEY, False) is not False
     )
+
+
+def hours_problem(listing: dict) -> str:
+    value = listing.get(HOURS_KEY, HOURS_FROZEN)
+    usable = type(value) is int and 1 <= value <= HOURS_MAX
+    text = f"{HOURS_KEY} is not usable: it needs a whole number from 1 to {HOURS_MAX}"
+    return "" if usable else text
+
+
+def changed_hours_problem(state: Any, hours: int | None) -> str:
+    if not isinstance(state, dict):
+        return "" if hours is None else "the state file is not readable"
+    same = state.get(HOURS_KEY) == hours and (HOURS_KEY in state) == (hours is not None)
+    return "" if same else f"{HOURS_KEY} is not the value that this screen started with"
 
 
 def changed_agent_problem(state: Any, agent: dict | None) -> str:

@@ -11,11 +11,14 @@ from midgame.screen_server import Places, Server, ServerError
 from midgame.screen_sign import (
     AGENT_KEY,
     COUNT_KEY,
+    HOURS_KEY,
     SIGN_KEY,
     changed_agent_problem,
     changed_count_problem,
+    changed_hours_problem,
     changed_sign_problem,
     count_problem,
+    hours_problem,
     sign_problem,
 )
 from midgame.settings import settings_problem
@@ -29,6 +32,7 @@ UNREADABLE = "an unreadable text"
 DIFFERENCE = "the ledger and the state file do not agree"
 AGAIN = "Run the command again if a screen runs now"
 PAIR_READS = 4
+KEYS = (SIGN_KEY, COUNT_KEY, AGENT_KEY, HOURS_KEY)
 DIGEST_KEY, PENDING_KEY = "ledger_sha256", "pending_rows"
 
 
@@ -46,6 +50,7 @@ class Listing:
     sign: str | None
     real: bool = False
     agent: dict | None = None
+    hours: int | None = None
 
     @property
     def is_strict(self) -> bool:
@@ -53,15 +58,16 @@ class Listing:
 
     @property
     def is_plain(self) -> bool:
-        return self.named is None and not self.is_strict
+        return self.named is None and self.hours is None and not self.is_strict
 
     @property
     def empty(self) -> dict[str, Any]:
-        return empty_state(self.tasks, self.named, self.sign, self.real, self.agent)
+        return empty_state(self.tasks, self.named, self.sign, self.real, self.agent, self.hours)
 
     def state_problem(self, state: Any) -> str:
         problem = changed_sign_problem(state, self.sign) or changed_count_problem(state, self.real)
         problem = problem or changed_agent_problem(state, self.agent)
+        problem = problem or changed_hours_problem(state, self.hours)
         return problem or state_problem(state, self.named)
 
 
@@ -83,13 +89,15 @@ def read_listing(server: Server, places: Places) -> Listing:
             SETUP, f"{places.allowlist} has a task name that is repeated, too long or not plain"
         )
     problem = sign_problem(listing[SIGN_KEY]) if SIGN_KEY in listing else ""
-    problem = problem or count_problem(listing) or settings_problem(listing)
+    problem = problem or count_problem(listing) or hours_problem(listing)
+    problem = problem or settings_problem(listing)
     if not problem and "base_images" in listing:
         problem = map_problem(listing["base_images"], tuple(tasks))
     if problem:
         raise Halt(SETUP, f"{places.allowlist}: {problem}")
     named, sign = listing.get("base_images"), listing.get(SIGN_KEY)
-    return Listing(tuple(tasks), named, sign, listing.get(COUNT_KEY, False), listing.get(AGENT_KEY))
+    agent, hours = listing.get(AGENT_KEY), listing.get(HOURS_KEY)
+    return Listing(tuple(tasks), named, sign, listing.get(COUNT_KEY, False), agent, hours)
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
@@ -211,7 +219,9 @@ def schedule_problem(state: dict, tasks: tuple[str, ...], rows: list[dict]) -> s
 
 def check_state(places: Places, listing: Listing, state: Any, rows: list[dict]) -> None:
     signed, empty = listing.is_strict, listing.empty
-    bound = {SIGN_KEY, COUNT_KEY, AGENT_KEY} | (set() if listing.named is None else MAP_KEYS)
+    bound = {SIGN_KEY, COUNT_KEY, AGENT_KEY, HOURS_KEY} | (
+        set() if listing.named is None else MAP_KEYS
+    )
     if (
         not isinstance(state, dict)
         or (set(state) ^ set(empty)) - bound
@@ -244,7 +254,7 @@ def saved_state(server: Server, places: Places, listing: Listing) -> Any:
         state = parse_safely(server.read(places.state))
     except ServerError:
         return None
-    known = any(dig(state, key) is not None for key in (SIGN_KEY, COUNT_KEY, AGENT_KEY))
+    known = any(dig(state, key) is not None for key in KEYS)
     return state if known else None
 
 
@@ -293,4 +303,4 @@ def summary(server: Server, places: Places) -> None:
         if problem:
             raise Halt(SETUP, problem)
         rows = read_ledger(server, places, listing.tasks)
-    print(table(listing.tasks, rows, listing.sign, listing.real, listing.agent))
+    print(table(listing.tasks, rows, listing.sign, listing.real, listing.agent, listing.hours))

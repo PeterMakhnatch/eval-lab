@@ -150,7 +150,7 @@ class FakeServer:
         if (
             process
             and process.alive
-            and (self.world.clock - process.begin > timedelta(hours=3, minutes=2))
+            and (self.world.clock - process.begin > timedelta(hours=self.world.hours, minutes=2))
         ):
             self.late_looks += 1
             self.world.sure(self.late_looks <= 4, f"{job} lives longer than its limit")
@@ -166,7 +166,7 @@ class FakeServer:
     def do_stop(self, job: str) -> bool:
         process = self.world.processes[job]
         self.world.sure(
-            self.world.clock - process.begin >= timedelta(hours=3),
+            self.world.clock - process.begin >= timedelta(hours=self.world.hours),
             "the child was stopped before its limit",
         )
         process.end = self.world.clock + timedelta(seconds=20)

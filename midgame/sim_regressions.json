@@ -239,6 +239,26 @@
    "seed": 1,
    "invariant": "a_changed_sign_is_refused",
    "found_with": "planted bug: a restart with another start sign is accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_changed_sign_is_refused",
+   "found_with": "review: the summary ran after the start sign was removed from the allow-list"
+  },
+  {
+   "seed": 1,
+   "invariant": "rows_without_a_state_are_refused",
+   "found_with": "review: the summary counted 0 silent verifiers for rows without a state file"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_configured_sign_counts",
+   "found_with": "review: a hard-coded start sign passed the simulation"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_sign_of_a_full_disk_is_refused",
+   "found_with": "review: a start sign with a disk text made each good run unmeasured"
   }
  ],
  "statistics": {

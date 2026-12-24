@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable
 from typing import Any, cast
 
-from midgame import _sim_screen, screen
+from midgame import _sim_screen, screen, screen_listing
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, play
 from midgame._sim_screen_ids import (
@@ -102,7 +102,7 @@ def forgets_seen_ids(self: screen.Screen, tasks: tuple[str, ...], problems: list
 
 
 def accepts(words: str) -> Callable[[Any, tuple[str, ...]], str]:
-    real = screen.map_problem
+    real = screen_listing.map_problem
 
     def problem(named: Any, tasks: tuple[str, ...]) -> str:
         text = real(named, tasks)
@@ -117,11 +117,11 @@ def check_bugs(result: Result) -> None:
     bugs: tuple[tuple[Any, str, Any, Callable[[Result], None], str], ...] = (
         (tool, "clean_mapped", removes_neighbours, mapped_rounds, removal),
         (tool, "clean_mapped", removes_default_name, mapped_rounds, removal),
-        (screen, "map_problem", accepts("has no entry"), check_maps, refusal),
-        (screen, "map_problem", accepts("the same image"), check_maps, refusal),
-        (screen, "map_problem", accepts("which is not in"), check_maps, refusal),
-        (screen, "map_problem", accepts("'midgame/"), check_maps, refusal),
-        (screen, "map_problem", accepts(":latest'"), check_maps, refusal),
+        (screen_listing, "map_problem", accepts("has no entry"), check_maps, refusal),
+        (screen_listing, "map_problem", accepts("the same image"), check_maps, refusal),
+        (screen_listing, "map_problem", accepts("which is not in"), check_maps, refusal),
+        (screen_listing, "map_problem", accepts("'midgame/"), check_maps, refusal),
+        (screen_listing, "map_problem", accepts(":latest'"), check_maps, refusal),
         (screen, "base_image", default_name, mapped_rounds, "unexpected exit code 2"),
         (screen, "names_image", lambda *_: True, check_task_files, task_file),
         (screen, "names_image", reads_a_line, check_task_files, task_file),
@@ -130,7 +130,13 @@ def check_bugs(result: Result) -> None:
         (tool, "check_images", looks_twice, check_shifts, "the_first_seen_id_stays"),
         (tool, "check_images", forgets_seen_ids, check_three_starts, CHANGED),
         (Server, "remove_base_image", removes_all, check_removal, "only_a_listed_image_can_go"),
-        (screen, "state_problem", lambda *_: "", check_changed_map, "a_changed_map_is_refused"),
+        (
+            screen_listing,
+            "state_problem",
+            lambda *_: "",
+            check_changed_map,
+            "a_changed_map_is_refused",
+        ),
     )
     for target, name, bug, check, wanted in bugs:
         scratch = Result(result.seed)

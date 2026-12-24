@@ -3,14 +3,14 @@ import io
 import json
 from typing import cast
 
-from midgame import screen, screen_rows, screen_sign
+from midgame import screen, screen_listing, screen_rows, screen_sign
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, play
 from midgame._sim_screen_ids import DyingServer, calm_world, run_act
 from midgame._sim_screen_images import refused
-from midgame._sim_screen_world import SIGN, World, recount
-from midgame.runs import dig, read_screen, reason_of
-from midgame.screen_server import Server, ServerError
+from midgame._sim_screen_world import HOME, SIGN, SIGNS, World, recount
+from midgame.runs import DISK_SIGNS, dig, read_screen, reason_of
+from midgame.screen_server import Places, Server, ServerError
 
 SIGN_ROUNDS = 5
 STARTS_MAX = 20
@@ -53,6 +53,10 @@ def check_signs(result: Result) -> None:
         world.write_allowlist(verifier_start_sign=value)
         refused(result, world, "a_wrong_sign_is_refused", "is not usable", EVERY)
         result.scenarios += 1
+    for mark in DISK_SIGNS:
+        world = signed_world(result, True)
+        world.write_allowlist(verifier_start_sign=f"The {mark.upper()} text")
+        refused(result, world, "a_sign_of_a_full_disk_is_refused", f"contains {mark!r}", EVERY)
     good = not any(screen_sign.sign_problem(sign) for sign in GOOD_SIGNS)
     result.require("screen.sign", "a_good_sign_is_accepted", good, GOOD_SIGNS)
 
@@ -68,14 +72,70 @@ def check_changed_sign(result: Result) -> None:
             result.require("screen.sign", "the_state_holds_the_sign", same, before)
             world.sign = after
             world.write_allowlist()
-            commands = RUNS if after is None else EVERY
-            refused(result, world, "a_changed_sign_is_refused", words, commands)
+            for command in EVERY:
+                refused(result, world, "a_changed_sign_is_refused", words, (command,))
             result.scenarios += 1
     world = signed_world(result, False)
     run_act(world, DyingServer(world))
     state = json.loads(world.files[world.places.state]) | {"verifier_start_sign": None}
     world.files[world.places.state] = json.dumps(state)
     refused(result, world, "a_changed_sign_is_refused", words, RUNS)
+
+
+def summary_of(world: World, server: FakeServer) -> tuple[int, str]:
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        code = screen.act(cast(Server, server), world.places, "summary", False, None)
+    return code, printed.getvalue()
+
+
+def check_plain_summary(result: Result) -> None:
+    world = signed_world(result, False)
+    run_act(world, FakeServer(world))
+    wanted = summary_of(world, FakeServer(world))
+    kept = world.files[world.places.state]
+    texts = (None, "{", "[]", "null", kept, json.dumps({"base_images": {}}))
+    for text in texts:
+        world.files.pop(world.places.state, None)
+        world.files |= {} if text is None else {world.places.state: text}
+        good = summary_of(world, FakeServer(world)) == wanted and wanted[0] == screen.DONE
+        result.require("screen.sign", "a_plain_summary_ignores_the_state", good, text)
+    server = DeafServer(world)
+    server.deaf_to = world.places.state
+    good = summary_of(world, server) == wanted
+    result.require("screen.sign", "a_plain_summary_ignores_the_state", good, "read error")
+
+
+def check_lost_state(result: Result) -> None:
+    world = signed_world(result, True)
+    code, printed = summary_of(world, FakeServer(world))
+    good = code == screen.DONE and "runs whose verifier did not start: 0 of 0" in printed
+    result.require("screen.sign", "an_empty_first_summary_is_allowed", good, printed)
+    world = signed_world(result, False)
+    run_act(world, FakeServer(world))
+    del world.files[world.places.state]
+    world.sign = SIGN
+    world.write_allowlist()
+    world.files[world.places.state] = "{"
+    refused(result, world, "an_unreadable_state_is_refused", "is not readable", EVERY)
+    del world.files[world.places.state]
+    words = ("the ledger and the state file do not agree", f"no {HOME}/screen/state.json shows")
+    for told, commands in zip(words, (RUNS, EVERY[-1:]), strict=True):
+        refused(result, world, "rows_without_a_state_are_refused", told, commands)
+
+
+def check_literal_signs(result: Result) -> None:
+    for sign in SIGNS:
+        world = signed_world(result, True)
+        world.sign, world.silent_share = sign, 0.5
+        world.write_allowlist()
+        try:
+            code, told = run_act(world, FakeServer(world))
+            reasons = {row["unmeasured_reason"] for row in ledger_rows(world)}
+            good = code == screen.DONE and {None, "verifier_not_started"} <= reasons
+        except AssertionError as error:
+            good, told = False, str(error)
+        result.require("screen.sign", "the_configured_sign_counts", good, f"{sign}: {told[-200:]}")
 
 
 def check_same_sign(result: Result) -> None:
@@ -125,13 +185,11 @@ def task_lines(world: World, told: str) -> list[str]:
 
 
 def check_summary(result: Result, world: World, rows: list[dict]) -> None:
-    server, printed = FakeServer(world), io.StringIO()
-    with contextlib.redirect_stdout(printed):
-        code = screen.act(cast(Server, server), world.places, "summary", False, None)
+    code, printed = summary_of(world, FakeServer(world))
     silent = sum(row["unmeasured_reason"] == "verifier_not_started" for row in rows)
     line = f"runs whose verifier did not start: {silent} of {len(rows)}"
-    good = code == screen.DONE and silent > 0 and line in printed.getvalue().splitlines()
-    result.require("screen.sign", "the_summary_shows_the_silent_runs", good, printed.getvalue())
+    good = code == screen.DONE and silent > 0 and line in printed.splitlines()
+    result.require("screen.sign", "the_summary_shows_the_silent_runs", good, printed)
 
 
 def check_unreadable(result: Result) -> None:
@@ -152,6 +210,9 @@ def check_unreadable(result: Result) -> None:
 def sign_world(result: Result) -> None:
     check_signs(result)
     check_changed_sign(result)
+    check_plain_summary(result)
+    check_lost_state(result)
+    check_literal_signs(result)
     check_same_sign(result)
     check_silent_waves(result)
     check_unreadable(result)
@@ -194,6 +255,10 @@ def always_checks(output: str | None, sign: str | None) -> bool:
     return output is not None and SIGN.lower() in output.lower()
 
 
+def looks_for_the_default(output: str | None, sign: str | None) -> bool:
+    return sign is None or (output is not None and SIGN.lower() in output.lower())
+
+
 def grades_no_file(output: str | None, sign: str | None) -> bool:
     return output is None or sign is None or sign.lower() in output.lower()
 
@@ -202,18 +267,32 @@ def minds_the_case(output: str | None, sign: str | None) -> bool:
     return sign is None or (output is not None and sign in output)
 
 
+def ignores_a_removal(server: Server, places: Places, listing: screen_listing.Listing) -> object:
+    plain = listing.named is None and listing.sign is None
+    return None if plain else screen_listing.parse(server.read(places.state))
+
+
+def loses_the_state(server: Server, places: Places, listing: screen_listing.Listing) -> object:
+    state = screen_listing.parse(server.read(places.state))
+    return {"verifier_start_sign": listing.sign} if state is None else state
+
+
 def check_sign_bugs(result: Result) -> None:
     grade, reason = "wrong graded value", "wrong reason for a run with fault 'disk"
     changed = "a_changed_sign_is_refused"
     bugs = (
         (screen_rows, "has_sign", lambda *_: True, signed_rounds, grade),
         (screen_rows, "has_sign", always_checks, unsigned_rounds, grade),
+        (screen_rows, "has_sign", looks_for_the_default, check_literal_signs, "configured_sign"),
+        (screen_listing, "saved_state", ignores_a_removal, check_changed_sign, changed),
+        (screen_listing, "saved_state", loses_the_state, check_lost_state, "rows_without_a_state"),
+        (screen_sign, "DISK_SIGNS", (), check_signs, "a_sign_of_a_full_disk_is_refused"),
         (screen_rows, "has_sign", grades_no_file, signed_rounds, grade),
         (screen_rows, "has_sign", minds_the_case, signed_rounds, grade),
         (screen_rows, "screen_reason", counts_a_pass, signed_rounds, grade),
         (screen_rows, "screen_reason", sign_before_disk, signed_rounds, reason),
-        (screen, "changed_sign_problem", lambda *_: "", check_changed_sign, changed),
-        (screen, "sign_problem", lambda _: "", check_signs, "a_wrong_sign_is_refused"),
+        (screen_listing, "changed_sign_problem", lambda *_: "", check_changed_sign, changed),
+        (screen_listing, "sign_problem", lambda _: "", check_signs, "a_wrong_sign_is_refused"),
     )
     for target, name, bug, check, wanted in bugs:
         scratch = Result(result.seed)

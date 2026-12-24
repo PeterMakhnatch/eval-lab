@@ -81,10 +81,8 @@ DISK_TEXTS = (
 )
 
 SIGN = "Test session starts"
-SIGNED_LOGS = (
-    "Downloading uv\n===== test session starts =====\n1 passed",
-    "TEST SESSION STARTS\r\n1 failed\ufffd",
-)
+OTHER_SIGN = "Verifier 2 is Ready (a.*b)"
+SIGNS = (SIGN, OTHER_SIGN)
 SILENT_LOGS = (
     "curl: (6) Could not resolve host: astral.sh\nuvx: command not found",
     "ERROR: no python with pytest",
@@ -152,7 +150,8 @@ class World:
         self.named: dict[str, str] | None = None
         self.moved: dict[str, str] = {}
         self.sign_rng = random.Random(f"{seed}/sign")
-        self.sign = SIGN if (self.sign_rng.random() < 0.5 if signed is None else signed) else None
+        has_sign = self.sign_rng.random() < 0.5 if signed is None else signed
+        self.sign = self.sign_rng.choice(SIGNS) if has_sign else None
         self.silent_share: float | None = None
         self.make_tasks(random.Random(f"{seed}/images"), mapped)
         self.make_strangers()
@@ -296,10 +295,13 @@ class World:
             self.files[f"{place}/result.json"] = text
 
     def signed_logs(self, trial: Trial) -> dict[str, str]:
+        assert self.sign is not None
         if trial.silent == "no file":
-            return {"test-stderr.txt": SIGN}
-        texts = SILENT_LOGS if trial.silent else SIGNED_LOGS
-        return {"test-stdout.txt": self.sign_rng.choice(texts), "test-stderr.txt": SIGN}
+            return {"test-stderr.txt": self.sign}
+        other = OTHER_SIGN if self.sign.lower() == SIGN.lower() else SIGN
+        good = (f"Downloading uv\n== {self.sign.lower()} ==\n", f"{self.sign.upper()}\r\n\ufffd")
+        texts = (*SILENT_LOGS, f"== {other} ==\n1 passed") if trial.silent else good
+        return {"test-stdout.txt": self.sign_rng.choice(texts), "test-stderr.txt": self.sign}
 
     def silence(self, trials: list[Trial]) -> None:
         share = self.silent_share

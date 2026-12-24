@@ -3,7 +3,6 @@ import io
 import json
 import random
 import tempfile
-from collections import Counter
 from pathlib import Path
 
 from midgame import export, table
@@ -23,18 +22,23 @@ AGENTS = {
     "clear": {"name": None, "kwargs": {}},
     "as it is": {"name": "nop", "kwargs": {}},
 }
-SAMPLES = 9
+SAMPLES = 14
 CALLS, TOKENS = 4, (1000, 500, 90)
+Cost = tuple[int, tuple[int, int, int]] | None
+REAL_MEAN = table.mean
+PLAIN_COST: Cost = (CALLS, TOKENS)
 
 
-def put_trial(home: Path, name: str, state: str, move: str, kind: str, run: int) -> None:
+def put_trial(
+    home: Path, name: str, state: str, move: str, kind: str, run: int, cost: Cost = PLAIN_COST
+) -> None:
     folder = home / "jobs" / name / f"{state}__{move[:2]}{run:05d}"
     (folder / "agent").mkdir(parents=True)
     (folder / "verifier").mkdir()
     config = {"task": {"path": str(home / "states" / state)}, "agent": AGENTS[move]}
     (folder / "config.json").write_text(json.dumps(config))
     call = {"message": "m", "input_tokens": 1000, "cached_tokens": 500, "output_tokens": 90}
-    record = {"outcome": "done", "steps": [], "calls": [call] * CALLS}
+    record = {"outcome": "done", "steps": []} | ({"calls": [call] * cost[0]} if cost else {})
     (folder / "agent" / "midgame-record.json").write_text(json.dumps(record))
     log = "tar: No space left on device" if kind == "disk" else "1 failed"
     (folder / "verifier" / "test-stdout.txt").write_text(log)
@@ -46,7 +50,7 @@ def put_trial(home: Path, name: str, state: str, move: str, kind: str, run: int)
         "started_at": "2026-12-24T03:00:00+00:00",
         "exception_info": {"exception_type": error} if error else None,
         "verifier_result": {"rewards": rewards},
-        "agent_result": dict(zip(names, TOKENS, strict=True)),
+        "agent_result": dict(zip(names, cost[1], strict=True)) if cost else None,
     }
     text = json.dumps(result)
     if kind != "no result":
@@ -66,9 +70,47 @@ def shown(folder: Path) -> tuple[dict[tuple[str, str], tuple[int, int, int]], li
     return cells, means
 
 
+def cost_of(rng: random.Random, state: str, move: str) -> Cost:
+    if state.startswith("gamma") and move != "keep":
+        return None
+    if move == "clear" and rng.random() < 0.3:
+        return None
+    return rng.randint(1, 9), (rng.randint(1000, 90_000), 500, rng.randint(10, 900))
+
+
+def means_of(costs: list[Cost], move: str) -> str:
+    known = [(cost[0], cost[1][0], cost[1][2]) for cost in costs if cost is not None]
+    texts = [table.UNAVAILABLE] * 3
+    if known:
+        calls, taken, given = (sum(column) / len(known) for column in zip(*known, strict=True))
+        texts = [f"{calls:.1f}", f"{taken:.0f}", f"{given:.0f}"]
+    return " ".join([texts[0], "0", "0"] if move == "as it is" and costs else texts)
+
+
+def fill(rng: random.Random, home: Path, name: str, states: list[str]) -> tuple[dict, dict, dict]:
+    whole, part, means = {}, {}, {}
+    for state in states:
+        for move in AGENTS:
+            likely = [rng.randint(0, 5) for _ in KINDS]
+            likely[0] += 1
+            kinds = ["pass", *rng.choices(KINDS, weights=likely, k=SAMPLES - 1)]
+            rng.shuffle(kinds)
+            graded: list[Cost] = []
+            for run, kind in enumerate(kinds):
+                cost = cost_of(rng, state, move)
+                if kind != "absent":
+                    put_trial(home, name, state, move, kind, run, cost)
+                graded += [cost] if kind in ("pass", "fail") else []
+            passed, lost = kinds.count("pass"), SAMPLES - len(graded)
+            whole[state, move] = (passed, len(graded), lost)
+            part[state, move] = (passed, len(graded), lost - kinds.count("absent"))
+            means[state, move] = means_of(graded, move)
+    return whole, part, means
+
+
 def table_world(result: Result) -> None:
     rng = random.Random(f"midgame-hand-table/{result.seed}")
-    states = ["alpha-abc1234-s3", "beta-abc1234-s2"]
+    states = ["alpha-abc1234-s3", "beta-abc1234-s2", "gamma-abc1234-s4"]
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         home, name = Path(raw).resolve(), "st-a"
         job = {
@@ -78,36 +120,48 @@ def table_world(result: Result) -> None:
             "agents": [*AGENTS.values()],
             "tasks": [{"path": str(home / "states" / state)} for state in states],
         }
-        whole, part = {}, {}
-        for state in states:
-            for move in AGENTS:
-                kinds = [*KINDS, *rng.choices(KINDS, k=SAMPLES - len(KINDS))]
-                rng.shuffle(kinds)
-                for run, kind in enumerate(kinds):
-                    if kind != "absent":
-                        put_trial(home, name, state, move, kind, run)
-                count = Counter(kinds)
-                graded = count["pass"] + count["fail"]
-                whole[state, move] = (count["pass"], graded, SAMPLES - graded)
-                part[state, move] = (count["pass"], graded, SAMPLES - graded - count["absent"])
-        good = shown(home / "jobs" / name)[0] == part
+        whole, part, wanted = fill(rng, home, name, states)
+        result.require("table", "the_cells_differ", len(set(whole.values())) > 2, whole)
+        found, means = shown(home / "jobs" / name)
+        good = found == part and dict(zip(found, means, strict=True)) == wanted
         result.require("table", "a_folder_without_a_job_file", good, (part,))
         (home / f"{name}.json").write_text(json.dumps(job))
         found, means = shown(home / "jobs" / name)
         result.require("table", "a_lost_run_is_no_failure", found == whole, (found, whole))
-        cost = {"4.0 1000 90", "4.0 0 0"}
-        result.require("table", "the_means_are_of_graded_runs", set(means) == cost, means)
-    result.scenarios += 2
+        good = dict(zip(found, means, strict=True)) == wanted
+        result.require("table", "the_means_are_of_graded_runs", good, (means, wanted))
+        for place, given in (("jobs", name), ("jobs/st-a", "."), ("jobs/st-a", "../st-a")):
+            with contextlib.chdir(home / place):
+                near = shown(Path(given))
+            good = near == (found, means) and near[0] == whole
+            result.require("table", "a_relative_folder_is_the_same_job", good, (given, near[0]))
+    result.scenarios += 5
 
 
 def grades_all(_result: object, _record: object, _move: str, _disk: bool, _broken: bool) -> None:
     return None
 
 
+def mean_of_all(rows: list[dict], key: str) -> str:
+    return REAL_MEAN([{**row, key: row[key] or 0} for row in rows], key)
+
+
+def mean_of_the_first(rows: list[dict], key: str) -> str:
+    return REAL_MEAN(rows[:1], key)
+
+
 def table_cases(result: Result) -> None:
-    planted = Result(result.seed)
-    with patched((export, "why_unmeasured", grades_all)):
-        table_world(planted)
-    seen = {violation.invariant for violation in planted.violations}
-    good = {"a_lost_run_is_no_failure", "a_folder_without_a_job_file"} <= seen
-    result.require("table.planted", "a_planted_bug_is_caught", good, seen)
+    means = "the_means_are_of_graded_runs"
+    bugs = (
+        ((export, "why_unmeasured", grades_all), "a_lost_run_is_no_failure"),
+        ((export, "why_unmeasured", grades_all), "a_folder_without_a_job_file"),
+        ((table, "mean", mean_of_all), means),
+        ((table, "mean", mean_of_the_first), means),
+        ((table.os.path, "abspath", str), "a_relative_folder_is_the_same_job"),
+    )
+    for bug, wanted in bugs:
+        planted = Result(result.seed)
+        with patched(bug), contextlib.suppress(ValueError):
+            table_world(planted)
+        seen = {violation.invariant for violation in planted.violations}
+        result.require("table.planted", "a_planted_bug_is_caught", wanted in seen, (wanted, seen))

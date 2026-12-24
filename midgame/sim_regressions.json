@@ -494,6 +494,16 @@
    "seed": 1,
    "invariant": "each_blind_wait_is_told",
    "found_with": "the review of 2026-12-24: the screen told a lost value 1 time only"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_relative_folder_is_the_same_job",
+   "found_with": "the review of 2026-12-24: the hand table missed the job file from the jobs folder"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_means_are_of_graded_runs",
+   "found_with": "the review of 2026-12-24: an unknown mean was shown as 0"
   }
  ],
  "statistics": {

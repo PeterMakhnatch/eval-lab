@@ -15,10 +15,12 @@ from midgame._sim_runner_world import FakeRunServer, changes
 from midgame._sim_screen_sign import BAD_SIGNS
 from midgame._sim_table import AGENTS, put_trial, shown
 from midgame.moments import cells
+from midgame.table import UNAVAILABLE
 
 KEY = "batch_start_sign"
 SIGN = "Test session starts"
 LOST = "verifier_not_started"
+NO_MEANS = " ".join([UNAVAILABLE] * 3)
 PLAIN_DIGESTS = {"plain": "77ca91b921511e43", "pool": "205d39b93e0f564c"}
 PLAIN_SEED = 1
 CHANGED = "is not the value that this test started with"
@@ -154,7 +156,8 @@ def check_plain(result: Result) -> None:
             found = test.play()
             home, root_text = test.lab.home, str(test.lab.root)
             found["state"] = Path(test.world.places.state).read_text()
-            found["table"] = json.dumps(sorted(map(str, shown(home / "jobs/st-a"))))
+            table = json.dumps(sorted(map(str, shown(home / "jobs/st-a"))))
+            found["table"] = table.replace(NO_MEANS, "0.0 0 0")
             said = [line for line in test.world.output if WEEKLY not in line]
             found["said"] = "\n".join(said).replace(root_text, "")
         digest = hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()[:16]

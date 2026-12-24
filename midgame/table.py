@@ -1,3 +1,4 @@
+import os
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -7,7 +8,8 @@ from midgame.runs import dig, text_of
 from midgame.settings import BATCH_SIGN_KEY, recorded_settings
 
 UNKNOWN = "no readable config"
-MEANS = ("replies", "input_tokens", "output_tokens")
+UNAVAILABLE = "unavailable"
+MEANS = {"replies": 1, "input_tokens": 0, "output_tokens": 0}
 
 
 def sign_of(folder: Path) -> str | None:
@@ -27,7 +29,8 @@ def row_of(folder: Path, sign: str | None = None) -> dict:
     return read_run(folder.parent.name, 1, folder, state, move, broken=broken, sign=sign).row
 
 
-def rows_of(folder: Path) -> list[dict]:
+def rows_of(given: Path) -> list[dict]:
+    folder = Path(os.path.abspath(given))
     sign = sign_of(folder)
     path = folder.parent.parent / f"{folder.name}.json"
     job = read_json(path)[0]
@@ -41,9 +44,9 @@ def rows_of(folder: Path) -> list[dict]:
     return [row_of(entry, sign) for entry in runs]
 
 
-def mean(rows: list[dict], key: str) -> float:
+def mean(rows: list[dict], key: str) -> str:
     known = [row[key] for row in rows if row[key] is not None]
-    return sum(known) / max(1, len(known))
+    return f"{sum(known) / len(known):.{MEANS[key]}f}" if known else UNAVAILABLE
 
 
 def main(jobs: list[str]) -> None:
@@ -58,7 +61,7 @@ def main(jobs: list[str]) -> None:
         calls, taken, given = (mean(good, key) for key in MEANS)
         print(
             f"{state:44} {move:8} {passed:>3}/{len(good):<3} {lost:>4} "
-            f"{calls:6.1f} {taken:9.0f} {given:7.0f}"
+            f"{calls:>6} {taken:>9} {given:>7}"
         )
 
 

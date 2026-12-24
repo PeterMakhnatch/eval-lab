@@ -81,12 +81,11 @@ def check_readers(result: Result) -> None:
     for world in worlds:
         run_act(world, FakeServer(world))
     own, plain = map(files_of, worlds)
-    rows = [json.loads(line) for line in (own["ledger"] or "").splitlines()]
-    band = counted_band(rows)
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         home = Path(raw).resolve()
         for files in (own, plain):
             folder = put(home, files)
+            band = counted_band([json.loads(line) for line in (files["ledger"] or "").splitlines()])
             good = len(chosen_tasks(folder)[0]) == band > 0 and says_band(folder, band)
             result.require("screen.agent", "the_own_ledger_is_read", good, verdict(folder))
         for change, words in (

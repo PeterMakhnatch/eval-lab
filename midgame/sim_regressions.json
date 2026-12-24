@@ -549,6 +549,11 @@
    "seed": 1,
    "invariant": "printed_words_lose_no_run",
    "found_with": "the fourth job: a failed run left the count because it printed ENOSPC"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_count_is_no_number",
+   "found_with": "the fourth job: a negative token count was exported and stopped the price"
   }
  ],
  "statistics": {

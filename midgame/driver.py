@@ -28,7 +28,7 @@ from midgame.desk import (
     write_again,
 )
 from midgame.disk import words_line
-from midgame.export import refuse_free_text, refuse_private, scan
+from midgame.export import CHECK_KEY, refuse_free_text, refuse_private, scan
 from midgame.play import START_FILE
 from midgame.points import (
     IMAGE_LINE,
@@ -336,7 +336,8 @@ def token_gate(desk: Desk, rows: list[dict], task: str) -> tuple[str, str]:
         text = (desk.states / row["state"] / "environment" / START_FILE).read_text(encoding="utf-8")
         wanted, seen = json.loads(text)["next_input_tokens"], row["first_input_tokens"]
         assert seen is not None or not row["graded"], "a graded KEEP run has its first count"
-        if row["token_check_failed"] or seen not in (None, wanted):
+        told = row.get(CHECK_KEY, {}).get("outcome")
+        if row["token_check_failed"] or told == "bad" or seen not in (None, wanted):
             failed.append(f"{row['trial']} of {row['job']}")
     if failed:
         return FAIL, f"wrong number of tokens in {', '.join(failed)}"

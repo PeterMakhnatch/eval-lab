@@ -270,7 +270,8 @@ class Harbor:
         steps = [dict(step) for _ in range(max(1, replies - 1))]
         record: dict = {"first_step": 0, "session": "s", "steps": steps, "calls": calls}
         if self.first_check:
-            record["token_check"] = {"wanted": TOKENS[0], "seen": first, "outcome": outcome}
+            check = {"mode": "first_request", "wanted": TOKENS[0], "seen": first}
+            record["token_check"] = check | {"outcome": outcome}
         record["history"] = [f"text {part}" for part in range(2 * replies)]
         if move == "pool":
             kept = rng.randint(1, replies - 1) if replies > 1 else None

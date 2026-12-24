@@ -8,7 +8,6 @@ from pathlib import Path
 from midgame.play import CHAT_FILE, RECORD_FILE, START_FILE
 
 IMAGE_LINE = re.compile(r'^docker_image\s*=\s*".*"$', re.MULTILINE)
-NO_NUMBERS = "no numbers per request"
 PLUGIN = "midgame.harbor_agent:MidgameAgent"
 EXCLUDED_FILE = Path(__file__).with_name("excluded.txt")
 EXCLUDED_MAX = 1000
@@ -77,15 +76,13 @@ def read_record(trial: Path) -> dict:
 
 def next_count(record: dict, step: int) -> tuple[int, str]:
     call = record["calls"][step]
-    total, signs = call["input_tokens"], call.get("signs")
+    signs = call.get("signs")
     if not isinstance(signs, dict):
-        return total, ""
+        return call["input_tokens"], ""
     stops, first = signs.get("stops"), signs.get("first_input_tokens")
     if signs.get("refused") or stops:
         return 0, "it had a safety stop"
-    if first is None and stops == 0 and signs.get("requests_unknown") == NO_NUMBERS:
-        return total, ""
-    if first is None or (stops is None and signs.get("requests") != 1):
+    if type(first) is not int or first <= 0 or (stops is None and signs.get("requests") != 1):
         return 0, f"its first request is not known: {signs.get('requests_unknown') or 'no stops'}"
     return first, ""
 

@@ -6,7 +6,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from midgame.disk import DiskRule, is_disk, words_line
-from midgame.export import VERIFIER_LOGS
+from midgame.export import RESULT_COUNTS, VERIFIER_LOGS, bad_usage
 from midgame.runs import (
     LONG_COMMANDS,
     NOT_STARTED,
@@ -86,6 +86,8 @@ def make_row(
     when = moment(dig(result, "started_at"))
     reason = screen_reason(result, disk, started)
     failed = dig(result, "exception_info") is not None
+    keys = RESULT_COUNTS if not bad_usage(result, record) else ()
+    spent = {key: number(dig(result, "agent_result", key)) for key in keys}
     row = {
         "wave": job.wave,
         "task": task,
@@ -98,9 +100,9 @@ def make_row(
         "outcome": text_of(dig(result, "agent_result", "metadata", "outcome"))
         or text_of(dig(record, "outcome")),
         "commands": count_commands(result, record, real),
-        "input_tokens": number(dig(result, "agent_result", "n_input_tokens")),
-        "cache_tokens": number(dig(result, "agent_result", "n_cache_tokens")),
-        "output_tokens": number(dig(result, "agent_result", "n_output_tokens")),
+        "input_tokens": spent.get("n_input_tokens"),
+        "cache_tokens": spent.get("n_cache_tokens"),
+        "output_tokens": spent.get("n_output_tokens"),
         "quota_used": quota_of(result),
         "exception_type": (text_of(dig(result, "exception_info", "exception_type")) or "unnamed")
         if failed

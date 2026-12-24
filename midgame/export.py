@@ -15,6 +15,10 @@ from midgame.screen_sign import OUTPUT_LOG, VERIFIER_LOGS, has_sign
 TRIALS_MAX = 5000
 TOKEN_PROBLEM = "the restored chat has"
 AS_IT_IS = "as it is"
+CALL_COUNTS = ("input_tokens", "cached_tokens", "output_tokens")
+RESULT_COUNTS = ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
+OUTCOMES, MODES = ("good", "bad", "unknown"), ("total", "first_request")
+CHECK_KEY = "token_check"
 PRIVATE = (
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),
     re.compile(r"[/\\](?:Users|home|root)(?![A-Za-z0-9])", re.IGNORECASE),
@@ -97,9 +101,28 @@ def move_of(state: str, agent: Any) -> str:
     return "keep" if dig(agent, "kwargs", "resume") else "clear"
 
 
+def count_of(value: Any) -> int | None:
+    found = number(value)
+    return int(found) if found is not None and found >= 0 and found == int(found) else None
+
+
+def bad_usage(result: Any, record: Any) -> bool:
+    calls = dig(record, "calls")
+    values = [
+        call[name]
+        for call in (calls if isinstance(calls, list) else [])
+        for name in CALL_COUNTS
+        if isinstance(call, dict) and name in call
+    ]
+    told = [number(dig(result, "agent_result", key)) for key in RESULT_COUNTS]
+    values += [value for value in told if value is not None]
+    return any(count_of(value) is None for value in values)
+
+
 def spent_tokens(result: Any, record: Any) -> list[int | None]:
-    names = ("input_tokens", "cached_tokens", "output_tokens")
-    keys = ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
+    names, keys = CALL_COUNTS, RESULT_COUNTS
+    if bad_usage(result, record):
+        return [None] * len(names)
     told = [number(dig(result, "agent_result", key)) for key in keys]
     known = [int(value) for value in told if value is not None]
     calls = dig(record, "calls")
@@ -134,6 +157,15 @@ def why_unmeasured(
         return "missing"
     reason, count = reason_of(result, disk), checked_count if checked else first_count
     return "missing" if reason is None and move == "keep" and count(record) is None else reason
+
+
+def told_check(record: Any, checked: bool) -> dict:
+    check = dig(record, CHECK_KEY)
+    if check is None and not checked:
+        return {}
+    outcome, mode = dig(check, "outcome"), dig(check, "mode")
+    known = {"outcome": outcome if outcome in OUTCOMES else None}
+    return {CHECK_KEY: known | {"mode": mode if mode in MODES else None}}
 
 
 def checks_first(agent: Any) -> bool:
@@ -192,6 +224,7 @@ def read_run(
         "cache_tokens": spent[1],
         "output_tokens": spent[2],
     }
+    row |= told_check(record, checked and move == "keep")
     return Run(folder, row, record, words and reason is None)
 
 

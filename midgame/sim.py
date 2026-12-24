@@ -115,9 +115,9 @@ def run_early(recorded: dict) -> Result:
     text = json.dumps(table)
     result.require("early", "measured_rates_are_the_recorded_rates", table == recorded, text)
     print(
-        f"Early signs: false finds {table['null']['found']:.1%} with no effect,"
-        f" {table['confound']['found']:.1%} with a confound, {table['length']['found']:.1%} when only"
-        f" the length counts, {table['stops']['found']:.1%} when passing runs stop early"
+        f"Early signs: p at or below the level in {table['null']['low_p']:.1%} with no effect,"
+        f" {table['confound']['low_p']:.1%} with a confound, {table['length']['low_p']:.1%} when only"
+        f" the length counts, {table['stops']['low_p']:.1%} when passing runs stop early"
         f" (limit {FALSE_FIND_MAX:.0%}); a strong planted command is found in"
         f" {table['strong']['exact']:.1%}, too early in {table['strong']['earlier']:.1%}."
     )

@@ -204,6 +204,11 @@
    "seed": 1,
    "invariant": "a_list_without_a_map_is_as_before",
    "found_with": "review 2: strings in cleaned of an old state gave more messages"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_map_keeps_each_seen_id",
+   "found_with": "review 3: world 100000, 3 starts: a refused start dropped a seen image ID after the map was saved, the next start recorded the replacement"
   }
  ],
  "statistics": {

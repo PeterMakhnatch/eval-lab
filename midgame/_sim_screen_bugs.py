@@ -13,6 +13,7 @@ from midgame._sim_screen_ids import (
     check_old_state,
     check_saved_job,
     check_shifts,
+    check_three_starts,
 )
 from midgame._sim_screen_images import (
     StuckServer,
@@ -28,6 +29,7 @@ from midgame.screen_server import Server
 
 CONFIG_ROUNDS = 10
 BUG_ROUNDS = 5
+CHANGED = "removed an image that changed since the start"
 
 
 def mapped_rounds(result: Result) -> None:
@@ -89,6 +91,13 @@ def looks_twice(self: screen.Screen, tasks: tuple[str, ...], problems: list[str]
     return changed
 
 
+def forgets_seen_ids(self: screen.Screen, tasks: tuple[str, ...], problems: list[str]) -> list[str]:
+    changed, fresh = self.look(tasks)
+    if self.state["launched"] or not (problems or changed):
+        self.keep_ids(fresh)
+    return changed
+
+
 def accepts(words: str) -> Callable[[Any, tuple[str, ...]], str]:
     real = screen.map_problem
 
@@ -113,9 +122,10 @@ def check_bugs(result: Result) -> None:
         (screen, "base_image", default_name, mapped_rounds, "unexpected exit code 2"),
         (screen, "names_image", lambda *_: True, check_task_files, task_file),
         (screen, "names_image", reads_a_line, check_task_files, task_file),
-        (screen, "left_reason", lambda *_: "", check_moved_tags, "changed since the start"),
+        (screen, "left_reason", lambda *_: "", check_moved_tags, CHANGED),
         (tool, "recheck", lambda *_: None, check_saved_job, "a_saved_job_is_checked_again"),
         (tool, "check_images", looks_twice, check_shifts, "the_first_seen_id_stays"),
+        (tool, "check_images", forgets_seen_ids, check_three_starts, CHANGED),
         (Server, "remove_base_image", removes_all, check_removal, "only_a_listed_image_can_go"),
         (screen, "state_problem", lambda *_: "", check_changed_map, "a_changed_map_is_refused"),
     )

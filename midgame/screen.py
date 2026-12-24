@@ -121,7 +121,7 @@ class Screen:
         self.named: ImageMap = None
         self.rows: list[dict] = []
         self.state: dict = {}
-        self.fresh = False
+        self.fresh, self.saved = False, False
         self.failed_starts = 0
         self.told_changes: set[str] = set()
         self.watch_fired, self.stop_due = False, ""
@@ -132,7 +132,7 @@ class Screen:
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
         empty = empty_state(self.tasks, self.named)
-        self.state = empty if text is None else parse(text)
+        self.state, self.saved = empty if text is None else parse(text), text is not None
         if (
             not isinstance(self.state, dict)
             or (set(self.state) ^ set(empty)) - (set() if self.named is None else MAP_KEYS)
@@ -153,6 +153,7 @@ class Screen:
 
     def save(self) -> None:
         self.server.write(self.places.state, json.dumps(self.state, indent=1))
+        self.saved = True
 
     def current(self) -> Job | None:
         saved = self.state["current"]
@@ -236,7 +237,7 @@ class Screen:
 
     def check_images(self, tasks: tuple[str, ...], problems: list[str]) -> list[str]:
         changed, fresh = self.look(tasks)
-        if self.state["launched"] or not (problems or changed):
+        if self.saved or not (problems or changed):
             self.keep_ids(fresh)
         return changed
 

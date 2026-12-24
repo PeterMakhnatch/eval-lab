@@ -223,6 +223,41 @@ def check_late_refusal(result: Result) -> None:
     result.require("screen.ids", "a_refusal_keeps_the_seen_ids", good, told[-200:])
 
 
+def check_three_starts(result: Result) -> None:
+    world = calm_world(result.seed * SEED_STEP, True)
+    first, second = world.image_of(world.tasks[0]), world.image_of(world.tasks[1])
+    wanted = {world.tasks[0]: f"sha256:{first}"}
+    world.images.add(first)
+    world.stop_at = world.clock
+    codes = [run_act(world, FakeServer(world))[0]]
+    good = json.loads(world.files[world.places.state])["image_ids"] == wanted
+    world.stop_at = None
+    world.images.add(second)
+    wanted[world.tasks[1]] = f"sha256:{second}"
+    for moved in (first, second):
+        world.moved = {moved: "sha256:other"}
+        code, told = run_act(world, FakeServer(world))
+        codes.append(code)
+        good = good and f"{moved} changed since the start" in told
+        good = good and json.loads(world.files[world.places.state])["image_ids"] == wanted
+    good = good and codes == [screen.STOPPED, screen.SETUP, screen.SETUP]
+    good = good and not world.truth.launches and {first, second} <= world.images
+    result.require("screen.ids", "a_saved_map_keeps_each_seen_id", good, codes)
+
+
+def check_corrected_map(result: Result) -> None:
+    world = calm_world(result.seed * SEED_STEP, True)
+    right = world.named
+    assert right is not None
+    world.images |= set(right.values())
+    task = world.tasks[0]
+    world.write_allowlist(base_images=right | {task: "lab/wrong:1"})
+    refused(result, world, "a_refused_start_saves_no_map", "does not name the image", RUNS)
+    world.write_allowlist()
+    code, told = run_act(world, FakeServer(world))
+    result.require("screen.ids", "a_corrected_map_is_accepted", code == screen.DONE, told[-200:])
+
+
 def check_wrong_cleaned(result: Result) -> None:
     for cleaned in ({"no-such-task": "x"}, [], {"no-such-task": True}):
         world = calm_world(result.seed * SEED_STEP, True)
@@ -320,5 +355,7 @@ def id_world(result: Result) -> None:
     check_shifts(result)
     check_first_refusal(result)
     check_late_refusal(result)
+    check_three_starts(result)
+    check_corrected_map(result)
     check_wrong_cleaned(result)
     check_ended_job(result)

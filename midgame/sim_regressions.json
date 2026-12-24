@@ -269,6 +269,16 @@
    "seed": 1,
    "invariant": "an_absent_image_is_a_note",
    "found_with": "dry run on a Mac: no word about mapped images that are not on the server"
+  },
+  {
+   "seed": 1,
+   "invariant": "another_ledger_is_refused",
+   "found_with": "review 2: a signed summary counted 0 silent verifiers for the ledger of an unsigned screen"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_plain_summary_ignores_the_state",
+   "found_with": "review 2: a state file of 25000 opening brackets ended a plain summary"
   }
  ],
  "statistics": {

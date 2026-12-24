@@ -12,7 +12,6 @@ from zoneinfo import ZoneInfoNotFoundError
 from midgame.runs import (
     WAVE_SIZE,
     Job,
-    dig,
     judge,
     moment,
     next_job,
@@ -20,7 +19,6 @@ from midgame.runs import (
 )
 from midgame.screen_images import (
     MAP_HELP,
-    MAP_KEYS,
     ImageMap,
     base_image,
     empty_state,
@@ -40,6 +38,8 @@ from midgame.screen_listing import (
     SETUP,
     STOPPED,
     Halt,
+    check_state,
+    parse_state,
     read_ledger,
     read_listing,
     summary,
@@ -53,7 +53,7 @@ from midgame.screen_rows import (
     table,
 )
 from midgame.screen_server import Places, Server, ServerError
-from midgame.screen_sign import SIGN_HELP, SIGN_KEY
+from midgame.screen_sign import SIGN_HELP
 
 QUOTA_LIMIT = 0.78
 DISK_START_MIN_MB = 20 * 1024
@@ -66,8 +66,6 @@ LAUNCH_GRACE_TRIES, LAUNCH_GRACE_SEC = 10, 3
 STARTS_MAX = 3
 LAST_CLEAN_TRIES = 5
 TURNS_MAX = 1000
-
-
 WATCH_MARK = "disk watch"
 Problem = str | tuple[int, str]
 
@@ -115,26 +113,10 @@ class Screen:
         self.tasks, self.named, self.sign = listing.tasks, listing.named, listing.sign
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
+        read = parse if listing.is_plain else parse_state
         empty = empty_state(self.tasks, self.named, self.sign)
-        self.state, self.saved = empty if text is None else parse(text), text is not None
-        bound = {SIGN_KEY} | (set() if self.named is None else MAP_KEYS)
-        if (
-            not isinstance(self.state, dict)
-            or (set(self.state) ^ set(empty)) - bound
-            or self.state["version"] != 1
-        ):
-            raise Halt(SETUP, f"{self.places.state} is not readable")
-        if self.state["tasks"] != list(self.tasks):
-            raise Halt(SETUP, "the task list is not the list that this screen started with")
-        problem = listing.state_problem(self.state)
-        if problem:
-            raise Halt(SETUP, problem)
-        finished, listed = (
-            {job["name"] for job in self.state["jobs"]},
-            {row["job"] for row in self.rows},
-        )
-        if not finished <= listed or not listed <= finished | {dig(self.state["current"], "name")}:
-            raise Halt(SETUP, "the ledger and the state file do not agree")
+        self.state, self.saved = empty if text is None else read(text), text is not None
+        check_state(self.places, listing, self.state, self.rows)
 
     def save(self) -> None:
         self.server.write(self.places.state, json.dumps(self.state, indent=1))

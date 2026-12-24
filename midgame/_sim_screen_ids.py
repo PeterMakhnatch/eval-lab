@@ -23,6 +23,13 @@ class DyingServer(FakeServer):
         raise Killed(job)
 
 
+class EndingServer(FakeServer):
+    def write(self, path: str, text: str) -> None:
+        super().write(path, text)
+        if path == self.world.places.ledger:
+            raise Killed("the ledger is written, the state is not")
+
+
 class MovingServer(FakeServer):
     def write(self, path: str, text: str) -> None:
         super().write(path, text)

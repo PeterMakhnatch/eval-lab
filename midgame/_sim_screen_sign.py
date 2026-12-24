@@ -6,17 +6,19 @@ from typing import cast
 from midgame import screen, screen_listing, screen_rows, screen_sign
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer, play
-from midgame._sim_screen_ids import DyingServer, calm_world, run_act
+from midgame._sim_screen_ids import DyingServer, EndingServer, calm_world, run_act
 from midgame._sim_screen_images import refused
 from midgame._sim_screen_world import HOME, SIGN, SIGNS, World, recount
-from midgame.runs import DISK_SIGNS, dig, read_screen, reason_of
+from midgame.runs import DISK_SIGNS, dig, parse, read_screen, reason_of
 from midgame.screen_server import Places, Server, ServerError
 
 SIGN_ROUNDS = 5
 STARTS_MAX = 20
+TURNS_MAX = 50
 RUNS = (("run", False), ("run", True))
 EVERY = (*RUNS, ("summary", False))
 GOOD_SIGNS = ("test session starts", "x" * 8, "x" * 120, "===== $(a) [b] .* =")
+DEEP_TEXTS = ("[" * 25_000, '{"a":' * 25_000)
 BAD_SIGNS = (
     *(None, True, 7, [], {}, ["test session starts"], "", " " * 9, "x" * 7, "x" * 121),
     *(" test session", "test session ", "test\nsession", "test\tsession", "t\u0435st session"),
@@ -36,8 +38,8 @@ class DeafToErrorsServer(DeafServer):
     deaf_to = "/verifier/test-stderr.txt"
 
 
-def signed_world(result: Result, signed: bool) -> World:
-    world = calm_world(result.seed * SEED_STEP, False)
+def signed_world(result: Result, signed: bool, turn: int = 0) -> World:
+    world = calm_world(result.seed * SEED_STEP + turn, False)
     world.sign = SIGN if signed else None
     world.write_allowlist()
     return world
@@ -94,12 +96,15 @@ def check_plain_summary(result: Result) -> None:
     run_act(world, FakeServer(world))
     wanted = summary_of(world, FakeServer(world))
     kept = world.files[world.places.state]
-    texts = (None, "{", "[]", "null", kept, json.dumps({"base_images": {}}))
+    texts = (None, "{", "[]", "null", kept, json.dumps({"base_images": {}}), *DEEP_TEXTS)
     for text in texts:
         world.files.pop(world.places.state, None)
         world.files |= {} if text is None else {world.places.state: text}
-        good = summary_of(world, FakeServer(world)) == wanted and wanted[0] == screen.DONE
-        result.require("screen.sign", "a_plain_summary_ignores_the_state", good, text)
+        try:
+            good = summary_of(world, FakeServer(world)) == wanted and wanted[0] == screen.DONE
+        except RecursionError:
+            good = False
+        result.require("screen.sign", "a_plain_summary_ignores_the_state", good, str(text)[:80])
     server = DeafServer(world)
     server.deaf_to = world.places.state
     good = summary_of(world, server) == wanted
@@ -116,12 +121,52 @@ def check_lost_state(result: Result) -> None:
     del world.files[world.places.state]
     world.sign = SIGN
     world.write_allowlist()
-    world.files[world.places.state] = "{"
-    refused(result, world, "an_unreadable_state_is_refused", "is not readable", EVERY)
+    for text in ("{", "[]", *DEEP_TEXTS):
+        world.files[world.places.state] = text
+        refused(result, world, "an_unreadable_state_is_refused", "is not readable", EVERY)
     del world.files[world.places.state]
     words = ("the ledger and the state file do not agree", f"no {HOME}/screen/state.json shows")
     for told, commands in zip(words, (RUNS, EVERY[-1:]), strict=True):
         refused(result, world, "rows_without_a_state_are_refused", told, commands)
+
+
+def check_other_ledger(result: Result) -> None:
+    turn = next(
+        turn for turn in range(TURNS_MAX) if len(signed_world(result, False, turn).tasks) > 4
+    )
+    unsigned = signed_world(result, False, turn)
+    run_act(unsigned, FakeServer(unsigned))
+    other = unsigned.files[unsigned.places.ledger]
+    words = "the ledger and the state file do not agree"
+    for complete in (False, True):
+        world = signed_world(result, True, turn)
+        run_act(world, FakeServer(world) if complete else DyingServer(world))
+        kept = world.files.get(world.places.ledger, "")
+        world.files[world.places.ledger] = "" if complete else other
+        refused(result, world, "another_ledger_is_refused", words, EVERY)
+        world.files[world.places.ledger] = kept
+        good = summary_of(world, FakeServer(world))[0] == screen.DONE
+        result.require("screen.sign", "its_own_ledger_is_accepted", good, complete)
+        state = json.loads(world.files[world.places.state])
+        for change, told in (
+            ({"tasks": state["tasks"][::-1]}, "the task list is not the list"),
+            ({"jobs": [1]}, "is not readable"),
+            ({"jobs": None}, "is not readable"),
+            ({"version": 2}, "is not readable"),
+        ):
+            world.files[world.places.state] = json.dumps(state | change)
+            refused(result, world, "a_wrong_state_is_refused", told, EVERY)
+        result.scenarios += 1
+
+
+def check_unsaved_end(result: Result) -> None:
+    world = signed_world(result, True)
+    run_act(world, EndingServer(world))
+    state, rows = json.loads(world.files[world.places.state]), ledger_rows(world)
+    good = state["current"]["name"] == rows[0]["job"] and not state["jobs"]
+    code, printed = summary_of(world, FakeServer(world))
+    good = good and code == screen.DONE and f"did not start: 0 of {len(rows)}" in printed
+    result.require("screen.sign", "a_ledger_before_its_state_is_accepted", good, printed)
 
 
 def check_literal_signs(result: Result) -> None:
@@ -212,6 +257,8 @@ def sign_world(result: Result) -> None:
     check_changed_sign(result)
     check_plain_summary(result)
     check_lost_state(result)
+    check_other_ledger(result)
+    check_unsaved_end(result)
     check_literal_signs(result)
     check_same_sign(result)
     check_silent_waves(result)
@@ -286,6 +333,8 @@ def check_sign_bugs(result: Result) -> None:
         (screen_rows, "has_sign", looks_for_the_default, check_literal_signs, "configured_sign"),
         (screen_listing, "saved_state", ignores_a_removal, check_changed_sign, changed),
         (screen_listing, "saved_state", loses_the_state, check_lost_state, "rows_without_a_state"),
+        (screen_listing, "check_state", lambda *_: None, check_other_ledger, "another_ledger"),
+        (screen_listing, "parse_state", parse, check_plain_summary, "a_plain_summary"),
         (screen_sign, "DISK_SIGNS", (), check_signs, "a_sign_of_a_full_disk_is_refused"),
         (screen_rows, "has_sign", grades_no_file, signed_rounds, grade),
         (screen_rows, "has_sign", minds_the_case, signed_rounds, grade),

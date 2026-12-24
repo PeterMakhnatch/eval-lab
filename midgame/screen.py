@@ -23,8 +23,9 @@ from midgame.runs import (
     next_job,
     parse,
 )
-from midgame.screen_rows import base_image, eastern_hour, job_config, make_row, quota_of, task_of
-from midgame.screen_server import BASE_TAG, Places, Server, ServerError
+from midgame.screen_images import ImageMap, base_image, map_problem, names_image
+from midgame.screen_rows import eastern_hour, job_config, make_row, quota_of, task_of
+from midgame.screen_server import Places, Server, ServerError
 
 QUOTA_LIMIT = 0.78
 DISK_START_MIN_MB = 20 * 1024
@@ -54,7 +55,7 @@ class Halt(Exception):
         self.code = code
 
 
-def read_tasks(server: Server, places: Places) -> tuple[str, ...]:
+def read_tasks(server: Server, places: Places) -> tuple[tuple[str, ...], ImageMap]:
     listing = parse(server.read(places.allowlist))
     tasks = dig(listing, "screen_order")
     if (
@@ -71,7 +72,12 @@ def read_tasks(server: Server, places: Places) -> tuple[str, ...]:
         raise Halt(
             SETUP, f"{places.allowlist} has a task name that is repeated, too long or not plain"
         )
-    return tuple(tasks)
+    if "base_images" not in listing:
+        return tuple(tasks), None
+    problem = map_problem(listing["base_images"], tuple(tasks))
+    if problem:
+        raise Halt(SETUP, f"{places.allowlist}: {problem}")
+    return tuple(tasks), listing["base_images"]
 
 
 def read_ledger(server: Server, places: Places, tasks: tuple[str, ...]) -> list[dict]:
@@ -143,6 +149,7 @@ class Screen:
         assert quota_since is None or quota_since.tzinfo is not None
         self.server, self.places, self.quota_since = server, places, quota_since
         self.tasks: tuple[str, ...] = ()
+        self.named: ImageMap = None
         self.rows: list[dict] = []
         self.state: dict = {}
         self.fresh = False
@@ -151,7 +158,7 @@ class Screen:
         self.disk_low: int | None = None
 
     def load(self) -> None:
-        self.tasks = read_tasks(self.server, self.places)
+        self.tasks, self.named = read_tasks(self.server, self.places)
         self.rows = read_ledger(self.server, self.places, self.tasks)
         text = self.server.read(self.places.state)
         empty: dict[str, Any] = {
@@ -163,15 +170,18 @@ class Screen:
             "failed_starts": {},
             "cleaned": {},
         }
+        empty |= {} if self.named is None else {"base_images": self.named}
         self.state = empty if text is None else parse(text)
         if (
             not isinstance(self.state, dict)
-            or set(self.state) != set(empty)
+            or (set(self.state) ^ set(empty)) - {"base_images"}
             or self.state["version"] != 1
         ):
             raise Halt(SETUP, f"{self.places.state} is not readable")
         if self.state["tasks"] != list(self.tasks):
             raise Halt(SETUP, "the task list is not the list that this screen started with")
+        if self.state.get("base_images") != self.named:
+            raise Halt(SETUP, "base_images is not the map that this screen started with")
         finished, listed = (
             {job["name"] for job in self.state["jobs"]},
             {row["job"] for row in self.rows},
@@ -221,6 +231,15 @@ class Screen:
                 self.server.sleep(GUARD_WAIT_SEC)
         raise Halt(*problems[0])
 
+    def image(self, task: str) -> str:
+        assert task in self.tasks
+        return base_image(task, self.named)
+
+    def undecided(self) -> tuple[str, ...]:
+        return tuple(
+            task for task in self.tasks if judge(task, self.rows).label in ("not run", "retry")
+        )
+
     def setup_problems(self, tasks: tuple[str, ...]) -> list[str]:
         needed = [self.places.harbor, f"{self.places.home}/bridge.yaml", f"{self.places.home}/tmp"]
         missing = [f"{path} is missing" for path in needed if not self.server.exists(path)]
@@ -228,15 +247,17 @@ class Screen:
             text = self.server.read(f"{self.places.home}/tasks/{task}/task.toml")
             if text is None:
                 missing.append(f"{self.places.home}/tasks/{task}/task.toml is missing")
-            elif f'"{base_image(task)}"' not in text:
-                missing.append(f"{task}/task.toml does not name the image {base_image(task)}")
+            elif not names_image(text, self.image(task), self.named):
+                missing.append(f"{task}/task.toml does not name the image {self.image(task)}")
         return missing
 
     def prepare(self, job: Job) -> None:
         assert self.state["current"] is None
         failed = self.state["failed_starts"].get(job.name, 0)
         name = f"{job.name}-s{failed + 1}" if failed else job.name
-        problems = self.setup_problems(job.tasks)
+        checked = job.tasks if self.named is None else self.undecided()
+        assert set(job.tasks) <= set(checked)
+        problems = self.setup_problems(checked)
         if name in self.state["launched"] or self.server.exists(f"{self.places.jobs}/{name}"):
             problems.append(
                 f"{self.places.jobs}/{name} exists, but this tool did not finish that job"
@@ -411,10 +432,11 @@ class Screen:
 
     def clean_task(self, task: str) -> bool:
         assert judge(task, self.rows).label in ("out", "unmeasured")
-        image = base_image(task)
+        image, owned = self.image(task), frozenset(self.image(name) for name in self.tasks)
+        assert len(owned) == len(self.tasks)
         present = [name for name in self.server.images() if name == image]
-        assert present in ([], [f"alexgshaw/{task}:{BASE_TAG}"])
-        gone = all([self.server.remove_image(name) for name in present])
+        assert present in ([], [image])
+        gone = all([self.server.remove_image(name, owned) for name in present])
         self.server.say(
             f"{task}: {'removed' if gone else 'could not remove'} {', '.join(present) or 'no image'}"
         )
@@ -442,7 +464,7 @@ class Screen:
             self.server.sleep(GUARD_WAIT_SEC)
             self.clean()
         for task in self.dirty():
-            self.server.say(f"IMAGE LEFT: {base_image(task)}")
+            self.server.say(f"IMAGE LEFT: {self.image(task)}")
         self.server.say("the screen is complete\n" + table(self.tasks, self.rows))
         return DONE
 
@@ -461,9 +483,6 @@ class Screen:
     def dry_run(self) -> int:
         self.load()
         job = self.current() or next_job(self.tasks, self.rows)
-        left = tuple(
-            task for task in self.tasks if judge(task, self.rows).label in ("not run", "retry")
-        )
         for start in range(0, len(self.tasks), WAVE_SIZE):
             self.server.say(
                 f"wave {start // WAVE_SIZE + 1}: {', '.join(self.tasks[start : start + WAVE_SIZE])}"
@@ -473,7 +492,9 @@ class Screen:
             "next job file: "
             + (json.dumps(job_config(self.places, job), indent=1) if job else "none")
         )
-        problems = [(SETUP, text) for text in self.setup_problems(left)] + self.guard_problems()
+        problems = [
+            (SETUP, text) for text in self.setup_problems(self.undecided())
+        ] + self.guard_problems()
         for code, text in problems:
             self.server.say(f"PROBLEM (exit code {code}): {text}")
         self.server.say(
@@ -490,7 +511,7 @@ def act(
     try:
         eastern_hour(server.now())
         if command == "summary":
-            tasks = read_tasks(server, places)
+            tasks, _ = read_tasks(server, places)
             print(table(tasks, read_ledger(server, places, tasks)))
             return DONE
         screen = Screen(server, places, quota_since)

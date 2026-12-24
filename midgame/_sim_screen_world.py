@@ -62,6 +62,15 @@ JOB_FAULTS = (
 )
 
 
+IMAGE_FORMS = (
+    "ghcr.io/other-lab/{}:v2.1",
+    "other_lab/{}:20251031",
+    "other-lab/sets/{}:Rev_3",
+    "other-lab/tasks:{}",
+    "alexgshaw/{}:20251031",
+)
+
+
 DISK_TEXTS = (
     "write error: No space left on device",
     "E: You don't have enough free space in /var",
@@ -105,7 +114,7 @@ class Truth:
 
 
 class World:
-    def __init__(self, seed: int):
+    def __init__(self, seed: int, mapped: bool | None = None):
         self.rng = random.Random(seed)
         self.places = Places(HOME, f"{HOME}/screen/allowlist.json")
         self.clock = START
@@ -126,15 +135,29 @@ class World:
         self.kill_rate = self.rng.choice((0.0, 0.002, 0.02))
         self.broken_until = START
         self.low: dict[str, tuple[datetime, datetime]] = {}
-        self.make_tasks()
+        self.named: dict[str, str] | None = None
+        self.make_tasks(random.Random(f"{seed}/images"), mapped)
         self.make_strangers()
 
     def sure(self, good: object, text: object) -> None:
         self.checks += 1
         assert good, text
 
-    def make_tasks(self) -> None:
+    def image_of(self, task: str) -> str:
+        return f"alexgshaw/{task}:20251031" if self.named is None else self.named[task]
+
+    def image_in_config(self, task: str) -> str:
+        return self.files[f"{HOME}/tasks/{task}/task.toml"].split('"')[1]
+
+    def write_allowlist(self, **changes: Any) -> None:
+        listing: dict[str, Any] = {"screen_order": self.tasks, "waves_of": 4}
+        listing |= {} if self.named is None else {"base_images": self.named}
+        self.files[self.places.allowlist] = json.dumps(listing | changes)
+
+    def make_tasks(self, chooser: random.Random, mapped: bool | None) -> None:
         self.tasks = self.rng.sample(NAMES, self.rng.choice((4, 9, 16, 28)))
+        if chooser.random() < 0.5 if mapped is None else mapped:
+            self.named = {task: chooser.choice(IMAGE_FORMS).format(task) for task in self.tasks}
         kind = self.rng.choice(("mixed", "middle", "extreme"))
         self.rates, self.lengths = ({}, {})
         for task in self.tasks:
@@ -146,10 +169,9 @@ class World:
             )
             self.lengths[task] = self.rng.choice((3, 6, 12, 24))
             self.files[f"{HOME}/tasks/{task}/task.toml"] = (
-                f'docker_image = "alexgshaw/{task}:20251031"\n'
+                f'docker_image = "{self.image_of(task)}"\n'
             )
-        listing = {"screen_order": self.tasks, "waves_of": 4}
-        self.files[self.places.allowlist] = json.dumps(listing)
+        self.write_allowlist()
         for path in ("venv/bin/harbor", "bridge.yaml", "tmp"):
             self.files[f"{HOME}/{path}"] = ""
 
@@ -166,7 +188,11 @@ class World:
                 f"alexgshaw/{task}:latest",
                 f"alexgshaw/{task}x:20251031",
             }
-        listed = {f"alexgshaw/{task}:20251031" for task in self.tasks}
+            if self.named is not None:
+                image = self.named[task]
+                self.strangers |= {f"alexgshaw/{task}:20251031", f"{image}x"}
+                self.strangers |= {f"{image.rsplit(':', 1)[0]}:other", f"mirror.example/{image}"}
+        listed = {self.image_of(task) for task in self.tasks}
         self.strangers -= listed
         self.images = set(self.strangers)
         old = f"{HOME}/jobs/smoke1"
@@ -202,8 +228,8 @@ class World:
         trial.began = True
         self.dirs[f"{HOME}/jobs"].add(trial.job)
         self.dirs[f"{HOME}/jobs/{trial.job}"].add(trial.name)
-        self.images.add(f"alexgshaw/{trial.task}:20251031")
-        self.truth.made[trial.task].add(f"alexgshaw/{trial.task}:20251031")
+        self.images.add(self.image_in_config(trial.task))
+        self.truth.made[trial.task].add(self.image_in_config(trial.task))
 
     def end(self, trial: Trial) -> None:
         trial.ended = True

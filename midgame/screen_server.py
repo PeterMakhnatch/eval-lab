@@ -10,9 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from midgame.screen_images import is_image_name
+
 TERM_WAIT_SEC, KILL_WAIT_SEC = 180, 30
 FOLDERS_MAX = 5000
-BASE_TAG = "20251031"
 LAUNCH = 'echo $$ > "$1"; exec choom -n 1000 -- "$2" run -c "$3"'
 
 
@@ -273,6 +274,6 @@ class Server:
             raise ServerError(f"docker cannot list images: {done.stderr.strip()[:200]}")
         return sorted(set(done.stdout.split()))
 
-    def remove_image(self, name: str) -> bool:
-        assert re.fullmatch(rf"alexgshaw/[a-z0-9._-]+:{BASE_TAG}", name), name
+    def remove_image(self, name: str, owned: frozenset[str]) -> bool:
+        assert name in owned and is_image_name(name), f"{name} is no base image of this screen"
         return self.docker("image", "rm", name).returncode == 0

@@ -18,6 +18,7 @@ from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
 from midgame._sim_screen import SCREEN_FAULTS, SEEDS, long_check, screen_world
+from midgame._sim_screen_images import image_world, measure_screen
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_verdict import verdict_world
@@ -38,6 +39,7 @@ WORLDS = (
     keep_world,
     verdict_world,
     screen_world,
+    image_world,
     early_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
@@ -46,7 +48,7 @@ SLOW_SEEDS = 3
 
 def read_regressions() -> dict:
     saved = json.loads(REGRESSIONS.read_text(encoding="utf-8"))
-    assert set(saved) == {"seeds", "statistics", "draws", "early"}
+    assert set(saved) == {"seeds", "statistics", "draws", "early", "screen"}
     assert len(saved["seeds"]) <= REGRESSIONS_MAX
     for row in saved["seeds"]:
         assert set(row) == {"seed", "invariant", "found_with"}
@@ -103,6 +105,18 @@ def run_draws(recorded: dict) -> Result:
     text = json.dumps(table)
     result.require("draws", "measured_rates_are_the_recorded_rates", table == recorded, text)
     print(f"One kept snapshot: {table['commits_12_steps']} commits for a run of 12 steps.")
+    return result
+
+
+def run_screen(recorded: dict) -> Result:
+    result = Result(CASE_SEED)
+    try:
+        table = measure_screen(CASE_SEED, result)
+    except Exception as error:
+        result.require("screen", "the_world_ends", False, f"{type(error).__name__}: {error}")
+        return result
+    good, text = table == recorded, json.dumps(table)
+    result.require("screen", "configs_without_a_map_keep_their_bytes", good, text)
     return result
 
 
@@ -172,6 +186,7 @@ def check() -> int:
     results.append(run_pilot(None))
     results.append(run_case())
     results.append(run_draws(saved["draws"]))
+    results.append(run_screen(saved["screen"]))
     results.append(run_early(saved["early"]))
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]

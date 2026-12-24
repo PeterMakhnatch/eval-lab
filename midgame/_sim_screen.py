@@ -176,7 +176,11 @@ class FakeServer:
         self.flaky("images", 0.1)
         return self.step("images", lambda: sorted(self.world.images))
 
-    def remove_image(self, name: str) -> bool:
+    def remove_image(self, name: str, owned: frozenset[str]) -> bool:
+        self.world.sure(
+            owned == {self.world.image_of(task) for task in self.world.tasks},
+            "the images that may go are not the base images of the list",
+        )
         return self.step("remove", lambda: self.do_remove(name))
 
     def do_remove(self, name: str) -> bool:
@@ -189,7 +193,41 @@ class FakeServer:
         return True
 
 
+def expected_config(job: str, tasks: list[str], runs: int) -> str:
+    config = {
+        "schema_version": 2,
+        "job_name": job,
+        "jobs_dir": "/root/midgame/jobs",
+        "n_samples": runs,
+        "n_concurrent_trials": 3,
+        "environment": {"type": "docker", "extra_docker_compose": ["/root/midgame/bridge.yaml"]},
+        "agents": [
+            {
+                "import_path": "midgame.harbor_agent:MidgameAgent",
+                "model_name": "claude-haiku-5-5",
+                "kwargs": {"steps_max": 24},
+            }
+        ],
+        "tasks": [{"path": f"/root/midgame/tasks/{task}"} for task in tasks],
+    }
+    return json.dumps(config, indent=1)
+
+
+def check_config(world: World, job: str, config: dict) -> None:
+    tasks = [item["path"].rsplit("/", 1)[1] for item in config["tasks"]]
+    world.sure(
+        world.files[world.places.config(job)] == expected_config(job, tasks, config["n_samples"]),
+        "the job config has other bytes",
+    )
+    for task in tasks:
+        world.sure(
+            world.image_in_config(task) == world.image_of(task),
+            f"{task} starts with an image that is not its base image",
+        )
+
+
 def check_launch(world: World, job: str, config: dict, server: FakeServer) -> None:
+    check_config(world, job, config)
     world.sure(
         config["job_name"] == job and config["n_concurrent_trials"] == 3,
         "config['job_name'] == job and config['n_concurrent_trials'] == 3",
@@ -246,6 +284,9 @@ def check_remove(world: World, name: str) -> None:
     world.sure(
         name not in world.strangers and len(owners) == 1,
         f"removed an image of another owner: {name}",
+    )
+    world.sure(
+        name == world.image_of(owners[0]), f"removed another name than the base image {name}"
     )
     label = recount(world, world.files[world.places.ledger])[owners[0]][0]
     world.sure(label in ("out", "unmeasured"), f"removed an image of {owners[0]}, which is {label}")
@@ -353,7 +394,7 @@ def check_end(world: World, printed: str) -> None:
         if label in ("out", "unmeasured"):
             left = world.truth.made[task] & world.images
             world.sure(
-                not left or f"IMAGE LEFT: alexgshaw/{task}:20251031" in printed,
+                not left or f"IMAGE LEFT: {world.image_of(task)}" in printed.splitlines(),
                 f"{task} is {label} and keeps an image in silence",
             )
 
@@ -400,8 +441,8 @@ def repair(world: World, code: int) -> None:
     world.advance(world.rng.choice((1, 600, 7200)))
 
 
-def play(seed: int) -> World:
-    world = World(seed)
+def play(seed: int, mapped: bool | None = None) -> World:
+    world = World(seed, mapped)
     disturb(world)
     for restart in range(RESTARTS_MAX):
         world.calm = restart >= CALM_AFTER

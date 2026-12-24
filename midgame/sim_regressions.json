@@ -119,6 +119,31 @@
    "seed": 1,
    "invariant": "the_level_holds_on_average",
    "found_with": "review 3: with seed 1 alone, 20 runs with 7 passes give a find for an exact p of 0.0573"
+  },
+  {
+   "seed": 1,
+   "invariant": "mapped_images_only",
+   "found_with": "planted bug: the clean-up removes images with the same repository that are not in the map"
+  },
+  {
+   "seed": 1,
+   "invariant": "mapped_images_only",
+   "found_with": "planted bug: the clean-up uses the default name of a mapped task"
+  },
+  {
+   "seed": 1,
+   "invariant": "mapped_images_only",
+   "found_with": "planted bug: the default name is used for each mapped task"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_wrong_map_is_refused",
+   "found_with": "planted bug: a task without an entry in base_images is accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_wrong_map_is_refused",
+   "found_with": "planted bug: 2 tasks with 1 image are accepted"
   }
  ],
  "statistics": {
@@ -225,5 +250,8 @@
    "cell_of_stops": 0.13,
    "cell_of_48_runs": 0.4286
   }
+ },
+ "screen": {
+  "configs_without_a_map": "8cd452b90564451684eca15e6adea2a9f61b28281f671f28e4f1add50f52897d"
  }
 }

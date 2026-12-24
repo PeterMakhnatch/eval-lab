@@ -12,7 +12,7 @@ from midgame.runs import (
     reason_of,
     text_of,
 )
-from midgame.screen_server import BASE_TAG, Places
+from midgame.screen_server import Places
 
 AT_ONCE = 3
 STEPS_MAX = 24
@@ -87,7 +87,3 @@ def job_config(places: Places, job: Job) -> dict:
         "agents": [agent],
         "tasks": [{"path": f"{places.home}/tasks/{task}"} for task in job.tasks],
     }
-
-
-def base_image(task: str) -> str:
-    return f"alexgshaw/{task}:{BASE_TAG}"

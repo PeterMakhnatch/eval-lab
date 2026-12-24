@@ -208,7 +208,39 @@ def play_settings(result: Result, given: dict[str, Any], others: list[dict[str, 
         sure("the_same_settings_go_on", test.accept()[0] == screen.DONE)
         (work / "tasks.json").rename(work / "hidden")
         test.refused(given, "tasks.json", "a_lost_record_is_refused")
+        test.refused({}, "tasks.json", "a_lost_record_is_refused")
+        check_traces(test)
         result.scenarios += test.lab.runs
+
+
+def check_traces(test: SettingsTest) -> None:
+    home, sure = test.lab.home, test.world.sure
+    test.give({})
+    told = io.StringIO()
+    with contextlib.redirect_stderr(told), contextlib.redirect_stdout(io.StringIO()):
+        table.main([str(home / "jobs" / "st-a")])
+    line = f"so the {KEY} is not known: a run counts without the start of the verifier"
+    sure("the_table_tells_a_lost_record", told.getvalue().count(line) == 1, told.getvalue()[-400:])
+    heads = {"job": "st-*.json", "folder": "jobs/st-*", "work": "supervisor-test/*-*"}
+    heads["gates"] = "supervisor-test/gates.json"
+    away = home.with_name("away")
+    paths = {head: sorted(home.glob(form)) for head, form in heads.items()}
+    paths["work"] = [path for path in paths["work"] if path.name != "POOL-ALLOWED"]
+    for kept in (*heads, ""):
+        moved = [path for head, found in paths.items() if head != kept for path in found]
+        for place, path in enumerate(moved):
+            away.mkdir(exist_ok=True)
+            path.rename(away / str(place))
+        assert all(paths.values())
+        settings_told = ""
+        try:
+            settings.test_settings(test.lab.experiment, home / "supervisor-test")
+        except ValueError as error:
+            settings_told = str(error)
+        for place, path in enumerate(moved):
+            (away / str(place)).rename(path)
+        good = ("no tasks.json names its settings" in settings_told) == bool(kept)
+        sure("each_trace_of_a_test_needs_its_record", good, (kept, settings_told))
 
 
 def check_plain(result: Result) -> None:
@@ -274,6 +306,10 @@ def gives_tags_only(agent: dict, options: dict | None) -> dict:
     return {**agent, "kwargs": agent["kwargs"] | kept}
 
 
+def job_files(work: Path) -> list[Path]:
+    return sorted(work.parent.glob("st-*.json"))
+
+
 def settings_cases(result: Result) -> None:
     check_values(result)
     check_cell(result)
@@ -295,6 +331,7 @@ def settings_cases(result: Result) -> None:
         ((desk, "set_agent", gives_tags_only), BOTH, ends),
         ((desk, "check_agents", lambda *_: None), TAGS, "a_job_with_another_agent_is_refused"),
         ((table, "recorded_settings", lambda _: {}), signed, "the_hand_table_agrees"),
+        ((settings, "traces", job_files), signed, "each_trace_of_a_test_needs_its_record"),
     ):
         planted = Result(result.seed)
         with patched(bug), contextlib.suppress(OSError, ValueError, KeyError, AssertionError):

@@ -124,6 +124,8 @@ def put_job(home: Path, word: str, place: str, error: str) -> Path:
     job = {"job_name": "st-a", "jobs_dir": str(home / "jobs"), "n_samples": RUNS}
     tasks = [{"path": str(states / STATE)}]
     path.write_text(json.dumps({**job, "agents": [AGENTS["clear"]], "tasks": tasks}))
+    (home / "supervisor-test").mkdir()
+    (home / "supervisor-test" / "tasks.json").write_text("{}")
     (home / "jobs" / "st-a" / "result.json").write_text('{"finished_at": "x"}')
     return path
 

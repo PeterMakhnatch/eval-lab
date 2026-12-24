@@ -6,7 +6,7 @@ from pathlib import Path
 from midgame.disk import DiskRule, rule_of
 from midgame.export import AS_IT_IS, checks_first, job_runs, move_of, read_json, read_run, scan
 from midgame.runs import dig, text_of
-from midgame.settings import BATCH_SIGN_KEY, recorded_settings
+from midgame.settings import BATCH_SIGN_KEY, RECORD_FILE, recorded_settings
 
 UNKNOWN = "no readable config"
 UNAVAILABLE = "unavailable"
@@ -14,9 +14,13 @@ MEANS = {"replies": 1, "input_tokens": 0, "output_tokens": 0}
 
 
 def sign_of(folder: Path) -> str | None:
-    home = folder.parent.parent
-    known = recorded_settings(home / "supervisor-test") if folder.name.startswith("st-") else {}
-    return known.get(BATCH_SIGN_KEY)
+    work = folder.parent.parent / "supervisor-test"
+    if not folder.name.startswith("st-"):
+        return None
+    if not (work / RECORD_FILE).exists():
+        text = f"{folder.name}: no {RECORD_FILE} in {work}, so the {BATCH_SIGN_KEY} is not known"
+        print(f"{text}: a run counts without the start of the verifier", file=sys.stderr)
+    return recorded_settings(work).get(BATCH_SIGN_KEY)
 
 
 def row_of(folder: Path, sign: str | None = None, rule: DiskRule | None = None) -> dict:

@@ -70,6 +70,13 @@ def recorded_settings(work: Path) -> Settings:
     return dig(parse(read_text(work / RECORD_FILE)), RECORD_KEY) or {}
 
 
+def traces(work: Path) -> list[Path]:
+    home = work.parent
+    named = [(home, "st-*.json"), (home / "jobs", "st-*"), (work, "gates.json")]
+    named += [(work, f"{head}-*") for head in ("choice", "draw", "export")]
+    return [path for folder, form in named for path in sorted(folder.glob(form))]
+
+
 def test_settings(experiment: Path, work: Path) -> Settings:
     listed = settings_of(parse(read_text(experiment / "allowlist.json")))
     if (work / RECORD_FILE).exists():
@@ -78,8 +85,8 @@ def test_settings(experiment: Path, work: Path) -> Settings:
         if changed:
             values = f"{RECORD_FILE} names {json.dumps(kept)}, the allow-list {json.dumps(listed)}"
             raise ValueError(f"{changed[0]} is not the value that this test started with: {values}")
-    elif listed and any(work.parent.glob("st-*.json")):
-        text = f"the test has jobs, but no {RECORD_FILE} names its settings"
+    elif found := traces(work):
+        text = f"{found[0]} shows that the test began, but no {RECORD_FILE} names its settings"
         raise ValueError(f"{text}: bring {RECORD_FILE} back")
     return listed
 

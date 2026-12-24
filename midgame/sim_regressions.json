@@ -409,6 +409,16 @@
    "seed": 1,
    "invariant": "the_driver_refuses",
    "found_with": "review 3: the driver took 5 tasks from the ledger of another screen beside the state of a signed screen"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_late_limit_is_refused",
+   "found_with": "review of the option --state-mb-max: a start with --fewer or after batch a took a new limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "gates_takes_the_remembered_limit",
+   "found_with": "review of the option --state-mb-max: gates by hand used 300 MB and wrote gates.json again"
   }
  ],
  "statistics": {

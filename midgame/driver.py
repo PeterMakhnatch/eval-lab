@@ -244,6 +244,28 @@ def state_mb(text: str) -> int:
     return int(text)
 
 
+def saved_state_mb(desk: Desk) -> int | None:
+    path = desk.home / "runner" / "state.json"
+    if not path.exists():
+        return None
+    state = json.loads(path.read_text(encoding="utf-8"))
+    limit = state.get("state_mb_max", STATE_MB_FROZEN) if isinstance(state, dict) else None
+    if type(limit) is not int or not STATE_MB_FROZEN <= limit <= STATE_MB_TOP:
+        raise ValueError(f"{path} has a wrong size limit: {limit}")
+    return limit
+
+
+def gates_limit(desk: Desk, given: int | None) -> int:
+    saved = saved_state_mb(desk)
+    if saved is None or given in (None, saved):
+        return given or saved or STATE_MB_FROZEN
+    if (desk.work / "gates.json").exists():
+        text = f"gates.json exists and the runner remembers the limit {saved} MB"
+        raise ValueError(f"--state-mb-max {given}: {text}, give no other limit")
+    assert given is not None
+    return given
+
+
 def size_gate(
     sizes: dict[str, int], base: str, images: list[str], limit_mb: int
 ) -> tuple[str, str]:
@@ -415,7 +437,9 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
         ),
         "draw": lambda: show(draw(desk, args.task, frozenset(args.ended))),
         "final": lambda: show(write_finals(desk)),
-        "gates": lambda: show(gates(desk, args.sizes, frozenset(args.ended), args.state_mb_max)),
+        "gates": lambda: show(
+            gates(desk, args.sizes, frozenset(args.ended), gates_limit(desk, args.state_mb_max))
+        ),
         "batch": lambda: show(write_batch(desk, args.batch, args.fewer)),
         "export": lambda: show(export(desk, args.kind, frozenset(args.ended), tuple(args.forbid))),
         "remove": lambda: int(remove_images(desk, args.really) > 0),
@@ -425,9 +449,10 @@ def act(desk: Desk, args: argparse.Namespace) -> int:
     return actions[args.command]()
 
 
-def add_state_mb(command: argparse.ArgumentParser, default: int | None) -> None:
-    text = f"size limit of a stored state, {STATE_MB_FROZEN} (the frozen value) to {STATE_MB_TOP}"
-    command.add_argument("--state-mb-max", type=state_mb, default=default, metavar="N", help=text)
+def add_state_mb(command: argparse.ArgumentParser) -> None:
+    text = f"size limit of a stored state, {STATE_MB_FROZEN} (the frozen value) to {STATE_MB_TOP};"
+    text += " without it: the limit that the runner remembers, else the frozen value"
+    command.add_argument("--state-mb-max", type=state_mb, metavar="N", help=text)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -446,7 +471,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("final", help="write the job that grades the final states again")
     gate = commands.add_parser("gates", help="write gates.json")
     gate.add_argument("--sizes", type=Path, required=True, help="docker image inspect output")
-    add_state_mb(gate, STATE_MB_FROZEN)
+    add_state_mb(gate)
     batch = commands.add_parser("batch", help="write the job of batch a or b")
     batch.add_argument("batch", choices=("a", "b"))
     batch.add_argument("--fewer", action="store_true", help="go on when no task in band is left")

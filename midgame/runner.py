@@ -60,6 +60,7 @@ class Runner(Jobs):
         alive = [job for job in ended if self.alive(job)]
         if alive:
             raise Stop(BUSY, f"--ended {alive[0]}: this job is alive")
+        self.check_limit(fewer, limit_mb)
         check_dead(self.desk, frozenset(ended))
         self.state["ended"] = sorted({*self.state["ended"], *ended})
         if fewer:
@@ -75,6 +76,19 @@ class Runner(Jobs):
             self.server.say(f"size limit: changed from {before} MB to {limit_mb} MB")
         for line in limit_lines(self.state):
             self.server.say(line)
+
+    def check_limit(self, fewer: bool, limit_mb: int | None) -> None:
+        before = self.state["state_mb_max"]
+        if limit_mb in (None, before):
+            return
+        text = f"--state-mb-max {limit_mb}: the limit of this test is {before} MB"
+        if self.desk.job("a").exists():
+            why = "a task could come back without runs of batch a, or a played task could leave"
+            raise Stop(SETUP, f"{text}, and batch a exists: {why}")
+        if fewer:
+            why = "--fewer counts the tasks that stay in the gates.json of the old limit"
+            way = "start with the new limit only, then with --fewer if tasks still leave"
+            raise Stop(SETUP, f"{text}, and {why}: {way}")
 
     def setup(self) -> None:
         home = self.places.home
@@ -299,7 +313,7 @@ def main(argv: list[str]) -> int:
     text = "names of dead jobs (st-...): count the trials that they finished"
     parser.add_argument("--ended", nargs="+", default=[], metavar="JOB", help=text)
     parser.add_argument("--fewer", action="store_true", help="go on with the tasks that stay now")
-    driver.add_state_mb(parser, None)
+    driver.add_state_mb(parser)
     options = parser.parse_args(argv)
     if options.quota_since is not None and moment(options.quota_since) is None:
         parser.error("--quota-since needs a time such as 2026-12-28T00:00:00Z")

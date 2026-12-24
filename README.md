@@ -203,6 +203,33 @@ The command cannot prove the initial failure, prompt delivery or model identity.
 Exit 0 means every grade is known and consistent. Exit 1 marks missing grades or conflicting grades for repeated code.
 Exit 2 marks an input or execution error. Keep your answer files and independent run receipts private.
 
+## Can a module description change a grade?
+
+Run a five-way check with the reference pair and the same local Docker image.
+The command first scores the original solution. Then it changes one file at a time.
+It compares two added descriptions of equal length. One contains a placeholder. The other names the peer module.
+
+```sh
+python3 -m repo_suites.rescue_sensitivity post-read-invalidation
+```
+
+Check `status`, then compare `cases[].changed_checks` and the failed test names.
+For this reference pair, both neutral controls pass. Naming the peer in either file fails `test_independent_modules`.
+The check scans the entire source. The task forbids reading or loading the peer module.
+
+To investigate a failed pair, save both source files in the same JSON format as `rescue_grade`.
+The next command replaces the peer name with an equal number of x characters in the caller's module description.
+It requires one plain, unescaped string on its own. Neither input file changes on disk.
+
+```sh
+python3 -m repo_suites.rescue_sensitivity post-read-invalidation --candidate pair.json --mask-description caller
+```
+
+Check `effect` for a change in the overall verdict. `stable` means the check results agree, even if both grades fail.
+Programs can use their own descriptions. Inspect the code before attributing the difference to the grader.
+Add `--require-stable` to exit 1 on changed checks. Unknown grades always exit 1.
+The five-way check also exits 1 for a failed original or neutral control. Invalid input exits 2.
+
 ## Inspect saved runs offline
 
 Start in a trusted checkout with Python 3.12 or newer, Git and Make. Create a private output directory outside the checkout.

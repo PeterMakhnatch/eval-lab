@@ -260,9 +260,11 @@ def saved_state_mb(desk: Desk) -> int | None:
 
 
 def gates_mb(desk: Desk) -> int | None:
-    if not (desk.work / "gates.json").exists():
-        return None
-    measured = [row["stored_state"] for row in desk.read("gates").values() if "stored_state" in row]
+    return table_mb(desk.read("gates")) if (desk.work / "gates.json").exists() else None
+
+
+def table_mb(table: dict[str, dict]) -> int | None:
+    measured = [row["stored_state"] for row in table.values() if "stored_state" in row]
     texts = [text for state, text in measured if state in (PASS, FAIL)]
     limits = {
         int(found[1]) if (found := RAISED.search(text)) else STATE_MB_FROZEN for text in texts
@@ -276,12 +278,20 @@ def recorded_limit(desk: Desk, saved: int | None) -> int | None:
     made, played = gates_mb(desk), desk.job("a").exists()
     if played and saved is None and made is None:
         text = "batch a exists, but no runner state and no gates.json names its size limit"
-        way = "driver gates --state-mb-max N with the limit of the gates that batch a used"
-        raise ValueError(f"{text}: bring gates.json back, or run {way}")
+        way = "driver gates --sizes FILE --state-mb-max N"
+        note = "N is the limit of the gates that batch a used"
+        raise ValueError(f"{text}: bring gates.json back, or run {way} ({note})")
     if played and None not in (saved, made) and saved != made:
         text = f"the runner remembers the limit {saved} MB, but gates.json was made with {made} MB"
         raise ValueError(f"batch a exists and {text}: bring the right file back")
     return made if saved is None else saved
+
+
+def check_table(desk: Desk, limit: int) -> None:
+    made = gates_mb(desk)
+    if made not in (None, limit):
+        text = f"gates.json was made with {made} MB, but the limit is {limit} MB"
+        raise ValueError(f"{text}: measure the gates again before batch a (start without --fewer)")
 
 
 def gates_limit(desk: Desk, given: int | None) -> int:
@@ -338,6 +348,8 @@ def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
     measured = read_sizes(sizes)
     finals = [row for kind in desk.final_kinds() for row in rows_of(desk, kind, dead)]
     batches = [kind for kind in ("a", "b") if desk.job(kind).exists()]
+    if not (desk.home / "jobs" / desk.job("a").stem).exists():
+        batches = []
     batch = [row for kind in batches for row in rows_of(desk, kind, dead)]
     table: dict[str, dict] = {}
     for task, drawn in draws(desk).items():
@@ -356,8 +368,38 @@ def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
             print(f"{text}; no automatic replacement after batch a", file=sys.stderr)
         table[task] = {name: list(value) for name, value in found.items()}
         table[task]["leaves"] = f"gate failed: {', '.join(failed)}" if failed else ""
+    check_record(desk, table)
     desk.write("gates", table, again=True)
     return table
+
+
+def check_record(desk: Desk, table: dict[str, dict]) -> None:
+    if not desk.job("a").exists() or saved_state_mb(desk) is not None:
+        return
+    if table_mb(table) is None:
+        text = "no size is measured, so the new gates.json names no size limit for batch a"
+        raise ValueError(f"{text}: give the sizes of its images with --sizes")
+    if gates_mb(desk) is not None:
+        return
+    drawn = draws(desk)
+    passed = [
+        task
+        for task, row in table.items()
+        if "stored_state" in row
+        and all(row[gate][0] == PASS for gate in ("final_state", "stored_state"))
+    ]
+    wanted = {str(path) for path in batch_states(desk, {task: drawn[task] for task in passed})}
+    played = {
+        task["path"] for task in json.loads(desk.job("a").read_text(encoding="utf-8"))["tasks"]
+    }
+    if wanted != played:
+        text = f"with this limit {len(wanted)} states pass the gates, batch a has {len(played)}"
+        raise ValueError(f"{text}, not the same: this is not the limit that batch a used")
+
+
+def batch_states(desk: Desk, drawn: dict[str, dict]) -> list[Path]:
+    moved = [desk.states / m["state"] for item in drawn.values() for m in item["moments"]]
+    return moved + [desk.states / item["origin"] for item in drawn.values()]
 
 
 def finals_left(desk: Desk) -> list[Path]:
@@ -406,7 +448,10 @@ def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
         first = json.loads(desk.job("a").read_text(encoding="utf-8"))
         assert first["agents"] == agents and first["n_samples"] == RUNS
         return new_job(desk, "b", [Path(task["path"]) for task in first["tasks"]], agents, RUNS)
-    table, moved, starts = desk.read("gates"), [], []
+    table, staying = desk.read("gates"), {}
+    saved = saved_state_mb(desk)
+    if saved is not None:
+        check_table(desk, saved)
     check_design(desk, table, fewer)
     for task, drawn in draws(desk).items():
         if table[task]["leaves"]:
@@ -415,11 +460,10 @@ def write_batch(desk: Desk, batch: str, fewer: bool = False) -> Path:
         for gate in ("final_state", "stored_state"):
             if table[task][gate][0] != PASS:
                 raise ValueError(f"{task}: gate {gate} is {table[task][gate][0]}")
-        moved += [desk.states / moment["state"] for moment in drawn["moments"]]
-        starts.append(desk.states / drawn["origin"])
-    if not moved:
+        staying[task] = drawn
+    if not staying:
         raise ValueError("no task is left")
-    return new_job(desk, "a", moved + starts, agents, RUNS)
+    return new_job(desk, "a", batch_states(desk, staying), agents, RUNS)
 
 
 def export(desk: Desk, kind: str, dead: Dead, names: tuple[str, ...]) -> Path:

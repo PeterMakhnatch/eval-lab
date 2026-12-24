@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+import re
+import shutil
 import tempfile
 from argparse import Namespace
 from collections.abc import Iterator
@@ -13,6 +15,7 @@ from midgame._sim_runner_world import FakeRunServer, changes
 from midgame.desk import Desk
 
 LIMITS = (300, 3000, 5000)
+TOLD_WAY = re.compile(r"or run driver (gates [^()]+) \(N is the limit")
 PROBES = {
     "fewer": {"fewer with a new limit", "fewer with the same limit"},
     "size_kept": {"a new limit after batch a", "the same limit after batch a"},
@@ -148,9 +151,11 @@ class LimitTest(Test):
         self.state.write_text(kept)
         self.table.write_text(text)
 
-    def accept(self, limit: int | None, *, whole: bool = False) -> tuple[int, str, int | None]:
+    def accept(
+        self, limit: int | None, *, whole: bool = False, fewer: bool = False
+    ) -> tuple[int, str, int | None]:
         world, said = self.world, len(self.world.output)
-        given = {"ended": [], "fewer": False, "quota_since": None, "state_mb_max": limit}
+        given = {"ended": [], "fewer": fewer, "quota_since": None, "state_mb_max": limit}
         options = Namespace(command="run", experiment=self.lab.experiment, **given)
         server, quiet = FakeRunServer(world), io.StringIO()
         goes_on = () if whole else ((runner.Runner, "run", lambda _: screen.DONE),)
@@ -202,9 +207,104 @@ class LimitTest(Test):
         code, told, found = self.gates(None)
         good = code == 1 and "names its size limit" in told and not found
         sure("a_batch_without_a_record_is_refused", good, (code, told))
-        good = self.gates(limit)[0] == 0 and self.table.read_text() == text
-        sure("the_told_way_gives_the_record", good and self.accept(None)[2] == limit)
+        self.recover("finished", text)
         self.state.write_text(kept)
+
+    def recover(self, name: str, text: str) -> None:
+        sure, limit = self.world.sure, self.world.limit_mb
+        code, told, _ = self.accept(None)
+        found = TOLD_WAY.search(told)
+        sure("the_told_way_is_a_command", code == screen.SETUP and found, (name, told))
+        if found is None:
+            self.table.write_text(text)
+            return
+        for given in LIMITS:
+            words = {"FILE": self.world.places.sizes, "N": str(given)}
+            code, _, told = self.lab.run(*(words.get(word, word) for word in found[1].split()))
+            good = (code == 0) == (self.size_leavers(given) == self.size_leavers(limit))
+            sure("a_limit_of_another_batch_a_is_refused", good, (name, given, code, told[-300:]))
+            made = code != 0 or self.has_limit(self.table.read_text(), given)
+            sure("a_refused_recovery_writes_nothing", made and self.table.exists() == (code == 0))
+            self.table.unlink(missing_ok=True)
+        words = {"FILE": self.world.places.sizes, "N": str(limit)}
+        code, _, told = self.lab.run(*(words.get(word, word) for word in found[1].split()))
+        rows = json.loads(self.table.read_text()) if self.table.exists() else {}
+        same = {task: row.get("stored_state") for task, row in rows.items()}
+        wanted = {task: row.get("stored_state") for task, row in json.loads(text).items()}
+        case = (name, code, told[-300:])
+        sure("the_told_way_gives_the_record", code == 0 and same == wanted, case)
+        code, told, saved = self.accept(None)
+        sure("the_told_way_gives_the_record", (code, saved) == (0, limit), (name, code, told))
+
+    def size_leavers(self, limit: int) -> set[str]:
+        sizes, found = {**self.lab.images, **self.world.sizes_wrong}, set()
+        for path in self.table.parent.glob("draw-*.json"):
+            drawn, task = json.loads(path.read_text()), path.stem.removeprefix("draw-")
+            most = max([sizes.get(moment["image"], 0) for moment in drawn["moments"]], default=0)
+            found |= {task} if most - sizes.get(f"base/{task}:1", 0) > limit * 1_000_000 else set()
+        return found
+
+    def check_unstarted(self) -> None:
+        text, home, world = self.table.read_text(), self.lab.home, self.world
+        for path in (*home.glob("st-a-*.json"), *home.glob("st-b*.json")):
+            path.unlink()
+        for path in (home / "supervisor-test").glob("export-*"):
+            path.unlink()
+        for path in (*home.glob("jobs/st-a*"), *home.glob("jobs/st-b*")):
+            shutil.rmtree(path)
+        self.state.unlink()
+        self.table.unlink()
+        self.recover("unstarted", text)
+        for job in [job for job in world.launches if job.startswith(("st-a", "st-b"))]:
+            del world.launches[job]
+            Path(world.places.pid(job)).unlink(missing_ok=True)
+        code, told, _ = self.accept(None, whole=True)
+        good = world.launches["st-a"] == 1 or code == runner.TASK_LEFT
+        world.sure("a_recovered_batch_starts", good, (code, told[-300:]))
+
+    def check_lost_sizes(self) -> None:
+        sure, text, kept = self.world.sure, self.table.read_text(), self.state.read_text()
+        sizes = Path(self.world.places.sizes)
+        whole, limit = sizes.read_text(), self.world.limit_mb
+        self.state.unlink()
+        sizes.write_text("[]")
+        for given in (None, limit):
+            code, told, found = self.gates(given)
+            good = code == 1 and "no size is measured" in told and found == text
+            sure("a_table_without_sizes_keeps_the_limit", good, (given, code, told, found[:300]))
+        sizes.write_text(whole)
+        other = next(other for other in LIMITS if other != limit)
+        code, told, found = self.gates(other)
+        sure("a_table_without_sizes_keeps_the_limit", code == 1 and found == text, (other, told))
+        self.table.write_text(text)
+        self.state.write_text(kept)
+
+    def check_stale_table(self) -> None:
+        sure, text, kept = self.world.sure, self.table.read_text(), self.state.read_text()
+        stop, batch = Path(self.world.places.stop), self.lab.home / "st-a.json"
+        limit = self.world.limit_mb
+        other = next(other for other in LIMITS if other != limit)
+        with hidden_batches(self.lab.home):
+            stop.write_text("wait")
+            before = self.files()
+            code, told, _ = self.accept(other)
+            good = code == screen.STOPPED and self.files() == before
+            sure("a_stop_file_comes_before_a_new_limit", good, (code, told))
+            stop.unlink()
+            self.state.unlink()
+            self.fresh_gates(other)
+            self.state.write_text(kept)
+            before = self.files()
+            code, told, _ = self.accept(None, fewer=True)
+            good = code == screen.SETUP and "measure the gates again" in told
+            sure("a_stale_table_counts_no_task", good and self.files() == before, (code, told))
+            with patched(*changes(self.world)):
+                code, _, told = self.lab.run("batch", "a", "--fewer")
+            good = code == 1 and "measure the gates again" in told and not batch.exists()
+            sure("a_stale_table_writes_no_batch", good, (code, told))
+            batch.unlink(missing_ok=True)
+        self.state.write_text(kept)
+        self.table.write_text(text)
 
     def check_early_refusals(self) -> None:
         lab, before = self.lab, self.files()
@@ -251,7 +351,10 @@ def limit_test(result: Result, name: str) -> None:
         test.world.sure("each_limit_probe_occurs", test.probed >= PROBES[name], test.probed)
         test.check_gates()
         test.check_before_batch()
+        test.check_stale_table()
         test.check_handoff()
+        test.check_lost_sizes()
+        test.check_unstarted()
         result.scenarios += test.lab.runs
 
 
@@ -279,6 +382,7 @@ def refuses_without_a_runner(desk: Desk, given: int | None) -> int:
 def limit_cases(result: Result) -> None:
     for name in PROBES:
         limit_test(result, name)
+    stale, stop = "a_stale_table_counts_no_task", "a_stop_file_comes_before_a_new_limit"
     default = "300_is_the_default_without_a_remembered_limit"
     bugs = (
         (runner.Runner, "check_limit", no_guard, "a_late_limit_is_refused"),
@@ -287,6 +391,11 @@ def limit_cases(result: Result) -> None:
         (driver, "gates_limit", ignores_the_option, "without_a_runner_each_limit_is_free"),
         (driver, "gates_limit", refuses_without_a_runner, default),
         (driver, "recorded_limit", lambda _, saved: saved, "a_batch_by_hand_keeps_its_limit"),
+        (driver, "check_record", lambda *_: None, "a_table_without_sizes_keeps_the_limit"),
+        (driver, "check_record", lambda *_: None, "a_limit_of_another_batch_a_is_refused"),
+        (driver, "check_table", lambda *_: None, stale),
+        (driver, "check_table", lambda *_: None, "a_stale_table_writes_no_batch"),
+        (runner.Runner, "check_stop", lambda _: None, stop),
     )
     for target, name, bug, wanted in bugs:
         planted = Result(result.seed)

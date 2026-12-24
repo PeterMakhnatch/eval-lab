@@ -87,6 +87,8 @@ class Runner(Jobs):
         saved = self.state["state_mb_max"] if known else None
         before = driver.recorded_limit(self.desk, saved) or driver.STATE_MB_FROZEN
         if limit_mb in (None, before):
+            if fewer:
+                driver.check_table(self.desk, before)
             return before
         text = f"--state-mb-max {limit_mb}: the limit of this test is {before} MB"
         if self.desk.job("a").exists():
@@ -96,6 +98,7 @@ class Runner(Jobs):
             why = "--fewer counts the tasks that stay in the gates.json of the old limit"
             way = "start with the new limit only, then with --fewer if tasks still leave"
             raise Stop(SETUP, f"{text}, and {why}: {way}")
+        self.check_stop()
         return before
 
     def setup(self) -> None:

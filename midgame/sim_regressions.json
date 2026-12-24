@@ -464,6 +464,21 @@
    "seed": 1,
    "invariant": "each_silent_run_is_unmeasured",
    "found_with": "defect search: a batch run whose verifier could not start counted as a failed run"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_table_without_sizes_keeps_the_limit",
+   "found_with": "the review of 2026-12-24: gates without a size lost the limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_stale_table_counts_no_task",
+   "found_with": "the review of 2026-12-24: --fewer counted under an old limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_told_way_gives_the_record",
+   "found_with": "the review of 2026-12-24: no recovery for a batch that did not start"
   }
  ],
  "statistics": {

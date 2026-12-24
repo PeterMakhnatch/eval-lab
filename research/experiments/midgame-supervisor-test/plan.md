@@ -361,3 +361,76 @@ Found by the package's own statistics simulation (`midgame/_sim_stats.py`, seed 
     tool, the answer is unmeasured; when it names only the asked model and the helper, the code takes the one with more output
     tokens, and equal counts go to the asked model. This is an inference from the usage report. I know no report of the tool that
     names the model of the final answer directly, and the results note will say so.
+- A second implementation of the verdict, written on Dec 24, 2026 at 1:20 AM ET, while batch A runs (171 of 400 runs graded) and before an export of a batch exists.
+  - An Opus 5.6 worker wrote a second verdict tool from this plan (the frozen section and the notes) and from the code that
+    defines the file formats. The worker reports that it did not read the verdict code of the package; I did not check that.
+    I compared the 2 tools on 4 invented data sets, each in the 2 readings of the size limit (8 folders).
+  - Result: all 8 computed words and all 40 criterion states agree. The second tool also applies the reporting rule of
+    11:16 PM ET. The package prints the computed word, and the last step of my chain applies that rule.
+  - Several gain bounds and resampling intervals differ. No difference changes a computed criterion state in these 8 folders.
+    - The 90% intervals differ, also with complete data, for example +7.5 against +8.1 points at a lower end. The plan fixes
+      2,000 resamples of tasks, but not the seed and not the percentile method. No criterion uses these intervals.
+    - In the 2 folders with missing runs, some upper ends of the gain ranges differ. For the gain of Opus the package
+      prints +6.9 to +17.5 points and the second tool reports +6.88 to +16.88 points (3,000 MB reading); +5.5 to +18.8 against
+      +5.47 to +17.97 (frozen reading). For Fable the upper ends are +24.4 against +23.75, and +28.1 against +27.34. The ranges
+      without 1 task differ too; the 2 tools print them in different forms.
+  - The cause, from my reading of `midgame/bounds.py`: for each fixed move, the package averages the lower and the upper leads
+    across moments. It takes the smallest lower and the smallest upper average. The unrounded bounds contain every feasible gain.
+    The upper bound can combine incompatible values of a shared rate: 1 unknown rate cannot be high for the supervisor and low
+    for a fixed move at the same time. The second tool takes the unknown values together, but on a grid of values. A grid can
+    miss an extremum.
+  - The effect: with the same tie and comparison rules, conservative bounds can withhold a decision but cannot reverse one. So
+    in this test, conservative bounds can leave criterion 1 or 3 "unmeasured" where the exact calculation decides it by the
+    reading of 2:30 PM ET ("no possible value ... can change it"). Complete data remove uncertainty about rates and answers.
+  - Decision of this note, the rule for a difference. The verdict code does not change before the results. If the package
+    prints "unmeasured" for criterion 1, 2 or 3 on the real data, an exact joint calculation decides that criterion. It takes
+    all unknown values together: each unmeasured rate is 1 number from 0 to 1 (the RESTART rate of a task in a batch is 1 number
+    for the 4 moments of the task), and each missing answer is 1 of the 3 moves. Each moment of a task that left can count or
+    not count in criterion 3, independently of the others; its recorded rates give no constraint. The calculation uses exact
+    fractions and no grid, and the tie and comparison rules of the package. The criterion is "met" or "not met" only when each
+    possible combination gives that word; otherwise it stays "unmeasured". As in the package, criterion 1 stays "unmeasured"
+    with fewer than 2 tasks, and criterion 2 with no moment. The results note gives the word of the package, the word of the
+    exact calculation and the method, and it names a difference first. The reporting rule of 11:16 PM ET for an incomplete
+    design still applies.
+  - Decision of this note, the reading of "Missing data never gives go": no "go" while a criterion is "unmeasured". Missing
+    inputs alone do not forbid "go" when no possible value of them can change a criterion. The package computes in this way.
+  - 5 more readings, fixed in words now, the most important first. The package implements the calculations of criterion 1 and
+    the gates (`midgame/bounds.py`, `midgame/criteria.py`, `midgame/driver.py`). My reporting step applies the rule for an
+    incomplete design.
+    - Criterion 1, a tie for the best fixed move of batch B: the order KEEP, CLEAR, RESTART decides, as in criterion 3. The
+      second tool chose "met when it is met for any tied move"; that reading is not used.
+    - Criterion 1, "the task with its largest gain": the gain of a task is the mean of Opus minus the mean of the overall best
+      fixed move, on the moments of that task. It is not the gain against the best fixed move of that task alone.
+    - Criterion 1, second part: when that task is left out, the best fixed move is selected again on the moments that stay.
+    - A gate that is "unmeasured" removes no task; only a failed gate does. Before batch A, the runner requires the final-state
+      gate and the size gate to pass for each task that stays (exit 16 when 1 of them is unmeasured). Before READY it measures
+      the gates again and stops only for a task that leaves. Decision of this note: after READY, I read both gates again in the
+      gate file before I compute the verdict. If 1 of them is "unmeasured" for a task that stays, the verdict of that reading
+      is "stop" when criterion 4 or criterion 5 is met, and "none" otherwise. The token gate of a task is "unmeasured" only when
+      the task has no graded KEEP run in the batches; each KEEP cell of that task is then unmeasured by the rule of 6 graded runs.
+    - More tasks that leave. When the token gate of a task fails after the batches, the task leaves in both readings of the size
+      limit. The runner ends with exit 15. With 1 or more tasks left at 3,000 MB, 1 start with `--fewer` goes on. With no task
+      left at 3,000 MB, the runner stays stopped. In each reading with no task left, the verdict is "stop" when criterion 4 or
+      criterion 5 is met, and "none" otherwise. Each task that leaves keeps its moments open in criterion 3, and criteria
+      1 and 2 use the moments of the tasks that stay. Decision of this note: the reporting rule of 11:16 PM ET then applies in
+      each reading with the real number N of tasks that stay. A computed "stop" is reported as "stop, on N of 5 tasks". A
+      computed "go" is reported as "none: the frozen design of 5 tasks was not completed (the computation on N tasks says go)",
+      and it permits nothing. A computed "none" stays "none".
+  - These 5 points restate or clarify the rules. The package does each of them.
+    - Criterion 2 has 1 side: it is met when Opus leads the best rule by 3.0 points or less, also when the rule is ahead of Opus.
+    - The limits: criterion 1 is met when the gain is less than 5 points, and a gain of exactly 5.0 is not less. Criterion 3 counts
+      a win of exactly 15.0 points. The package computes with exact fractions, so rounding decides no limit.
+    - The prices of criterion 4 are those of `PRICES` in `midgame/criteria.py` (commit 8acb923b2 of Dec 23, 5:03 PM ET, before
+      the moment pool): 0.10 USD for 1 million input tokens that do not come from the cache, 0.01 for 1 million cached input
+      tokens, 0.50 for 1 million output tokens. The input count of a run includes its cached tokens.
+    - Under the frozen reading of the size limit, at most 4 tasks stay and at least 4 moments stay open in criterion 3. So
+      criterion 3 cannot be "met" there: it is "not met" with 4 or more counted moments and "unmeasured" with fewer.
+    - Criterion 5 counts the tasks that were in band when the screen ended (5), in each reading, also when fewer tasks stay.
+  - The second tool also checks 2 gates again from the exports (the token count of the first request of each KEEP run, and the
+    final state). The rehearsals exercise both checks but cannot validate them against realistic gate data: the invented data
+    contradict their own gates. On the real data I run these checks and report each line that they print.
+  - The worker listed 21 places where it had to choose a reading. The list and the second tool stay outside the repository.
+    Their SHA-256 values at the time of this note:
+    list d41606b231da21363ec6a1c7f1244824666ff90b4122beabcf16dcf2bdcee3af, tool c3a11252f61e5452658804b57c016331effc7f270516799e0a7afe1f065f3adc.
+    The results note will name each of the 21 choices that changes a number of the real data, and each change of the tool
+    after this note.

@@ -373,7 +373,8 @@ def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
         table[task] = {name: list(value) for name, value in found.items()}
         table[task]["leaves"] = f"gate failed: {', '.join(failed)}" if failed else ""
     check_record(desk, table)
-    keep_sizes(desk, measured)
+    gates_seen = [row["stored_state"][0] for row in table.values() if "stored_state" in row]
+    keep_sizes(desk, sizes, measured, UNMEASURED not in gates_seen)
     desk.write("gates", table, again=True)
     return table
 

@@ -569,6 +569,11 @@
    "seed": 1,
    "invariant": "a_later_measure_keeps_the_tasks_of_batch_a",
    "found_with": "round 5: a measure without the size of 1 task, after both batches, put an unplayed task back into the test"
+  },
+  {
+   "seed": 1,
+   "invariant": "sizes_by_hand_are_the_sizes_of_the_runner",
+   "found_with": "round 5: complete sizes given by hand did not replace the incomplete file that the runner reads at its end"
   }
  ],
  "statistics": {

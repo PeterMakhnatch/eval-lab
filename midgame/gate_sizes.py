@@ -14,13 +14,15 @@ def read_sizes(path: Path) -> dict[str, int]:
     return sizes
 
 
-def keep_sizes(desk: Desk, sizes: dict[str, int]) -> None:
-    folder = desk.home / "runner"
-    if not desk.job("a").exists() or (folder / "state.json").exists():
+def keep_sizes(desk: Desk, given: Path, sizes: dict[str, int], whole: bool) -> None:
+    kept = desk.home / "runner" / "sizes.json"
+    if given.resolve() == kept.resolve():
         return
-    folder.mkdir(exist_ok=True)
+    if not whole:
+        print(f"{given} has not each size, so {kept} is not changed", file=sys.stderr)
+        return
     listed = [{"RepoTags": [name], "Size": size} for name, size in sizes.items()]
-    write_whole(folder / "sizes.json", json.dumps(listed, indent=1) + "\n")
+    write_whole(kept, json.dumps(listed, indent=1) + "\n")
 
 
 def started_jobs(desk: Desk) -> dict[str, list[Path]]:

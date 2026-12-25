@@ -564,6 +564,11 @@
    "seed": 1,
    "invariant": "a_full_disk_leaves_its_measure",
    "found_with": "round 4: a disk too full to write kept the measure of 9000 MB, so a run without space was a graded failure"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_later_measure_keeps_the_tasks_of_batch_a",
+   "found_with": "round 5: a measure without the size of 1 task, after both batches, put an unplayed task back into the test"
   }
  ],
  "statistics": {

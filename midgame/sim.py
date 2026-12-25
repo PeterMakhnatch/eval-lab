@@ -35,6 +35,7 @@ from midgame._sim_screen_images import image_world
 from midgame._sim_screen_ledger import ledger_world
 from midgame._sim_screen_sign import sign_world
 from midgame._sim_settings import settings_cases
+from midgame._sim_sizes import sizes_cases
 from midgame._sim_spread import SPREAD_FAULTS, measure_spread, spread_world
 from midgame._sim_spread_cases import spread_cases
 from midgame._sim_stats import measure
@@ -199,6 +200,7 @@ def run_case() -> Result:
         driver_case,
         runner_cases,
         limit_cases,
+        sizes_cases,
         quota_cases,
         busy_cases,
         table_cases,

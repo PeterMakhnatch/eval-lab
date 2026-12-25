@@ -379,7 +379,7 @@ def gates(desk: Desk, sizes: Path, dead: Dead, limit_mb: int) -> dict:
 
 
 def check_record(desk: Desk, table: dict[str, dict]) -> None:
-    if not desk.job("a").exists() or saved_state_mb(desk) is not None:
+    if not desk.job("a").exists():
         return
     if table_mb(table) is None:
         text = "no size is measured, so the new gates.json names no size limit for batch a"
@@ -389,8 +389,6 @@ def check_record(desk: Desk, table: dict[str, dict]) -> None:
     if unknown:
         text = f"no limit is written, these tasks have no size: {'; '.join(unknown)}"
         raise ValueError(f"{text}: give the sizes of all their images with --sizes")
-    if gates_mb(desk) is not None:
-        return
     drawn = draws(desk)
     passed = [
         task
@@ -404,7 +402,8 @@ def check_record(desk: Desk, table: dict[str, dict]) -> None:
     }
     if wanted != played:
         text = f"with this limit {len(wanted)} states pass the gates, batch a has {len(played)}"
-        raise ValueError(f"{text}, not the same: this is not the limit that batch a used")
+        why = "this is not the limit that batch a used, or these are not its sizes"
+        raise ValueError(f"{text}, not the same: {why}")
 
 
 def batch_states(desk: Desk, drawn: dict[str, dict]) -> list[Path]:

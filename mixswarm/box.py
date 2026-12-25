@@ -1,7 +1,9 @@
+import asyncio
 import hashlib
 import json
 import shlex
 import tempfile
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ COMMAND = "/usr/local/bin/units"
 ARCHIVE = "/opt/mixswarm-checkout.tar.gz"
 ARCHIVE_BYTES_MAX, LISTING_BYTES_MAX = 32 << 20, 1 << 20
 QUEUE_TIMEOUT_SEC, ARCHIVE_TIMEOUT_SEC = 60, 150
+TRANSFER_TIMEOUT_SEC = 120
 SKIP_OWN = '    mine "$p" && continue\n'
 SKIP_OTHERS = '    tr "\\0" "\\n" < "$d/environ" | grep -qx "AGENT_ID=$AGENT_ID" || continue\n'
 STOP_SEAT = """for turn in 1 2 3; do for d in /proc/[0-9]*; do
@@ -102,10 +105,18 @@ def archive_command(checkout: str) -> str:
     )
 
 
+async def bounded(transfer: Awaitable[None], what: str) -> None:
+    try:
+        async with asyncio.timeout(TRANSFER_TIMEOUT_SEC):
+            await transfer
+    except TimeoutError as error:
+        raise BoxError(f"the {what} did not end in {TRANSFER_TIMEOUT_SEC} s") from error
+
+
 async def fetch(environment: BaseEnvironment, size: int, path: str = ARCHIVE) -> bytes:
     with tempfile.TemporaryDirectory(prefix="mixswarm-") as folder:
         target = Path(folder) / "checkout.tar.gz"
-        await environment.download_file(path, target)
+        await bounded(environment.download_file(path, target), "download")
         data = target.read_bytes()
     if len(data) != size:
         raise BoxError(f"the archive has {len(data)} bytes here and {size} in the container")

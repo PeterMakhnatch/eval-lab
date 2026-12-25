@@ -8,6 +8,9 @@ EARLIER = (
     "\n\n## Earlier work\nEarlier agents worked on this task in this checkout."
     " If it is a git checkout, `git status` and `git diff` show their changes."
 )
+QUEUE_FROM = " The work queue is the shared to-do list:"
+QUEUE_TO = "Do not edit a file another agent has claimed unless you have to, and re-read"
+READ_AGAIN = "\nRe-read"
 BUDGET = "\n\n## Budget\nYou have at most {most} commands, and a reply without a command uses one of them."
 COUNT_ALONE = " Each command result ends with the count that you have used."
 COUNT_SEVERAL = (
@@ -49,15 +52,31 @@ def reminder(blocks: int) -> str:
     return REMINDER if blocks == 1 else changed(REMINDER, ONE_BLOCK, A_BLOCK)
 
 
+def team_text(others: int, queue: bool) -> str:
+    team = TEAM_FILE.read_text(encoding="utf-8").rstrip("\n")
+    if queue:
+        return team.format(others=others, units="units")
+    assert others > 0
+    head, start, rest = team.partition(QUEUE_FROM)
+    _, end, tail = rest.partition(QUEUE_TO)
+    assert start and end and tail, "the team text changed"
+    return (head + READ_AGAIN + tail).format(others=others)
+
+
 def opening(
-    instruction: str, others: int, queue: bool, turn: int, budget: int | None, blocks: int
+    instruction: str,
+    others: int,
+    queue: bool,
+    turn: int,
+    budget: int | None,
+    blocks: int,
+    teammates: bool,
 ) -> str:
     assert blocks >= 1
     assert others >= 0 and turn >= 1 and (budget is None or budget > 0)
     text = first_message(instruction)
-    if queue:
-        team = TEAM_FILE.read_text(encoding="utf-8").rstrip("\n")
-        text += team.format(others=others, units="units")
+    if queue or (teammates and others):
+        text += team_text(others, queue)
     if turn > 1:
         text += EARLIER
     if budget is not None:

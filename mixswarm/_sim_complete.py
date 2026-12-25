@@ -28,6 +28,7 @@ class FakeGit:
         self.saved: dict[str, bytes] = {}
         self.states: dict[str, dict[str, str]] = {}
         self.tried: list[str] = []
+        self.partial: set[str] = set()
         self.applied = 0
 
     def knows(self, command: str) -> bool:
@@ -64,10 +65,10 @@ class FakeGit:
         if command == f"rm -f {patches.UPLOAD}":
             self.data.pop(patches.UPLOAD, None)
         if command in self.names:
-            return self.make(self.names[command])
+            return self.make(self.names[command], "add -A" in command)
         return ExecResult(stdout="", return_code=0)
 
-    def make(self, name: str) -> ExecResult:
+    def make(self, name: str, new_files: bool) -> ExecResult:
         world = self.world
         assert self.start is not None
         self.tried.append(name)
@@ -76,10 +77,12 @@ class FakeGit:
             return ExecResult(stdout="fatal: no space left", return_code=128)
         now, code, extra = files_of(world.checkout), 0, 0
         files = {path: text for path, text in now.items() if self.start.get(path) != text}
+        files = files if new_files else {path: files[path] for path in files if path in self.start}
         change = {"files": files, "gone": sorted(self.start.keys() - now.keys())}
         data = json.dumps(change, sort_keys=True).encode()
         if world.due("box", "patch_is_partial"):
             world.inject("patch_is_partial")
+            self.partial.add(name)
             code = 1
         if world.due("box", "patch_too_big"):
             world.inject("patch_too_big")
@@ -98,8 +101,9 @@ class Completes:
         self.nudged: list[int] = []
         self.last = ""
 
-    def add(self, call: int, commands: int, tokens: dict) -> None:
-        self.rows.append({"call": call, "commands_run": commands, "tokens": tokens})
+    def add(self, call: int, commands: int, tokens: dict, now: float) -> None:
+        row = {"call": call, "commands_run": commands, "tokens": tokens, "now": now}
+        self.rows.append(row)
 
     def is_nudge(self, call: int) -> bool:
         return self.last == "COMPLETE" and bool(self.rows) and self.rows[-1]["call"] == call
@@ -121,15 +125,22 @@ def check_row(world: Any, logs: Path, row: dict, place: int, found: dict, wanted
     name, problems = row["seat"], row["problems"]
     good = all(found[key] == wanted[key] for key in ("call", "commands_run", "tokens"))
     world.require(name, "a_complete_is_recorded_as_it_was", good, (found, wanted))
+    at = world.wall + wanted["now"] - world.began
+    good = abs(found["at"] - at) < 0.01
+    world.require(name, "a_complete_has_its_time", good, (found["at"], at))
     file, saved = f"swarm-complete-{name}-{place}.patch", world.git.saved.get(f"{name}-{place}")
     if found["patch"] is None:
         told = any(problem.startswith(f"{file} was not saved") for problem in problems)
         good = not (logs / file).exists() and (told or row["ending"] == "cancelled")
         broken = world.lost or world.injected["cancelled"] or saved is None
+        broken = broken or world.injected["download_stalls"]
         world.require(name, "a_lost_patch_is_named", good and bool(broken), problems)
         return
     good = found["patch"] == file and saved is not None and (logs / file).read_bytes() == saved
     world.require(name, "each_complete_has_its_patch", good, found)
+    told = any(problem.startswith(f"{file} may not be whole") for problem in problems)
+    good = told == (f"{name}-{place}" in world.git.partial)
+    world.require(name, "a_partial_patch_is_named", good, problems)
 
 
 def check_completes(world: Any, logs: Path, record: dict) -> None:

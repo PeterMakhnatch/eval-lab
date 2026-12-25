@@ -143,9 +143,9 @@ def any_cause(self: chat.SwarmChat, error: ChatError) -> Reply | None:
 
 
 async def shorter_turns(
-    player: Any, execute: Any, snapshot: Any, record: Any, steps_max: int
+    player: Any, execute: Any, snapshot: Any, record: Any, steps_max: int, strip_tags: bool
 ) -> None:
-    await play(player, execute, snapshot, record, steps_max - int(player.seat.turn > 1))
+    await play(player, execute, snapshot, record, steps_max - int(player.seat.turn > 1), strip_tags)
 
 
 def first_model(self: SwarmAgent, seat: int, model: str, session: str) -> Any:
@@ -159,11 +159,11 @@ def first_turns_only(self: SwarmAgent, context: Any) -> None:
 
 
 def always_noted(self: SwarmAgent, seat: Seat, text: str) -> str:
-    before, self.extra_blocks = self.extra_blocks, "told"
+    before, self.tell_extra = self.tell_extra, True
     try:
         return COMPLETED(self, seat, text)
     finally:
-        self.extra_blocks = before
+        self.tell_extra = before
 
 
 async def second_block_too(self: SwarmAgent, seat: Seat, environment: Any, command: str) -> Any:

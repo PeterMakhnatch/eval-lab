@@ -329,6 +329,71 @@
    "seed": 3,
    "invariant": "the_start_state_is_kept_first",
    "found_with": "the start state is kept after the start patch"
+  },
+  {
+   "seed": 13,
+   "invariant": "the_first_blocks_run_in_order",
+   "found_with": "the tags of the later blocks stay"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_cut_tag_is_counted",
+   "found_with": "2 cut tags are counted as 1"
+  },
+  {
+   "seed": 13,
+   "invariant": "the_first_blocks_run_in_order",
+   "found_with": "a second rule cuts the last line of a text"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_command_has_its_call",
+   "found_with": "the record keeps the command with the tag"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_message_has_each_result_once",
+   "found_with": "the chat is told of a cut tag"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_tag_count_without_the_option",
+   "found_with": "the tags are counted without the option"
+  },
+  {
+   "seed": 2,
+   "invariant": "no_queue_word_without_the_queue",
+   "found_with": "the text without the queue has the queue"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_team_is_told_its_size",
+   "found_with": "the number of teammates is 1 too high"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_new_text_without_the_options",
+   "found_with": "teammates are told without the option"
+  },
+  {
+   "seed": 6,
+   "invariant": "a_patch_gives_the_same_files",
+   "found_with": "a new file is not in the patch"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_partial_patch_is_named",
+   "found_with": "a partial patch has no warning"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_complete_has_its_time",
+   "found_with": "a complete has the time of the start"
+  },
+  {
+   "seed": 20,
+   "invariant": "a_stalled_transfer_is_cut",
+   "found_with": "a transfer has no time limit"
   }
  ]
 }

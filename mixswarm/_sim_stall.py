@@ -12,7 +12,8 @@ from midgame._sim_fakes import Container, FakeClaude, Result, Trial, VirtualLoop
 from midgame.chat import REPLY_TIMEOUT_SEC, ChatError, Reply
 from midgame.play import Call, Record
 from mixswarm import chat
-from mixswarm._sim_fakes import ATTEMPTS_LIMIT, RESUMES_LIMIT, FakeChat, World
+from mixswarm._sim_chat import FakeChat
+from mixswarm._sim_fakes import ATTEMPTS_LIMIT, RESUMES_LIMIT, World
 
 PROCESS_CALLS = 12
 

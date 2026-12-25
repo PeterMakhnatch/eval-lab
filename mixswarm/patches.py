@@ -13,17 +13,23 @@ START = "/opt/mixswarm-start"
 UPLOAD = "/opt/mixswarm-start.patch"
 PATCH_BYTES_MAX = 8 << 20
 GIT_TIMEOUT_SEC = 150
+EXACT = "* -text !eol -filter -ident !working-tree-encoding"
 PRIVATE_GIT = f"""set -e; umask 077; t={START}
 export HOME="$t" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_INDEX_FILE="$t/index"
 keep() {{ git --git-dir="$t/git" --work-tree="$c" "$@"; }}
 """
-KEEP_START = """mkdir "$t"; cd "$c"
+KEEP_START = (
+    f"""real=$(readlink -f "$c"); home=$(readlink -f "$(dirname "$t")")/$(basename "$t")
+case "$home/" in "$real"/*) echo "$home is inside the checkout $real"; exit 3;; esac
+mkdir "$t"; cd "$c"
 git init -q --bare "$t/git"; git --git-dir="$t/git" config core.bare false
-own() { git --git-dir="$c/.git" "$@"; }
+mkdir -p "$t/git/info"; echo "{EXACT}" > "$t/git/info/attributes"
+"""
+    + """own() { git --git-dir="$c/.git" "$@"; }
 if head=$(own rev-parse -q --verify "HEAD^{tree}" 2>/dev/null); then
   readlink -f "$(own rev-parse --git-path objects)" > "$t/git/objects/info/alternates"
   exclude=$(own rev-parse --git-path info/exclude)
-  if [ -f "$exclude" ]; then mkdir -p "$t/git/info"; cp "$exclude" "$t/git/info/exclude"; fi
+  if [ -f "$exclude" ]; then cp "$exclude" "$t/git/info/exclude"; fi
   keep read-tree "$head"
 fi
 keep add -A .
@@ -34,12 +40,20 @@ keep repack -a -d -q
 rm -f "$t/git/objects/info/alternates"
 keep diff --cached --quiet "$(cat "$t/tree")"
 """
+)
 SAVE_PATCH = """cd "$c"; export GIT_INDEX_FILE="$t/$n.index"; cp "$t/index" "$GIT_INDEX_FILE"
 code=0; keep add -A --ignore-errors . 2>/dev/null || code=$?
 keep diff --cached --binary --no-ext-diff --no-textconv --no-color "$(cat "$t/tree")" \\
   | head -c "$most" > "$t/$n.patch"
 made=${PIPESTATUS[0]}
 printf "\\n%s %s %s" "$code" "$made" "$(wc -c < "$t/$n.patch")"
+"""
+APPLY_PATCH = f"""t=$(mktemp -d) || exit 1
+export HOME="$t" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+git init -q --bare "$t/git" && git --git-dir="$t/git" config core.bare false \\
+  && mkdir -p "$t/git/info" && echo "{EXACT}" > "$t/git/info/attributes" \\
+  && git --git-dir="$t/git" --work-tree=. apply --whitespace=nowarn {UPLOAD}
+code=$?; rm -rf "$t"; exit "$code"
 """
 
 
@@ -90,12 +104,7 @@ def clean_command(name: str) -> str:
 
 
 def apply_command(checkout: str) -> str:
-    folder = Path(whole(checkout))
-    parent = shlex.quote(str(folder.parent))
-    return limited(
-        f"cd {shlex.quote(checkout)} && GIT_CEILING_DIRECTORIES={parent}"
-        f" git -c safe.directory='*' apply --whitespace=nowarn {UPLOAD} 2>&1"
-    )
+    return limited(f"cd {shlex.quote(whole(checkout))} && {{ {APPLY_PATCH}}} 2>&1")
 
 
 async def keep_start(environment: BaseEnvironment, checkout: str) -> None:
@@ -125,7 +134,7 @@ async def apply(environment: BaseEnvironment, checkout: str, patch: StartPatch) 
         with tempfile.TemporaryDirectory(prefix="mixswarm-") as folder:
             source = Path(folder) / "start.patch"
             source.write_bytes(patch.data)
-            await environment.upload_file(source, UPLOAD)
+            await box.bounded(environment.upload_file(source, UPLOAD), "upload")
         readable = f"chmod 644 {UPLOAD}"
         await box.ask(environment, readable, box.QUEUE_TIMEOUT_SEC, user="root")
         await box.ask(environment, apply_command(checkout), GIT_TIMEOUT_SEC)

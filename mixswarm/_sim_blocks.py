@@ -6,6 +6,7 @@ from typing import Any
 
 from midgame.play import REMINDER, SYSTEM
 from midgame.shell import render, unwrap
+from mixswarm._sim_tags import Marks
 
 NOTE = (
     "\nNote: your reply had {} command blocks. Only the first one ran; the others were dropped."
@@ -45,18 +46,25 @@ class Sent:
         self.rng = random.Random(f"extra/{seed}")
         self.call = self.count = self.ran = self.used = 0
         self.plan: list[str] = []
+        self.marks = Marks(world, seed)
+        self.cuts: list[int] = []
+        self.cut: list[int] = []
         self.results: list[str] = []
         self.dropped: list[int] = []
         self.rows: list[tuple[int, str]] = []
         self.story: list[tuple[int, str, str]] = []
 
     def say(self, call: int, said: str, more: Callable[[random.Random], str]) -> str:
-        world, commands = self.world, [said.partition("```bash\n")[2].partition("\n```")[0]]
+        world, first = self.world, said.partition("```bash\n")[2].partition("\n```")[0]
+        rows = [self.marks.mark(first)]
+        said = said.replace(f"```bash\n{first}\n```", f"```bash\n{rows[0][0]}\n```")
         if self.rng.random() < world.extra_rate:
             world.inject("chat_sends_many_blocks")
             for part in range(2, self.rng.randint(2, BLOCKS_MOST) + 1):
-                commands.append(f"echo block {part}" if world.blocks == 1 else more(self.rng))
-                said += f"\n\nDraining.\n\n```bash\n{commands[-1]}\n```"
+                plain = f"echo block {part}" if world.blocks == 1 else more(self.rng)
+                rows.append(self.marks.mark(plain))
+                said += f"\n\nDraining.\n\n```bash\n{rows[-1][0]}\n```"
+        commands, self.cuts = [row[1] for row in rows], [row[2] for row in rows]
         room = min(world.blocks, world.steps_max - self.used)
         if room < min(world.blocks, len(commands)):
             world.inject("cap_inside_a_reply")
@@ -77,6 +85,7 @@ class Sent:
         good = self.ran < len(self.plan) and command == self.plan[self.ran]
         self.ran += 1
         self.rows.append((self.call, command))
+        self.cut += self.cuts[self.ran - 1 : self.ran]
         detail = (command, self.ran, self.plan)
         self.world.require(self.seat, "the_first_blocks_run_in_order", good, detail)
 

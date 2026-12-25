@@ -21,6 +21,7 @@ from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
 from mixswarm import box, chat, harbor_agent, units
 from mixswarm._sim_blocks import check_blocks, check_system
+from mixswarm._sim_chat import FakeChat
 from mixswarm._sim_complete import check_completes
 from mixswarm._sim_empty import check_empties
 from mixswarm._sim_fakes import (
@@ -31,12 +32,13 @@ from mixswarm._sim_fakes import (
     PATCH_FAULTS,
     QUEUE_FAULTS,
     SHELL_FAULTS,
-    FakeChat,
+    TRANSFER_FAULTS,
     FakeEnvironment,
     World,
     fake_units,
 )
 from mixswarm._sim_stall import FakeInner, check_stalls
+from mixswarm._sim_tags import TEAM_ALONE, check_tags, check_team
 from mixswarm.harbor_agent import SwarmAgent
 from mixswarm.messages import TEAM_FILE
 
@@ -128,6 +130,7 @@ def drive(world: World, agent: Any, seeds: list[int], limit: float | None) -> Ex
 
     async def trial() -> None:
         await agent.setup(environment)
+        world.began, world.wall = loop.time(), START
         async with asyncio.timeout(limit):
             await agent.run(TASK, environment, context)
 
@@ -218,16 +221,46 @@ def nudge_world(result: Result) -> None:
     name = rng.choice(sorted(world.git.saved))
     again = {"start_patch": world.git.saved[name], "snapshots": rng.random() < 0.7}
     after = play_swarm(result, rng, "hidden", 1, again)
-    if not after.injected["start_patch_fails"]:
+    if not (after.injected["start_patch_fails"] or after.injected["upload_stalls"]):
         good = after.first_state in (None, world.git.states[name])
         result.require("setup", "a_patch_gives_the_same_files", good, after.first_state)
+
+
+def tag_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-tags/{result.seed}")
+    choices = {
+        "strip_tags": rng.random() < 0.75,
+        "tag_rate": rng.choice((0.0, 0.3, 0.8)),
+        "teammates": rng.choice(("", "told", "told")),
+        "queue_rate": 0.3,
+        "blocks": rng.choice((1, 1, 3, 5)),
+        "extra_rate": rng.choice((0.0, 0.5)),
+        "empty_rate": rng.choice((0.0, 0.1)),
+        "stall_rate": rng.choice((0.0, 0.1)),
+        "again_rate": 0.3,
+        "cuts": rng.choice(((), (), (1,), (2, 3, 3))),
+    }
+    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), choices)
+
+
+def options_of(world: World, budget: str, slow: bool) -> dict[str, str]:
+    options = {"seats": ",".join(world.models), "steps_max": str(world.steps_max)}
+    options |= {"budget": budget, "relay": str(world.relay)}
+    options |= {"reply_seconds": str(world.reply_seconds)} if slow else {}
+    options |= {"extra_blocks": "told"} if world.extra_told else {}
+    options |= {"blocks": str(world.blocks)} if world.blocks > 1 else {}
+    options |= {"nudge": str(world.nudge)} if world.nudge else {}
+    options |= {"snapshots": "on"} if world.snapshots else {}
+    options |= {"strip_tags": "on"} if world.strip_tags else {}
+    options |= {"teammates": world.teammates} if world.teammates else {}
+    return options
 
 
 def play_swarm(
     result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
 ) -> World:
     seats, steps_max = rng.choice((1, 2, 2, 3, 3, 3, 4, 8)), rng.randint(3, 20)
-    queue = seats > 1 and rng.random() < 0.8
+    queue = seats > 1 and rng.random() < (stalls or {}).get("queue_rate", 0.8)
     if stalls:
         steps_max += rng.choice((0, 0, 20))
     models = [rng.choice(MODELS) for _ in range(seats)]
@@ -245,24 +278,21 @@ def play_swarm(
         if world.due("box", "record_is_a_folder"):
             world.inject("record_is_a_folder")
             (logs / harbor_agent.RECORD_FILE).mkdir()
-        options = {"seats": ",".join(models), "steps_max": str(steps_max)}
-        options |= {"budget": budget, "relay": str(relay)}
-        options |= {"reply_seconds": str(world.reply_seconds)} if stalls else {}
-        options |= {"extra_blocks": "told"} if world.extra_told else {}
-        options |= {"blocks": str(world.blocks)} if world.blocks > 1 else {}
-        options |= {"nudge": str(world.nudge)} if world.nudge else {}
-        options |= {"snapshots": "on"} if world.snapshots else {}
+        options = options_of(world, budget, bool(stalls))
         if world.start_patch:
             (world.root / "given.patch").write_bytes(world.start_patch)
             options["start_patch"] = str(world.root / "given.patch")
         if world.snapshots and "box" not in plan and rng.random() < 0.4:
             plan["box"] = rng.choice(PATCH_FAULTS)
+        chance = random.Random(f"transfer/{world.start_patch!r}/{result.seed}")
+        if (world.snapshots or world.start_patch) and chance.random() < 0.1:
+            plan["box"] = chance.choice(TRANSFER_FAULTS)
         planned = {chat.CUT_NAME: world.cuts, chat.EMPTY_NAME: world.blanks}
         values = {name: ",".join(map(str, calls)) for name, calls in planned.items()}
         with patched((os, "environ", values)):
             agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
         error = drive(world, agent, seeds, limit)
-        if world.injected["start_patch_fails"]:
+        if world.injected["start_patch_fails"] or world.injected["upload_stalls"]:
             good = isinstance(error, box.BoxError) and not world.chats
             world.require("setup", "a_bad_start_patch_means_no_ask", good, error)
             result.scenarios += 1
@@ -277,6 +307,8 @@ def play_swarm(
         check_empties(world, logs, record)
         check_blocks(world, logs, record)
         check_completes(world, logs, record)
+        check_tags(world, logs, record)
+        check_team(world, record)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -313,7 +345,8 @@ def check_record(
         steps, tokens = row["steps"], row["tokens"]
         kept = len(steps) in (ran, ran + (row["ending"] in ("cancelled", "failed")))
         world.require(name, "a_row_for_each_command", kept, (len(steps), ran))
-        whole = all(set(step) == STEP_KEYS and step["at"] and step["command"] for step in steps)
+        keys = STEP_KEYS | ({"tags_removed"} if world.strip_tags else set())
+        whole = all(set(step) == keys and step["at"] and step["command"] for step in steps)
         ends = [step["output_chars"] is not None for step in steps]
         world.require(name, "each_row_is_complete", whole and all(ends[:-1]), steps[-1:])
         good = row["calls"] == chat.replies and row["asks"] == len(chat.asked)
@@ -354,6 +387,8 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
 def check_seats(world: World, record: dict) -> None:
     queue, others = record["options"]["queue"], len(world.slots) - 1
     team = TEAM_FILE.read_text().rstrip("\n").format(others=others, units="units") if queue else ""
+    if world.teammates == "told" and others and not queue:
+        team = TEAM_ALONE.format(others=others)
     for name, talk in world.chats.items():
         if not talk.asked:
             continue

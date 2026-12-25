@@ -17,8 +17,9 @@ from midgame.shell import SWEEP, wrap
 from mixswarm import box, chat, units
 from mixswarm._sim_empty import reply_world
 from mixswarm._sim_fakes import FAULTS
-from mixswarm._sim_plants import PLANTS
+from mixswarm._sim_plants import PLANTS as FIRST_PLANTS
 from mixswarm._sim_stall import process_world
+from mixswarm._sim_tag_plants import TAG_PLANTS
 from mixswarm._sim_world import (
     COVERS,
     STALL_COVERS,
@@ -30,6 +31,7 @@ from mixswarm._sim_world import (
     relay_world,
     stall_world,
     swarm_world,
+    tag_world,
 )
 from mixswarm.harbor_agent import SwarmAgent
 
@@ -48,9 +50,11 @@ WORLDS = (
     extra_world,
     block_world,
     nudge_world,
+    tag_world,
 )
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
+PLANTS = FIRST_PLANTS | TAG_PLANTS
 ALL_COVERS = (*COVERS.values(), *STALL_COVERS.values())
 COVER = "both_options_run_together"
 
@@ -117,6 +121,11 @@ def option_cases(result: Result) -> None:
     bad("nudge above 0 needs on", seats="a", nudge="1")
     bad("snapshots needs on or off", seats="a", snapshots="maybe")
     bad("start_patch needs a file", seats="a", start_patch="/nonexistent/one.patch")
+    bad("strip_tags needs on or off", seats="a", strip_tags="maybe")
+    bad("teammates needs told or hidden", seats="a,b", teammates="maybe")
+    bad("teammates needs told or hidden", seats="a,b", queue="off", teammates="maybe")
+    bad("needs told when the queue is on", seats="a,b", queue="on", teammates="hidden")
+    bad("needs told when the queue is on", seats="a,b", teammates="hidden")
     bad("blocks needs", seats="a", blocks="0")
     bad("blocks needs", seats="a", blocks="9")
     bad("reply_seconds needs", seats="a", reply_seconds="9")

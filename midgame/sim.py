@@ -22,6 +22,7 @@ from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_limits import limit_cases
 from midgame._sim_pilot import PILOT_FAULTS, pilot_world
 from midgame._sim_pilot_cases import pilot_cases
+from midgame._sim_pilot_pool import POOL_FAULTS, pool_cases, pool_world
 from midgame._sim_quota import quota_cases, quota_world
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
@@ -85,6 +86,7 @@ WORLDS = (
     stops_world,
     spread_world,
     pilot_world,
+    pool_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
 SLOW_SEEDS = 3
@@ -221,6 +223,7 @@ def run_case() -> Result:
         stops_cases,
         spread_cases,
         pilot_cases,
+        pool_cases,
     ):
         try:
             case(result)
@@ -261,7 +264,8 @@ def check() -> int:
         faults.update(result.faults)
         results.append(result)
     missing = sorted(
-        {*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS, *SPREAD_FAULTS, *PILOT_FAULTS} - set(+faults)
+        {*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS, *SPREAD_FAULTS, *PILOT_FAULTS, *POOL_FAULTS}
+        - set(+faults)
     )
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_pilot(None))

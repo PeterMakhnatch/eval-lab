@@ -719,6 +719,16 @@
    "seed": 2,
    "invariant": "the_command_refuses",
    "found_with": "planted bug: a block starts before the lost runs of the block before it ran again"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_task_has_at_most_4_pool_runs",
+   "found_with": "planted bug: a task gets 5 pool runs"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_wrong_pool_is_refused",
+   "found_with": "planted bug: the steps of the pool plan are not compared with its seed"
   }
  ],
  "statistics": {

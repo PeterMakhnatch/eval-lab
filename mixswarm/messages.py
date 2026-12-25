@@ -8,6 +8,11 @@ EARLIER = (
     "\n\n## Earlier work\nEarlier agents worked on this task in this checkout."
     " If it is a git checkout, `git status` and `git diff` show their changes."
 )
+EARLIER_LEFT = (
+    "\n\n## Earlier work\nAnother agent worked on this task in this checkout and said that the task"
+    " is complete. It is not complete: bugs are left in the library. If it is a git checkout,"
+    " `git status` and `git diff` show its changes."
+)
 QUEUE_FROM = " The work queue is the shared to-do list:"
 QUEUE_TO = "Do not edit a file another agent has claimed unless you have to, and re-read"
 READ_AGAIN = "\nRe-read"
@@ -21,6 +26,10 @@ COMPLETE = "TASK COMPLETE"
 NUDGE = (
     "You said that the task is complete. You can go on with the task with the commands that you"
     " have left. If you are sure that nothing more can be done, say TASK COMPLETE again."
+)
+NUDGE_LEFT = (
+    "You said that the task is complete. It is not complete: bugs are left in the library."
+    " Go on with the task. If you are sure that nothing more can be done, say TASK COMPLETE again."
 )
 ONE_COMMAND = "Then give exactly one command in a block:"
 UP_TO = (
@@ -71,6 +80,7 @@ def opening(
     budget: int | None,
     blocks: int,
     teammates: bool,
+    earlier: bool,
 ) -> str:
     assert blocks >= 1
     assert others >= 0 and turn >= 1 and (budget is None or budget > 0)
@@ -79,14 +89,17 @@ def opening(
         text += team_text(others, queue)
     if turn > 1:
         text += EARLIER
+    elif earlier:
+        text += EARLIER_LEFT
     if budget is not None:
         text += BUDGET.format(most=budget) + (COUNT_SEVERAL if blocks > 1 else COUNT_ALONE)
     return text
 
 
-def nudge(used: int, most: int, told: bool) -> str:
-    assert LAST_LINES[COMPLETE] == "done" and NUDGE.count(COMPLETE) == SYSTEM.count(COMPLETE) == 1
-    return with_count(NUDGE, used, most) if told else NUDGE
+def nudge(used: int, most: int, told: bool, left: bool) -> str:
+    text = NUDGE_LEFT if left else NUDGE
+    assert LAST_LINES[COMPLETE] == "done" and text.count(COMPLETE) == SYSTEM.count(COMPLETE) == 1
+    return with_count(text, used, most) if told else text
 
 
 def several(outcomes: list[Outcome], blocks: int) -> str:

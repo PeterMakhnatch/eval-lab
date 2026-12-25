@@ -394,6 +394,71 @@
    "seed": 20,
    "invariant": "a_stalled_transfer_is_cut",
    "found_with": "a transfer has no time limit"
+  },
+  {
+   "seed": 3,
+   "invariant": "a_told_nudge_comes_from_its_number_on",
+   "found_with": "the told nudge comes 1 nudge early"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_told_nudge_comes_from_its_number_on",
+   "found_with": "only 1 nudge is a told one"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_told_nudge_comes_from_its_number_on",
+   "found_with": "the nudge is a told one without the option"
+  },
+  {
+   "seed": 1,
+   "invariant": "only_a_complete_gets_a_told_nudge",
+   "found_with": "a reply without a command gets the told text"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_nudge_names_its_text",
+   "found_with": "a told nudge is recorded as neutral"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_nudge_names_its_text",
+   "found_with": "the nudge text is recorded without the option"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_earlier_section_is_there_once",
+   "found_with": "only the first slot is told of the earlier work"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_earlier_section_is_there_once",
+   "found_with": "a later chat has 2 sections on earlier work"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_new_text_without_the_options",
+   "found_with": "the earlier work is told without the option"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_first_message_has_the_budget",
+   "found_with": "the earlier work comes after the budget"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_complete_is_recorded",
+   "found_with": "no patch is made when tags are cut"
+  },
+  {
+   "seed": 35,
+   "invariant": "a_team_is_told_its_size",
+   "found_with": "a late chat is not told of its teammates"
+  },
+  {
+   "seed": 6,
+   "invariant": "a_patch_gives_the_same_files",
+   "found_with": "a binary file is not in the patch"
   }
  ]
 }

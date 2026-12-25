@@ -63,6 +63,8 @@ class SwarmAgent(BaseAgent):
         start_patch: str = "",
         strip_tags: str = "off",
         teammates: str = "",
+        nudge_told: int | str = 0,
+        earlier: str = "hidden",
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -82,6 +84,8 @@ class SwarmAgent(BaseAgent):
             raise ValueError("snapshots needs on or off, and nudge above 0 needs on")
         self.strip_tags = options.switch("strip_tags", strip_tags)
         self.start_patch = patches.read_start_patch(start_patch)
+        self.nudge_told = options.nudge_told_choice(nudge_told, self.nudge)
+        self.earlier = options.earlier_choice(earlier, self.start_patch is not None)
         self.system = messages.system_text(self.blocks)
         self.reminder = messages.reminder(self.blocks)
         self.relay = options.number("relay", relay)
@@ -163,6 +167,10 @@ class SwarmAgent(BaseAgent):
     def may_nudge(self, seat: Seat) -> bool:
         return seat.nudges() < self.nudge and self.used(seat) < self.steps_max
 
+    def tells_left(self, number: int) -> bool:
+        assert number >= 1
+        return 0 < self.nudge_told <= number
+
     def keep_reply(self, seat: Seat, reply: Reply) -> None:
         fresh, cached, spent = (getattr(reply, name) for name in TOKENS)
         call = Call(reply.message, fresh, cached, spent, asdict(reply.signs))
@@ -187,8 +195,11 @@ class SwarmAgent(BaseAgent):
             return False
         self.keep_reply(seat, reply)
         self.guard(seat)
+        left = self.tells_left(seat.nudges() + 1)
         row["nudged"] = True
-        text = messages.nudge(self.used(seat), self.steps_max, self.tell_budget)
+        if self.nudge_told:
+            row["nudge_text"] = "told" if left else "neutral"
+        text = messages.nudge(self.used(seat), self.steps_max, self.tell_budget, left)
         seat.record.history.append(text)
         return True
 
@@ -294,7 +305,9 @@ class SwarmAgent(BaseAgent):
         budget = self.steps_max if self.tell_budget else None
         others = len(self.models) - 1
         tell = self.teammates == "told"
-        text = messages.opening(instruction, others, self.queue, turn, budget, self.blocks, tell)
+        text = messages.opening(
+            instruction, others, self.queue, turn, budget, self.blocks, tell, self.earlier
+        )
         model, session = self.models[slot], str(uuid.uuid4())
         chat = self.make_chat(slot, model.split("/")[-1], session)
         name = f"a{slot}" if turn == 1 else f"a{slot}r{turn}"
@@ -397,6 +410,8 @@ class SwarmAgent(BaseAgent):
                 **({"start_patch": self.start_patch.as_dict()} if self.start_patch else {}),
                 **({"strip_tags": True} if self.strip_tags else {}),
                 **({"teammates": "told"} if self.teammates == "told" and not self.queue else {}),
+                **({"nudge_told": self.nudge_told} if self.nudge_told else {}),
+                **({"earlier": "told"} if self.earlier else {}),
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
                 **({"test_empty_calls": self.empties} if self.empties else {}),
             },

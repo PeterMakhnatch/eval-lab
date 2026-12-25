@@ -48,7 +48,7 @@ def counted_seat(self: SwarmAgent, instruction: str, slot: int, turn: int) -> Se
 
 
 def other_opening(change: Callable[[dict], dict]) -> Callable[..., str]:
-    names = ("instruction", "others", "queue", "turn", "budget", "blocks", "teammates")
+    names = ("instruction", "others", "queue", "turn", "budget", "blocks", "teammates", "earlier")
 
     def opening(*values: Any) -> str:
         given = dict(zip(names, values, strict=True))

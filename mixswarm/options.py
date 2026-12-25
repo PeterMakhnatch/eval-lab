@@ -9,11 +9,13 @@ WORDS = {
     "extra_blocks": {"told": True, "silent": False},
     "snapshots": SWITCH,
     "strip_tags": SWITCH,
+    "earlier": {"told": True, "hidden": False},
 }
 SPANS = {
     "steps_max": (1, STEPS_MAX),
     "blocks": (1, 8),
     "nudge": (0, 5),
+    "nudge_told": (0, 5),
     "relay": (1, 8),
     "reply_seconds": (REPLY_SECONDS_MIN, REPLY_SECONDS_MAX),
 }
@@ -39,6 +41,20 @@ def queue_choice(value: str | bool, seats: int) -> bool:
     if choice not in QUEUE:
         raise ValueError("queue needs on or off")
     return QUEUE[choice]
+
+
+def nudge_told_choice(value: int | str, nudge: int) -> int:
+    first = number("nudge_told", value)
+    if first > nudge:
+        raise ValueError("nudge_told needs a nudge option that is not below it")
+    return first
+
+
+def earlier_choice(value: str, start_patch: bool) -> bool:
+    found = switch("earlier", value)
+    if found and not start_patch:
+        raise ValueError("earlier=told needs start_patch")
+    return found
 
 
 def teammates_choice(value: str, queue: bool) -> str:

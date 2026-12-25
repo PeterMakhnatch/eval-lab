@@ -104,6 +104,8 @@ class World:
     strip_tags: bool = False
     tag_rate: float = 0.0
     teammates: str = ""
+    nudge_told: int = 0
+    earlier: bool = False
     queue_rate: float = 0.8
     began: float = 0.0
     wall: float = 0.0
@@ -309,7 +311,10 @@ class FakeEnvironment:
             (self.world.checkout / words[1]).write_text(seat)
             if self.world.snapshots:
                 (self.world.checkout / "run.py").unlink(missing_ok=True)
-                (self.world.checkout / words[1]).write_text(f"{seat} {len(self.world.texts[seat])}")
+                (self.world.checkout / words[1]).write_text(
+                    f"{seat} {len(self.world.texts[seat])}"
+                    + "\0" * (len(self.world.texts[seat]) % 2)
+                )
         if words[0] == "sleep":
             try:
                 await asyncio.wait_for(stop.wait(), min(limit, int(words[1])))

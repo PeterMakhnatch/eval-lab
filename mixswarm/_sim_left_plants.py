@@ -1,0 +1,107 @@
+from typing import Any
+
+from midgame.chat import Reply
+from mixswarm import messages, patches
+from mixswarm._sim_plants import MAKE_SEAT
+from mixswarm._sim_tag_plants import GOES_ON, OPENING, other_opening
+from mixswarm.harbor_agent import SwarmAgent
+from mixswarm.seat import Seat
+
+
+def named_again(change: Any) -> Any:
+    async def goes_on(self: SwarmAgent, seat: Seat, environment: Any, reply: Reply) -> bool:
+        answer = await GOES_ON(self, seat, environment, reply)
+        if answer and seat.completes:
+            change(self, seat.completes[-1])
+        return answer
+
+    return goes_on
+
+
+def always_neutral(self: SwarmAgent, row: dict) -> None:
+    row |= {"nudge_text": "neutral"} if self.nudge_told else {}
+
+
+def named_without_the_option(self: SwarmAgent, row: dict) -> None:
+    row |= {} if self.nudge_told else {"nudge_text": "neutral"}
+
+
+async def no_patches_with_tags(
+    self: SwarmAgent, seat: Seat, environment: Any, reply: Reply
+) -> bool:
+    return not self.strip_tags and await GOES_ON(self, seat, environment, reply)
+
+
+def first_slot_only(self: SwarmAgent, instruction: str, slot: int, turn: int) -> Seat:
+    before, self.earlier = self.earlier, self.earlier and slot == 0
+    try:
+        return MAKE_SEAT(self, instruction, slot, turn)
+    finally:
+        self.earlier = before
+
+
+def section_at_the_end(*values: Any) -> str:
+    text = OPENING(*values)
+    if messages.EARLIER_LEFT not in text:
+        return text
+    return text.replace(messages.EARLIER_LEFT, "") + messages.EARLIER_LEFT
+
+
+LEFT_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
+    "the told nudge comes 1 nudge early": (
+        (SwarmAgent, "tells_left", lambda self, number: 0 < self.nudge_told <= number + 1),
+        "a_told_nudge_comes_from_its_number_on",
+    ),
+    "only 1 nudge is a told one": (
+        (SwarmAgent, "tells_left", lambda self, number: number == self.nudge_told),
+        "a_told_nudge_comes_from_its_number_on",
+    ),
+    "the nudge is a told one without the option": (
+        (SwarmAgent, "tells_left", lambda self, number: number >= self.nudge_told),
+        "a_told_nudge_comes_from_its_number_on",
+    ),
+    "a reply without a command gets the told text": (
+        (messages, "reminder", lambda blocks: messages.NUDGE_LEFT),
+        "only_a_complete_gets_a_told_nudge",
+    ),
+    "a told nudge is recorded as neutral": (
+        (SwarmAgent, "goes_on", named_again(always_neutral)),
+        "each_nudge_names_its_text",
+    ),
+    "the nudge text is recorded without the option": (
+        (SwarmAgent, "goes_on", named_again(named_without_the_option)),
+        "each_nudge_names_its_text",
+    ),
+    "only the first slot is told of the earlier work": (
+        (SwarmAgent, "make_seat", first_slot_only),
+        "the_earlier_section_is_there_once",
+    ),
+    "a later chat has 2 sections on earlier work": (
+        (messages, "EARLIER", messages.EARLIER + messages.EARLIER_LEFT),
+        "the_earlier_section_is_there_once",
+    ),
+    "the earlier work is told without the option": (
+        (messages, "opening", other_opening(lambda given: {"earlier": True})),
+        "no_new_text_without_the_options",
+    ),
+    "the earlier work comes after the budget": (
+        (messages, "opening", section_at_the_end),
+        "the_first_message_has_the_budget",
+    ),
+    "no patch is made when tags are cut": (
+        (SwarmAgent, "goes_on", no_patches_with_tags),
+        "each_complete_is_recorded",
+    ),
+    "a late chat is not told of its teammates": (
+        (
+            messages,
+            "opening",
+            other_opening(lambda given: {"teammates": given["teammates"] and given["turn"] <= 3}),
+        ),
+        "a_team_is_told_its_size",
+    ),
+    "a binary file is not in the patch": (
+        (patches, "SAVE_PATCH", patches.SAVE_PATCH.replace(" --binary", "")),
+        "a_patch_gives_the_same_files",
+    ),
+}

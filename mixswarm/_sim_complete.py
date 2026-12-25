@@ -11,6 +11,11 @@ NUDGE = (
     "You said that the task is complete. You can go on with the task with the commands that you"
     " have left. If you are sure that nothing more can be done, say TASK COMPLETE again."
 )
+NUDGE_LEFT = (
+    "You said that the task is complete. It is not complete: bugs are left in the library. Go on"
+    " with the task. If you are sure that nothing more can be done, say TASK COMPLETE again."
+)
+LEFT = "bugs are left"
 CHECKOUT = "/app"
 TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
 
@@ -65,10 +70,10 @@ class FakeGit:
         if command == f"rm -f {patches.UPLOAD}":
             self.data.pop(patches.UPLOAD, None)
         if command in self.names:
-            return self.make(self.names[command], "add -A" in command)
+            return self.make(self.names[command], "add -A" in command, "--binary" in command)
         return ExecResult(stdout="", return_code=0)
 
-    def make(self, name: str, new_files: bool) -> ExecResult:
+    def make(self, name: str, new_files: bool, binary: bool) -> ExecResult:
         world = self.world
         assert self.start is not None
         self.tried.append(name)
@@ -78,6 +83,7 @@ class FakeGit:
         now, code, extra = files_of(world.checkout), 0, 0
         files = {path: text for path, text in now.items() if self.start.get(path) != text}
         files = files if new_files else {path: files[path] for path in files if path in self.start}
+        files = {path: text for path, text in files.items() if binary or "\0" not in text}
         change = {"files": files, "gone": sorted(self.start.keys() - now.keys())}
         data = json.dumps(change, sort_keys=True).encode()
         if world.due("box", "patch_is_partial"):
@@ -115,7 +121,13 @@ class Completes:
             world.result.faults["nudges"] += 1
         good = len(self.nudged) <= world.nudge and used < most
         world.require(self.seat, "a_chat_gets_at_most_its_nudges", good, (self.nudged, used))
-        wanted = NUDGE + (f"\n[command {used} of {most}]" if world.told else "")
+        number, first = self.nudged.index(call) + 1, world.nudge_told
+        left = bool(first) and number >= first
+        good = (LEFT in text) == left
+        world.require(self.seat, "a_told_nudge_comes_from_its_number_on", good, (number, first))
+        wanted = (NUDGE_LEFT if left else NUDGE) + (
+            f"\n[command {used} of {most}]" if world.told else ""
+        )
         world.require(self.seat, "the_nudge_has_its_text", text == wanted, text)
         tried = f"{self.seat}-{len(self.rows)}" in world.git.tried or world.lost
         world.require(self.seat, "the_patch_comes_before_the_nudge", tried, world.git.tried)
@@ -143,11 +155,25 @@ def check_row(world: Any, logs: Path, row: dict, place: int, found: dict, wanted
     world.require(name, "a_partial_patch_is_named", good, problems)
 
 
+def check_names(world: Any, name: str, rows: list[dict]) -> None:
+    said, first = [found.get("nudge_text") for found in rows], world.nudge_told
+    wanted = [
+        ("told" if place >= first else "neutral") if first and found["nudged"] else None
+        for place, found in enumerate(rows, 1)
+    ]
+    good = said == wanted and all(
+        ("nudge_text" in row) == bool(row.get("nudge_text")) for row in rows
+    )
+    world.require(name, "each_nudge_names_its_text", good, (said, wanted))
+
+
 def check_completes(world: Any, logs: Path, record: dict) -> None:
     options, patch = record["options"], world.start_patch
     good = options.get("nudge", 0) == world.nudge and options.get("snapshots", False) == (
         world.snapshots
     )
+    good = good and options.get("nudge_told") == (world.nudge_told or None)
+    good = good and options.get("earlier") == ("told" if world.earlier else None)
     good = good and ("start_patch" in options) == bool(patch)
     world.require("record", "the_nudge_options_are_recorded", good, options)
     world.require(
@@ -174,6 +200,7 @@ def check_completes(world: Any, logs: Path, record: dict) -> None:
         )
         world.require(name, "the_tokens_never_fall", good, totals)
         nudged = [found["call"] for found in rows if found["nudged"]]
+        check_names(world, name, rows)
         good = nudged == talk.nudged and len(nudged) <= world.nudge
         good = good or (row["ending"] == "cancelled" and nudged[: len(talk.nudged)] == talk.nudged)
         world.require(name, "each_nudge_is_recorded", good, (nudged, talk.nudged))

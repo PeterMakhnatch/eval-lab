@@ -38,7 +38,7 @@ from mixswarm._sim_fakes import (
     fake_units,
 )
 from mixswarm._sim_stall import FakeInner, check_stalls
-from mixswarm._sim_tags import TEAM_ALONE, check_tags, check_team
+from mixswarm._sim_tags import TEAM_ALONE, check_earlier, check_tags, check_team
 from mixswarm.harbor_agent import SwarmAgent
 from mixswarm.messages import TEAM_FILE
 
@@ -253,7 +253,40 @@ def options_of(world: World, budget: str, slow: bool) -> dict[str, str]:
     options |= {"snapshots": "on"} if world.snapshots else {}
     options |= {"strip_tags": "on"} if world.strip_tags else {}
     options |= {"teammates": world.teammates} if world.teammates else {}
+    options |= {"nudge_told": str(world.nudge_told)} if world.nudge_told else {}
+    options |= {"earlier": "told"} if world.earlier else {}
     return options
+
+
+def left_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-left/{result.seed}")
+
+    def choices() -> dict[str, Any]:
+        nudge = rng.choice((1, 2, 3, 5))
+        return {
+            "nudge": nudge,
+            "nudge_told": rng.randint(0, nudge),
+            "snapshots": True,
+            "strip_tags": rng.random() < 0.5,
+            "tag_rate": rng.choice((0.0, 0.4)),
+            "teammates": rng.choice(("", "told")),
+            "queue_rate": 0.4,
+            "blocks": rng.choice((1, 1, 3)),
+            "empty_rate": rng.choice((0.0, 0.1)),
+            "stall_rate": rng.choice((0.0, 0.0, 0.1)),
+            "again_rate": 0.3,
+            "cuts": rng.choice(((), (), (2, 3, 3))),
+        }
+
+    budget, relay = rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 5))
+    world = play_swarm(result, rng, budget, relay, choices())
+    if not world.git.saved:
+        return
+    patch = world.git.saved[rng.choice(sorted(world.git.saved))]
+    again = {**choices(), "start_patch": patch, "earlier": rng.random() < 0.75}
+    if rng.random() < 0.3:
+        again |= {"nudge": 0, "nudge_told": 0, "snapshots": False}
+    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 5)), again)
 
 
 def play_swarm(
@@ -309,6 +342,7 @@ def play_swarm(
         check_completes(world, logs, record)
         check_tags(world, logs, record)
         check_team(world, record)
+        check_earlier(world)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -394,7 +428,7 @@ def check_seats(world: World, record: dict) -> None:
             continue
         head, text = first_message(TASK) + team, talk.asked[0]
         parts = re.findall(r"^## (.+)$", text.removeprefix(head), re.MULTILINE)
-        wanted = ["Earlier work"] * ("r" in name) + ["Budget"] * world.told
+        wanted = ["Earlier work"] * ("r" in name or world.earlier) + ["Budget"] * world.told
         good = text.startswith(head) and (parts == wanted if wanted else text == head)
         world.require(name, "the_first_message_is_right", good, text[len(head) :])
         if world.told:

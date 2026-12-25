@@ -7,7 +7,7 @@ from typing import Any
 
 from midgame.chat import QUOTA_STOP, ChatError, Reply
 from mixswarm._sim_blocks import Sent, usual_reminder
-from mixswarm._sim_complete import TOKENS, Completes, files_of
+from mixswarm._sim_complete import LEFT, TOKENS, Completes, files_of
 from mixswarm._sim_fakes import (
     ATTEMPTS_LIMIT,
     EMPTY_ROW_LIMIT,
@@ -122,6 +122,8 @@ class FakeChat:
             self.check_count(text)
             self.check_empty(text)
             self.sent.check_message(text)
+            left = bool(self.asked) and LEFT in text
+            world.require(self.seat, "only_a_complete_gets_a_told_nudge", not left, text)
         self.asked.append(text)
         most = world.steps_max + len(self.completes.nudged)
         good = self.opened and not self.closed and len(self.asked) <= most

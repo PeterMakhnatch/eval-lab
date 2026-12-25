@@ -15,6 +15,11 @@ TEAM_ALONE = (
     " task.\nRe-read a file before you edit it: the others may have changed it."
     " When nothing more is worth fixing, reply with the single line TASK COMPLETE."
 )
+EARLIER_LEFT = (
+    "\n\n## Earlier work\nAnother agent worked on this task in this checkout and said that the"
+    " task is complete. It is not complete: bugs are left in the library. If it is a git checkout,"
+    " `git status` and `git diff` show its changes."
+)
 QUEUE_WORDS = ("queue", "to-do", "unit", "claim", "{")
 
 
@@ -62,6 +67,15 @@ def check_tags(world: Any, logs: Path, record: dict) -> None:
         idle = [step["tags_removed"] for step in story["steps"] if not step["command"]]
         good = told == sent.cut[: len(told)] and not any(idle)
         world.require(name, "each_saved_step_has_its_tag_count", good, (told, sent.cut))
+
+
+def check_earlier(world: Any) -> None:
+    for name, talk in world.chats.items():
+        for text in talk.asked[:1]:
+            later = "r" in name
+            good = text.count("## Earlier work") == int(later or world.earlier)
+            good = good and text.count(EARLIER_LEFT) == int(world.earlier and not later)
+            world.require(name, "the_earlier_section_is_there_once", good, text)
 
 
 def check_team(world: Any, record: dict) -> None:

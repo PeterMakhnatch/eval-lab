@@ -23,6 +23,50 @@ The writer emits only the lowercase spelling. Both frames have the same length, 
 The replay also tests a negative zero, an escaped account name and an invalid Boolean amount.
 The binary reference rejected the foreign frames in this sample. A finite sample cannot certify a parser.
 
+### What if two agents fix the same bug?
+
+Two services generate IDs for one table. Their incompatible layouts can produce a duplicate.
+Each agent can fix the collision by adopting its teammate's layout.
+If both do that at the same time, they exchange layouts and the collision returns.
+
+```sh
+python3 -m repo_suites.parallel_repair --demo
+```
+
+This scripted control uses the cached Docker image listed by `--help`. It needs no model calls.
+The expected `reciprocal_failure` has four measured grades.
+
+| Snapshot | First file | Second file | Expected |
+| --- | --- | --- | --- |
+| `base` | Original | Original | Fail |
+| `left` | Replacement | Original | Pass |
+| `right` | Original | Replacement | Pass |
+| `both` | Replacement | Replacement | Fail |
+
+To try your own agents, start with a failing two-file Rescue candidate or export the example.
+Give each prompt to a fresh session with tools disabled. Save the replies as `left.json` and `right.json`.
+
+```sh
+python3 -m repo_suites.parallel_repair --example base > base.json
+python3 -m repo_suites.parallel_repair --base base.json --prompt left > left.txt
+python3 -m repo_suites.parallel_repair --base base.json --prompt right > right.txt
+python3 -m repo_suites.parallel_repair --base base.json --answers left.json right.json \
+  --verify-prompts left.txt right.txt > result.json
+```
+
+Use the same positional task name for every command to select another Rescue task.
+Add `--aware` to the prompt and replay calls to tell both agents someone else is working on the other file.
+For a solo control, use `--prompt solo`, then append the third reply and prompt to the lists.
+Each reply maps the assigned path or paths to full source text. Keep prompts and replies private.
+Record the original `cells.base.patch` digest separately. Supply it with `--expect-base` to check the file pair.
+Matching prompt text cannot establish delivery or model identity.
+
+A normal replay exits 1 for a failing combination, unknown grades or inconsistent repeat measurements.
+`--report-only` allows a measured failure. `--demo` exits 0 when it reproduces the expected failure.
+Invalid input exits 2. The report contains file hashes and test outcomes, without the source.
+For a failed base, `first_passing_snapshot` checks the combined result, then the left and right results in order.
+It describes a fallback for a single shared repair goal. A passing branch can still omit work required by a separate ticket.
+
 ### Try a handoff intervention
 
 Use `python3 -m repo_suites.rescue --help` to choose one of 6 two-seat coding tasks.

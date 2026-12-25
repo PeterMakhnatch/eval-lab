@@ -14,7 +14,7 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, ChatError, Reply
-from midgame.play import STEPS_MAX, SYSTEM, Record, play
+from midgame.play import BLOCK, STEPS_MAX, SYSTEM, Record, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap
 from mixswarm import box, messages
 from mixswarm.chat import (
@@ -32,6 +32,7 @@ EMPTY_ROW_MAX = 3
 RECORD_FILE, QUEUE_FILE = "swarm-record.json", "swarm-queue.jsonl"
 CHECKOUT_FILES = {"tar": "swarm-checkout.tar.gz", "listing": "swarm-checkout.txt"}
 BUDGETS = {"told": True, "hidden": False}
+EXTRAS = {"told": True, "silent": False}
 SWITCH = {"on": True, "off": False, "true": True, "false": False}
 SETUP_TIMEOUT_SEC = 60
 
@@ -63,10 +64,12 @@ class Seat:
     started_at: float = 0.0
     ended_at: float = 0.0
     empty_replies: list[int] = field(default_factory=list)
+    blocks: list[int] = field(default_factory=list)
     released: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
+        extra = [count - 1 for count in self.blocks if count > 1]
         names = ("input_tokens", "cached_tokens", "output_tokens")
         return {
             "seat": self.name,
@@ -81,6 +84,7 @@ class Seat:
             "tokens": {name: self.record.tokens(name) for name in names},
             "resumes": self.chat.resumes,
             "empty_replies": self.empty_replies,
+            "extra_blocks": {"replies": len(extra), "blocks": sum(extra)},
             "models_seen": self.chat.models_seen,
             "asked_at": self.asked_at,
             "started_at": self.started_at,
@@ -102,6 +106,7 @@ class SwarmAgent(BaseAgent):
         budget: str = "hidden",
         relay: int | str = 1,
         reply_seconds: int | str = REPLY_SECONDS_MAX,
+        extra_blocks: str = "silent",
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -118,6 +123,9 @@ class SwarmAgent(BaseAgent):
         if budget not in BUDGETS:
             raise ValueError("budget needs told or hidden")
         self.budget = budget
+        if extra_blocks not in EXTRAS:
+            raise ValueError("extra_blocks needs told or silent")
+        self.extra_blocks = extra_blocks
         self.relay = int(str(relay))
         if not 1 <= self.relay <= RELAY_MAX:
             raise ValueError(f"relay needs a number from 1 to {RELAY_MAX}")
@@ -170,7 +178,8 @@ class SwarmAgent(BaseAgent):
     async def ask(self, seat: Seat, text: str) -> Reply:
         self.guard(seat)
         seat.asked_at.append(self.now())
-        reply = await seat.chat.ask(self.counted(seat, text))
+        reply = await seat.chat.ask(self.completed(seat, text))
+        seat.blocks.append(len(BLOCK.findall(reply.text)))
         if not reply.text.strip():
             seat.empty_replies.append(len(seat.record.calls) + 1)
         return reply
@@ -182,12 +191,15 @@ class SwarmAgent(BaseAgent):
             raise ChatError(f"empty reply {EMPTY_ROW_MAX} times in a row")
         return ""
 
-    def counted(self, seat: Seat, text: str) -> str:
+    def completed(self, seat: Seat, text: str) -> str:
         record = seat.record
-        if not BUDGETS[self.budget] or not record.steps or not record.steps[-1].command:
+        if not record.steps or not record.steps[-1].command:
             return text
         assert text == record.history[-1] == record.steps[-1].observation
-        text = messages.with_count(text, len(record.calls), self.steps_max)
+        if EXTRAS[self.extra_blocks] and seat.blocks[-1] > 1:
+            text = messages.with_note(text, seat.blocks[-1])
+        if BUDGETS[self.budget]:
+            text = messages.with_count(text, len(record.calls), self.steps_max)
         record.history[-1] = text
         record.steps[-1] = replace(record.steps[-1], observation=text)
         return text
@@ -301,6 +313,7 @@ class SwarmAgent(BaseAgent):
                 "budget": self.budget,
                 "relay": self.relay,
                 "reply_seconds": self.reply_seconds,
+                "extra_blocks": self.extra_blocks,
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
                 **({"test_empty_calls": self.empties} if self.empties else {}),
             },

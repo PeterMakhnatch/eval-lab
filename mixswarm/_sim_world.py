@@ -20,7 +20,7 @@ from midgame.chat import ChatError
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
 from mixswarm import chat, harbor_agent, units
-from mixswarm._sim_empty import check_empties
+from mixswarm._sim_empty import check_empties, check_extras
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
     CHAT_FAULTS,
@@ -169,6 +169,17 @@ def empty_world(result: Result) -> None:
     play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), empties)
 
 
+def extra_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-extra/{result.seed}")
+    extras = {
+        "extra_rate": rng.choice((0.1, 0.5, 0.9)),
+        "extra_told": rng.random() < 0.6,
+        "empty_rate": rng.choice((0.0, 0.1)),
+        "stall_rate": rng.choice((0.0, 0.05)),
+    }
+    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), extras)
+
+
 def play_swarm(
     result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
 ) -> None:
@@ -194,6 +205,7 @@ def play_swarm(
         options = {"seats": ",".join(models), "steps_max": str(steps_max)}
         options |= {"budget": budget, "relay": str(relay)}
         options |= {"reply_seconds": str(world.reply_seconds)} if stalls else {}
+        options |= {"extra_blocks": "told"} if world.extra_told else {}
         planned = {chat.CUT_NAME: world.cuts, chat.EMPTY_NAME: world.blanks}
         values = {name: ",".join(map(str, calls)) for name, calls in planned.items()}
         with patched((os, "environ", values)):
@@ -207,6 +219,7 @@ def play_swarm(
         check_slots(world, record, models)
         check_stalls(world, logs, record)
         check_empties(world, logs, record)
+        check_extras(world, record)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)

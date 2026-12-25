@@ -1,9 +1,10 @@
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from midgame.chat import QUOTA_STOP, ChatError, ClaudeChat, Reply
-from midgame.play import REMINDER, play
+from midgame.play import BLOCK, REMINDER, play
 from midgame.shell import wrap
 from mixswarm import box, chat, harbor_agent, messages, units
 from mixswarm._sim_stall import FakeInner
@@ -11,6 +12,7 @@ from mixswarm.harbor_agent import QuotaStop, Seat, SwarmAgent
 
 ASK, RESUME, MAKE_SEAT = chat.SteadyChat.ask, chat.SteadyChat.resume, SwarmAgent.make_seat
 EARLY_TRY = chat.SteadyChat.early_try
+WITH_NOTE, EXECUTE, COMPLETED = messages.with_note, SwarmAgent.execute, SwarmAgent.completed
 EMPTY_REPLY, MAKE_CHAT, REPORT = chat.SwarmChat.empty_reply, SwarmAgent.make_chat, SwarmAgent.report
 
 
@@ -148,6 +150,27 @@ def first_turns_only(self: SwarmAgent, context: Any) -> None:
     context.metadata = context.metadata | {"failed_seats": named}
 
 
+def always_noted(self: SwarmAgent, seat: Seat, text: str) -> str:
+    before, self.extra_blocks = self.extra_blocks, "told"
+    try:
+        return COMPLETED(self, seat, text)
+    finally:
+        self.extra_blocks = before
+
+
+async def second_block_too(self: SwarmAgent, seat: Seat, environment: Any, command: str) -> Any:
+    outcome = await EXECUTE(self, seat, environment, command)
+    blocks = BLOCK.findall(seat.record.history[-1])
+    if len(blocks) > 1:
+        await EXECUTE(self, seat, environment, blocks[1].strip("\n"))
+    return outcome
+
+
+def note_after_count(text: str, used: int, most: int) -> str:
+    head, mark, note = text.partition("\nNote: your reply had")
+    return f"{head}\n[command {used} of {most}]{mark}{note}"
+
+
 PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the queue takes no lock": (
         (units, "lock", lambda handle: None),
@@ -188,7 +211,7 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
         "the_first_message_has_the_budget",
     ),
     "the count is there without the option": (
-        (SwarmAgent, "counted", always_counted),
+        (SwarmAgent, "completed", always_counted),
         "no_new_text_without_the_options",
     ),
     "a resume asks another text": (
@@ -276,5 +299,25 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "harbor does not get the failures of later chats": (
         (SwarmAgent, "report", first_turns_only),
         "harbor_gets_each_failed_chat",
+    ),
+    "the note has 1 block fewer": (
+        (messages, "with_note", lambda text, blocks: WITH_NOTE(text, max(2, blocks - 1))),
+        "the_note_is_there_for_extra_blocks_only",
+    ),
+    "the note is there in the silent mode": (
+        (SwarmAgent, "completed", always_noted),
+        "the_note_is_there_for_extra_blocks_only",
+    ),
+    "the note comes after the count": (
+        (messages, "with_count", note_after_count),
+        "the_note_is_there_for_extra_blocks_only",
+    ),
+    "the second block also runs": (
+        (SwarmAgent, "execute", second_block_too),
+        "only_the_first_block_runs",
+    ),
+    "extra blocks are not found": (
+        (harbor_agent, "BLOCK", re.compile("(?!)")),
+        "each_extra_block_is_recorded",
     ),
 }

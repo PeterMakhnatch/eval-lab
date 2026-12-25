@@ -12,6 +12,11 @@ BUDGET = (
     " Each command result ends with the count that you have used."
 )
 
+EXTRA = (
+    "Note: your reply had {blocks} command blocks. Only the first one ran; the others were dropped."
+    " Give exactly one command block in each reply."
+)
+
 
 def opening(instruction: str, others: int, queue: bool, turn: int, budget: int | None) -> str:
     assert others >= 0 and turn >= 1 and (budget is None or budget > 0)
@@ -24,6 +29,11 @@ def opening(instruction: str, others: int, queue: bool, turn: int, budget: int |
     if budget is not None:
         text += BUDGET.format(most=budget)
     return text
+
+
+def with_note(text: str, blocks: int) -> str:
+    assert blocks > 1
+    return text.removesuffix("\n") + "\n" + EXTRA.format(blocks=blocks)
 
 
 def with_count(text: str, used: int, most: int) -> str:

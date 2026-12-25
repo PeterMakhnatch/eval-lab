@@ -204,6 +204,31 @@
    "seed": 16598555761082043685,
    "invariant": "no_call_after_the_stop",
    "found_with": "hunt"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_note_is_there_for_extra_blocks_only",
+   "found_with": "the note has 1 block fewer"
+  },
+  {
+   "seed": 3,
+   "invariant": "the_note_is_there_for_extra_blocks_only",
+   "found_with": "the note is there in the silent mode"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_note_is_there_for_extra_blocks_only",
+   "found_with": "the note comes after the count"
+  },
+  {
+   "seed": 2,
+   "invariant": "only_the_first_block_runs",
+   "found_with": "the second block also runs"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_extra_block_is_recorded",
+   "found_with": "extra blocks are not found"
   }
  ]
 }

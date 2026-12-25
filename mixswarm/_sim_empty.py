@@ -24,6 +24,7 @@ STREAMS = {
     "refusal": NO_TEXT,
     "service": NO_TEXT,
     "no_message": NO_TEXT,
+    "status": NO_TEXT,
     "other_model": f"{OTHER_MODEL} answered, not {MODEL}",
     "failed": "model call failed: overloaded",
     "ended": "the model process ended before its reply",
@@ -53,6 +54,18 @@ def check_empties(world: World, logs: Path, record: dict) -> None:
         world.require(name, "3_empty_replies_fail_the_chat", good, (row["error"], wanted))
 
 
+def check_extras(world: World, record: dict) -> None:
+    told = record["options"]["extra_blocks"] == ("told" if world.extra_told else "silent")
+    world.require("record", "the_note_option_is_recorded", told, record["options"])
+    for row in record["seats"]:
+        sent = world.chats[row["seat"]].extras
+        wanted = {"replies": len(sent), "blocks": sum(sent) - len(sent)}
+        good = row["extra_blocks"] == wanted
+        world.require(
+            row["seat"], "each_extra_block_is_recorded", good, (row["extra_blocks"], sent)
+        )
+
+
 def events(kind: str) -> list[dict]:
     message: dict[str, Any] = {"model": MODEL, "id": "msg", "stop_reason": "end_turn"}
     message["content"] = [{"type": "text" if kind == "text" else "thinking"}]
@@ -67,6 +80,8 @@ def events(kind: str) -> list[dict]:
         message["model"] = OTHER_MODEL
     if kind == "failed":
         result |= {"is_error": True, "result": "overloaded"}
+    if kind == "status":
+        result["api_error_status"] = 529
     if kind == "ended":
         return [answer]
     return [result] if kind == "no_message" else [answer, result]
@@ -133,7 +148,9 @@ def reply_world(result: Result) -> None:
     same = text == chat.NO_TEXT
     result.require("reply", "the_error_text_is_the_one_of_midgame", same, text)
     plan = [rng.choice(("text", "empty")) for _ in range(rng.randint(0, 6))]
-    plan.append(rng.choice(list(STREAMS)))
+    plan.append(rng.choice([kind for kind in STREAMS if kind != "status"]))
+    if random.Random(f"mixswarm-status/{result.seed}").random() < 0.1:
+        plan[-1] = "status"
     session = str(uuid.UUID(int=rng.getrandbits(128), version=4))
     steady = chat.SteadyChat(MODEL, "Be good.", session=session, reply_seconds=300)
     try:

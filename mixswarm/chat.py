@@ -92,6 +92,8 @@ class SwarmChat(ClaudeChat):
         if str(error) != NO_TEXT or self.watch.cause is not None or not self.message:
             return None
         assert result is not None and not str(result.get("result") or "").strip()
+        if result.get("is_error") or result.get("api_error_status") is not None:
+            return None
         return Reply("", self.message, *spent_of(result.get("usage") or {}))
 
     def silent(self) -> bool:

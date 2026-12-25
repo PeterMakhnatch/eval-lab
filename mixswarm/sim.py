@@ -20,6 +20,12 @@ from mixswarm._sim_empty import reply_world
 from mixswarm._sim_fakes import FAULTS
 from mixswarm._sim_left import kind_world, left_world
 from mixswarm._sim_left_plants import LEFT_PLANTS
+from mixswarm._sim_nd_lane import lane_world
+from mixswarm._sim_nd_plants import LANE_PLANTS, RUN_PLANTS, TABLE_PLANTS
+from mixswarm._sim_nd_run import RUN_COVERS, run_world
+from mixswarm._sim_nd_service import LANE_FAULTS
+from mixswarm._sim_nd_stops import STOP_COVERS, stops_world
+from mixswarm._sim_nd_table import TABLE_COVERS, table_world
 from mixswarm._sim_plants import PLANTS as FIRST_PLANTS
 from mixswarm._sim_saved import SAVED_COVERS
 from mixswarm._sim_saved_plants import SAVED_PLANTS
@@ -45,7 +51,7 @@ REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = tuple(range(1, 201))
 SEED_MAX = 2**64 - 1
 REGRESSIONS_MAX = 256
-WORLDS = (
+PLUGIN_WORLDS = (
     swarm_world,
     relay_world,
     stall_world,
@@ -61,9 +67,18 @@ WORLDS = (
     kind_world,
     saved_world,
 )
+WORLDS = (*PLUGIN_WORLDS, lane_world, run_world, table_world, stops_world)
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
-PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS
+PLUGIN_PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS
+PLANTS = PLUGIN_PLANTS | LANE_PLANTS | RUN_PLANTS | TABLE_PLANTS
+PLANT_WORLDS = {
+    **dict.fromkeys(PLUGIN_PLANTS, PLUGIN_WORLDS),
+    **dict.fromkeys(LANE_PLANTS, (lane_world,)),
+    **dict.fromkeys(RUN_PLANTS, (run_world,)),
+    **dict.fromkeys(TABLE_PLANTS, (table_world, stops_world)),
+}
+ND_COVERS = (*LANE_FAULTS, *RUN_COVERS, *TABLE_COVERS, *STOP_COVERS)
 ALL_COVERS = (*COVERS.values(), *STALL_COVERS.values())
 COVER = "both_options_run_together"
 
@@ -86,10 +101,10 @@ def add_regression(row: dict) -> None:
     REGRESSIONS.write_text(json.dumps(saved, indent=1) + "\n", encoding="utf-8")
 
 
-def run_seed(seed: int) -> Result:
+def run_seed(seed: int, worlds: tuple[Any, ...] = WORLDS) -> Result:
     assert 0 <= seed <= SEED_MAX
     result = Result(seed)
-    for world in WORLDS:
+    for world in worlds:
         try:
             world(result)
         except Exception as error:
@@ -262,7 +277,7 @@ def run_cases() -> Result:
 def caught(name: str, seed: int) -> bool:
     change, invariant = PLANTS[name]
     with patched(change):
-        result = run_seed(seed)
+        result = run_seed(seed, PLANT_WORLDS[name])
     return any(violation.invariant == invariant for violation in result.violations)
 
 
@@ -277,7 +292,7 @@ def check_plants(saved: dict) -> Result:
             print(f"Planted fault caught: {name}. Seed {seeds}, invariant {invariant}.")
     for name in ALL_COVERS:
         rows = [row for row in saved["seeds"] if row["found_with"] == name]
-        good = bool(rows) and all(run_seed(row["seed"]).faults[name] for row in rows)
+        good = bool(rows) and all(run_seed(row["seed"], PLUGIN_WORLDS).faults[name] for row in rows)
         result.require("plants", COVER, good, name)
     return result
 
@@ -291,7 +306,9 @@ def plants() -> int:
         if seed is not None and name not in known:
             add_regression({"seed": seed, "invariant": invariant, "found_with": name})
     for name in ALL_COVERS:
-        seed = next((seed for seed in range(201, 999) if run_seed(seed).faults[name]), None)
+        seed = next(
+            (seed for seed in range(201, 999) if run_seed(seed, PLUGIN_WORLDS).faults[name]), None
+        )
         missed += seed is None
         print(f"{name}: seed {seed}")
         if seed is not None and name not in known:
@@ -317,7 +334,15 @@ def check() -> int:
         faults.update(result.faults)
         results.append(result)
     missing = sorted(
-        {*FAULTS, *ALL_COVERS, *NUDGE_COVERS.values(), *SAVED_COVERS, "contested claims", "nudges"}
+        {
+            *FAULTS,
+            *ALL_COVERS,
+            *ND_COVERS,
+            *NUDGE_COVERS.values(),
+            *SAVED_COVERS,
+            "contested claims",
+            "nudges",
+        }
         - set(+faults)
     )
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)

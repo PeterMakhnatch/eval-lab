@@ -604,6 +604,231 @@
    "seed": 39,
    "invariant": "a_bad_saved_reply_means_no_ask",
    "found_with": "a saved chat of each size is read"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_state_file_is_valid_at_each_moment",
+   "found_with": "a state file is written in place"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_counted_step_is_never_bought_again",
+   "found_with": "a lane does not read an ended run again"
+  },
+  {
+   "seed": 7,
+   "invariant": "a_step_has_a_bounded_number_of_tries",
+   "found_with": "the exit code of a run is not saved"
+  },
+  {
+   "seed": 3,
+   "invariant": "a_step_has_a_bounded_number_of_tries",
+   "found_with": "a lost step gets 1 try more"
+  },
+  {
+   "seed": 10,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run with a problem is counted"
+  },
+  {
+   "seed": 2,
+   "invariant": "no_try_after_the_stop",
+   "found_with": "the stop file is not looked at"
+  },
+  {
+   "seed": 4,
+   "invariant": "no_try_after_the_stop",
+   "found_with": "the quota limit is not looked at"
+  },
+  {
+   "seed": 4,
+   "invariant": "no_try_after_the_stop",
+   "found_with": "the quota of a run is not read"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_arm_starts_from_the_saved_patch",
+   "found_with": "swap starts from the second patch"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_step_has_its_treatment",
+   "found_with": "freshtold is not told"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_step_has_its_treatment",
+   "found_with": "swap keeps the model"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_step_has_its_treatment",
+   "found_with": "a repeat of fresh is told"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_arm_starts_from_the_saved_patch",
+   "found_with": "each chat of a chain starts from 1 patch"
+  },
+  {
+   "seed": 12,
+   "invariant": "a_unit_without_a_first_complete_has_no_arm",
+   "found_with": "a unit without a complete gets its arms"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_unit_without_a_first_complete_has_a_note",
+   "found_with": "a lost first patch has the other note"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_second_runner_beside_a_live_one",
+   "found_with": "a live runner is not seen"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_network_slot_goes_back",
+   "found_with": "a network slot is kept"
+  },
+  {
+   "seed": 4,
+   "invariant": "a_run_has_its_own_2_networks",
+   "found_with": "a network in use is taken"
+  },
+  {
+   "seed": 6,
+   "invariant": "a_live_slot_is_not_taken",
+   "found_with": "a slot of a live run is taken"
+  },
+  {
+   "seed": 6,
+   "invariant": "a_slot_has_its_own_subnets",
+   "found_with": "each slot has the subnets of slot 0"
+  },
+  {
+   "seed": 1,
+   "invariant": "harbor_gets_each_option",
+   "found_with": "harbor does not get nudge_told"
+  },
+  {
+   "seed": 6,
+   "invariant": "only_a_grade_run_has_the_grader",
+   "found_with": "a grade run asks a model"
+  },
+  {
+   "seed": 1,
+   "invariant": "usd_uses_the_list_prices",
+   "found_with": "Sonnet has another price"
+  },
+  {
+   "seed": 1,
+   "invariant": "usd_uses_the_list_prices",
+   "found_with": "cached input has the full price"
+  },
+  {
+   "seed": 1,
+   "invariant": "usd_uses_the_list_prices",
+   "found_with": "keep costs the whole chat"
+  },
+  {
+   "seed": 1,
+   "invariant": "gained_and_lost_are_from_the_first_complete",
+   "found_with": "gained is from the second complete"
+  },
+  {
+   "seed": 5,
+   "invariant": "an_arm_total_has_the_complete_units_only",
+   "found_with": "a lost unit is in the totals"
+  },
+  {
+   "seed": 3,
+   "invariant": "an_arm_total_has_the_complete_units_only",
+   "found_with": "a running unit is in the totals"
+  },
+  {
+   "seed": 5,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a false told text is not seen"
+  },
+  {
+   "seed": 6,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a step lost in the log is not seen"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a run that is no measurement is used"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_join_uses_the_right_other_units",
+   "found_with": "the join is with the other model"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_sign_test_is_exact",
+   "found_with": "the sign test has 1 side"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_sign_test_is_exact",
+   "found_with": "the sign test leaves the count out"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_pair_counts_net_bugs",
+   "found_with": "a pair counts gained bugs only"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_primary_pair_is_true",
+   "found_with": "the primary pair is the wrong way round"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_wins_needed_are_exact",
+   "found_with": "1 win too few is enough"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_sequence_is_true",
+   "found_with": "S then O is made from fresh"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_cold_price_is_true",
+   "found_with": "the cold price has all input"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_chain_step_is_compared_with_the_one_before",
+   "found_with": "a chain step is compared with nothing"
+  },
+  {
+   "seed": 2,
+   "invariant": "an_unsound_unit_is_a_hard_stop",
+   "found_with": "the start patches are not compared"
+  },
+  {
+   "seed": 2,
+   "invariant": "an_unsound_unit_is_a_hard_stop",
+   "found_with": "the options are not looked at"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_unsound_unit_is_a_hard_stop",
+   "found_with": "the told options are not looked at"
+  },
+  {
+   "seed": 5,
+   "invariant": "an_unsound_unit_is_a_hard_stop",
+   "found_with": "the plugin is not looked at"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_recount_agrees",
+   "found_with": "the recount has another price"
   }
  ]
 }

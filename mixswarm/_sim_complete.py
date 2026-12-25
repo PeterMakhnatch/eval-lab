@@ -32,7 +32,7 @@ NUDGE_WORDS = ("You said that", "bugs are left", "Go on with the task")
 NUDGE_COVERS = {
     (kind, nudge): f"{kind} with nudge {nudge}"
     for kind in ("told", "demand", "claim")
-    for nudge in (1, 5)
+    for nudge in ((1, 5) if kind == "told" else (1, 3, 4, 5))
 }
 CHECKOUT = "/app"
 TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
@@ -134,7 +134,8 @@ class Completes:
 
     def check_nudge(self, text: str, call: int, used: int) -> None:
         world, most = self.world, self.world.steps_max
-        if call not in self.nudged:
+        fresh = call not in self.nudged
+        if fresh:
             self.nudged.append(call)
             world.result.faults["nudges"] += 1
         good = len(self.nudged) <= world.nudge and used < most
@@ -144,7 +145,7 @@ class Completes:
         good = text.startswith(NUDGE) != left
         world.require(self.seat, "a_told_nudge_comes_from_its_number_on", good, (number, first))
         cover = NUDGE_COVERS.get((world.nudge_kind, world.nudge))
-        if left and cover:
+        if left and cover and fresh:
             world.result.faults[cover] += 1
         wanted = NUDGES[world.nudge_kind if left else "neutral"] + (
             f"\n[command {used} of {most}]" if world.told else ""

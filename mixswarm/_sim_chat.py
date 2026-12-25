@@ -118,6 +118,8 @@ class FakeChat:
             self.completes.check_nudge(text, self.replies, self.sent.used)
             if self.tries[self.replies + 1] <= 1:
                 self.length = len(self.asked) + self.completes.rng.randint(1, 6)
+        elif world.saved and not self.replies:
+            world.saved.check_first(world, self.seat, text)
         else:
             self.check_count(text)
             self.check_empty(text)

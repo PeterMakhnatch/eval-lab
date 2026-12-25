@@ -18,9 +18,13 @@ from mixswarm import box, chat, units
 from mixswarm._sim_complete import NUDGE_COVERS
 from mixswarm._sim_empty import reply_world
 from mixswarm._sim_fakes import FAULTS
+from mixswarm._sim_left import kind_world, left_world
 from mixswarm._sim_left_plants import LEFT_PLANTS
 from mixswarm._sim_plants import PLANTS as FIRST_PLANTS
+from mixswarm._sim_saved import SAVED_COVERS
+from mixswarm._sim_saved_plants import SAVED_PLANTS
 from mixswarm._sim_stall import process_world
+from mixswarm._sim_start import saved_world
 from mixswarm._sim_tag_plants import TAG_PLANTS
 from mixswarm._sim_world import (
     COVERS,
@@ -28,8 +32,6 @@ from mixswarm._sim_world import (
     block_world,
     empty_world,
     extra_world,
-    kind_world,
-    left_world,
     nudge_world,
     parity_world,
     relay_world,
@@ -57,10 +59,11 @@ WORLDS = (
     tag_world,
     left_world,
     kind_world,
+    saved_world,
 )
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
-PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS
+PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS
 ALL_COVERS = (*COVERS.values(), *STALL_COVERS.values())
 COVER = "both_options_run_together"
 
@@ -108,6 +111,33 @@ def refused(action: Callable[[], object], text: str) -> bool:
     return False
 
 
+def saved_cases(result: Result) -> None:
+    logs, one = Path("/tmp/mixswarm-sim/agent"), "0" * 8 + "-0000-4000-8000-" + "0" * 12
+    with tempfile.NamedTemporaryFile() as patch:
+        whole = {"seats": "a", "resume_session": one, "resume_message": one}
+        whole |= {"first_message": "told", "start_patch": patch.name}
+        cases = [
+            ("resume_session and resume_message need each other", {"resume_message": ""}),
+            ("resume_session and resume_message need each other", {"resume_session": ""}),
+            ("first_message needs resume_session", {"resume_session": "", "resume_message": ""}),
+            ("needs first_message=neutral or told or demand or claim", {"first_message": ""}),
+            ("needs first_message=neutral or told or demand or claim", {"first_message": "x"}),
+            ("resume_session needs a uuid", {"resume_session": "0" * 36}),
+            ("resume_message needs a uuid", {"resume_message": "../one"}),
+            ("resume_session needs start_patch", {"start_patch": ""}),
+            ("resume_session needs 1 seat", {"seats": "a,b", "queue": "off"}),
+            ("resume_session needs queue=off", {"queue": "on"}),
+            ("resume_session needs relay=1", {"relay": "2"}),
+            ("resume_session needs earlier=hidden", {"earlier": "told"}),
+        ]
+        for text, change in cases:
+            good = refused(lambda given=whole | change: SwarmAgent(logs, **given), text)
+            result.require("options", "a_bad_option_is_refused", good, (text, change))
+        result.require(
+            "options", "a_good_saved_start_is_taken", bool(SwarmAgent(logs, **whole).saved)
+        )
+
+
 def option_cases(result: Result) -> None:
     logs = Path("/tmp/mixswarm-sim/agent")
 
@@ -131,6 +161,14 @@ def option_cases(result: Result) -> None:
     bad("is not below it", seats="a", nudge_told="1")
     bad("is not below it", seats="a", nudge="2", snapshots="on", nudge_told="3")
     bad("nudge_kind needs told or demand or claim", seats="a", nudge_kind="neutral")
+    bad(
+        "nudge_kind needs told or demand or claim",
+        seats="a",
+        nudge="1",
+        snapshots="on",
+        nudge_told="1",
+        nudge_kind="other",
+    )
     bad("nudge_kind=claim needs nudge_told above 0", seats="a", nudge_kind="claim")
     bad("earlier needs told or hidden", seats="a", earlier="maybe")
     bad("earlier=told needs start_patch", seats="a", earlier="told")
@@ -212,7 +250,7 @@ def queue_cases(result: Result) -> None:
 
 def run_cases() -> Result:
     result = Result(0)
-    for case in (option_cases, wrap_cases, queue_cases):
+    for case in (option_cases, saved_cases, wrap_cases, queue_cases):
         try:
             case(result)
         except Exception as error:
@@ -279,18 +317,21 @@ def check() -> int:
         faults.update(result.faults)
         results.append(result)
     missing = sorted(
-        {*FAULTS, *ALL_COVERS, *NUDGE_COVERS.values(), "contested claims", "nudges"} - set(+faults)
+        {*FAULTS, *ALL_COVERS, *NUDGE_COVERS.values(), *SAVED_COVERS, "contested claims", "nudges"}
+        - set(+faults)
     )
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results += [run_cases(), check_plants(saved)]
     contests = faults.pop("contested claims", 0)
     kinds = [faults.pop(name, 0) for name in NUDGE_COVERS.values()]
+    starts = [faults.pop(name, 0) for name in SAVED_COVERS]
     relays = sum(faults.pop(name, 0) for name in ALL_COVERS)
     count = report(results)
     print(
         f"Seeds run: {len(seeds)} (+5 replays). Scenarios: {sum(r.scenarios for r in results)}."
         f" Faults injected: {faults.total()}. Contested claims: {contests}. Runs with both options: {relays}."
-        f" Nudges of each kind with 1 and 5: {kinds}."
+        f" Told nudges with 1 and 5, demand and claim with 1, 3, 4 and 5: {kinds}."
+        f" Saved starts of each kind, then complete, then a stall, and of each fault: {starts}."
         f" Invariants checked: {sum(r.checks for r in results)}. Unexpected violations: {count}."
         f" Time: {time.monotonic() - started:.2f} s."
     )

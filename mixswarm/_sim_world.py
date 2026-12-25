@@ -37,6 +37,7 @@ from mixswarm._sim_fakes import (
     World,
     fake_units,
 )
+from mixswarm._sim_saved import check_bad_saved, check_saved
 from mixswarm._sim_stall import FakeInner, check_stalls
 from mixswarm._sim_tags import TEAM_ALONE, check_earlier, check_tags, check_team
 from mixswarm.harbor_agent import SwarmAgent
@@ -53,7 +54,6 @@ STALL_COVERS = {
     False: "stalls, budget and relay, queue off",
 }
 BUDGET_NAMES = {True: "told", False: "hidden"}
-KINDS = ("told", "demand", "claim")
 STEP_KEYS = {"at", "command", "seconds", "code", "output_chars", "call"}
 
 
@@ -257,74 +257,34 @@ def options_of(world: World, budget: str, slow: bool) -> dict[str, str]:
     options |= {"nudge_told": str(world.nudge_told)} if world.nudge_told else {}
     options |= {"nudge_kind": world.nudge_kind} if world.nudge_kind != "told" else {}
     options |= {"earlier": "told"} if world.earlier else {}
+    options |= world.saved.options() if world.saved else {}
     return options
 
 
-def check_kind_choice(result: Result, rng: random.Random) -> None:
-    kind = rng.choice(KINDS[1:])
-    options = rng.choice(({}, {"nudge": "2", "snapshots": "on"}))
-    try:
-        SwarmAgent(Path("/tmp/mixswarm-sim/agent"), seats="a", nudge_kind=kind, **options)
-    except ValueError as error:
-        good = "needs nudge_told above 0" in str(error)
-    else:
-        good = False
-    result.require("options", "a_kind_needs_nudge_told", good, (kind, options))
-
-
-def left_world(result: Result) -> None:
-    play_left(result, "left", KINDS[:1], (1, 2, 3, 5))
-
-
-def kind_world(result: Result) -> None:
-    check_kind_choice(result, random.Random(f"mixswarm-kind-choice/{result.seed}"))
-    play_left(result, "kind", KINDS[1:], (1, 5, 5, 2))
-
-
-def play_left(result: Result, name: str, kinds: tuple[str, ...], nudges: tuple[int, ...]) -> None:
-    rng = random.Random(f"mixswarm-{name}/{result.seed}")
-    chance = random.Random(f"mixswarm-{name}-extra/{result.seed}")
-
-    def choices() -> dict[str, Any]:
-        nudge = rng.choice(nudges)
-        nudge_told = rng.randint(0, nudge)
-        return {
-            "nudge": nudge,
-            "nudge_told": nudge_told,
-            "nudge_kind": chance.choice(kinds) if nudge_told and len(kinds) > 1 else KINDS[0],
-            "snapshots": True,
-            "extra_told": chance.random() < 0.5,
-            "extra_rate": chance.choice((0.0, 0.0, 0.4)),
-            "strip_tags": rng.random() < 0.5,
-            "tag_rate": rng.choice((0.0, 0.4)),
-            "teammates": rng.choice(("", "told")),
-            "queue_rate": 0.4,
-            "blocks": rng.choice((1, 1, 3)),
-            "empty_rate": rng.choice((0.0, 0.1)),
-            "stall_rate": rng.choice((0.0, 0.0, 0.1)),
-            "again_rate": 0.3,
-            "cuts": rng.choice(((), (), (2, 3, 3))),
-        }
-
-    budget, relay = rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 5))
-    world = play_swarm(result, rng, budget, relay, choices())
-    if not world.git.saved:
-        return
-    patch = world.git.saved[rng.choice(sorted(world.git.saved))]
-    again = {**choices(), "start_patch": patch, "earlier": rng.random() < 0.75}
-    if rng.random() < 0.3:
-        again |= {"nudge": 0, "nudge_told": 0, "nudge_kind": KINDS[0], "snapshots": False}
-    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 5)), again)
+def ended_early(world: World, error: Exception | None) -> bool:
+    if world.saved and world.saved.fault:
+        check_bad_saved(world, error)
+        return True
+    if world.injected["start_patch_fails"] or world.injected["upload_stalls"]:
+        good = isinstance(error, box.BoxError) and not world.chats
+        world.require("setup", "a_bad_start_patch_means_no_ask", good, error)
+        return True
+    return False
 
 
 def play_swarm(
-    result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
+    result: Result,
+    rng: random.Random,
+    budget: str,
+    relay: int,
+    stalls: dict | None = None,
+    model: str = "",
 ) -> World:
-    seats, steps_max = rng.choice((1, 2, 2, 3, 3, 3, 4, 8)), rng.randint(3, 20)
+    seats = (stalls or {}).get("seats") or rng.choice((1, 2, 2, 3, 3, 3, 4, 8))
+    steps_max = rng.randint(3, 20)
     queue = seats > 1 and rng.random() < (stalls or {}).get("queue_rate", 0.8)
-    if stalls:
-        steps_max += rng.choice((0, 0, 20))
-    models = [rng.choice(MODELS) for _ in range(seats)]
+    steps_max += rng.choice((0, 0, 20)) if stalls else 0
+    models = [model or rng.choice(MODELS) for _ in range(seats)]
     seeds = [rng.getrandbits(48) for _ in range(seats)]
     plan = pick_faults(rng, seats, queue)
     if relay > 1:
@@ -353,9 +313,7 @@ def play_swarm(
         with patched((os, "environ", values)):
             agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
         error = drive(world, agent, seeds, limit)
-        if world.injected["start_patch_fails"] or world.injected["upload_stalls"]:
-            good = isinstance(error, box.BoxError) and not world.chats
-            world.require("setup", "a_bad_start_patch_means_no_ask", good, error)
+        if ended_early(world, error):
             result.scenarios += 1
             return world
         if isinstance(error, TimeoutError):
@@ -371,6 +329,7 @@ def play_swarm(
         check_tags(world, logs, record)
         check_team(world, record)
         check_earlier(world)
+        check_saved(world, logs, record, error)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -452,7 +411,7 @@ def check_seats(world: World, record: dict) -> None:
     if world.teammates == "told" and others and not queue:
         team = TEAM_ALONE.format(others=others)
     for name, talk in world.chats.items():
-        if not talk.asked:
+        if not talk.asked or world.saved:
             continue
         head, text = first_message(TASK) + team, talk.asked[0]
         parts = re.findall(r"^## (.+)$", text.removeprefix(head), re.MULTILINE)

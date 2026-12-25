@@ -148,7 +148,7 @@ def check_blocks(world: Any, logs: Path, record: dict) -> None:
             last = story["history"][-1]
             good = all(result.removesuffix("\n") in last for result in sent.results)
             world.require(name, "the_last_results_are_saved", good, last[:300])
-        if talk.asked:
+        if talk.asked and not world.saved:
             text, end = talk.asked[0], BUDGET_ENDS[world.blocks > 1]
             good = text.endswith(end) if world.told else "block" not in text
             world.require(name, "the_budget_has_the_block_rule", good, text[-300:])

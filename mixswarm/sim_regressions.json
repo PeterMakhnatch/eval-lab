@@ -539,6 +539,56 @@
    "seed": 1,
    "invariant": "the_nudge_options_are_recorded",
    "found_with": "the record has true for a nudge_told of 1"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_task_text_is_not_sent_again",
+   "found_with": "the task text is sent again after a saved start"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_start_sends_its_first_message",
+   "found_with": "a saved start sends the text of another kind"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_message_is_sent",
+   "found_with": "the first message of a saved start is not sent"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_reply_gives_a_branch",
+   "found_with": "a saved start opens a new chat"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_text_of_the_saved_chat_is_kept",
+   "found_with": "the record holds the saved chat"
+  },
+  {
+   "seed": 8,
+   "invariant": "each_result_has_its_count",
+   "found_with": "the commands of the saved chat are counted"
+  },
+  {
+   "seed": 4,
+   "invariant": "a_bad_saved_reply_means_no_ask",
+   "found_with": "a saved chat is not looked at before the start"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_first_call_has_its_tokens",
+   "found_with": "the first call has the tokens of the chat"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_first_call_has_its_attempts",
+   "found_with": "a stalled first call counts as 1 attempt"
+  },
+  {
+   "seed": 4,
+   "invariant": "a_bad_saved_reply_means_no_ask",
+   "found_with": "a saved reply of another model is taken"
   }
  ]
 }

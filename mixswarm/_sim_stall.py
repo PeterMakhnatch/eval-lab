@@ -29,10 +29,15 @@ class FakeInner:
         self.models: set[str] = set()
         talk.inners.append(self)
         place = len(talk.inners) - 1
+        saved = self.world.saved
+        point = (saved.session, saved.message) if saved else None
+        if not place:
+            found = (branch.session, branch.message) if branch else None
+            self.require("a_saved_reply_gives_a_branch", found == point, (found, point))
         if place:
             talk.check_quota()
             before, last = talk.inners[place - 1], f"m{talk.replies}"
-            wanted = (talk.replied_in, last) if talk.replies else None
+            wanted = (talk.replied_in, last) if talk.replies else point
             found = (branch.session, branch.message) if branch else None
             self.require("the_resume_point_is_the_last_reply", found == wanted, (found, wanted))
             self.require("a_resume_has_a_new_session", session != before.session)

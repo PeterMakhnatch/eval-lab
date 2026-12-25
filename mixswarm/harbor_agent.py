@@ -24,6 +24,7 @@ from mixswarm.chat import (
     SteadyChat,
     planned_calls,
 )
+from mixswarm.saved import saved_reply_choice
 from mixswarm.seat import TOKENS, Seat, told
 
 SEATS_MAX = 8
@@ -66,6 +67,9 @@ class SwarmAgent(BaseAgent):
         nudge_told: int | str = 0,
         earlier: str = "hidden",
         nudge_kind: str = "told",
+        resume_session: str = "",
+        resume_message: str = "",
+        first_message: str = "",
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -92,10 +96,22 @@ class SwarmAgent(BaseAgent):
         self.reminder = messages.reminder(self.blocks)
         self.relay = options.number("relay", relay)
         self.reply_seconds = options.number("reply_seconds", reply_seconds)
+        self.saved = saved_reply_choice(
+            resume_session, resume_message, first_message, self.saved_needs()
+        )
         self.cuts, self.empties = planned_calls(CUT_NAME), planned_calls(EMPTY_NAME)
         self.baseline = self.checkout = ""
         self.seats: list[Seat] = []
         self.clock = (0.0, 0.0)
+
+    def saved_needs(self) -> dict[str, bool]:
+        return {
+            "start_patch": self.start_patch is not None,
+            "1 seat": len(self.models) == 1,
+            "queue=off": not self.queue,
+            "relay=1": self.relay == 1,
+            "earlier=hidden": not self.earlier,
+        }
 
     @staticmethod
     def name() -> str:
@@ -112,6 +128,7 @@ class SwarmAgent(BaseAgent):
             reply_seconds=self.reply_seconds,
             cuts=self.cuts,
             empties=self.empties,
+            start=self.saved.branch() if self.saved else None,
         )
 
     def now(self) -> float:
@@ -119,6 +136,8 @@ class SwarmAgent(BaseAgent):
         return round(wall + asyncio.get_running_loop().time() - loop, 3)
 
     async def setup(self, environment: BaseEnvironment) -> None:
+        if self.saved:
+            self.saved.check(self.models[0].split("/")[-1])
         self.baseline = await box.ask(environment, BASELINE, SETUP_TIMEOUT_SEC)
         assert self.baseline.startswith("1"), f"unexpected process list: {self.baseline!r}"
         self.checkout = await box.ask_line(environment, "pwd", SETUP_TIMEOUT_SEC)
@@ -302,6 +321,10 @@ class SwarmAgent(BaseAgent):
         }
         return outcome
 
+    def first_text(self) -> str:
+        assert self.saved is not None
+        return messages.nudge(0, self.steps_max, self.tell_budget, self.saved.kind)
+
     def make_seat(self, instruction: str, slot: int, turn: int) -> Seat:
         assert 0 <= slot < len(self.models) and turn >= 1
         budget = self.steps_max if self.tell_budget else None
@@ -310,12 +333,15 @@ class SwarmAgent(BaseAgent):
         text = messages.opening(
             instruction, others, self.queue, turn, budget, self.blocks, tell, self.earlier
         )
+        if self.saved:
+            text = self.first_text()
         model, session = self.models[slot], str(uuid.uuid4())
         chat = self.make_chat(slot, model.split("/")[-1], session)
         name = f"a{slot}" if turn == 1 else f"a{slot}r{turn}"
         seat = Seat(name, model, chat, Record(session, [text], 0), slot, turn)
         seat.completes = [] if self.snapshots else None
         seat.strip_tags = self.strip_tags
+        seat.resumed_from = self.saved.as_dict() if self.saved else None
         chat.before_resume = partial(self.guard, seat)
         return seat
 
@@ -394,6 +420,8 @@ class SwarmAgent(BaseAgent):
             chat = {key: value for key, value in seat.record.as_dict().items() if key != "session"}
             for step in chat["steps"]:
                 step["call"] = step["index"]
+            if self.saved and chat["calls"]:
+                chat["calls"][0]["first_message"] = self.saved.kind
             text = json.dumps(chat | {"seat": seat.name, "model": seat.model}, ensure_ascii=False)
             self.save(f"swarm-seat-{seat.name}.json", text.encode())
         found = {
@@ -415,6 +443,7 @@ class SwarmAgent(BaseAgent):
                 **({"nudge_told": self.nudge_told} if self.nudge_told else {}),
                 **({"earlier": "told"} if self.earlier else {}),
                 **({"nudge_kind": self.nudge_kind} if self.nudge_kind != "told" else {}),
+                **(self.saved.options() if self.saved else {}),
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
                 **({"test_empty_calls": self.empties} if self.empties else {}),
             },

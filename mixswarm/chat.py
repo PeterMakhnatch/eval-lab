@@ -116,15 +116,17 @@ class SteadyChat:
         reply_seconds: int,
         cuts: tuple[int, ...] = (),
         empties: tuple[int, ...] = (),
+        start: Branch | None = None,
     ) -> None:
         assert REPLY_SECONDS_MIN <= reply_seconds <= REPLY_SECONDS_MAX
         self.model, self.system, self.session = model, system, session
         self.reply_seconds, self.cuts, self.empties = reply_seconds, cuts, empties
-        self.inner = SwarmChat(model, system, session=session, branch=None)
+        self.inner = SwarmChat(model, system, session=session, branch=start)
         self.before_resume: Callable[[], None] = no_check
         self.earlier_quota: float | None = None
         self.earlier_models: set[str] = set()
-        self.message = self.replied_in = ""
+        self.message = start.message if start else ""
+        self.replied_in = start.session if start else ""
         self.calls = 0
         self.resumes: list[dict] = []
 

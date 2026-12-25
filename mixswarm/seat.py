@@ -35,6 +35,7 @@ class Seat:
     completes: list[dict] | None = None
     lost_patches: list[str] = field(default_factory=list)
     fixed: int = 0
+    resumed_from: dict[str, str] | None = None
     released: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -47,6 +48,16 @@ class Seat:
     def tag_total(self) -> dict:
         found = [step["tags_removed"] for step in self.steps] if self.strip_tags else None
         return {} if found is None else {"tags_removed": sum(found)}
+
+    def start_row(self) -> dict:
+        if not self.resumed_from:
+            return {}
+        first = self.record.calls[0] if self.record.calls else None
+        spent = {name: getattr(first, name) for name in TOKENS} if first else None
+        attempts = min(len(self.asked_at), 1)
+        attempts += sum(resume["call"] == 1 for resume in self.chat.resumes)
+        found = {"resumed_from": self.resumed_from, "first_call_tokens": spent}
+        return {**found, "first_call_attempts": attempts}
 
     def as_dict(self) -> dict:
         extra = [count for count in self.dropped if count]
@@ -61,6 +72,7 @@ class Seat:
             "asks": len(self.asked_at),
             "calls": len(self.record.calls),
             "tokens": {name: self.record.tokens(name) for name in TOKENS},
+            **self.start_row(),
             "resumes": self.chat.resumes,
             "empty_replies": self.empty_replies,
             "extra_blocks": {"replies": len(extra), "blocks": sum(extra)},

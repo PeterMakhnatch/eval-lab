@@ -107,6 +107,9 @@ class World:
     nudge_told: int = 0
     nudge_kind: str = "told"
     earlier: bool = False
+    saved: Any = None
+    seats: int = 0
+    execs: int = 0
     queue_rate: float = 0.8
     began: float = 0.0
     wall: float = 0.0
@@ -181,6 +184,7 @@ class FakeEnvironment:
             "cat /etc/hostname": "0123456789ab",
             "id -u": OWNER,
         }
+        world.execs += 1
         bounded = timeout_sec is not None and 0 < timeout_sec <= 300
         assert bounded or command in plain, "a command has no time limit"
         await asyncio.sleep(world.rng.uniform(0.1, 5))

@@ -1,12 +1,16 @@
+import gzip
+import tarfile
 from typing import Any
 
 from midgame._sim_fakes import patched
-from mixswarm import outside, patches
+from mixswarm import box, outside, patches
 from mixswarm.harbor_agent import SwarmAgent
 from mixswarm.seat import Seat
 
 SETUP, SAVE_FILES, GOES_ON = SwarmAgent.setup, SwarmAgent.save_files, SwarmAgent.goes_on
 MARK, TAKE, RESTORE, APPLY = outside.mark, outside.take, outside.restore, patches.apply
+PLAIN = outside.plain
+PROBLEM = outside.problem_text
 FIRST: dict[Any, tuple[dict, bytes]] = {}
 
 
@@ -22,6 +26,10 @@ async def tar_before_the_patch(self: SwarmAgent, seat: Seat, environment: Any, r
     if self.outside_files and seat.completes:
         await outside.take(environment, self.checkout, f"{seat.name}-{len(seat.completes)}")
     return await GOES_ON(self, seat, environment, reply)
+
+
+async def no_text(*_: Any) -> str:
+    return ""
 
 
 async def nothing(*_: Any) -> None:
@@ -94,6 +102,30 @@ async def without_care(self: SwarmAgent, seat: Seat, environment: Any, place: in
     return {"name": name, **found}
 
 
+def unpack_text(words: str) -> Any:
+    return lambda: patches.limited(f"tar {words} 2>&1")
+
+
+def without_owner(member: tarfile.TarInfo) -> tarfile.TarInfo:
+    made = PLAIN(member)
+    made.mode, made.uid, made.gid, made.mtime = 0o600, 0, 0, 0
+    return made
+
+
+def no_limit_of_the_archive(data: bytes) -> bytes:
+    return gzip.decompress(data)
+
+
+def no_limit_of_the_room(members: list[tarfile.TarInfo]) -> tuple[int, int, int]:
+    folders = sum(member.isdir() for member in members)
+    return len(members) - folders, folders, sum(member.size for member in members)
+
+
+async def clean_with_an_error(environment: Any, name: str) -> str:
+    await box.ask(environment, outside.clean_command(name), 60, user="root")
+    return ""
+
+
 OUTSIDE_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "each complete gets the files of the first complete": (
         (outside, "take", tar_of_the_first_complete),
@@ -154,6 +186,74 @@ OUTSIDE_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the tar counts as a command of the chat": (
         (SwarmAgent, "save_files", counted_as_a_command),
         "a_row_for_each_command",
+    ),
+    "the start files are unpacked in the start folder": (
+        (outside, "restore_command", unpack_text(f"--numeric-owner -xpzf {outside.UPLOAD}")),
+        "the_restore_is_at_the_root_and_keeps_the_owner",
+    ),
+    "the unpacked files lose their mode and owner": (
+        (outside, "restore_command", unpack_text(f"-xzf {outside.UPLOAD} -C /")),
+        "the_restore_is_at_the_root_and_keeps_the_owner",
+    ),
+    "a name with a new line breaks the list": (
+        (outside, "PACK", outside.PACK.replace("--null ", "")),
+        "the_take_has_its_guards",
+    ),
+    "the packed archive has no limit in the container": (
+        (outside, "PACK", outside.PACK.replace('| head -c "$most" ', "")),
+        "the_take_has_its_guards",
+    ),
+    "pipes and devices are taken": (
+        (outside, "FIND", outside.FIND.replace("-type f -o -type l -o -type d", "-true")),
+        "the_take_has_its_guards",
+    ),
+    "a file that goes away loses the archive": (
+        (outside, "PACK", outside.PACK.replace("--ignore-failed-read ", "")),
+        "the_take_has_its_guards",
+    ),
+    "the unpacked archive has no limit": (
+        (outside, "unpacked", no_limit_of_the_archive),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "the archive has no limit of its members": (
+        (outside, "read_members", list),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "the host does not test the limits": (
+        (outside, "check_room", no_limit_of_the_room),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "a sparse file is taken": (
+        (tarfile.TarInfo, "issparse", lambda self: False),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "a name has no limit": (
+        (outside, "NAME_BYTES_MAX", 1 << 30),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "an error of tarfile is not named": (
+        (outside, "BROKEN", outside.BROKEN[:5]),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "the members lose their owner, mode and time": (
+        (outside, "plain", without_owner),
+        "each_member_keeps_its_owner_mode_and_time",
+    ),
+    "a member that is left out is not named": (
+        (outside, "problem_text", lambda changed, left_out, gone: PROBLEM(changed, 0, gone)),
+        "partial_files_are_named",
+    ),
+    "a file that went away is not named": (
+        (outside, "problem_text", lambda changed, left_out, gone: PROBLEM(changed, left_out, 0)),
+        "partial_files_are_named",
+    ),
+    "an error of the cleanup loses the archive": (
+        (outside, "clean", clean_with_an_error),
+        "lost_files_are_named",
+    ),
+    "the container keeps the archive": (
+        (outside, "clean", no_text),
+        "the_container_is_left_clean",
     ),
     "a lost archive ends the chat": (
         (SwarmAgent, "save_files", without_care),

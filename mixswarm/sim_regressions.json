@@ -1171,7 +1171,7 @@
    "found_with": "the files have no limit of their number"
   },
   {
-   "seed": 14,
+   "seed": 29,
    "invariant": "the_bounds_of_the_files_hold",
    "found_with": "the files have no limit of their bytes"
   },
@@ -1209,6 +1209,91 @@
    "seed": 5,
    "invariant": "a_failed_seat_ends_no_other",
    "found_with": "a lost archive ends the chat"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_restore_is_at_the_root_and_keeps_the_owner",
+   "found_with": "the start files are unpacked in the start folder"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_restore_is_at_the_root_and_keeps_the_owner",
+   "found_with": "the unpacked files lose their mode and owner"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "a name with a new line breaks the list"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "the packed archive has no limit in the container"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "pipes and devices are taken"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "a file that goes away loses the archive"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "the unpacked archive has no limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "the archive has no limit of its members"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "the host does not test the limits"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "a sparse file is taken"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "a name has no limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "an error of tarfile is not named"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_member_keeps_its_owner_mode_and_time",
+   "found_with": "the members lose their owner, mode and time"
+  },
+  {
+   "seed": 5,
+   "invariant": "partial_files_are_named",
+   "found_with": "a member that is left out is not named"
+  },
+  {
+   "seed": 14,
+   "invariant": "partial_files_are_named",
+   "found_with": "a file that went away is not named"
+  },
+  {
+   "seed": 19,
+   "invariant": "lost_files_are_named",
+   "found_with": "an error of the cleanup loses the archive"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_container_is_left_clean",
+   "found_with": "the container keeps the archive"
   }
  ]
 }

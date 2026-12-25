@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from midgame._sim_fakes import Result
+from midgame._sim_fakes import Result, patched
 from mixswarm import box, outside
 from mixswarm._sim_outside import OUTSIDE_FAULTS, Entry, tar_of
 from mixswarm._sim_world import play_swarm
@@ -46,6 +46,8 @@ def taken(data: bytes) -> str:
             SwarmAgent(Path(raw), seats="a", start_patch=str(patch), start_files=str(files))
         except ValueError as error:
             return str(error)
+        except Exception as error:
+            return f"not named: {type(error).__name__}"
     return ""
 
 
@@ -60,6 +62,67 @@ def check_unsafe(result: Result) -> None:
         good = said.startswith("start_files is not usable: ")
         result.require("options", "an_unsafe_member_is_refused", good, (name, said))
     result.require("options", "good_start_files_are_taken", not taken(whole), taken(whole))
+
+
+def one(name: str, size: int = 0, **changes: Any) -> tuple[tarfile.TarInfo, bytes]:
+    member = tarfile.TarInfo(name)
+    member.size = size
+    for key, value in changes.items():
+        setattr(member, key, value)
+    return member, b"\0" * size
+
+
+def pax_tar(rows: list[tuple[tarfile.TarInfo, bytes]], **shared: str) -> bytes:
+    buffer = io.BytesIO()
+    kind = tarfile.PAX_FORMAT
+    with tarfile.open(fileobj=buffer, mode="w:gz", format=kind, pax_headers=shared) as archive:
+        for member, body in rows:
+            archive.addfile(member, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+def bound_cases(entries: int, content: int, archive: int) -> dict[str, tuple[str, bytes]]:
+    files = [one(f"tmp/{place}") for place in range(2 * entries + 1)]
+    folders = [one(f"tmp/{place}", type=tarfile.DIRTYPE) for place in range(entries + 1)]
+    sparse = {"GNU.sparse.map": "0,1", "GNU.sparse.size": str(1 << 20)}
+    long = "/".join(["tmp", *["a"] * 2100])
+    return {
+        "files": (f"it has {entries + 1} files", pax_tar(files[: entries + 1])),
+        "folders": (f"{entries + 1} folders", pax_tar(folders)),
+        "members": (f"more than {2 * entries} members", pax_tar(files)),
+        "content": (f"and {content + 1} bytes", pax_tar([one("tmp/x", content + 1)])),
+        "archive": (f"it is above {archive} bytes", pax_tar([one("tmp/x", archive)])),
+        "sparse": ("it is a sparse file", pax_tar([one("tmp/x", 1, pax_headers=sparse)])),
+        "long name": ("above 4096 bytes", pax_tar([one(long)])),
+        "long link": ("above 4096 bytes", pax_tar([one("tmp/x", type=b"2", linkname=long)])),
+        "zero byte": ("has a zero byte", pax_tar([one("tmp/x", pax_headers={"path": "tmp/x\0y"})])),
+        "shared headers": ("global headers", pax_tar([one("tmp/x")], comment="x")),
+        "no real time": ("infinity", pax_tar([one("tmp/x", pax_headers={"mtime": "inf"})])),
+    }
+
+
+def check_bounds(result: Result, entries: int, content: int, archive: int) -> None:
+    copied, add = [], tarfile.TarFile.addfile
+
+    def counted(self: tarfile.TarFile, member: tarfile.TarInfo, body: Any = None) -> None:
+        copied.append(member.name)
+        add(self, member, body)
+
+    cases = bound_cases(entries, content, archive)
+    limits = [("ENTRIES_MAX", entries), ("CONTENT_BYTES_MAX", content)]
+    changes = [(outside, *limit) for limit in (*limits, ("ARCHIVE_BYTES_MAX", archive))]
+    with patched(*changes, (tarfile.TarFile, "addfile", counted)):
+        for name, (text, data) in cases.items():
+            copied.clear()
+            said = taken(data)
+            good = said.startswith("start_files is not usable: ") and text in said
+            result.require("bounds", "an_archive_above_a_limit_is_refused", good, (name, said))
+            good = not copied
+            result.require("bounds", "a_refused_archive_is_not_copied", good, (name, len(copied)))
+        for name in ("sparse", "long name", "long link", "zero byte"):
+            pack = outside.checked(cases[name][1], strict=False)
+            good = not pack.names and len(pack.left_out) == 1
+            result.require("bounds", "a_bad_member_is_left_out_and_counted", good, name)
 
 
 def check_own(result: Result) -> None:
@@ -77,6 +140,7 @@ def outside_world(result: Result) -> None:
     rng = random.Random(f"mixswarm-outside/{result.seed}")
     check_unsafe(result)
     check_own(result)
+    check_bounds(result, 20, 1 << 14, 1 << 16)
 
     def choices() -> dict[str, Any]:
         return {

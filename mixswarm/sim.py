@@ -28,7 +28,7 @@ from mixswarm._sim_nd_service import LANE_FAULTS
 from mixswarm._sim_nd_stops import STOP_COVERS, stops_world
 from mixswarm._sim_nd_table import TABLE_COVERS, table_world
 from mixswarm._sim_outside_plants import OUTSIDE_PLANTS
-from mixswarm._sim_outside_world import outside_world
+from mixswarm._sim_outside_world import check_bounds, outside_world
 from mixswarm._sim_plants import PLANTS as FIRST_PLANTS
 from mixswarm._sim_saved import SAVED_COVERS
 from mixswarm._sim_saved_plants import SAVED_PLANTS
@@ -53,7 +53,7 @@ from mixswarm.harbor_agent import SwarmAgent
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = tuple(range(1, 201))
 SEED_MAX = 2**64 - 1
-REGRESSIONS_MAX = 256
+REGRESSIONS_MAX = 512
 PLUGIN_WORLDS = (
     swarm_world,
     relay_world,
@@ -272,9 +272,13 @@ def queue_cases(result: Result) -> None:
         result.scenarios += 1
 
 
+def full_bounds(result: Result) -> None:
+    check_bounds(result, 2_000, 64 << 20, 96 << 20)
+
+
 def run_cases() -> Result:
     result = Result(0)
-    for case in (option_cases, saved_cases, wrap_cases, queue_cases):
+    for case in (option_cases, full_bounds, saved_cases, wrap_cases, queue_cases):
         try:
             case(result)
         except Exception as error:

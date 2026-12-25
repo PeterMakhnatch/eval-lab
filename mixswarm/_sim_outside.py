@@ -6,6 +6,7 @@ import random
 import re
 import shlex
 import tarfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,8 +25,16 @@ OUTSIDE_FAULTS = (
     "files_too_many",
     "files_too_big",
     "unpack_fails",
+    "files_go_away",
+    "clean_fails",
 )
 SAFE_LINKS = {"tmp/link": "help.py", "root/abs": "/tmp/help.py", "var/tmp/up": "../../tmp/a b"}
+GUARDS = (
+    *("--null --no-recursion", "--hard-dereference", "--ignore-failed-read", "--numeric-owner"),
+    *('| head -c "$most" >', "most=100663297\n", "code=${PIPESTATUS[0]}"),
+    "\\( -type f -o -type l -o -type d \\)",
+)
+UNPACK_WORDS = {"--numeric-owner", "-C", "/", "2>&1", "/opt/mixswarm-start.files"}
 LOST_LINKS = {"tmp/python": "/usr/bin/python3", "root/up": "../app"}
 
 
@@ -42,11 +51,27 @@ def below(name: str, folder: str) -> bool:
     return name == folder or name.startswith(f"{folder}/")
 
 
+def owner_of(name: str) -> tuple[int, int, int, int]:
+    seed = zlib.crc32(name.encode())
+    return 0o400 | seed % 0o400, 1 + seed % 5000, 1 + seed % 4999, 1_700_000_000 + seed % 9999
+
+
+def set_owner(member: tarfile.TarInfo) -> None:
+    member.mode, member.uid, member.gid, member.mtime = owner_of(member.name)
+
+
+def changed_owners(data: bytes) -> list[str]:
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        rows = {row.name: (row.mode, row.uid, row.gid, row.mtime) for row in archive}
+    return [name for name, row in rows.items() if row != owner_of(name)]
+
+
 def tar_of(entries: dict[str, Entry]) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=1) as archive:
         for name, entry in entries.items():
             member, body = tarfile.TarInfo(name), entry.body.encode()
+            set_owner(member)
             if entry.kind == "f":
                 body += b"\0" * (entry.size - len(body))
                 member.size = len(body)
@@ -86,8 +111,10 @@ class FakeOutside:
         self.wanted: dict[str, dict[str, Entry]] = {}
         self.archives: dict[str, bytes] = {}
         self.partial: set[str] = set()
+        self.gone: dict[str, int] = {}
         self.first: dict[str, tuple[str, str]] | None = None
         self.restored = 0
+        self.unclean: set[str] = set()
 
     def due(self, name: str) -> bool:
         return self.world.outside_fault == name and not self.world.injected[name]
@@ -140,14 +167,23 @@ class FakeOutside:
             return False
         names = self.names()
         cleans = [outside.clean_command(name) for name in names.values()]
-        fixed = (outside.mark_command(), outside.restore_command(), f"rm -f {outside.UPLOAD}")
-        return command in (*names, *cleans, *fixed)
+        fixed = (outside.mark_command(), f"rm -f {outside.UPLOAD}")
+        return self.unpacks(command) or command in (*names, *cleans, *fixed)
+
+    def unpacks(self, command: str) -> bool:
+        return " tar " in command.replace("'", " ") and "/opt/mixswarm-start.files" in command
 
     def run(self, command: str, user: str | int | None) -> ExecResult:
         world = self.world
         opened = any(chat.opened for chat in world.chats.values())
         world.require("outside", "root_runs_the_commands_of_the_plugin", user == "root", command)
-        if command == outside.restore_command():
+        if self.unpacks(command):
+            words = shlex.split(shlex.split(command)[-1])
+            good = words[0] == "tar" and " -C / " in " ".join([*words, ""])
+            good = (
+                good and set(words[1:]) - UNPACK_WORDS == {"-xpzf"} and "--numeric-owner" in words
+            )
+            world.require("setup", "the_restore_is_at_the_root_and_keeps_the_owner", good, words)
             return self.unpack(opened)
         if command == f"rm -f {outside.UPLOAD}":
             world.git.data.pop(outside.UPLOAD, None)
@@ -156,10 +192,25 @@ class FakeOutside:
         if command == outside.mark_command():
             good = self.mark is None and not opened and not self.restored
             world.require("setup", "the_mark_is_set_once_and_first", good, self.mark)
+            once = 'test ! -e "$t/mark"' in command
+            world.require("setup", "the_mark_is_set_once_and_first", once, command)
             self.mark = asyncio.get_running_loop().time()
         names = self.names()
         if command in names:
             return self.take(names[command], command)
+        for label in names.values():
+            if command == outside.clean_command(label):
+                return self.clean(label)
+        return ExecResult(stdout="", return_code=0)
+
+    def clean(self, label: str) -> ExecResult:
+        if self.due("clean_fails"):
+            self.world.inject("clean_fails")
+            self.unclean.add(label)
+            if self.rng.random() < 0.5:
+                raise RuntimeError("the cleanup did not answer")
+            return ExecResult(stdout="rm: no such device", return_code=1)
+        self.world.git.data.pop(f"{patches.START}/{label}.files", None)
         return ExecResult(stdout="", return_code=0)
 
     def unpack(self, opened: bool) -> ExecResult:
@@ -171,6 +222,8 @@ class FakeOutside:
             return ExecResult(stdout="tar: no space left", return_code=2)
         self.restored += 1
         now = asyncio.get_running_loop().time()
+        wrong = changed_owners(world.git.data[outside.UPLOAD])
+        world.require("setup", "each_member_keeps_its_owner_mode_and_time", not wrong, wrong)
         for name, (kind, body) in content_of(world.git.data[outside.UPLOAD]).items():
             self.entries[name] = Entry(kind, body, len(body), "restored", now)
         return ExecResult(stdout="", return_code=0)
@@ -180,7 +233,9 @@ class FakeOutside:
         skips = re.findall(r"-name (\S+)", text)
         skips = [shlex.split(skip)[0] for skip in skips]
         fresh, own = '-cnewer "$t/mark"' in text, '-samefile "$real"' in text
-        assert self.mark is not None and "-prune" in text and "--no-recursion" in text
+        assert self.mark is not None and "-prune" in text
+        missing = [guard for guard in GUARDS if guard not in text]
+        self.world.require("outside", "the_take_has_its_guards", not missing, missing)
         return {
             name: entry
             for name, entry in self.entries.items()
@@ -204,11 +259,17 @@ class FakeOutside:
         if self.due("files_partial"):
             world.inject("files_partial")
             self.partial.add(name)
-            looked = 1
+            looked, code = self.rng.choice(((1, 0), (0, 1)))
         if self.due("files_fail"):
             world.inject("files_fail")
             code = 2
         if max(len(files), folders) <= entries and content <= room:
+            if found and self.due("files_go_away"):
+                world.inject("files_go_away")
+                self.gone[name] = 1
+                lost = self.rng.choice(sorted(found))
+                found.pop(lost)
+                self.wanted[name].pop(lost, None)
             data = tar_of(found)
         world.git.data[f"{patches.START}/{name}.files"] = data
         said = f"\n{looked} {code} {len(files)} {folders} {content} {len(data)}"
@@ -235,8 +296,18 @@ def check_tar(world: Any, logs: Path, seat: str, place: int, found: dict) -> Non
     good = counts == [len(kept) - folders, folders, len(data), len(wanted) - len(kept)]
     good = good and found["sha256"] == hashlib.sha256(data).hexdigest()
     world.require(seat, "the_files_are_described", good, found)
-    good = bool(found["problem"]) == (label in world.outside.partial)
-    world.require(seat, "partial_files_are_named", good, found)
+    parts = {
+        "a file changed": label in world.outside.partial,
+        f"{len(wanted) - len(kept)} unsafe": len(wanted) > len(kept),
+        "1 files or folders went away": label in world.outside.gone,
+        "the cleanup failed": label in world.outside.unclean,
+    }
+    said = found["problem"]
+    good = all((text in said) == wanted for text, wanted in parts.items())
+    good = good and bool(said) == any(parts.values())
+    world.require(seat, "partial_files_are_named", good, (said, parts))
+    wrong = changed_owners(data)
+    world.require(seat, "each_member_keeps_its_owner_mode_and_time", not wrong, wrong)
 
 
 def check_files(world: Any, logs: Path, row: dict, place: int, found: dict) -> None:
@@ -246,11 +317,15 @@ def check_files(world: Any, logs: Path, row: dict, place: int, found: dict) -> N
         good = found["patch"] is None or row["ending"] == "cancelled"
         world.require(seat, "each_saved_patch_has_its_files", good, found)
         return
+    world.require(seat, "no_files_without_a_patch", found["patch"] is not None, found)
     wanted = world.outside.wanted.get(label, {})
     count = sum(entry.kind != "d" for entry in wanted.values())
     content = sum(entry.size for entry in wanted.values() if entry.kind != "d")
     over = count > FILES_LIMIT or content > BYTES_LIMIT
     world.require(seat, "the_bounds_of_the_files_hold", not (over and files["name"]), files)
+    line = f"swarm-complete-{label}.files.tar.gz: {files['problem']}"
+    good = (line in row["problems"]) == bool(files["problem"])
+    world.require(seat, "each_problem_of_the_files_is_in_the_list", good, row["problems"])
     if files["name"]:
         check_tar(world, logs, seat, place, files)
         return
@@ -274,6 +349,9 @@ def check_outside(world: Any, logs: Path, record: dict) -> None:
     good = good and "start_files" not in options if not given else good
     world.require("record", "the_outside_options_are_recorded", good, options)
     world.require("setup", "the_start_files_are_unpacked", world.outside.restored == bool(given))
+    left = [name for name in world.git.data if name.endswith(".files")]
+    good = not left or bool(world.outside.unclean) or world.lost
+    world.require("outside", "the_container_is_left_clean", good, left)
     names = {path.name for path in logs.glob("swarm-complete-*.files.tar.gz")}
     known = set()
     for row in record["seats"]:

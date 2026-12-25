@@ -689,6 +689,36 @@
    "seed": 1,
    "invariant": "a_refusal_is_told_apart",
    "found_with": "outside read 4: an answer of another model erased a refusal"
+  },
+  {
+   "seed": 2,
+   "invariant": "only_lost_runs_run_again",
+   "found_with": "planted bug: the repeat job of a block runs the graded runs again"
+  },
+  {
+   "seed": 2,
+   "invariant": "only_lost_runs_run_again",
+   "found_with": "planted bug: a trial gets its slot by its state and not by its path"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_command_works",
+   "found_with": "planted bug: each repeat is exported as attempt 2"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_broken_export_has_no_result",
+   "found_with": "planted bug: spread check does not read the completion mark"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_command_refuses",
+   "found_with": "planted bug: a line of the pilot ledger that was edited by hand passes"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_command_refuses",
+   "found_with": "planted bug: a block starts before the lost runs of the block before it ran again"
   }
  ],
  "statistics": {

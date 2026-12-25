@@ -20,6 +20,8 @@ from midgame._sim_first import first_cases, first_world
 from midgame._sim_freeze import freeze_world
 from midgame._sim_keep import keep_world, measure_draws
 from midgame._sim_limits import limit_cases
+from midgame._sim_pilot import PILOT_FAULTS, pilot_world
+from midgame._sim_pilot_cases import pilot_cases
 from midgame._sim_quota import quota_cases, quota_world
 from midgame._sim_rules import check_pilot, rules_world
 from midgame._sim_runner import long_runner_check, runner_cases
@@ -82,6 +84,7 @@ WORLDS = (
     watch_world,
     stops_world,
     spread_world,
+    pilot_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
 SLOW_SEEDS = 3
@@ -217,6 +220,7 @@ def run_case() -> Result:
         settings_cases,
         stops_cases,
         spread_cases,
+        pilot_cases,
     ):
         try:
             case(result)
@@ -256,7 +260,9 @@ def check() -> int:
         digests[seed] = digest(result)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS, *SPREAD_FAULTS} - set(+faults))
+    missing = sorted(
+        {*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS, *SPREAD_FAULTS, *PILOT_FAULTS} - set(+faults)
+    )
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_pilot(None))
     results.append(run_case())

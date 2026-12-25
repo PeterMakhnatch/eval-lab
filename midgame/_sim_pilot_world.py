@@ -46,7 +46,7 @@ class PilotLab(Harbor):
         (folder / "environment").mkdir(parents=True)
         image = f"midgame/{state.rsplit('-', 1)[0]}:step-{step}"
         (folder / "task.toml").write_text(f'[environment]\ndocker_image = "{image}"\n')
-        start = {"step": step}
+        start: dict = {"step": step}
         if step:
             start |= {"session": "s", "message": "m", "next_input_tokens": TOKENS[0]}
             (folder / "environment" / CHAT_FILE).write_text("{}")
@@ -85,13 +85,13 @@ class PilotLab(Harbor):
 
     def expect(self, *words: str) -> str:
         code, out, err = self.run(*words)
-        self.sure("the_command_works", code == 0, (words, err))
+        self.sure("the_command_works", code == 0, (words, err.splitlines()[-1:]))
         return out.strip()
 
     def refuse(self, text: str, *words: str) -> None:
         before = self.picture()
         code, _, err = self.run(*words)
-        self.sure("the_command_refuses", code == 1 and text in err, (words, text, code, err))
+        self.sure("the_command_refuses", code == 1 and text in err, (words, text, code, err[-200:]))
         same = before == self.picture()
         self.sure("a_refusal_writes_nothing", same, words)
 

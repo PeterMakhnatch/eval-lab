@@ -749,6 +749,11 @@
    "seed": 1,
    "invariant": "a_kept_desk_claims_no_graded_run",
    "found_with": "planted bug: the claim of a repeat reads the results that the caller kept in its Desk"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_command_refuses",
+   "found_with": "planted bug: a withdrawal does not look for the job folder again after the process check"
   }
  ],
  "statistics": {

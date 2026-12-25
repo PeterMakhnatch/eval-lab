@@ -241,10 +241,48 @@ def late_start_case(result: Result) -> None:
     result.scenarios += 1
 
 
+def short_run_case(result: Result) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-pilot-") as raw:
+        lab = PilotLab(result, Path(raw).resolve())
+        lab.sure_step, lab.fault_rate = "short", 0.0
+        lab.expect("open")
+        lab.expect("plan", "1", "1")
+        told = lab.start(lab.expect("start", "1", "1"), crash=True)
+        lab.sure("a_launcher_can_stop", told == "the launcher stopped", told)
+        lab.during = lambda: lab.play_trials(lab.job(1, 1), 0.0, 3)
+        lab.refuse("a dead job needs the word dead", "withdraw", "1", "1")
+        lab.sure("harbor_ran_during_the_look", lab.during is None and lab.folder(1, 1).is_dir())
+        lab.sure("the_short_run_is_told", lab.expect("next") == "wait 1 1")
+        folder = lab.folder(1, 1)
+        lab.now = 599 + max(path.lstat().st_mtime for path in (folder, *folder.rglob("*")))
+        lab.refuse("a file changed less than 10 minutes ago", "dead", "1", "1")
+        lab.now += 1
+        lab.expect("dead", "1", "1")
+        lab.sure("the_pilot_goes_on", lab.expect("next") == "plan 1 2")
+        lab.expect("plan", "1", "2")
+        told = lab.start(lab.expect("start", "1", "2"))
+        lab.sure("the_repeat_starts", told == "", told)
+        lab.check_job(1, 2)
+        lab.sure("3_grades_stay", len(lab.true_lost(1, 1)) == SLOTS - 3)
+    result.scenarios += 1
+
+
+def only_first(real: Any) -> Any:
+    seen: list[str] = []
+
+    def look(mine_of: Any, mine: Any) -> None:
+        seen.append(mine.job)
+        if len(seen) == 1:
+            real(mine_of, mine)
+
+    return look
+
+
 def check_case_bugs(result: Result) -> None:
     bugs: tuple[tuple[str, Any, Callable[[Result], None], str], ...] = (
         ("new_desk", lambda desk: desk, late_claim_case, "a_kept_desk_claims_no_graded_run"),
         ("new_desk", lambda desk: desk, late_start_case, "a_kept_desk_starts_no_graded_run"),
+        ("refuse_folder", only_first(pilot.refuse_folder), short_run_case, "the_command_refuses"),
     )
     for name, bug, case, wanted in bugs:
         with patched((pilot, name, bug)):
@@ -291,6 +329,7 @@ def pilot_cases(result: Result) -> None:
     late_case(result)
     late_claim_case(result)
     late_start_case(result)
+    short_run_case(result)
     check_case_bugs(result)
     process_case(result)
     state_cases(result)

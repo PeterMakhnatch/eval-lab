@@ -4,6 +4,7 @@ import json
 import random
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from midgame import pilot, spread
@@ -34,6 +35,7 @@ class PilotLab(Harbor):
         self.make_design()
         self.alive: list[str] = []
         self.now = QUIET
+        self.during: Callable[[], None] | None = None
         self.launched: Counter[str] = Counter()
 
     def sure(self, invariant: str, good: object, detail: object = "") -> None:
@@ -90,8 +92,14 @@ class PilotLab(Harbor):
             return self.tool(pilot.main, *places, "--design", str(self.design_path), *words)
 
     def outside(self) -> contextlib.AbstractContextManager[None]:
-        alive, now = (lambda _: self.alive), (lambda: self.now)
-        return patched((pilot, "live_runs", alive), (pilot, "clock", now))
+        return patched((pilot, "live_runs", self.look), (pilot, "clock", lambda: self.now))
+
+    def look(self, home: Path) -> list[str]:
+        assert home == self.home
+        during, self.during = self.during, None
+        if during is not None:
+            during()
+        return self.alive
 
     def start(self, launch: str, *, crash: bool = False, desk: Desk | None = None) -> str:
         def starter(path: Path) -> None:

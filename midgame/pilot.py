@@ -231,13 +231,18 @@ def check_quiet(pilot: Pilot, mine: Attempt) -> None:
     refuse(not alive, f"{mine.job} is not settled: a Harbor run is alive: {', '.join(alive)}")
 
 
+def refuse_folder(pilot: Pilot, mine: Attempt) -> None:
+    exists = job_folder(pilot, mine).exists()
+    refuse(not exists, f"{mine.job} has a job folder: it ran, a dead job needs the word dead")
+
+
 def withdraw(pilot: Pilot, block: int, attempt: int) -> None:
     mine = planned(pilot.ledger, block, attempt)
     refuse(bool(mine.launch), f"{mine.job} has no start in the ledger")
-    exists = job_folder(pilot, mine).exists()
-    refuse(not exists, f"{mine.job} has a job folder: it ran, a dead job needs the word dead")
+    refuse_folder(pilot, mine)
     if mine.claimed:
         check_quiet(pilot, mine)
+        refuse_folder(pilot, mine)
         job_file(pilot.desk, mine.job).unlink(missing_ok=True)
     add_entry(pilot.path, {"event": "withdrawn", "job": mine.job, "launch": mine.launch})
 

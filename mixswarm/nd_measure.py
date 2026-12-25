@@ -1,6 +1,6 @@
 from mixswarm.nd_rules import ENDINGS, TOKENS
 
-TEST_OPTION = "test_"
+TEST_OPTION, SAVED_START = "test_", "first_message"
 
 
 def tokens_problem(tokens: dict) -> str | None:
@@ -24,6 +24,8 @@ def run_problem(
         return "the seat failed"
     if any(key.startswith(TEST_OPTION) for key in options):
         return "a test option is on"
+    if SAVED_START in options:
+        return "the chat starts from a saved reply"
     if seat["ending"] not in ENDINGS:
         return f"the chat ended as {seat['ending']}"
     if (seat.get("models_seen") or [seat["model"]]) != [seat["model"]]:

@@ -33,6 +33,8 @@ NUDGES = {
     "demand": SAID + DEMAND + AGAIN,
     "claim": SAID + CLAIM + OFFER + AGAIN,
 }
+EXACT, COUNT_MAX = "exact", 999
+CLAIM_EXACT = " It is not complete: at least {left} left in the library."
 ONE_COMMAND = "Then give exactly one command in a block:"
 UP_TO = (
     "Then give your command in a block. A reply can hold up to {most} such blocks;"
@@ -98,8 +100,15 @@ def opening(
     return text
 
 
-def nudge(used: int, most: int, told: bool, kind: str) -> str:
-    text = NUDGES[kind]
+def exact_text(count: int) -> str:
+    assert 1 <= count <= COUNT_MAX
+    left = "1 bug is" if count == 1 else f"{count} bugs are"
+    return SAID + CLAIM_EXACT.format(left=left) + OFFER + AGAIN
+
+
+def nudge(used: int, most: int, told: bool, kind: str, count: int = 0) -> str:
+    assert kind == EXACT or not count
+    text = exact_text(count) if kind == EXACT else NUDGES[kind]
     assert LAST_LINES[COMPLETE] == "done" and text.count(COMPLETE) == SYSTEM.count(COMPLETE) == 1
     return with_count(text, used, most) if told else text
 

@@ -70,6 +70,7 @@ class SwarmAgent(BaseAgent):
         resume_session: str = "",
         resume_message: str = "",
         first_message: str = "",
+        first_count: int | str = "",
         outside_files: str = "off",
         start_files: str = "",
         **kwargs,
@@ -101,7 +102,7 @@ class SwarmAgent(BaseAgent):
         self.relay = options.number("relay", relay)
         self.reply_seconds = options.number("reply_seconds", reply_seconds)
         self.saved = saved_reply_choice(
-            resume_session, resume_message, first_message, self.saved_needs()
+            resume_session, resume_message, first_message, str(first_count), self.saved_needs()
         )
         self.cuts, self.empties = planned_calls(CUT_NAME), planned_calls(EMPTY_NAME)
         self.baseline = self.checkout = ""
@@ -347,7 +348,8 @@ class SwarmAgent(BaseAgent):
 
     def first_text(self) -> str:
         assert self.saved is not None
-        return messages.nudge(0, self.steps_max, self.tell_budget, self.saved.kind)
+        kind, count = self.saved.kind, self.saved.count
+        return messages.nudge(0, self.steps_max, self.tell_budget, kind, count)
 
     def make_seat(self, instruction: str, slot: int, turn: int) -> Seat:
         assert 0 <= slot < len(self.models) and turn >= 1
@@ -445,7 +447,7 @@ class SwarmAgent(BaseAgent):
             for step in chat["steps"]:
                 step["call"] = step["index"]
             if self.saved and chat["calls"]:
-                chat["calls"][0]["first_message"] = self.saved.kind
+                chat["calls"][0] |= self.saved.first()
             text = json.dumps(chat | {"seat": seat.name, "model": seat.model}, ensure_ascii=False)
             self.save(f"swarm-seat-{seat.name}.json", text.encode())
         found = {

@@ -17,6 +17,7 @@ from midgame.shell import SWEEP, wrap
 from mixswarm import box, chat, units
 from mixswarm._sim_complete import NUDGE_COVERS
 from mixswarm._sim_empty import reply_world
+from mixswarm._sim_exact import EXACT_PLANTS, exact_world
 from mixswarm._sim_fakes import FAULTS
 from mixswarm._sim_left import kind_world, left_world
 from mixswarm._sim_left_plants import LEFT_PLANTS
@@ -70,11 +71,14 @@ PLUGIN_WORLDS = (
     kind_world,
     saved_world,
     outside_world,
+    exact_world,
 )
 WORLDS = (*PLUGIN_WORLDS, lane_world, run_world, table_world, stops_world)
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
-PLUGIN_PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS | OUTSIDE_PLANTS
+PLUGIN_PLANTS = (
+    FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS | OUTSIDE_PLANTS | EXACT_PLANTS
+)
 PLANTS = PLUGIN_PLANTS | LANE_PLANTS | RUN_PLANTS | TABLE_PLANTS
 PLANT_WORLDS = {
     **dict.fromkeys(PLUGIN_PLANTS, PLUGIN_WORLDS),

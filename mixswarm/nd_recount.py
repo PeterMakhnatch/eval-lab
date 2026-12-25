@@ -14,6 +14,7 @@ END_ARM = {2: "keep2", 3: "keeptold", 5: "toldfirst"}
 FOLDERS = {5: ("nd",), 6: ("nd", "nd-push")}
 PUSH_GRADES_MAX = 5
 ENDINGS = ("done", "cap", "quit")
+NO_ARM = ("test_", "first_message")
 TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
 STEP_KEYS = ("repaired", "gained", "lost")
 STEPS = {
@@ -98,7 +99,7 @@ class Count:
         whole = verdict["error"] is None and verdict["agent_patch_applied"] is True
         whole = whole and not record["failed_seats"] and seat["ending"] in ENDINGS
         whole = whole and (seat.get("models_seen") or [seat["model"]]) == [seat["model"]]
-        return whole and not any(name.startswith("test_") for name in record["options"])
+        return whole and not any(name.startswith(NO_ARM) for name in record["options"])
 
 
 def raw_states(state: Path, version: int) -> dict[str, dict]:

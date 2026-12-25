@@ -1339,6 +1339,76 @@
    "seed": 9,
    "invariant": "a_failed_seat_ends_no_other",
    "found_with": "a lost archive ends the chat"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_saved_start_sends_its_first_message",
+   "found_with": "the exact text has no number"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_saved_start_sends_its_first_message",
+   "found_with": "the exact text has another number"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_saved_start_sends_its_first_message",
+   "found_with": "the exact text of 1 is a plural"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "exact is taken without a count"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "a count is taken with another kind"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "a count of 0 is taken"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "a count of 1000 is taken"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "a count in another form is taken"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_first_call_names_its_message",
+   "found_with": "the record has no first count"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_first_call_names_its_message",
+   "found_with": "the first count of the record is a text"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_call_names_its_message",
+   "found_with": "the record has a first count for each kind"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "exact is a kind of the later messages"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_start_is_no_arm",
+   "found_with": "a saved start counts as an arm"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_start_is_no_arm",
+   "found_with": "a saved start counts as an arm in the recount"
   }
  ]
 }

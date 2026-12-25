@@ -3,10 +3,12 @@ import re
 from dataclasses import dataclass
 
 from midgame.chat import Branch, session_file
-from mixswarm.messages import NUDGES
+from mixswarm.messages import COUNT_MAX, EXACT, NUDGES
 
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SESSION_BYTES_MAX = 64 << 20
+FIRST_KINDS = (*NUDGES, EXACT)
+COUNT = re.compile(r"[1-9][0-9]{0,2}")
 
 
 class SavedReplyError(RuntimeError):
@@ -18,13 +20,16 @@ class SavedReply:
     session: str
     message: str
     kind: str
+    count: int = 0
 
     def branch(self) -> Branch:
         return Branch(self.session, self.message)
 
-    def options(self) -> dict[str, str]:
-        found = {"resume_session": self.session, "resume_message": self.message}
-        return {**found, "first_message": self.kind}
+    def first(self) -> dict[str, str | int]:
+        return {"first_message": self.kind, **({"first_count": self.count} if self.count else {})}
+
+    def options(self) -> dict[str, str | int]:
+        return {"resume_session": self.session, "resume_message": self.message, **self.first()}
 
     def as_dict(self) -> dict[str, str]:
         return {"session": self.session, "message": self.message}
@@ -64,9 +69,22 @@ def reply_model(line: bytes, message: str) -> str:
     return str(name or "no name")
 
 
+def first_count_choice(kind: str, value: str) -> int:
+    if kind != EXACT:
+        if value:
+            raise ValueError(f"first_count needs first_message={EXACT}")
+        return 0
+    if not value:
+        raise ValueError(f"first_message={EXACT} needs first_count")
+    if not COUNT.fullmatch(value):
+        raise ValueError(f"first_count needs a number from 1 to {COUNT_MAX} in plain digits")
+    return int(value)
+
+
 def saved_reply_choice(
-    session: str, message: str, kind: str, needs: dict[str, bool]
+    session: str, message: str, kind: str, count: str, needs: dict[str, bool]
 ) -> SavedReply | None:
+    number = first_count_choice(kind, count)
     if not (session or message or kind):
         return None
     if not (session or message):
@@ -76,9 +94,9 @@ def saved_reply_choice(
     for name, value in (("resume_session", session), ("resume_message", message)):
         if not UUID.fullmatch(str(value)):
             raise ValueError(f"{name} needs a uuid in small letters")
-    if kind not in NUDGES:
-        raise ValueError(f"resume_session needs first_message={' or '.join(NUDGES)}")
+    if kind not in FIRST_KINDS:
+        raise ValueError(f"resume_session needs first_message={' or '.join(FIRST_KINDS)}")
     for need, good in needs.items():
         if not good:
             raise ValueError(f"resume_session needs {need}")
-    return SavedReply(session, message, kind)
+    return SavedReply(session, message, kind, number)

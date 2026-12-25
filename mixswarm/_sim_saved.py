@@ -7,19 +7,30 @@ from pathlib import Path
 from typing import Any
 
 from midgame import chat as midgame_chat
-from mixswarm._sim_complete import NUDGES, TOKENS
+from mixswarm._sim_complete import NUDGE, NUDGES, TOKENS
 
 SECRET = "account-detail-of-the-saved-chat"
 SAVED_FAULTS = ("no file", "no reply", "a user row", "another model", "a torn row")
 TOO_BIG, BYTES_LIMIT = "too big", 64 << 20
-KIND_COVERS = tuple(f"saved start, {kind}" for kind in NUDGES)
+KIND_COVERS = tuple(f"saved start, {kind}" for kind in (*NUDGES, "exact"))
 LATER_COVERS = ("saved start, then complete", "saved start, then a stall")
 SAVED_COVERS = (
     *KIND_COVERS,
     *LATER_COVERS,
     *(f"saved start, {name}" for name in (*SAVED_FAULTS, TOO_BIG)),
 )
-KEYS = ("resume_session", "resume_message", "first_message")
+KEYS = ("resume_session", "resume_message", "first_message", "first_count")
+LEFT = {
+    1: "It is not complete: at least 1 bug is left in the library.",
+    2: "It is not complete: at least 2 bugs are left in the library.",
+    7: "It is not complete: at least 7 bugs are left in the library.",
+    999: "It is not complete: at least 999 bugs are left in the library.",
+}
+
+
+def exact_text(count: int) -> str:
+    said, rest = NUDGE.split(". ", 1)
+    return f"{said}. {LEFT[count]} {rest}"
 
 
 @dataclass
@@ -29,9 +40,11 @@ class Saved:
     kind: str
     model: str
     fault: str = ""
+    count: int = 0
 
-    def options(self) -> dict[str, str]:
-        return dict(zip(KEYS, (self.session, self.message, self.kind), strict=True))
+    def options(self) -> dict[str, str | int]:
+        found = dict(zip(KEYS[:3], (self.session, self.message, self.kind), strict=True))
+        return {**found, **({KEYS[3]: self.count} if self.count else {})}
 
     def write(self, rng: random.Random) -> None:
         if self.fault == "no file":
@@ -54,9 +67,14 @@ class Saved:
             os.truncate(file, BYTES_LIMIT + 1)
 
     def check_first(self, world: Any, seat: str, text: str) -> None:
-        wanted = NUDGES[self.kind] + (f"\n[command 0 of {world.steps_max}]" if world.told else "")
+        text_of = exact_text(self.count) if self.count else NUDGES[self.kind]
+        wanted = text_of + (f"\n[command 0 of {world.steps_max}]" if world.told else "")
         world.require(seat, "a_saved_start_sends_its_first_message", text == wanted, text)
         world.require(seat, "the_task_text_is_not_sent_again", "Do the work." not in text, text)
+
+
+def same(found: object, wanted: object) -> bool:
+    return json.dumps(found) == json.dumps(wanted)
 
 
 def check_bad_saved(world: Any, error: Exception | None) -> None:
@@ -70,7 +88,7 @@ def check_saved(world: Any, logs: Path, record: dict, error: Exception | None) -
     saved, options = world.saved, record["options"]
     wanted = saved.options() if saved else {}
     found = {key: options[key] for key in KEYS if key in options}
-    world.require("record", "the_saved_options_are_recorded", found == wanted, options)
+    world.require("record", "the_saved_options_are_recorded", same(found, wanted), options)
     for row in record["seats"]:
         name, talk = row["seat"], world.chats[row["seat"]]
         point = {"session": saved.session, "message": saved.message} if saved else None
@@ -78,11 +96,12 @@ def check_saved(world: Any, logs: Path, record: dict, error: Exception | None) -
         world.require(name, "the_seat_names_its_saved_reply", good, row.get("resumed_from"))
         calls = json.loads((logs / f"swarm-seat-{name}.json").read_text())["calls"]
         marks = [
-            (place, call["first_message"])
+            [place, {key: call[key] for key in KEYS[2:] if key in call}]
             for place, call in enumerate(calls)
-            if "first_message" in call
+            if any(key in call for key in KEYS[2:])
         ]
-        good = marks == ([(0, saved.kind)] if saved and calls else [])
+        first = {key: value for key, value in wanted.items() if key in KEYS[2:]}
+        good = same(marks, [[0, first]] if saved and calls else [])
         world.require(name, "the_first_call_names_its_message", good, marks)
         if not saved:
             extra = [key for key in row if key.startswith("first_call_")]

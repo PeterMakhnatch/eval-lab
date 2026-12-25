@@ -584,6 +584,11 @@
    "seed": 1,
    "invariant": "a_job_over_its_limit_leaves_its_measure",
    "found_with": "round 5: a job over its time limit on a full disk left the runner and the screen without its lowest free disk"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_part_of_a_line_does_not_stay",
+   "found_with": "round 5: a part of a disk log line stayed after a failed write and made the next good line unreadable"
   }
  ],
  "statistics": {

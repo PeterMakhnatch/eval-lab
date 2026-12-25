@@ -1,10 +1,14 @@
+import contextlib
+import errno
 import json
 import random
 import tempfile
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
-from midgame import disk, export, runner_jobs, screen
+from midgame import disk, export, runner_jobs, screen, screen_server
 from midgame._sim_disk import RUNS, put_job
 from midgame._sim_fakes import Result, patched
 from midgame._sim_screen import SEED_STEP, FakeServer
@@ -23,6 +27,7 @@ LOST = "a_full_disk_leaves_its_measure"
 OVERDUE = "a_job_over_its_limit_leaves_its_measure"
 OVER = timedelta(hours=2)
 REAL_KEEP, REAL_SCREEN_KEEP = Jobs.keep_low, screen.Screen.keep_low
+PARTIAL = "a_part_of_a_line_does_not_stay"
 WORLDS = 4
 
 
@@ -154,6 +159,67 @@ class FullScreenServer(FakeServer):
         super().write(path, text)
 
 
+class ShortFile:
+    def __init__(self, file: Any, part: int, raises: bool):
+        self.file, self.part, self.raises = file, part, raises
+
+    def __enter__(self) -> "ShortFile":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.file.close()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.file, name)
+
+    def write(self, data: Any) -> int:
+        done = self.file.write(data[: self.part])
+        if self.raises:
+            raise OSError(errno.ENOSPC, FULL)
+        return done
+
+
+@contextlib.contextmanager
+def short_open(part: int, raises: bool) -> Iterator[None]:
+    def opened(*args: Any, **more: Any) -> ShortFile:
+        return ShortFile(open(*args, **more), part, raises)
+
+    assert "open" not in vars(screen_server)
+    vars(screen_server)["open"] = opened
+    try:
+        yield
+    finally:
+        del vars(screen_server)["open"]
+
+
+def check_partial(result: Result, old: str, line: str, part: int, raises: bool) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        log, told = Path(raw).resolve() / "disk.log", ""
+        log.write_text(old)
+        server = Server(RunPlaces(raw, ""))
+        try:
+            with short_open(part, raises):
+                server.append(str(log), line)
+        except ServerError as error:
+            told = str(error)
+        kept = log.read_text()
+        server.append(str(log), line)
+        whole = old if old.endswith("\n") or not old else old + "\n"
+        good = told != "" and kept == old and log.read_text() == whole + line
+        good = good and disk.lows_of(log.read_text())[JOB] == 0
+        case = (old, line, part, raises, told, kept, log.read_text())
+        result.require("disk.watch", PARTIAL, good, case)
+
+
+def check_partials(result: Result) -> None:
+    line = f"{START.isoformat()} {JOB} 0\n"
+    for old in ("", f"{START.isoformat()} {JOB} 9000\n", f"{START.isoformat()} {JOB}"):
+        for part in (0, 1, len(line) // 2, len(line) - 2, len(line) - 1):
+            for raises in (False, True):
+                check_partial(result, old, line, part, raises)
+        result.scenarios += 1
+
+
 def check_screen(result: Result, seed: int, after: int, overdue: bool) -> None:
     world, rule = calm_world(seed, False), OVERDUE if overdue else LOST
     server = FullScreenServer(world, after, overdue)
@@ -183,6 +249,7 @@ def watch_world(result: Result) -> None:
         for after in (0, 5, FOREVER) if frees[-1] == 0 else (0,):
             check_runner(result, frees, after)
             check_overdue(result, frees, after)
+    check_partials(result)
     for turn in range(WORLDS):
         for overdue in (False, True):
             check_screen(result, result.seed * SEED_STEP + turn, (-3, 0, 5, FOREVER)[turn], overdue)
@@ -191,6 +258,11 @@ def watch_world(result: Result) -> None:
 def forgets_the_low(self: Jobs, job: str) -> None:
     self.server.append(self.places.disk_log, f"t {job} {self.server.disk_mb()}\n")
     self.unlogged.pop(job, None)
+
+
+def leaves_the_part(file: Any, data: bytes) -> None:
+    if file.write(data) != len(data):
+        raise OSError(errno.ENOSPC, FULL)
 
 
 def after_its_end(self: Jobs, job: str) -> None:
@@ -220,6 +292,7 @@ def watch_cases(result: Result) -> None:
         ((runner_jobs.Jobs, "log_low", forgets_the_low), LOST),
         ((runner_jobs.Jobs, "keep_low", lambda *_: None), LOST),
         ((runner_jobs.Jobs, "keep_low", after_its_end), OVERDUE),
+        ((screen_server, "add_whole", leaves_the_part), PARTIAL),
         ((screen.Screen, "keep_low", after_the_stop), OVERDUE),
         ((ScreenState, "watch_disk", writes_first), LOST),
         ((screen.Screen, "keep_low", lambda *_: None), "wrong graded value"),

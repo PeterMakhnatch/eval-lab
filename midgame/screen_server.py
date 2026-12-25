@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import os
 import re
@@ -20,6 +21,19 @@ LAUNCH = 'echo $$ > "$1"; exec choom -n 1000 -- "$2" run -c "$3"'
 
 class ServerError(Exception):
     pass
+
+
+def add_whole(file: Any, data: bytes) -> None:
+    size = file.seek(0, os.SEEK_END)
+    if size:
+        file.seek(size - 1)
+        data = data if file.read(1) == b"\n" else b"\n" + data
+    try:
+        if file.write(data) != len(data):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    except OSError:
+        file.truncate(size)
+        raise
 
 
 @dataclass(frozen=True)
@@ -141,8 +155,8 @@ class Server:
     def append(self, path: str, text: str) -> None:
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as file:
-                file.write(text)
+            with open(path, "ab+", buffering=0) as file:
+                add_whole(file, text.encode())
         except OSError as error:
             raise ServerError(f"cannot add to {path}: {error}") from error
 

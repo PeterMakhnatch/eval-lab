@@ -11,6 +11,7 @@ from midgame._sim_screen import SEED_STEP, FakeServer
 from midgame._sim_screen_ids import calm_world, run_act
 from midgame._sim_screen_world import START, World
 from midgame.runner_jobs import Jobs, RunPlaces
+from midgame.runs import Job
 from midgame.screen_server import Server, ServerError
 from midgame.screen_state import ScreenState
 
@@ -19,13 +20,16 @@ FULL = "cannot write: No space left on device"
 FOREVER = 100
 CASES = ((9000, 9000, 0, 0, 0), (9000, 9000, 0, 9000), (9000, 4000, 0, 0), (9000, 9000, 9000))
 LOST = "a_full_disk_leaves_its_measure"
+OVERDUE = "a_job_over_its_limit_leaves_its_measure"
+OVER = timedelta(hours=2)
+REAL_KEEP, REAL_SCREEN_KEEP = Jobs.keep_low, screen.Screen.keep_low
 WORLDS = 4
 
 
 class FullServer(Server):
     def __init__(self, places: RunPlaces, frees: list[int], after: int):
         super().__init__(places)
-        self.frees, self.after, self.at = frees, after, 0
+        self.frees, self.after, self.at, self.overdue = frees, after, 0, False
         self.told: list[str] = []
 
     def now(self):
@@ -37,7 +41,7 @@ class FullServer(Server):
     def sleep(self, seconds: float) -> None:
         assert seconds > 0
         self.at += 1
-        if self.at == len(self.frees):
+        if self.at == len(self.frees) and not self.overdue:
             path = Path(self.places.jobs) / JOB / "result.json"
             path.write_text(json.dumps({"finished_at": self.now().isoformat()}))
 
@@ -47,7 +51,7 @@ class FullServer(Server):
         return 0 if self.at < len(self.frees) + self.after else 9000
 
     def alive(self, job: str) -> bool:
-        return job == JOB and self.at < len(self.frees)
+        return job == JOB and (self.overdue or self.at < len(self.frees))
 
     def harbor_runs(self) -> list[str]:
         return []
@@ -63,16 +67,45 @@ class FullServer(Server):
         super().append(path, text)
 
 
+def full_jobs(home: Path, frees: list[int], after: int) -> tuple[Path, FullServer, Jobs]:
+    path = put_job(home, "ENOSPC", "agent", "")
+    experiment = home / "experiment"
+    experiment.mkdir()
+    (experiment / "allowlist.json").write_text("{}")
+    server = FullServer(RunPlaces(str(home), ""), frees, after)
+    jobs = Jobs(server, RunPlaces(str(home), ""), experiment, None)
+    jobs.save()
+    return path, server, jobs
+
+
+def check_overdue(result: Result, frees: list[int], after: int) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
+        home = Path(raw).resolve()
+        path, server, jobs = full_jobs(home, frees, after)
+        server.overdue = True
+        limit = runner_jobs.POLL_SEC * (len(frees) - 1)
+        code, told = None, ""
+        with patched((runner_jobs, "time_limit", lambda _: limit)):
+            try:
+                jobs.run_job(path)
+            except runner_jobs.Stop as stop:
+                code, told = stop.code, str(stop)
+            except ServerError as error:
+                told = str(error)
+        low = disk.rule_of(home, JOB, home / "experiment" / "allowlist.json").low_mb
+        good = code == runner_jobs.LONG and low == min(frees)
+        if after == FOREVER:
+            line = told.rsplit(": ", 1)[-1]
+            good = "add this line to" in told and disk.lows_of(line) == {JOB: 0}
+        case = (frees, after, code, low, told)
+        result.require("disk.watch", OVERDUE, good, case)
+        result.scenarios += 1
+
+
 def check_runner(result: Result, frees: list[int], after: int) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
         home = Path(raw).resolve()
-        path = put_job(home, "ENOSPC", "agent", "")
-        experiment = home / "experiment"
-        experiment.mkdir()
-        (experiment / "allowlist.json").write_text("{}")
-        server = FullServer(RunPlaces(str(home), ""), frees, after)
-        jobs = Jobs(server, RunPlaces(str(home), ""), experiment, None)
-        jobs.save()
+        path, server, jobs = full_jobs(home, frees, after)
         told = ""
         try:
             jobs.run_job(path)
@@ -85,7 +118,7 @@ def check_runner(result: Result, frees: list[int], after: int) -> None:
             result.require("disk.watch", "a_disk_that_stays_full_is_told", good, case)
             log = home / "runner" / "disk.log"
             log.write_text((log.read_text() if log.exists() else "") + line + "\n")
-        rule = disk.rule_of(home, JOB, experiment / "allowlist.json")
+        rule = disk.rule_of(home, JOB, home / "experiment" / "allowlist.json")
         rows = export.job_rows(path, None, rule)
         lost = sum(row["unmeasured_reason"] == "disk" for row in rows)
         good = rule.low_mb == min(frees) and lost == (min(frees) < disk.DISK_WATCH_MIN_MB)
@@ -95,20 +128,24 @@ def check_runner(result: Result, frees: list[int], after: int) -> None:
 
 
 class FullScreenServer(FakeServer):
-    def __init__(self, world: World, after: int):
+    def __init__(self, world: World, after: int, overdue: bool):
         super().__init__(world)
-        self.after, self.marked = after, ""
+        self.after, self.marked, self.overdue = after, "", overdue
 
     def do_launch(self, job: str) -> None:
         super().do_launch(job)
         if self.marked:
             return
         process, minute = self.world.processes[job], timedelta(minutes=1)
+        limit = process.end
+        if self.overdue:
+            limit = process.begin + timedelta(hours=self.world.hours)
+            process.end = limit + OVER
         for trial in process.trials:
-            trial.end = min(trial.end, process.end - minute)
+            trial.end = min(trial.end, limit - minute)
         trial = process.trials[-1]
         trial.fault, trial.passed, trial.steps, self.marked = "disk_record", False, 9, trial.name
-        self.world.fill = (process.end - 9 * minute, process.end + self.after * minute, 0)
+        self.world.fill = (limit - 9 * minute, limit + self.after * minute, 0)
 
     def write(self, path: str, text: str) -> None:
         if self.world.free_disk() == 0:
@@ -117,11 +154,11 @@ class FullScreenServer(FakeServer):
         super().write(path, text)
 
 
-def check_screen(result: Result, seed: int, after: int) -> None:
-    world = calm_world(seed, False)
-    server = FullScreenServer(world, after)
+def check_screen(result: Result, seed: int, after: int, overdue: bool) -> None:
+    world, rule = calm_world(seed, False), OVERDUE if overdue else LOST
+    server = FullScreenServer(world, after, overdue)
     code, told = run_act(world, server)
-    case = (seed, after, code, told[-400:])
+    case = (seed, after, code, told[-200:])
     if after == FOREVER:
         good = code == screen.SERVER and "make room and set disk_min_mb of current" in told
         result.require("disk.watch", "a_disk_that_stays_full_is_told", good, case)
@@ -129,7 +166,10 @@ def check_screen(result: Result, seed: int, after: int) -> None:
     rows = [json.loads(line) for line in world.files.get(world.places.ledger, "").splitlines()]
     reasons = [row["unmeasured_reason"] for row in rows if row["trial"] == server.marked]
     good = code == screen.DISK_WATCH and reasons == ["disk"]
-    result.require("disk.watch", LOST, good, (*case, reasons))
+    if overdue:
+        done = json.loads(world.files[world.places.state])["jobs"][:1]
+        good = good and [(job["timed_out"], job["disk_min_mb"]) for job in done] == [(True, 0)]
+    result.require("disk.watch", rule, good, (reasons, *case))
     result.scenarios += 1
 
 
@@ -142,13 +182,25 @@ def watch_world(result: Result) -> None:
     for frees in chosen:
         for after in (0, 5, FOREVER) if frees[-1] == 0 else (0,):
             check_runner(result, frees, after)
+            check_overdue(result, frees, after)
     for turn in range(WORLDS):
-        check_screen(result, result.seed * SEED_STEP + turn, (-3, 0, 5, FOREVER)[turn])
+        for overdue in (False, True):
+            check_screen(result, result.seed * SEED_STEP + turn, (-3, 0, 5, FOREVER)[turn], overdue)
 
 
 def forgets_the_low(self: Jobs, job: str) -> None:
     self.server.append(self.places.disk_log, f"t {job} {self.server.disk_mb()}\n")
     self.unlogged.pop(job, None)
+
+
+def after_its_end(self: Jobs, job: str) -> None:
+    if not self.alive(job):
+        REAL_KEEP(self, job)
+
+
+def after_the_stop(self: screen.Screen, job: Job) -> None:
+    if not self.server.alive(job.name):
+        REAL_SCREEN_KEEP(self, job)
 
 
 def writes_first(self: ScreenState, job: object) -> None:
@@ -167,6 +219,8 @@ def watch_cases(result: Result) -> None:
     for bug, wanted in (
         ((runner_jobs.Jobs, "log_low", forgets_the_low), LOST),
         ((runner_jobs.Jobs, "keep_low", lambda *_: None), LOST),
+        ((runner_jobs.Jobs, "keep_low", after_its_end), OVERDUE),
+        ((screen.Screen, "keep_low", after_the_stop), OVERDUE),
         ((ScreenState, "watch_disk", writes_first), LOST),
         ((screen.Screen, "keep_low", lambda *_: None), "wrong graded value"),
     ):

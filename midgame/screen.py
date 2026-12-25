@@ -308,6 +308,7 @@ class Screen(ScreenState):
             self.server.sleep(POLL_SEC)
         self.server.say(f"{job.name}: longer than {hours} hours, stop it")
         self.state["current"]["timed_out"] = True
+        self.keep_low(job)
         self.save()
         if not self.server.stop(job.name):
             raise Halt(

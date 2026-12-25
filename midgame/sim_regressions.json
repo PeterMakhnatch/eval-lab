@@ -579,6 +579,11 @@
    "seed": 1,
    "invariant": "the_last_end_counts",
    "found_with": "round 5: the start limit of the quota readings cut a run that started before the limit and ended last"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_job_over_its_limit_leaves_its_measure",
+   "found_with": "round 5: a job over its time limit on a full disk left the runner and the screen without its lowest free disk"
   }
  ],
  "statistics": {

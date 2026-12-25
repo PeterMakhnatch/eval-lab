@@ -298,6 +298,7 @@ class Jobs:
             if self.server.now() >= begin + timedelta(seconds=limit):
                 break
             self.server.sleep(POLL_SEC)
+        self.keep_low(job)
         state["limit_from"][job] = NEXT_START
         self.save()
         text = f"{job} is over its limit of {limit / 3600:.1f} hours for {runs} runs"

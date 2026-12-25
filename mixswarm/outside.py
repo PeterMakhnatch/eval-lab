@@ -1,3 +1,4 @@
+import asyncio
 import gzip
 import hashlib
 import io
@@ -38,14 +39,15 @@ PACK = """while read -r kind size; do
   if [ "$kind" = d ]; then folders=$((folders + 1))
   else files=$((files + 1)); bytes=$((bytes + size)); fi
 done < "$t/$n.sizes"
-code=0; : > "$t/$n.files"
+code=0; : > "$t/$n.files"; : > "$t/$n.errors"
 if [ "$files" -le "$entries" ] && [ "$folders" -le "$entries" ] && [ "$bytes" -le "$room" ]; then
-  tar --null --no-recursion --hard-dereference --ignore-failed-read --numeric-owner -C / -T "$t/$n.list" -czf - \\
-    2>/dev/null | head -c "$most" > "$t/$n.files"
+  LC_ALL=C tar --null --no-recursion --hard-dereference --ignore-failed-read --numeric-owner \\
+    -C / -T "$t/$n.list" -czf - 2> "$t/$n.errors" | head -c "$most" > "$t/$n.files"
   code=${PIPESTATUS[0]}
 fi
-size=$(wc -c < "$t/$n.files")
-printf "\\n%s %s %s %s %s %s" "$looked" "$code" "$files" "$folders" "$bytes" "$size"
+size=$(wc -c < "$t/$n.files"); torn=$(grep -cE "Read error|padding with zeros" "$t/$n.errors")
+printf "\\ntar said:\\n"; head -c 1000 "$t/$n.errors"
+printf "\\n%s %s %s %s %s %s %s" "$looked" "$code" "$files" "$folders" "$bytes" "$size" "$torn"
 """
 BROKEN = (
     *(OSError, EOFError, zlib.error, tarfile.TarError, ValueError),
@@ -88,10 +90,16 @@ def through_links(members: list[tarfile.TarInfo]) -> frozenset[str]:
     return frozenset(found)
 
 
-def unsafe(member: tarfile.TarInfo, hidden: frozenset[str]) -> str:
+def name_fault(member: tarfile.TarInfo) -> str:
     names = [os.fsencode(name) for name in (member.name, member.linkname)]
     if any(len(name) > NAME_BYTES_MAX or b"\0" in name for name in names):
         return f"its name or its link is above {NAME_BYTES_MAX} bytes or has a zero byte"
+    return ""
+
+
+def unsafe(member: tarfile.TarInfo, hidden: frozenset[str]) -> str:
+    if member.size < 0:
+        return "its size is below 0"
     if member.issparse():
         return "it is a sparse file"
     if {"", ".", ".."} & set(member.name.split("/")) or not under(member.name, ROOTS):
@@ -146,7 +154,10 @@ def read_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
 def check_room(members: list[tarfile.TarInfo]) -> tuple[int, int, int]:
     folders = sum(member.isdir() for member in members)
     files = len(members) - folders
-    content = sum(member.size for member in members if member.isfile())
+    sizes = [member.size for member in members if member.isfile()]
+    if min(sizes, default=0) < 0:
+        raise ValueError("it has a file of less than 0 bytes")
+    content = sum(sizes)
     if files > ENTRIES_MAX or folders > ENTRIES_MAX or content > CONTENT_BYTES_MAX:
         raise ValueError(f"it has {files} files, {folders} folders and {content} bytes")
     return files, folders, content
@@ -156,9 +167,11 @@ def safe_members(
     archive: tarfile.TarFile, strict: bool
 ) -> tuple[list[tarfile.TarInfo], tuple[str, ...]]:
     members = read_members(archive)
-    hidden, kept, left_out = through_links(members), [], []
+    faults = {member.name: name_fault(member) for member in members}
+    hidden = through_links([member for member in members if not faults[member.name]])
+    kept, left_out = [], []
     for member in members:
-        why = unsafe(member, hidden)
+        why = faults[member.name] or unsafe(member, hidden)
         if why and strict:
             raise ValueError(f"the member {member.name[:200]!r} is refused: {why}")
         if why:
@@ -217,7 +230,10 @@ def take_command(checkout: str, name: str) -> str:
 
 def clean_command(name: str) -> str:
     return " ".join(
-        ["rm -f", *(f"{patches.START}/{name}.{end}" for end in ("list", "sizes", "files"))]
+        [
+            "rm -f",
+            *(f"{patches.START}/{name}.{end}" for end in ("list", "sizes", "files", "errors")),
+        ]
     )
 
 
@@ -229,13 +245,14 @@ async def mark(environment: BaseEnvironment) -> None:
     await box.ask(environment, mark_command(), patches.GIT_TIMEOUT_SEC, user="root")
 
 
-def problem_text(changed: bool, left_out: int, gone: int) -> str:
+def problem_text(changed: bool, left_out: int, gone: int, warnings: str) -> str:
     texts = [
         "a file changed or could not be read during the copy" if changed else "",
         f"{left_out} unsafe members (links that go out, for example) are left out"
         if left_out
         else "",
         f"{gone} files or folders went away before the copy or could not be read" if gone else "",
+        f"tar said: {warnings[:300]}" if warnings else "",
     ]
     return "; ".join(text for text in texts if text)
 
@@ -244,13 +261,16 @@ async def collect(environment: BaseEnvironment, checkout: str, name: str) -> tup
     said = await box.ask(
         environment, take_command(checkout, name), patches.GIT_TIMEOUT_SEC, user="root"
     )
-    looked, code, files, folders, content, size = (int(word) for word in said.split()[-6:])
+    looked, code, files, folders, content, size, torn = (int(word) for word in said.split()[-7:])
+    warnings = said.partition("tar said:\n")[2].rpartition("\n")[0].strip()
     found: dict = {"count": files, "folders": folders, "content_bytes": content}
     if files > ENTRIES_MAX or folders > ENTRIES_MAX or content > CONTENT_BYTES_MAX:
         limits = f"{ENTRIES_MAX} files, {ENTRIES_MAX} folders or {CONTENT_BYTES_MAX} bytes"
         return {**found, "problem": f"not saved: above {limits}"}, b""
     if looked not in (0, 1) or code not in (0, 1) or size > ARCHIVE_BYTES_MAX:
         raise box.BoxError(f"find ended with {looked} and tar with {code} at {size} bytes")
+    if torn:
+        raise box.BoxError(f"tar did not read {torn} files to their end: {warnings[:200]}")
     data = await box.fetch(environment, size, f"{patches.START}/{name}.files")
     try:
         pack = checked(data, strict=False)
@@ -260,7 +280,7 @@ async def collect(environment: BaseEnvironment, checkout: str, name: str) -> tup
     gone = max(0, files + folders - len(pack.names) - left_out)
     found = {"count": pack.files, "folders": pack.folders, "content_bytes": pack.content}
     found |= {"bytes": len(pack.data), "sha256": hashlib.sha256(pack.data).hexdigest()}
-    problem = problem_text(bool(looked or code), left_out, gone)
+    problem = problem_text(bool(looked or code), left_out, gone, warnings)
     return {**found, "left_out": left_out, "problem": problem}, pack.data
 
 
@@ -269,15 +289,23 @@ async def clean(environment: BaseEnvironment, name: str) -> str:
         command, seconds = clean_command(name), box.QUEUE_TIMEOUT_SEC
         await box.ask(environment, command, seconds, user="root")
     except Exception as error:
-        return f"the cleanup failed: {type(error).__name__}: {str(error)[:200]}"
+        return f"the cleanup failed: {type(error).__name__}: {str(error)[:100]}"
     return ""
 
 
 async def take(environment: BaseEnvironment, checkout: str, name: str) -> tuple[dict, bytes]:
     try:
         found, data = await collect(environment, checkout, name)
-    finally:
+    except asyncio.CancelledError:
+        await clean(environment, name)
+        raise
+    except Exception as error:
         trouble = await clean(environment, name)
+        if not trouble:
+            raise
+        why = f"{type(error).__name__}: {str(error)[:120]}"
+        raise box.BoxError(f"{why}; {trouble}") from error
+    trouble = await clean(environment, name)
     texts = (found["problem"], trouble)
     return {**found, "problem": "; ".join(text for text in texts if text)}, data
 

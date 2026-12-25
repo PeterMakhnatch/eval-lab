@@ -8,7 +8,7 @@ from typing import Any
 
 from midgame._sim_fakes import Result, patched
 from mixswarm import box, outside
-from mixswarm._sim_outside import OUTSIDE_FAULTS, Entry, tar_of
+from mixswarm._sim_outside import LATE_FAULTS, OUTSIDE_FAULTS, Entry, tar_of
 from mixswarm._sim_world import play_swarm
 from mixswarm.harbor_agent import SwarmAgent
 
@@ -85,6 +85,7 @@ def bound_cases(entries: int, content: int, archive: int) -> dict[str, tuple[str
     files = [one(f"tmp/{place}") for place in range(2 * entries + 1)]
     folders = [one(f"tmp/{place}", type=tarfile.DIRTYPE) for place in range(entries + 1)]
     sparse = {"GNU.sparse.map": "0,1", "GNU.sparse.size": str(1 << 20)}
+    below = one("tmp/y", pax_headers={"GNU.sparse.realsize": str(-content)})
     long = "/".join(["tmp", *["a"] * 2100])
     return {
         "files": (f"it has {entries + 1} files", pax_tar(files[: entries + 1])),
@@ -93,6 +94,8 @@ def bound_cases(entries: int, content: int, archive: int) -> dict[str, tuple[str
         "content": (f"and {content + 1} bytes", pax_tar([one("tmp/x", content + 1)])),
         "archive": (f"it is above {archive} bytes", pax_tar([one("tmp/x", archive)])),
         "sparse": ("it is a sparse file", pax_tar([one("tmp/x", 1, pax_headers=sparse)])),
+        "negative size": ("its size is below 0", pax_tar([below])),
+        "cancelled sum": ("its size is below 0", pax_tar([one("tmp/x", content + 1), below])),
         "long name": ("above 4096 bytes", pax_tar([one(long)])),
         "long link": ("above 4096 bytes", pax_tar([one("tmp/x", type=b"2", linkname=long)])),
         "zero byte": ("has a zero byte", pax_tar([one("tmp/x", pax_headers={"path": "tmp/x\0y"})])),
@@ -119,10 +122,24 @@ def check_bounds(result: Result, entries: int, content: int, archive: int) -> No
             result.require("bounds", "an_archive_above_a_limit_is_refused", good, (name, said))
             good = not copied
             result.require("bounds", "a_refused_archive_is_not_copied", good, (name, len(copied)))
-        for name in ("sparse", "long name", "long link", "zero byte"):
+        for name in ("sparse", "negative size", "long name", "long link", "zero byte"):
             pack = outside.checked(cases[name][1], strict=False)
             good = not pack.names and len(pack.left_out) == 1
             result.require("bounds", "a_bad_member_is_left_out_and_counted", good, name)
+
+
+def check_order(result: Result) -> None:
+    link: dict[str, Any] = {"type": tarfile.SYMTYPE, "linkname": "good"}
+    rows = [one("tmp/l", **link), one("tmp/z", **link, pax_headers={"path": "tmp/l\0a"})]
+    names = outside.checked(pax_tar([*rows, one("tmp/l/x")]), strict=False).names
+    result.require("bounds", "a_zero_byte_hides_no_link", names == ("tmp/l",), names)
+    try:
+        outside.check_room([one("tmp/x", 9)[0], one("tmp/y", -9)[0]])
+    except ValueError as error:
+        good = "less than 0 bytes" in str(error)
+    else:
+        good = False
+    result.require("bounds", "no_size_cancels_the_sum", good)
 
 
 def check_own(result: Result) -> None:
@@ -141,6 +158,8 @@ def outside_world(result: Result) -> None:
     check_unsafe(result)
     check_own(result)
     check_bounds(result, 20, 1 << 14, 1 << 16)
+    check_order(result)
+    late = random.Random(f"mixswarm-outside-late/{result.seed}")
 
     def choices() -> dict[str, Any]:
         return {
@@ -157,8 +176,11 @@ def outside_world(result: Result) -> None:
             "cuts": rng.choice(((), (), (2, 3, 3))),
         }
 
+    first = choices()
+    if late.random() < 0.2:
+        first["outside_fault"] = late.choice(LATE_FAULTS)
     budget = rng.choice(("told", "hidden"))
-    world = play_swarm(result, rng, budget, rng.choice((1, 1, 2)), choices())
+    world = play_swarm(result, rng, budget, rng.choice((1, 1, 2)), first)
     names = sorted(world.outside.archives.keys() & world.git.saved.keys())
     if not names:
         return

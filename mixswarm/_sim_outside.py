@@ -28,10 +28,12 @@ OUTSIDE_FAULTS = (
     "files_go_away",
     "clean_fails",
 )
+LATE_FAULTS = ("files_torn", "files_and_clean_fail")
 SAFE_LINKS = {"tmp/link": "help.py", "root/abs": "/tmp/help.py", "var/tmp/up": "../../tmp/a b"}
 GUARDS = (
     *("--null --no-recursion", "--hard-dereference", "--ignore-failed-read", "--numeric-owner"),
     *('| head -c "$most" >', "most=100663297\n", "code=${PIPESTATUS[0]}"),
+    *("LC_ALL=C tar ", '2> "$t/$n.errors"'),
     "\\( -type f -o -type l -o -type d \\)",
 )
 UNPACK_WORDS = {"--numeric-owner", "-C", "/", "2>&1", "/opt/mixswarm-start.files"}
@@ -115,6 +117,7 @@ class FakeOutside:
         self.first: dict[str, tuple[str, str]] | None = None
         self.restored = 0
         self.unclean: set[str] = set()
+        self.failed: set[str] = set()
 
     def due(self, name: str) -> bool:
         return self.world.outside_fault == name and not self.world.injected[name]
@@ -204,13 +207,15 @@ class FakeOutside:
         return ExecResult(stdout="", return_code=0)
 
     def clean(self, label: str) -> ExecResult:
-        if self.due("clean_fails"):
-            self.world.inject("clean_fails")
+        both = "files_and_clean_fail"
+        if self.due("clean_fails") or (self.world.outside_fault == both and label in self.failed):
+            self.world.inject(self.world.outside_fault)
             self.unclean.add(label)
             if self.rng.random() < 0.5:
                 raise RuntimeError("the cleanup did not answer")
             return ExecResult(stdout="rm: no such device", return_code=1)
-        self.world.git.data.pop(f"{patches.START}/{label}.files", None)
+        for word in outside.clean_command(label).split():
+            self.world.git.data.pop(word, None)
         return ExecResult(stdout="", return_code=0)
 
     def unpack(self, opened: bool) -> ExecResult:
@@ -255,13 +260,16 @@ class FakeOutside:
         room, entries = (int(re.findall(rf"{word}=(\d+)", text)[0]) for word in ("room", "entries"))
         files = [entry for entry in found.values() if entry.kind != "d"]
         folders, content = len(found) - len(files), sum(entry.size for entry in files)
-        looked, code, data = 0, 0, b""
+        looked, code, data, warnings, torn = 0, 0, b"", "", 0
         if self.due("files_partial"):
             world.inject("files_partial")
             self.partial.add(name)
             looked, code = self.rng.choice(((1, 0), (0, 1)))
         if self.due("files_fail"):
             world.inject("files_fail")
+            code = 2
+        if self.due("files_and_clean_fail"):
+            self.failed.add(name)
             code = 2
         if max(len(files), folders) <= entries and content <= room:
             if found and self.due("files_go_away"):
@@ -270,9 +278,23 @@ class FakeOutside:
                 lost = self.rng.choice(sorted(found))
                 found.pop(lost)
                 self.wanted[name].pop(lost, None)
+                warnings = f"tar: {lost}: Warning: Cannot stat: No such file or directory\n"
+            if files and self.due("files_torn"):
+                world.inject("files_torn")
+                torn_name = next(name for name, entry in found.items() if entry.kind != "d")
+                found[torn_name] = Entry("f", "\0" * 9, 9)
+                kinds = (
+                    "Warning: Read error at byte 0",
+                    "File shrank by 9 bytes; padding with zeros",
+                )
+                warnings = f"tar: x: {self.rng.choice(kinds)}\n"
+                tests = re.findall(r'grep -cE "([^"]*)"', text)
+                torn = sum(bool(re.search(test, warnings)) for test in tests)
             data = tar_of(found)
         world.git.data[f"{patches.START}/{name}.files"] = data
-        said = f"\n{looked} {code} {len(files)} {folders} {content} {len(data)}"
+        world.git.data[f"{patches.START}/{name}.errors"] = warnings.encode()
+        numbers = f"{looked} {code} {len(files)} {folders} {content} {len(data)} {torn}"
+        said = f"\ntar said:\n{warnings}\n{numbers}"
         return ExecResult(stdout=said, return_code=0)
 
 
@@ -293,13 +315,16 @@ def check_tar(world: Any, logs: Path, seat: str, place: int, found: dict) -> Non
     world.require(seat, "each_complete_has_its_files", good, (sorted(inside), sorted(kept)))
     folders = sum(entry.kind == "d" for entry in kept.values())
     counts = [found[key] for key in ("count", "folders", "bytes", "left_out")]
+    content = sum(entry.size for entry in kept.values() if entry.kind == "f")
     good = counts == [len(kept) - folders, folders, len(data), len(wanted) - len(kept)]
+    good = good and found["content_bytes"] == content
     good = good and found["sha256"] == hashlib.sha256(data).hexdigest()
     world.require(seat, "the_files_are_described", good, found)
     parts = {
         "a file changed": label in world.outside.partial,
         f"{len(wanted) - len(kept)} unsafe": len(wanted) > len(kept),
         "1 files or folders went away": label in world.outside.gone,
+        "tar said: tar: ": label in world.outside.gone,
         "the cleanup failed": label in world.outside.unclean,
     }
     said = found["problem"]
@@ -332,7 +357,10 @@ def check_files(world: Any, logs: Path, row: dict, place: int, found: dict) -> N
     if over and "above" in files["problem"]:
         good = (files["count"], files["content_bytes"]) == (count, content)
         world.require(seat, "files_above_a_bound_are_counted", good, files)
+    good = ("the cleanup failed" in files["problem"]) == (label in world.outside.unclean)
+    world.require(seat, "a_failed_cleanup_is_named", good or world.lost, files)
     broken = over or world.lost or injected["files_fail"] or injected["files_stall"]
+    broken = broken or injected["files_torn"] or injected["files_and_clean_fail"]
     told = any(
         f"swarm-complete-{label}.files.tar.gz: not saved" in text for text in row["problems"]
     )
@@ -349,7 +377,7 @@ def check_outside(world: Any, logs: Path, record: dict) -> None:
     good = good and "start_files" not in options if not given else good
     world.require("record", "the_outside_options_are_recorded", good, options)
     world.require("setup", "the_start_files_are_unpacked", world.outside.restored == bool(given))
-    left = [name for name in world.git.data if name.endswith(".files")]
+    left = [name for name in world.git.data if name.endswith((".files", ".errors"))]
     good = not left or bool(world.outside.unclean) or world.lost
     world.require("outside", "the_container_is_left_clean", good, left)
     names = {path.name for path in logs.glob("swarm-complete-*.files.tar.gz")}

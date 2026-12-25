@@ -10,7 +10,7 @@ from mixswarm.seat import Seat
 SETUP, SAVE_FILES, GOES_ON = SwarmAgent.setup, SwarmAgent.save_files, SwarmAgent.goes_on
 MARK, TAKE, RESTORE, APPLY = outside.mark, outside.take, outside.restore, patches.apply
 PLAIN = outside.plain
-PROBLEM = outside.problem_text
+PROBLEM, ROOM, UNSAFE = outside.problem_text, outside.check_room, outside.unsafe
 FIRST: dict[Any, tuple[dict, bytes]] = {}
 
 
@@ -124,6 +124,46 @@ def no_limit_of_the_room(members: list[tarfile.TarInfo]) -> tuple[int, int, int]
 async def clean_with_an_error(environment: Any, name: str) -> str:
     await box.ask(environment, outside.clean_command(name), 60, user="root")
     return ""
+
+
+def without_a_part(place: int) -> Any:
+    def text(*parts: Any) -> str:
+        rows = [*parts[:place], type(parts[place])(), *parts[place + 1 :]]
+        return PROBLEM(*rows)
+
+    return text
+
+
+def one_byte_more(members: list[tarfile.TarInfo]) -> tuple[int, int, int]:
+    files, folders, content = ROOM(members)
+    return files, folders, content + 1
+
+
+def negative_is_taken(member: tarfile.TarInfo, hidden: frozenset[str]) -> str:
+    return "" if member.size < 0 else UNSAFE(member, hidden)
+
+
+def links_before_names(archive: tarfile.TarFile, strict: bool) -> Any:
+    members = outside.read_members(archive)
+    hidden = outside.through_links(members)
+    rows = [(member, outside.name_fault(member) or UNSAFE(member, hidden)) for member in members]
+    if strict and any(why for _, why in rows):
+        raise ValueError("; ".join(why for _, why in rows if why))
+    left_out = tuple(member.name for member, why in rows if why)
+    return [member for member, why in rows if not why], left_out
+
+
+async def no_count_of_the_bytes(environment: Any, checkout: str, name: str) -> Any:
+    found, data = await TAKE(environment, checkout, name)
+    return ({**found, "content_bytes": 0} if data else found), data
+
+
+async def cleanup_not_told(environment: Any, checkout: str, name: str) -> Any:
+    try:
+        found, data = await outside.collect(environment, checkout, name)
+    finally:
+        trouble = await outside.clean(environment, name)
+    return {**found, "problem": "; ".join(filter(None, (found["problem"], trouble)))}, data
 
 
 OUTSIDE_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
@@ -240,11 +280,11 @@ OUTSIDE_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
         "each_member_keeps_its_owner_mode_and_time",
     ),
     "a member that is left out is not named": (
-        (outside, "problem_text", lambda changed, left_out, gone: PROBLEM(changed, 0, gone)),
+        (outside, "problem_text", without_a_part(1)),
         "partial_files_are_named",
     ),
     "a file that went away is not named": (
-        (outside, "problem_text", lambda changed, left_out, gone: PROBLEM(changed, left_out, 0)),
+        (outside, "problem_text", without_a_part(2)),
         "partial_files_are_named",
     ),
     "an error of the cleanup loses the archive": (
@@ -254,6 +294,42 @@ OUTSIDE_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the container keeps the archive": (
         (outside, "clean", no_text),
         "the_container_is_left_clean",
+    ),
+    "a negative size is taken": (
+        (outside, "unsafe", negative_is_taken),
+        "an_archive_above_a_limit_is_refused",
+    ),
+    "a negative size cancels the sum": (
+        (outside, "check_room", no_limit_of_the_room),
+        "no_size_cancels_the_sum",
+    ),
+    "the links are read before the names": (
+        (outside, "safe_members", links_before_names),
+        "a_zero_byte_hides_no_link",
+    ),
+    "the bytes of the files are 1 too many": (
+        (outside, "check_room", one_byte_more),
+        "the_files_are_described",
+    ),
+    "the bytes of the files are not recorded": (
+        (outside, "take", no_count_of_the_bytes),
+        "the_files_are_described",
+    ),
+    "a file with zeros for its end is saved": (
+        (outside, "PACK", outside.PACK.replace("Read error|padding with zeros", "no such text")),
+        "each_complete_has_its_files",
+    ),
+    "the errors of tar are thrown away": (
+        (outside, "PACK", outside.PACK.replace('2> "$t/$n.errors"', "2>/dev/null")),
+        "the_take_has_its_guards",
+    ),
+    "the errors of tar are not named": (
+        (outside, "problem_text", without_a_part(3)),
+        "partial_files_are_named",
+    ),
+    "a failed cleanup of a lost archive is not named": (
+        (outside, "take", cleanup_not_told),
+        "a_failed_cleanup_is_named",
     ),
     "a lost archive ends the chat": (
         (SwarmAgent, "save_files", without_care),

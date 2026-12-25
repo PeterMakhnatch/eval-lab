@@ -15,7 +15,7 @@ from midgame._sim_fakes import Result
 from midgame.shell import BASELINE, MARK, SWEEP
 from mixswarm import box, units
 from mixswarm._sim_complete import FakeGit
-from mixswarm._sim_outside import OUTSIDE_FAULTS, FakeOutside
+from mixswarm._sim_outside import LATE_FAULTS, OUTSIDE_FAULTS, FakeOutside
 
 if TYPE_CHECKING:
     from mixswarm._sim_chat import FakeChat
@@ -37,6 +37,7 @@ TAG_FAULTS = ("stray_tag", "only_a_tag", "tag_in_a_text")
 FAULTS = (
     *PATCH_FAULTS,
     *OUTSIDE_FAULTS,
+    *LATE_FAULTS,
     *TRANSFER_FAULTS,
     *TAG_FAULTS,
     *CHAT_FAULTS,

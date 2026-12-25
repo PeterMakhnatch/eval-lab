@@ -1136,39 +1136,9 @@
    "found_with": "each complete gets the files of the first complete"
   },
   {
-   "seed": 5,
-   "invariant": "the_files_are_taken_at_their_complete",
-   "found_with": "the files are taken before their complete"
-  },
-  {
-   "seed": 5,
-   "invariant": "no_file_of_the_checkout_or_the_plugin_is_taken",
-   "found_with": "the files of the checkout are taken"
-  },
-  {
-   "seed": 5,
-   "invariant": "no_file_of_the_checkout_or_the_plugin_is_taken",
-   "found_with": "the private folder is one of the fixed folders"
-  },
-  {
-   "seed": 5,
-   "invariant": "each_complete_has_its_files",
-   "found_with": "the files of the image are taken"
-  },
-  {
-   "seed": 5,
-   "invariant": "each_complete_has_its_files",
-   "found_with": "the caches are taken"
-  },
-  {
    "seed": 1,
    "invariant": "the_mark_is_set_once_and_first",
    "found_with": "the mark is set after the chat opens"
-  },
-  {
-   "seed": 1,
-   "invariant": "the_bounds_of_the_files_hold",
-   "found_with": "the files have no limit of their number"
   },
   {
    "seed": 29,
@@ -1202,16 +1172,6 @@
   },
   {
    "seed": 1,
-   "invariant": "a_row_for_each_command",
-   "found_with": "the tar counts as a command of the chat"
-  },
-  {
-   "seed": 5,
-   "invariant": "a_failed_seat_ends_no_other",
-   "found_with": "a lost archive ends the chat"
-  },
-  {
-   "seed": 1,
    "invariant": "the_restore_is_at_the_root_and_keeps_the_owner",
    "found_with": "the start files are unpacked in the start folder"
   },
@@ -1219,26 +1179,6 @@
    "seed": 1,
    "invariant": "the_restore_is_at_the_root_and_keeps_the_owner",
    "found_with": "the unpacked files lose their mode and owner"
-  },
-  {
-   "seed": 1,
-   "invariant": "the_take_has_its_guards",
-   "found_with": "a name with a new line breaks the list"
-  },
-  {
-   "seed": 1,
-   "invariant": "the_take_has_its_guards",
-   "found_with": "the packed archive has no limit in the container"
-  },
-  {
-   "seed": 1,
-   "invariant": "the_take_has_its_guards",
-   "found_with": "pipes and devices are taken"
-  },
-  {
-   "seed": 1,
-   "invariant": "the_take_has_its_guards",
-   "found_with": "a file that goes away loses the archive"
   },
   {
    "seed": 1,
@@ -1276,24 +1216,129 @@
    "found_with": "the members lose their owner, mode and time"
   },
   {
-   "seed": 5,
-   "invariant": "partial_files_are_named",
-   "found_with": "a member that is left out is not named"
-  },
-  {
-   "seed": 14,
-   "invariant": "partial_files_are_named",
-   "found_with": "a file that went away is not named"
-  },
-  {
    "seed": 19,
    "invariant": "lost_files_are_named",
    "found_with": "an error of the cleanup loses the archive"
   },
   {
    "seed": 1,
+   "invariant": "an_archive_above_a_limit_is_refused",
+   "found_with": "a negative size is taken"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_size_cancels_the_sum",
+   "found_with": "a negative size cancels the sum"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_zero_byte_hides_no_link",
+   "found_with": "the links are read before the names"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_files_are_described",
+   "found_with": "the bytes of the files are 1 too many"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_files_are_described",
+   "found_with": "the bytes of the files are not recorded"
+  },
+  {
+   "seed": 10,
+   "invariant": "each_complete_has_its_files",
+   "found_with": "a file with zeros for its end is saved"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "the errors of tar are thrown away"
+  },
+  {
+   "seed": 19,
+   "invariant": "partial_files_are_named",
+   "found_with": "the errors of tar are not named"
+  },
+  {
+   "seed": 32,
+   "invariant": "a_failed_cleanup_is_named",
+   "found_with": "a failed cleanup of a lost archive is not named"
+  },
+  {
+   "seed": 6,
+   "invariant": "the_files_are_taken_at_their_complete",
+   "found_with": "the files are taken before their complete"
+  },
+  {
+   "seed": 4,
+   "invariant": "no_file_of_the_checkout_or_the_plugin_is_taken",
+   "found_with": "the files of the checkout are taken"
+  },
+  {
+   "seed": 4,
+   "invariant": "no_file_of_the_checkout_or_the_plugin_is_taken",
+   "found_with": "the private folder is one of the fixed folders"
+  },
+  {
+   "seed": 4,
+   "invariant": "each_complete_has_its_files",
+   "found_with": "the files of the image are taken"
+  },
+  {
+   "seed": 4,
+   "invariant": "each_complete_has_its_files",
+   "found_with": "the caches are taken"
+  },
+  {
+   "seed": 33,
+   "invariant": "the_bounds_of_the_files_hold",
+   "found_with": "the files have no limit of their number"
+  },
+  {
+   "seed": 4,
+   "invariant": "a_row_for_each_command",
+   "found_with": "the tar counts as a command of the chat"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "a name with a new line breaks the list"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "the packed archive has no limit in the container"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "pipes and devices are taken"
+  },
+  {
+   "seed": 4,
+   "invariant": "the_take_has_its_guards",
+   "found_with": "a file that goes away loses the archive"
+  },
+  {
+   "seed": 4,
+   "invariant": "partial_files_are_named",
+   "found_with": "a member that is left out is not named"
+  },
+  {
+   "seed": 19,
+   "invariant": "partial_files_are_named",
+   "found_with": "a file that went away is not named"
+  },
+  {
+   "seed": 4,
    "invariant": "the_container_is_left_clean",
    "found_with": "the container keeps the archive"
+  },
+  {
+   "seed": 9,
+   "invariant": "a_failed_seat_ends_no_other",
+   "found_with": "a lost archive ends the chat"
   }
  ]
 }

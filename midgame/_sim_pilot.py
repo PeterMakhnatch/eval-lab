@@ -15,17 +15,13 @@ from midgame.pilot_rows import EXPORT
 from midgame.spread_design import ATTEMPTS_MAX, BLOCKS, FAMILIES, PASSES_KEY, SLOTS
 
 REFUSED = "RESULT: no result: the input is refused"
-EARLY = (
-    "ledger_edit",
-    "design_change",
-    "job_change",
-    "never_ran",
-    "interrupted_plan",
-    "2_commands",
-)
+EARLY = ("ledger_edit", "design_change", "delayed_launch", "never_ran", "interrupted_plan")
+EARLY += ("2_commands",)
 LATE = ("double_start", "dead_job", "quota_stop", "ledger_cut", "extra_trial", "reward_over_1")
 ENDS = ("cut_repeat", "cut_row", "cut_bytes", "other_block", "late_grade", "open_block")
-PILOT_FAULTS = tuple(f"pilot: {name}" for name in (*EARLY, *LATE, *ENDS, "lost_repeat"))
+PILOT_FAULTS = tuple(
+    f"pilot: {name}" for name in (*EARLY, *LATE, *ENDS, "lost_repeat", "job_change")
+)
 
 
 def note(lab: PilotLab, fault: str) -> None:
@@ -60,33 +56,76 @@ def edit_ledger(lab: PilotLab, block: int, attempt: int) -> None:
     lab.ledger.write_text(kept)
 
 
+def delay_launch(lab: PilotLab, block: int, attempt: int) -> None:
+    place = (str(block), str(attempt))
+    first = lab.expect("start", *place)
+    lab.sure("no_job_folder_before_the_launch", not lab.folder(block, attempt).exists())
+    lab.refuse("no second start", "start", *place)
+    lab.sure("no_job_file_before_the_claim", not lab.job(block, attempt).exists())
+    lab.expect("withdraw", *place)
+    lab.refuse_launch("is void, nothing starts", first)
+    second = lab.expect("start", *place)
+    lab.sure("each_start_has_its_launch", first != second, (first, second))
+    lab.refuse_launch("is void, nothing starts", first)
+    lab.expect("withdraw", *place)
+
+
+def stop_launcher(lab: PilotLab, block: int, attempt: int) -> None:
+    place = (str(block), str(attempt))
+    lab.refuse("has no start in the ledger", "withdraw", *place)
+    launch = lab.expect("start", *place)
+    told = lab.start(launch, crash=True)
+    lab.sure("a_launcher_can_stop", told == "the launcher stopped", told)
+    lab.refuse_launch("is claimed already, nothing starts", launch)
+    lab.sure("a_claimed_job_waits", lab.expect("next") == f"wait {block} {attempt}")
+    lab.refuse("never ran", "dead", *place)
+    lab.alive = [job_name(block, attempt)]
+    lab.refuse("a Harbor run is alive", "withdraw", *place)
+    lab.alive = []
+    lab.expect("withdraw", *place)
+    lab.sure("a_void_launch_has_no_job_file", not lab.job(block, attempt).exists())
+    lab.refuse_launch("is void, nothing starts", launch)
+
+
 def hurt_early(lab: PilotLab, fault: str, block: int, attempt: int) -> None:
     place, path = (str(block), str(attempt)), lab.job(block, attempt)
     if fault == "ledger_edit":
         edit_ledger(lab, block, attempt)
-    elif fault in ("design_change", "job_change"):
-        target = path if fault == "job_change" else lab.design_path
-        kept = target.read_text()
-        target.write_text(kept + "\n")
-        text = "is not the one of the ledger"
-        lab.refuse(text, "start", *place)
-        target.write_text(kept)
+    elif fault == "design_change":
+        kept = lab.design_path.read_text()
+        lab.design_path.write_text(kept + "\n")
+        lab.refuse("is not the one of the ledger", "start", *place)
+        lab.design_path.write_text(kept)
+    elif fault == "delayed_launch":
+        delay_launch(lab, block, attempt)
     elif fault == "never_ran":
-        lab.refuse("has no start in the ledger", "withdraw", *place)
-        lab.expect("start", *place)
-        lab.refuse("never ran", "dead", *place)
-        lab.expect("withdraw", *place)
+        stop_launcher(lab, block, attempt)
     elif fault == "2_commands":
         with locked(lab.ledger.parent):
             lab.refuse("another pilot command runs", "start", *place)
+            lab.refuse_launch("another pilot command runs", f"{path.stem}-l1")
     else:
         assert fault == "interrupted_plan", fault
-        text, before = path.read_text(), lab.ledger.read_text().splitlines(keepends=True)
+        kept, before = lab.text(), lab.text().splitlines(keepends=True)
         lab.ledger.write_text("".join(before[:-1]))
         lab.expect("plan", *place)
-        good = path.read_text() == text and lab.ledger.read_text() == "".join(before)
-        lab.sure("an_interrupted_plan_goes_on", good, fault)
+        lab.sure("an_interrupted_plan_goes_on", lab.text() == kept, fault)
     lab.refuse("is planned already", "plan", *place)
+
+
+def launch_job(lab: PilotLab, block: int, attempt: int) -> None:
+    place, path = (str(block), str(attempt)), lab.job(block, attempt)
+    launch = lab.expect("start", *place)
+    told = lab.start(launch)
+    lab.sure("the_claimed_launch_starts", told == "", told)
+    lab.refuse_launch("is claimed already, nothing starts", launch)
+    lab.check_job(block, attempt)
+    if lab.rng.random() < 0.3:
+        kept = path.read_text()
+        path.write_text(kept + "\n")
+        lab.refuse("is not the one of the ledger", "next")
+        path.write_text(kept)
+        note(lab, "job_change")
 
 
 def play(lab: PilotLab, fault: str, block: int, attempt: int) -> None:
@@ -120,7 +159,7 @@ def hurt_late(lab: PilotLab, fault: str, block: int, attempt: int) -> None:
         kept = lab.ledger.read_text()
         lab.ledger.write_text("".join(kept.splitlines(keepends=True)[:-1]))
         for words in (("next",), ("start", *place), ("export",)):
-            lab.refuse(f"{job} has no start in the ledger", *words)
+            lab.refuse(f"{job} has no claimed start in the ledger", *words)
         lab.ledger.write_text(kept)
     elif fault == "extra_trial" and lab.trials(block, attempt):
         trial = lab.trials(block, attempt)[0]
@@ -150,13 +189,12 @@ def play_block(lab: PilotLab, block: int, early: str, late: str) -> None:
         lab.sure("the_next_step_is_told", lab.expect("next") == f"plan {block} {attempt}")
         lab.refuse("is not planned", "start", *place)
         lab.expect("plan", *place)
-        lab.check_job(block, attempt)
         mine = attempt == 1 or lab.rng.random() < 0.3
         if mine:
             note(lab, early)
             hurt_early(lab, early, block, attempt)
         lab.sure("a_planned_job_waits", lab.expect("next") == f"start {block} {attempt}")
-        lab.expect("start", *place)
+        launch_job(lab, block, attempt)
         if mine:
             note(lab, late)
         play(lab, late if mine else "", block, attempt)
@@ -256,22 +294,9 @@ def hurt_export(lab: PilotLab, path: Path) -> None:
 
 
 def grade_late(lab: PilotLab) -> None:
-    rows, whole = lab.true_rows(), ("exception", "reward_invalid", "no_reward")
-    again = {(b, slot) for (b, slot, attempt) in rows if attempt == 2}
-    lost = [
-        (place, row)
-        for place, row in rows.items()
-        if place[2] == 1 and place[:2] in again and row["reason"] in whole
-    ]
-    lost = [(place, row) for place, row in lost if row["trial"] not in lab.cut]
-    if not lost:
+    repeated = sorted({b for (b, _, attempt) in lab.true_rows() if attempt == 2})
+    if not any(lab.grade_one(block, 1) for block in repeated):
         return
-    (block, _, attempt), row = lab.rng.choice(lost)
-    path = lab.home / "jobs" / job_name(block, attempt) / row["trial"] / "result.json"
-    told = json.loads(path.read_text())
-    good = {"exception_info": None, "reward_valid": True}
-    good["verifier_result"] = {"rewards": {"reward": 1.0}}
-    path.write_text(json.dumps({**told, **good}))
     code, _, err = lab.run("export")
     refused = code == 1 and "does not repeat the lost runs" in err
     lab.sure("a_grade_after_its_repeat_is_refused", refused, err)

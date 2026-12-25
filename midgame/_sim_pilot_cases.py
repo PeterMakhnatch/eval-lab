@@ -1,6 +1,7 @@
 import json
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -41,8 +42,31 @@ def lost_as_fail(real: Any) -> Any:
     return row_of
 
 
+def forgets_start(real: Any) -> Any:
+    planned = pilot.planned
+
+    def mine_of(ledger: Any, block: int, attempt: int) -> Any:
+        mine = planned(ledger, block, attempt)
+        return mine if mine.claimed else replace(mine, launch="")
+
+    def start(*given: Any) -> str:
+        with patched((pilot, "planned", mine_of)):
+            return real(*given)
+
+    return start
+
+
+def starts_again(real: Any) -> Any:
+    def changed(ledger: Any, mine: Any, entry: dict) -> Any:
+        fresh = entry["event"] == "started" and not mine.claimed
+        return real(ledger, replace(mine, launch="") if fresh else mine, entry)
+
+    return changed
+
+
 def check_bugs(result: Result) -> None:
     row_of = pilot_rows.pilot_row
+    second_start = (pilot_ledger, "changed", starts_again(pilot_ledger.changed))
     bugs: tuple[tuple[Any, str, Any, str], ...] = (
         (pilot, "lost_slots", lambda rows: tuple(sorted(rows)), "only_lost_runs_run_again"),
         (pilot_rows, "pilot_row", always_2(row_of), "has the attempts"),
@@ -50,13 +74,16 @@ def check_bugs(result: Result) -> None:
         (pilot_rows, "pilot_row", lost_as_fail(row_of), "is not closed"),
         (spread, "check_mark", lambda *_: None, "a_broken_export_has_no_result"),
         (pilot_ledger, "seal_of", lambda *_: "0", "the_command_refuses"),
-        (pilot_rows, "check_traces", lambda *_: None, "has no start in the ledger"),
+        (pilot_rows, "check_traces", lambda *_: None, "has no claimed start in the ledger"),
         (pilot, "is_closed", lambda *_: True, "the_command_refuses"),
-        (pilot, "check_job", lambda desk, mine: pilot.job_file(desk, mine.job), "the_command"),
+        (pilot_rows, "check_job", lambda d, m: pilot.job_file(d, m.job), "the_command_refuses"),
+        (pilot, "start_job", forgets_start(pilot.start_job), "no second start"),
+        (pilot, "check_quiet", lambda *_: None, "a Harbor run is alive"),
     )
     for target, name, bug, wanted in bugs:
         told = "no invariant failed"
-        with patched((target, name, bug)):
+        more = (second_start,) if name == "start_job" else ()
+        with patched((target, name, bug), *more):
             try:
                 pilot_world(FirstFound(BUG_SEED))
             except Caught as caught:
@@ -124,14 +151,47 @@ def start_cases(result: Result) -> None:
         frozen.write_text(PLAN.replace("Text", "New text"))
         lab.refuse("the freeze check fails", "start", "1", "1")
         frozen.write_text(PLAN)
+        launch = lab.expect("start", "1", "1")
+        frozen.write_text(PLAN.replace("Text", "New text"))
+        lab.refuse_launch("the freeze check fails", launch)
+        frozen.write_text(PLAN)
+        lab.refuse_launch("is void, nothing starts", "")
+        with patched((pilot, "AT_ONCE", 4)):
+            lab.refuse_launch("the job is not the one of its plan", launch)
+        lab.sure("the_launch_starts", lab.start(launch) == "")
+        kept = lab.text()
+        lab.ledger.unlink()
+        lab.refuse("has no claimed start in the ledger", "open")
+        lab.ledger.write_text(kept)
+        lab.expect("withdraw", "1", "1")
         hurt_state(lab, "keep no chat")
         lab.refuse("has no saved chat", "start", "1", "1")
-        lab.ledger.unlink()
-        lab.refuse("a pilot ran here before", "open")
+    result.scenarios += 1
+
+
+def process_case(result: Result) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-pilot-") as raw:
+        home, proc = Path(raw).resolve() / "home", Path(raw).resolve() / "proc"
+        told = ""
+        with patched((pilot, "PROCESSES", proc)):
+            try:
+                pilot.live_runs(home)
+            except ValueError as error:
+                told = str(error)
+            result.require("pilot.alive", "no_sight_is_refused", "cannot be seen" in told, told)
+            (proc / "self").mkdir(parents=True)
+            none = pilot.live_runs(home)
+            (proc / "77").mkdir()
+            words = ("harbor", "run", "-c", f"{home}/st-pilot-b1-a1.json", "")
+            (proc / "77" / "cmdline").write_text("\0".join(words))
+            found = pilot.live_runs(home)
+        good = none == [] and found == ["st-pilot-b1-a1"]
+        result.require("pilot.alive", "a_live_run_is_seen", good, (none, found))
     result.scenarios += 1
 
 
 def pilot_cases(result: Result) -> None:
+    process_case(result)
     state_cases(result)
     start_cases(result)
     check_bugs(result)

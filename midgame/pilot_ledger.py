@@ -2,6 +2,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Generator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -14,8 +15,9 @@ SEAL = "seal"
 KEYS = {
     "open": {"design_sha256"},
     "planned": {"job", "block", "attempt", "slots", "job_sha256"},
-    "started": {"job"},
-    "withdrawn": {"job"},
+    "started": {"job", "launch"},
+    "claimed": {"job", "launch"},
+    "withdrawn": {"job", "launch"},
     "ended": {"job"},
 }
 LINES_MAX = 1000
@@ -29,7 +31,8 @@ class Attempt:
     attempt: int
     slots: tuple[int, ...]
     job_sha256: str
-    started: bool = False
+    launch: str = ""
+    claimed: bool = False
     dead: bool = False
 
 
@@ -39,6 +42,7 @@ class Ledger:
     design_sha256: str = ""
     seal: str = ""
     attempts: dict[Place, Attempt] = field(default_factory=dict)
+    starts: Counter[str] = field(default_factory=Counter)
 
     def of(self, block: int) -> list[Attempt]:
         found = [self.attempts.get((block, attempt)) for attempt in range(1, ATTEMPTS_MAX + 1)]
@@ -46,6 +50,9 @@ class Ledger:
 
     def named(self, job: str) -> Attempt | None:
         return next((mine for mine in self.attempts.values() if mine.job == job), None)
+
+    def next_launch(self, job: str) -> str:
+        return f"{job}-l{self.starts[job] + 1}"
 
     @property
     def dead(self) -> frozenset[str]:
@@ -102,11 +109,26 @@ def apply(ledger: Ledger, entry: dict) -> None:
     mine = ledger.named(entry["job"])
     if mine is None:
         raise ValueError(f"{entry['job']} is not planned in the ledger")
+    ledger.attempts[mine.block, mine.attempt] = changed(ledger, mine, entry)
+
+
+def changed(ledger: Ledger, mine: Attempt, entry: dict) -> Attempt:
+    event, launch = entry["event"], entry.get("launch", "")
     refuse(not mine.dead, f"{mine.job} is declared dead already")
-    refuse(event != "started" or not mine.started, f"{mine.job} has a start in the ledger already")
-    refuse(event == "started" or mine.started, f"{mine.job} has no start in the ledger")
-    changed = replace(mine, started=event != "withdrawn", dead=event == "ended")
-    ledger.attempts[mine.block, mine.attempt] = changed
+    if event == "started":
+        refuse(not mine.launch, f"{mine.job} has a start in the ledger already")
+        refuse(launch == ledger.next_launch(mine.job), f"{launch} is not the next launch")
+        ledger.starts[mine.job] += 1
+        return replace(mine, launch=launch)
+    if event == "ended":
+        refuse(mine.claimed, f"{mine.job} has no claimed start in the ledger")
+        return replace(mine, dead=True)
+    refuse(bool(launch) and mine.launch == launch, f"the launch {launch} is void")
+    if event == "withdrawn":
+        return replace(mine, launch="", claimed=False)
+    assert event == "claimed", event
+    refuse(not mine.claimed, f"the launch {launch} is claimed already")
+    return replace(mine, claimed=True)
 
 
 def read_ledger(path: Path) -> Ledger:

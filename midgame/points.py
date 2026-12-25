@@ -11,6 +11,7 @@ IMAGE_LINE = re.compile(r'^docker_image\s*=\s*".*"$', re.MULTILINE)
 PLUGIN = "midgame.harbor_agent:MidgameAgent"
 EXCLUDED_FILE = Path(__file__).with_name("excluded.txt")
 EXCLUDED_MAX = 1000
+OVERLAY = "bridge.yaml"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 STATE_NAME = re.compile(r"(.+)-[a-z0-9]+-s[0-9]+")
 
@@ -159,14 +160,13 @@ def move_agents(model: str, steps_max: int, moves: tuple[str, ...]) -> list[dict
     ]
 
 
-def write_job(
+def job_text(
     folder: Path, name: str, states: list[Path], agents: list[dict], *, runs: int, at_once: int
-) -> Path:
+) -> str:
     assert states and agents and 1 <= runs <= 64 and 1 <= at_once <= 8
     for state in states:
         refuse_excluded(state)
-    overlay = folder / "bridge.yaml"
-    overlay.write_text("services:\n  main:\n    network_mode: bridge\n")
+    overlay = folder / OVERLAY
     job = {
         "schema_version": 2,
         "job_name": name,
@@ -177,6 +177,14 @@ def write_job(
         "agents": agents,
         "tasks": [{"path": str(state)} for state in states],
     }
+    return json.dumps(job, indent=1)
+
+
+def write_job(
+    folder: Path, name: str, states: list[Path], agents: list[dict], *, runs: int, at_once: int
+) -> Path:
+    text = job_text(folder, name, states, agents, runs=runs, at_once=at_once)
+    (folder / OVERLAY).write_text("services:\n  main:\n    network_mode: bridge\n")
     path = folder / f"{name}.json"
-    write_whole(path, json.dumps(job, indent=1))
+    write_whole(path, text)
     return path

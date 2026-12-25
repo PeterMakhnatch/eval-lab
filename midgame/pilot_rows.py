@@ -68,8 +68,13 @@ def check_traces(desk: Desk, ledger: Ledger) -> None:
     for folder in scan(desk.home / "jobs"):
         if folder.name.startswith("st-pilot-"):
             mine = ledger.named(folder.name)
-            good = mine is not None and mine.started
-            refuse(good, f"the job folder {folder.name} has no start in the ledger")
+            good = mine is not None and mine.claimed
+            refuse(good, f"the job folder {folder.name} has no claimed start in the ledger")
+    for path in scan(desk.home):
+        if path.name.startswith("st-pilot-") and path.name.endswith(".json"):
+            mine = ledger.named(path.stem)
+            good = mine is not None and mine.claimed
+            refuse(good, f"the job file {path.name} has no claimed start in the ledger")
 
 
 def check_job(desk: Desk, mine: Attempt) -> Path:
@@ -80,7 +85,10 @@ def check_job(desk: Desk, mine: Attempt) -> Path:
 
 
 def ended(desk: Desk, mine: Attempt) -> bool:
-    return mine.started and (mine.dead or job_ended(job_file(desk, mine.job)))
+    if not mine.claimed or mine.dead:
+        return mine.dead
+    path, exists = job_file(desk, mine.job), (desk.home / "jobs" / mine.job).exists()
+    return (path.exists() or exists) and job_ended(check_job(desk, mine))
 
 
 def slot_of(run: Run, places: dict[str, int]) -> int | None:
@@ -107,7 +115,7 @@ def pilot_row(pilot: Pilot, mine: Attempt, slot: int, row: dict) -> dict:
 
 def attempt_rows(pilot: Pilot, ledger: Ledger, mine: Attempt) -> Rows:
     desk, found = pilot.desk, {}
-    refuse(mine.started, f"{mine.job} has no start in the ledger")
+    refuse(mine.claimed, f"{mine.job} has no claimed start in the ledger")
     path, places = check_job(desk, mine), {}
     for slot in mine.slots:
         state = pilot.plan[mine.block, slot]["state"]
@@ -133,9 +141,11 @@ def lost_slots(rows: Rows) -> tuple[int, ...]:
     return tuple(sorted(slot for slot, row in rows.items() if not row["graded"]))
 
 
-def block_rows(pilot: Pilot, ledger: Ledger, block: int) -> list[Rows]:
+def block_rows(
+    pilot: Pilot, ledger: Ledger, block: int, before: int = ATTEMPTS_MAX + 1
+) -> list[Rows]:
     everything: list[Rows] = []
-    for mine in ledger.of(block):
+    for mine in ledger.of(block)[: before - 1]:
         if everything:
             lost = lost_slots(everything[-1])
             wrong = sorted(set(lost) ^ set(mine.slots))

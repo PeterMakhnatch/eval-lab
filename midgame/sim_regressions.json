@@ -729,6 +729,11 @@
    "seed": 1,
    "invariant": "a_wrong_pool_is_refused",
    "found_with": "planted bug: the steps of the pool plan are not compared with its seed"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_command_refuses",
+   "found_with": "planted bug: a second start is allowed while the job folder is absent"
   }
  ],
  "statistics": {

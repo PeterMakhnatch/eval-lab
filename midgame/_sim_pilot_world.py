@@ -3,13 +3,14 @@ import io
 import json
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from midgame import pilot, spread
-from midgame._sim_fakes import Result
+from midgame._sim_fakes import Result, patched
 from midgame._sim_harbor import START, TOKENS, Harbor
 from midgame._sim_spread_rows import planned_tasks
+from midgame.desk import Desk
 from midgame.pilot_ledger import job_name
 from midgame.play import CHAT_FILE, START_FILE
 from midgame.points import write_origin
@@ -30,6 +31,8 @@ class PilotLab(Harbor):
         self.make_states()
         self.design_path = root / "design.json"
         self.make_design()
+        self.alive: list[str] = []
+        self.launched: Counter[str] = Counter()
 
     def sure(self, invariant: str, good: object, detail: object = "") -> None:
         self.result.require(f"pilot.{self.sure_step}", invariant, bool(good), detail)
@@ -81,7 +84,38 @@ class PilotLab(Harbor):
 
     def run(self, *words: str) -> tuple[int, str, str]:
         places = ["--home", str(self.home), "--experiment", str(self.experiment)]
-        return self.tool(pilot.main, *places, "--design", str(self.design_path), *words)
+        with self.outside():
+            return self.tool(pilot.main, *places, "--design", str(self.design_path), *words)
+
+    def outside(self) -> contextlib.AbstractContextManager[None]:
+        return patched((pilot, "live_runs", lambda _: self.alive))
+
+    def start(self, launch: str, *, crash: bool = False) -> str:
+        def starter(path: Path) -> None:
+            job, _, number = launch.rpartition("-l")
+            self.sure("a_launch_is_in_the_ledger", f'"claimed", "job": "{job}"' in self.text())
+            self.sure("a_launch_has_its_job_file", path.stem == job and int(number), path)
+            if crash:
+                raise OSError("the launcher stopped")
+            self.launched[job] += 1
+            self.sure("a_job_is_launched_once", self.launched[job] == 1, launch)
+
+        design, errors = self.design_path, io.StringIO()
+        with self.outside(), contextlib.redirect_stderr(errors):
+            try:
+                pilot.claim_launch(Desk(self.home, self.experiment), design, launch, starter)
+            except (OSError, ValueError) as error:
+                return str(error)
+        return ""
+
+    def refuse_launch(self, text: str, launch: str) -> None:
+        before = self.picture()
+        told = self.start(launch)
+        same = before == self.picture()
+        self.sure("the_launch_is_refused", bool(told) and text in told and same, (launch, told))
+
+    def text(self) -> str:
+        return self.ledger.read_text()
 
     def expect(self, *words: str) -> str:
         code, out, err = self.run(*words)
@@ -119,7 +153,7 @@ class PilotLab(Harbor):
             block, attempt, slot = map(int, place.groups())
             assert (block, slot, attempt) not in found, "a run started twice"
             run = self.plan[block, slot]
-            row = {**row, **self.changed.get(row.get("trial", ""), {})}
+            row = {**row, **self.changed.get(row.get("trial") or "", {})}
             family = self.table[run["task"]]["family"]
             reward = None if row["reason"] else int(row["reward"])
             found[block, slot, attempt] = {
@@ -133,9 +167,29 @@ class PilotLab(Harbor):
         slots = [slot for (b, slot, a) in rows if (b, a) == (block, attempt)]
         return sorted(slot for slot in slots if not rows[block, slot, attempt]["graded"])
 
+    def grade_one(self, block: int, attempt: int) -> int:
+        whole = ("exception", "reward_invalid", "no_reward")
+        lost = [
+            (slot, row["trial"])
+            for (b, slot, a), row in sorted(self.true_rows().items())
+            if (b, a) == (block, attempt) and row["reason"] in whole and row["trial"]
+        ]
+        lost = [(slot, trial) for slot, trial in lost if trial not in self.cut]
+        if not lost:
+            return 0
+        slot, trial = self.rng.choice(lost)
+        path = self.home / "jobs" / job_name(block, attempt) / trial / "result.json"
+        good = {"exception_info": None, "reward_valid": True}
+        good["verifier_result"] = {"rewards": {"reward": 1.0}}
+        path.write_text(json.dumps({**json.loads(path.read_text()), **good}))
+        self.changed[trial] = {"reason": "", "reward": 1.0}
+        return slot
+
+    def folder(self, block: int, attempt: int) -> Path:
+        return self.home / "jobs" / job_name(block, attempt)
+
     def trials(self, block: int, attempt: int) -> list[Path]:
-        folder = self.home / "jobs" / job_name(block, attempt)
-        return [path for path in sorted(folder.iterdir()) if path.is_dir()]
+        return [path for path in sorted(self.folder(block, attempt).iterdir()) if path.is_dir()]
 
     def check_job(self, block: int, attempt: int) -> None:
         job = json.loads(self.job(block, attempt).read_text())

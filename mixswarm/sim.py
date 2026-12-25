@@ -15,12 +15,14 @@ from typing import Any
 from midgame._sim_fakes import Result, patched
 from midgame.shell import SWEEP, wrap
 from mixswarm import box, chat, units
+from mixswarm._sim_empty import reply_world
 from mixswarm._sim_fakes import FAULTS
 from mixswarm._sim_plants import PLANTS
 from mixswarm._sim_stall import process_world
 from mixswarm._sim_world import (
     COVERS,
     STALL_COVERS,
+    empty_world,
     parity_world,
     relay_world,
     stall_world,
@@ -32,6 +34,15 @@ REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = tuple(range(1, 201))
 SEED_MAX = 2**64 - 1
 REGRESSIONS_MAX = 256
+WORLDS = (
+    swarm_world,
+    relay_world,
+    stall_world,
+    process_world,
+    parity_world,
+    empty_world,
+    reply_world,
+)
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
 ALL_COVERS = (*COVERS.values(), *STALL_COVERS.values())
@@ -59,7 +70,7 @@ def add_regression(row: dict) -> None:
 def run_seed(seed: int) -> Result:
     assert 0 <= seed <= SEED_MAX
     result = Result(seed)
-    for world in (swarm_world, relay_world, stall_world, process_world, parity_world):
+    for world in WORLDS:
         try:
             world(result)
         except Exception as error:
@@ -97,9 +108,10 @@ def option_cases(result: Result) -> None:
     bad("budget needs told or hidden", seats="a", budget="maybe")
     bad("reply_seconds needs", seats="a", reply_seconds="9")
     bad("reply_seconds needs", seats="a", reply_seconds="301")
-    for text in ("0", "1,", "a", ",".join(["1"] * 21)):
-        with patched((os, "environ", {chat.CUT_NAME: text})):
-            bad(chat.CUT_NAME, seats="a")
+    for text in ("0", "1,", "a", "2,2,2", ",".join(map(str, range(1, 22)))):
+        for name in (chat.CUT_NAME, chat.EMPTY_NAME):
+            with patched((os, "environ", {name: text})):
+                bad(name, seats="a")
     bad("relay needs", seats="a", relay="0")
     bad("relay needs", seats="a", relay="9")
     wanted: list[tuple[str, str | bool, bool]] = [("a", "", False), ("a,b", "", True)]

@@ -77,13 +77,13 @@
   },
   {
    "seed": 1,
-   "invariant": "a_stalled_call_is_asked_once_again",
+   "invariant": "a_new_chat_gets_the_same_text",
    "found_with": "a resume asks another text"
   },
   {
    "seed": 1,
-   "invariant": "a_stalled_call_is_asked_once_again",
-   "found_with": "a lost call is asked 3 times"
+   "invariant": "a_new_chat_gets_the_same_text",
+   "found_with": "a lost call is asked again in the same chat"
   },
   {
    "seed": 1,
@@ -107,8 +107,8 @@
   },
   {
    "seed": 1,
-   "invariant": "a_second_stall_fails_the_chat",
-   "found_with": "a second stall looks like a good end"
+   "invariant": "the_last_stall_fails_the_chat",
+   "found_with": "the last stall looks like a good end"
   },
   {
    "seed": 1,
@@ -119,11 +119,6 @@
    "seed": 54,
    "invariant": "no_call_after_the_stop",
    "found_with": "a resume does not look at the quota"
-  },
-  {
-   "seed": 10,
-   "invariant": "the_quota_is_known_after_a_resume",
-   "found_with": "a resume forgets the quota"
   },
   {
    "seed": 2,
@@ -139,6 +134,76 @@
    "seed": 215,
    "invariant": "both_options_run_together",
    "found_with": "stalls, budget and relay, queue off"
+  },
+  {
+   "seed": 15,
+   "invariant": "the_quota_is_known_after_a_resume",
+   "found_with": "a resume forgets the quota"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_empty_reply_is_a_step",
+   "found_with": "an empty reply uses no step"
+  },
+  {
+   "seed": 1,
+   "invariant": "tokens_are_summed",
+   "found_with": "the tokens of an empty reply are dropped"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_empty_reply_is_recorded",
+   "found_with": "an empty reply is not recorded"
+  },
+  {
+   "seed": 1,
+   "invariant": "3_empty_replies_in_a_row_are_the_end",
+   "found_with": "3 empty replies in a row go on"
+  },
+  {
+   "seed": 2,
+   "invariant": "an_empty_reply_has_its_tokens",
+   "found_with": "the numbers of an empty reply are not read"
+  },
+  {
+   "seed": 2,
+   "invariant": "only_an_empty_reply_goes_on",
+   "found_with": "a refusal without text looks like an empty reply"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_error_text_is_the_one_of_midgame",
+   "found_with": "the text of the midgame error is another one"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_new_chat_gets_the_same_text",
+   "found_with": "a call has 4 attempts"
+  },
+  {
+   "seed": 9,
+   "invariant": "a_resumed_chat_is_saved",
+   "found_with": "a resume starts from the lost chat"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_chat_at_the_cap_used_each_reply",
+   "found_with": "a later chat has 1 reply fewer"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_chat_has_the_model_of_its_slot",
+   "found_with": "each chat has the model of the first seat"
+  },
+  {
+   "seed": 1,
+   "invariant": "harbor_gets_each_failed_chat",
+   "found_with": "harbor does not get the failures of later chats"
+  },
+  {
+   "seed": 16598555761082043685,
+   "invariant": "no_call_after_the_stop",
+   "found_with": "hunt"
   }
  ]
 }

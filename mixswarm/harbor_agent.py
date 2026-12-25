@@ -17,10 +17,18 @@ from midgame.chat import QUOTA_STOP, ChatError, Reply
 from midgame.play import STEPS_MAX, SYSTEM, Record, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap
 from mixswarm import box, messages
-from mixswarm.chat import REPLY_SECONDS_MAX, REPLY_SECONDS_MIN, SteadyChat, cut_calls
+from mixswarm.chat import (
+    CUT_NAME,
+    EMPTY_NAME,
+    REPLY_SECONDS_MAX,
+    REPLY_SECONDS_MIN,
+    SteadyChat,
+    planned_calls,
+)
 
 SEATS_MAX = 8
 RELAY_MAX = 8
+EMPTY_ROW_MAX = 3
 RECORD_FILE, QUEUE_FILE = "swarm-record.json", "swarm-queue.jsonl"
 CHECKOUT_FILES = {"tar": "swarm-checkout.tar.gz", "listing": "swarm-checkout.txt"}
 BUDGETS = {"told": True, "hidden": False}
@@ -40,10 +48,6 @@ def told(error: BaseException) -> str:
     return f"{type(error).__name__}: {str(error)[:300]}"
 
 
-async def no_snapshot(step: int) -> str:
-    return ""
-
-
 @dataclass
 class Seat:
     name: str
@@ -58,6 +62,7 @@ class Seat:
     asked_at: list[float] = field(default_factory=list)
     started_at: float = 0.0
     ended_at: float = 0.0
+    empty_replies: list[int] = field(default_factory=list)
     released: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -75,6 +80,8 @@ class Seat:
             "calls": len(self.record.calls),
             "tokens": {name: self.record.tokens(name) for name in names},
             "resumes": self.chat.resumes,
+            "empty_replies": self.empty_replies,
+            "models_seen": self.chat.models_seen,
             "asked_at": self.asked_at,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
@@ -118,7 +125,7 @@ class SwarmAgent(BaseAgent):
         if not REPLY_SECONDS_MIN <= self.reply_seconds <= REPLY_SECONDS_MAX:
             span = f"{REPLY_SECONDS_MIN} to {REPLY_SECONDS_MAX}"
             raise ValueError(f"reply_seconds needs a number from {span}")
-        self.cuts = cut_calls()
+        self.cuts, self.empties = planned_calls(CUT_NAME), planned_calls(EMPTY_NAME)
         self.baseline = self.checkout = ""
         self.seats: list[Seat] = []
         self.clock = (0.0, 0.0)
@@ -137,6 +144,7 @@ class SwarmAgent(BaseAgent):
             session=session,
             reply_seconds=self.reply_seconds,
             cuts=self.cuts,
+            empties=self.empties,
         )
 
     def now(self) -> float:
@@ -162,7 +170,17 @@ class SwarmAgent(BaseAgent):
     async def ask(self, seat: Seat, text: str) -> Reply:
         self.guard(seat)
         seat.asked_at.append(self.now())
-        return await seat.chat.ask(self.counted(seat, text))
+        reply = await seat.chat.ask(self.counted(seat, text))
+        if not reply.text.strip():
+            seat.empty_replies.append(len(seat.record.calls) + 1)
+        return reply
+
+    async def check_row(self, seat: Seat, step: int) -> str:
+        assert step == len(seat.record.calls), "a call for each step"
+        row = [*range(step - EMPTY_ROW_MAX + 1, step + 1)]
+        if seat.empty_replies[-EMPTY_ROW_MAX:] == row:
+            raise ChatError(f"empty reply {EMPTY_ROW_MAX} times in a row")
+        return ""
 
     def counted(self, seat: Seat, text: str) -> str:
         record = seat.record
@@ -225,7 +243,8 @@ class SwarmAgent(BaseAgent):
         try:
             await seat.chat.open()
             player = SeatChat(self, seat)
-            await play(player, execute, no_snapshot, seat.record, self.steps_max)
+            check_row = partial(self.check_row, seat)
+            await play(player, execute, check_row, seat.record, self.steps_max)
             seat.ending = seat.record.outcome
         except QuotaStop as error:
             seat.ending, seat.error = "quota", error
@@ -283,6 +302,7 @@ class SwarmAgent(BaseAgent):
                 "relay": self.relay,
                 "reply_seconds": self.reply_seconds,
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
+                **({"test_empty_calls": self.empties} if self.empties else {}),
             },
             "started_at": self.clock[0],
             "ended_at": self.now(),

@@ -20,6 +20,7 @@ from midgame.chat import ChatError
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
 from mixswarm import chat, harbor_agent, units
+from mixswarm._sim_empty import check_empties
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
     CHAT_FAULTS,
@@ -86,9 +87,11 @@ def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
 
     def make_inner(model: str, system: str, *, session: str, branch: Any) -> FakeInner:
         assert system and session
-        if chosen:
-            return FakeInner(talk(model, chosen.pop()), session, branch)
-        return FakeInner(talks[asyncio.current_task()], session, branch, talks)
+        made = talk(model, chosen.pop()) if chosen else talks[asyncio.current_task()]
+        slot = next(slot for slot, names in world.slots.items() if made.seat in names)
+        good = model == world.models[slot]
+        world.require(made.seat, "each_chat_has_the_model_of_its_slot", good, (slot, model))
+        return FakeInner(made, session, branch, talks)
 
     def talk(model: str, slot: int) -> FakeChat:
         name = world.next_name(slot)
@@ -117,7 +120,7 @@ def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
 
 def drive(world: World, agent: Any, seeds: list[int], limit: float | None) -> Exception | None:
     environment: Any = FakeEnvironment(world)
-    context = AgentContext()
+    world.context = context = AgentContext()
 
     async def trial() -> None:
         await agent.setup(environment)
@@ -154,6 +157,18 @@ def stall_world(result: Result) -> None:
     play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), stalls)
 
 
+def empty_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-empty/{result.seed}")
+    empties = {
+        "empty_rate": rng.choice((0.0, 0.1, 0.3, 0.3, 0.8)),
+        "blanks": rng.choice(((), (), (1,), (2, 5), (1, 2, 3))),
+        "stall_rate": rng.choice((0.0, 0.0, 0.2)),
+        "again_rate": 0.5,
+        "cuts": rng.choice(((), (), (1, 1), (2, 3, 3))),
+    }
+    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), empties)
+
+
 def play_swarm(
     result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
 ) -> None:
@@ -169,7 +184,7 @@ def play_swarm(
     limit = rng.uniform(20, 300 * relay) if plan.get("run") else None
     with tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw:
         world = new_world(result, Path(raw), seats, steps_max, plan)
-        world.relay, world.told = relay, budget == "told"
+        world.relay, world.told, world.models = relay, budget == "told", models
         for name, value in (stalls or {}).items():
             setattr(world, name, value)
         logs = world.root / "trial__abc" / "agent"
@@ -179,7 +194,9 @@ def play_swarm(
         options = {"seats": ",".join(models), "steps_max": str(steps_max)}
         options |= {"budget": budget, "relay": str(relay)}
         options |= {"reply_seconds": str(world.reply_seconds)} if stalls else {}
-        with patched((os, "environ", {chat.CUT_NAME: ",".join(map(str, world.cuts))})):
+        planned = {chat.CUT_NAME: world.cuts, chat.EMPTY_NAME: world.blanks}
+        values = {name: ",".join(map(str, calls)) for name, calls in planned.items()}
+        with patched((os, "environ", values)):
             agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
         error = drive(world, agent, seeds, limit)
         if isinstance(error, TimeoutError):
@@ -189,6 +206,7 @@ def play_swarm(
         check_seats(world, record)
         check_slots(world, record, models)
         check_stalls(world, logs, record)
+        check_empties(world, logs, record)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -221,6 +239,8 @@ def check_record(
         ran = len(world.texts.get(name, []))
         good = row["ending"] in ENDINGS and row["ended_at"] >= row["started_at"] > 0
         world.require(name, "each_seat_has_an_ending", good, row["ending"])
+        good = row["ending"] != "cap" or chat.replies == world.steps_max
+        world.require(name, "a_chat_at_the_cap_used_each_reply", good, chat.replies)
         steps, tokens = row["steps"], row["tokens"]
         kept = len(steps) in (ran, ran + (row["ending"] in ("cancelled", "failed")))
         world.require(name, "a_row_for_each_command", kept, (len(steps), ran))
@@ -243,6 +263,8 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
     world.require("run", "failed_seats_are_named", record["failed_seats"] == failed, failed)
     if world.injected["cancelled"]:
         return
+    told = (world.context.metadata or {}).get("failed_seats")
+    world.require("run", "harbor_gets_each_failed_chat", told == failed, (told, failed))
     wanted = "quota" in endings or len(failed) == len(world.slots)
     detail = (endings, str(error))
     world.require("run", "the_run_is_an_error_when_stated", (error is not None) == wanted, detail)
@@ -252,9 +274,9 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
     for row in record["seats"]:
         planted = world.faults.get(row["seat"], "")
         talk = world.chats[row["seat"]]
-        lost_twice = talk.lost()
-        lost_twice = lost_twice or "planted: chat_does_not_close" in str(row["error"])
-        if world.injected["quota"] or world.lost or planted in SEAT_FAULTS or lost_twice:
+        lost = talk.lost() or talk.fell_silent()
+        lost = lost or "planted: chat_does_not_close" in str(row["error"])
+        if world.injected["quota"] or world.lost or planted in SEAT_FAULTS or lost:
             continue
         good = row["ending"] in ("done", "quit", "cap")
         world.require(row["seat"], "a_failed_seat_ends_no_other", good, row["error"])
@@ -355,7 +377,7 @@ def parity_world(result: Result) -> None:
     for kind in ("midgame", "swarm"):
         with tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw:
             world = new_world(result, Path(raw), 1, steps_max, {"a0": fault})
-            world.stops_at_once = kind == "swarm"
+            world.stops_at_once, world.models = kind == "swarm", [model]
             logs = world.root / "trial__abc" / "agent"
             agent: Any = (
                 SwarmAgent(logs, seats=model, steps_max=str(steps_max), queue="off")

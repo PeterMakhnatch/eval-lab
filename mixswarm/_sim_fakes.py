@@ -13,6 +13,7 @@ from harbor.environments.base import ExecResult
 
 from midgame._sim_fakes import Result
 from midgame.chat import QUOTA_STOP, ChatError, Reply
+from midgame.play import REMINDER
 from midgame.shell import BASELINE, MARK, SWEEP
 from mixswarm import box, units
 
@@ -20,8 +21,10 @@ CHAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "chat_does_not_
 SHELL_FAULTS = ("command_hangs", "container_lost", "cancelled")
 QUEUE_FAULTS = ("log_garbage", "log_torn", "log_emptied", "log_is_a_link", "log_is_a_folder")
 BOX_FAULTS = ("archive_too_big", "archive_changes", "archive_fails", "record_is_a_folder")
-STALL_FAULTS = ("chat_stalls", "chat_is_slow")
-FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS, *STALL_FAULTS)
+STALL_FAULTS = ("chat_stalls", "chat_stalls_twice", "chat_is_slow")
+EMPTY_FAULTS = ("chat_says_nothing", "chat_falls_silent")
+FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS, *STALL_FAULTS, *EMPTY_FAULTS)
+ATTEMPTS_LIMIT, RESUMES_LIMIT, EMPTY_ROW_LIMIT = 3, 20, 3
 CLAIMS_LIMIT = 2
 TITLES = (
     "lexer: CRLF",
@@ -67,6 +70,11 @@ class World:
     stall_rate: float = 0.0
     reply_seconds: int = 300
     cuts: tuple[int, ...] = ()
+    again_rate: float = 0.05
+    empty_rate: float = 0.0
+    blanks: tuple[int, ...] = ()
+    models: list[str] = field(default_factory=list)
+    context: Any = None
 
     def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
         self.result.require(step, invariant, good, detail)
@@ -125,8 +133,11 @@ class FakeChat:
         self.length = self.rng.randint(1, world.steps_max + 1)
         self.inners: list[Any] = []
         self.stall_rng = random.Random(f"stall/{seed}")
+        self.empty_rng = random.Random(f"empty/{seed}")
+        self.empties: list[int] = []
+        self.replied_in = ""
         self.tries: Counter = Counter()
-        self.first_at: dict[int, float] = {}
+        self.last_at: dict[int, float] = {}
         world.chats[seat] = self
 
     async def open(self) -> None:
@@ -158,7 +169,18 @@ class FakeChat:
         if len(self.asked) == self.replies:
             return False
         tries, cuts = self.tries[self.replies + 1], len(self.inners) - 1
-        return tries == 2 or cuts == 20
+        return tries == ATTEMPTS_LIMIT or cuts == RESUMES_LIMIT
+
+    def fell_silent(self) -> bool:
+        row = [*range(self.replies - EMPTY_ROW_LIMIT + 1, self.replies + 1)]
+        return self.empties[-EMPTY_ROW_LIMIT:] == row
+
+    def check_empty(self, text: str) -> None:
+        if self.replies in self.empties:
+            usual = text == REMINDER
+            self.world.require(self.seat, "an_empty_reply_gets_the_usual_message", usual, text)
+        going = not self.fell_silent()
+        self.world.require(self.seat, "3_empty_replies_in_a_row_are_the_end", going, self.empties)
 
     def ending(self) -> dict | None:
         return None
@@ -172,7 +194,7 @@ class FakeChat:
         self.begin(text)
         return await self.answer(text)
 
-    def begin(self, text: str) -> None:
+    def check_quota(self) -> None:
         world = self.world
         seen = [chat.quota_used or 0 for chat in world.chats.values()]
         world.require(
@@ -181,8 +203,14 @@ class FakeChat:
             max(seen) < QUOTA_STOP or not world.stops_at_once,
             seen,
         )
+
+    def begin(self, text: str) -> None:
+        world = self.world
+        if self.tries[self.replies + 1] <= 1:
+            self.check_quota()
         self.alone()
         self.check_count(text)
+        self.check_empty(text)
         self.asked.append(text)
         good = self.opened and not self.closed and len(self.asked) <= world.steps_max
         world.require(self.seat, "asks_within_steps_max", good, len(self.asked))
@@ -198,7 +226,12 @@ class FakeChat:
             self.quota_used = 0.85
         self.replies += 1
         said = self.say()
-        self.ran = "```bash" in said
+        blank = self.empty_rng.random() < world.empty_rate
+        if blank or self.replies in world.blanks:
+            self.empties.append(self.replies)
+            world.inject("chat_falls_silent" if self.fell_silent() else "chat_says_nothing")
+        said = "" if blank else said
+        self.ran = "```bash" in said and self.replies not in self.empties
         return Reply(said, f"m{self.replies}", 100 + len(text), 50, 20)
 
     def say(self) -> str:

@@ -3,13 +3,15 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from midgame.chat import QUOTA_STOP, ChatError, ClaudeChat, Reply
+from midgame.play import REMINDER, play
 from midgame.shell import wrap
-from mixswarm import box, chat, messages, units
+from mixswarm import box, chat, harbor_agent, messages, units
 from mixswarm._sim_stall import FakeInner
 from mixswarm.harbor_agent import QuotaStop, Seat, SwarmAgent
 
 ASK, RESUME, MAKE_SEAT = chat.SteadyChat.ask, chat.SteadyChat.resume, SwarmAgent.make_seat
-FIRST_TRY = chat.SteadyChat.first_try
+EARLY_TRY = chat.SteadyChat.early_try
+EMPTY_REPLY, MAKE_CHAT, REPORT = chat.SwarmChat.empty_reply, SwarmAgent.make_chat, SwarmAgent.report
 
 
 def own_quota_only(self: SwarmAgent, seat: Seat) -> None:
@@ -61,7 +63,7 @@ def other_text(self: chat.SteadyChat) -> None:
     self.inner.ask = lambda text: ask(f"Again: {text}")  # ty: ignore[invalid-assignment]
 
 
-def third_try(self: chat.SteadyChat) -> None:
+def same_chat_again(self: chat.SteadyChat) -> None:
     ask = self.inner.ask
 
     async def twice(text: str) -> Reply:
@@ -91,15 +93,59 @@ async def hide_the_loss(self: chat.SteadyChat, text: str) -> Reply:
         return Reply("TASK COMPLETE", "lost", 0, 0, 0)
 
 
-async def wait_1_second(self: chat.SteadyChat, text: str) -> Reply | None:
+async def wait_1_second(self: chat.SteadyChat, text: str, attempt: int) -> Reply | None:
     self.reply_seconds = 1
-    return await FIRST_TRY(self, text)
+    return await EARLY_TRY(self, text, attempt)
 
 
 def unguarded_seat(self: SwarmAgent, instruction: str, slot: int, turn: int) -> Seat:
     seat = MAKE_SEAT(self, instruction, slot, turn)
     seat.chat.before_resume = chat.no_check
     return seat
+
+
+async def resume_the_lost_chat(self: chat.SteadyChat) -> None:
+    self.replied_in = self.session
+    await RESUME(self)
+
+
+async def free_empties(self: chat.SteadyChat, text: str) -> Reply:
+    reply = await ASK(self, text)
+    for _ in range(2):
+        if not reply.text:
+            reply = await ASK(self, REMINDER)
+    return reply
+
+
+async def drop_tokens(self: chat.SteadyChat, text: str) -> Reply:
+    reply = await ASK(self, text)
+    return reply if reply.text else Reply("", reply.message, 0, 0, 0)
+
+
+async def hide_empties(self: chat.SteadyChat, text: str) -> Reply:
+    reply = await ASK(self, text)
+    return reply if reply.text else Reply("I think.", reply.message, 100 + len(text), 50, 20)
+
+
+def any_cause(self: chat.SwarmChat, error: ChatError) -> Reply | None:
+    self.watch.cause = None
+    return EMPTY_REPLY(self, error)
+
+
+async def shorter_turns(
+    player: Any, execute: Any, snapshot: Any, record: Any, steps_max: int
+) -> None:
+    await play(player, execute, snapshot, record, steps_max - int(player.seat.turn > 1))
+
+
+def first_model(self: SwarmAgent, seat: int, model: str, session: str) -> Any:
+    return MAKE_CHAT(self, seat, self.models[0], session)
+
+
+def first_turns_only(self: SwarmAgent, context: Any) -> None:
+    REPORT(self, context)
+    named = [seat.name for seat in self.seats if seat.error and seat.turn == 1]
+    context.metadata = context.metadata | {"failed_seats": named}
 
 
 PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
@@ -147,11 +193,11 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     ),
     "a resume asks another text": (
         (chat.SteadyChat, "resume", after_resume(other_text)),
-        "a_stalled_call_is_asked_once_again",
+        "a_new_chat_gets_the_same_text",
     ),
-    "a lost call is asked 3 times": (
-        (chat.SteadyChat, "resume", after_resume(third_try)),
-        "a_stalled_call_is_asked_once_again",
+    "a lost call is asked again in the same chat": (
+        (chat.SteadyChat, "resume", after_resume(same_chat_again)),
+        "a_new_chat_gets_the_same_text",
     ),
     "a resume forgets the talk": (
         (chat.SteadyChat, "resume", forget_the_talk),
@@ -166,12 +212,12 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
         "a_stalled_process_has_ended",
     ),
     "a chat has no resume limit": ((chat, "RESUMES_MAX", 99), "the_resumes_hold_the_limit"),
-    "a second stall looks like a good end": (
+    "the last stall looks like a good end": (
         (chat.SteadyChat, "ask", hide_the_loss),
-        "a_second_stall_fails_the_chat",
+        "the_last_stall_fails_the_chat",
     ),
     "a healthy chat is resumed": (
-        (chat.SteadyChat, "first_try", wait_1_second),
+        (chat.SteadyChat, "early_try", wait_1_second),
         "no_resume_without_a_stall",
     ),
     "a resume does not look at the quota": (
@@ -185,5 +231,50 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "a resumed chat is not saved": (
         (chat.SwarmChat, "command", ClaudeChat.command),
         "a_resumed_chat_is_saved",
+    ),
+    "an empty reply uses no step": (
+        (chat.SteadyChat, "ask", free_empties),
+        "an_empty_reply_is_a_step",
+    ),
+    "the tokens of an empty reply are dropped": (
+        (chat.SteadyChat, "ask", drop_tokens),
+        "tokens_are_summed",
+    ),
+    "an empty reply is not recorded": (
+        (chat.SteadyChat, "ask", hide_empties),
+        "each_empty_reply_is_recorded",
+    ),
+    "3 empty replies in a row go on": (
+        (harbor_agent, "EMPTY_ROW_MAX", 99),
+        "3_empty_replies_in_a_row_are_the_end",
+    ),
+    "the numbers of an empty reply are not read": (
+        (chat, "spent_of", lambda usage: (0, 0, 0)),
+        "an_empty_reply_has_its_tokens",
+    ),
+    "a refusal without text looks like an empty reply": (
+        (chat.SwarmChat, "empty_reply", any_cause),
+        "only_an_empty_reply_goes_on",
+    ),
+    "the text of the midgame error is another one": (
+        (chat, "NO_TEXT", "another text"),
+        "the_error_text_is_the_one_of_midgame",
+    ),
+    "a call has 4 attempts": ((chat, "ATTEMPTS_MAX", 4), "a_new_chat_gets_the_same_text"),
+    "a resume starts from the lost chat": (
+        (chat.SteadyChat, "resume", resume_the_lost_chat),
+        "a_resumed_chat_is_saved",
+    ),
+    "a later chat has 1 reply fewer": (
+        (harbor_agent, "play", shorter_turns),
+        "a_chat_at_the_cap_used_each_reply",
+    ),
+    "each chat has the model of the first seat": (
+        (SwarmAgent, "make_chat", first_model),
+        "each_chat_has_the_model_of_its_slot",
+    ),
+    "harbor does not get the failures of later chats": (
+        (SwarmAgent, "report", first_turns_only),
+        "harbor_gets_each_failed_chat",
     ),
 }

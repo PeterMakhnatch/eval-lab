@@ -4,24 +4,32 @@ import os
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 
 from midgame.chat import Branch, ChatError, ClaudeChat, Reply
+from midgame.runs import dig
+from midgame.stops import Watch, spent_of
 
 REPLY_SECONDS_MIN, REPLY_SECONDS_MAX = 10, 300
-RESUMES_MAX = 20
-CUT_NAME, CUT_SECONDS, CUT_CALLS_MAX = "MIXSWARM_CUT_CALLS", 0.5, 20
+ATTEMPTS_MAX, RESUMES_MAX = 3, 20
+CUT_NAME, EMPTY_NAME = "MIXSWARM_CUT_CALLS", "MIXSWARM_EMPTY_CALLS"
+CUT_SECONDS, TEST_CALLS_MAX = 0.5, 20
+NO_TEXT = "model call returned no text"
 NOT_SAVED = "--no-session-persistence"
 
 
-def cut_calls() -> tuple[int, ...]:
-    text = os.environ.get(CUT_NAME, "")
+def planned_calls(name: str) -> tuple[int, ...]:
+    assert name in (CUT_NAME, EMPTY_NAME)
+    text = os.environ.get(name, "")
     if not text:
         return ()
     if not re.fullmatch(r"[1-9][0-9]{0,2}(,[1-9][0-9]{0,2})*", text):
-        raise ValueError(f"{CUT_NAME} needs call numbers with a comma between them")
+        raise ValueError(f"{name} needs call numbers with a comma between them")
     calls = tuple(int(part) for part in text.split(","))
-    if len(calls) > CUT_CALLS_MAX:
-        raise ValueError(f"{CUT_NAME} needs at most {CUT_CALLS_MAX} call numbers")
+    if len(calls) > TEST_CALLS_MAX:
+        raise ValueError(f"{name} needs at most {TEST_CALLS_MAX} call numbers")
+    if any(calls.count(call) >= ATTEMPTS_MAX for call in calls):
+        raise ValueError(f"{name} needs each call number at most {ATTEMPTS_MAX - 1} times")
     return calls
 
 
@@ -29,10 +37,30 @@ def no_check() -> None:
     return None
 
 
+class SwarmWatch(Watch):
+    def __init__(self, model: str) -> None:
+        super().__init__(model)
+        self.models: set[str] = set()
+
+    def begin(self) -> None:
+        super().begin()
+        self.result: dict | None = None
+
+    def see_answer(self, event: dict) -> None:
+        super().see_answer(event)
+        self.models.add(str(dig(event, "message", "model") or "no name"))
+
+    def see_result(self, event: dict) -> None:
+        super().see_result(event)
+        self.result = event
+
+
 class SwarmChat(ClaudeChat):
     def __init__(self, model: str, system: str, *, session: str, branch: Branch | None) -> None:
         super().__init__(model, system, session=session, branch=branch)
+        self.watch: SwarmWatch = SwarmWatch(model)
         self.problem: ChatError | None = None
+        self.message = ""
 
     def command(self) -> list[str]:
         words = super().command()
@@ -41,12 +69,30 @@ class SwarmChat(ClaudeChat):
         assert words.count(NOT_SAVED) == 1 and "--session-id" not in words
         return [*(word for word in words if word != NOT_SAVED), "--session-id", self.session]
 
+    def models_seen(self) -> set[str]:
+        return self.watch.models
+
+    def check_model(self, event: dict) -> str:
+        self.message = super().check_model(event)
+        return self.message
+
     async def next_reply(self) -> Reply:
+        self.message = ""
         try:
             return await super().next_reply()
         except ChatError as error:
-            self.problem = error
-            raise
+            empty = self.empty_reply(error)
+            if empty is None:
+                self.problem = error
+                raise
+            return empty
+
+    def empty_reply(self, error: ChatError) -> Reply | None:
+        result = self.watch.result
+        if str(error) != NO_TEXT or self.watch.cause is not None or not self.message:
+            return None
+        assert result is not None and not str(result.get("result") or "").strip()
+        return Reply("", self.message, *spent_of(result.get("usage") or {}))
 
     def silent(self) -> bool:
         return self.problem is None and self.watch.cause is None
@@ -67,14 +113,16 @@ class SteadyChat:
         session: str,
         reply_seconds: int,
         cuts: tuple[int, ...] = (),
+        empties: tuple[int, ...] = (),
     ) -> None:
         assert REPLY_SECONDS_MIN <= reply_seconds <= REPLY_SECONDS_MAX
         self.model, self.system, self.session = model, system, session
-        self.reply_seconds, self.cuts = reply_seconds, cuts
+        self.reply_seconds, self.cuts, self.empties = reply_seconds, cuts, empties
         self.inner = SwarmChat(model, system, session=session, branch=None)
         self.before_resume: Callable[[], None] = no_check
         self.earlier_quota: float | None = None
-        self.message = ""
+        self.earlier_models: set[str] = set()
+        self.message = self.replied_in = ""
         self.calls = 0
         self.resumes: list[dict] = []
 
@@ -82,6 +130,10 @@ class SteadyChat:
     def quota_used(self) -> float | None:
         now = self.inner.quota_used
         return self.earlier_quota if now is None else now
+
+    @property
+    def models_seen(self) -> list[str]:
+        return sorted(self.earlier_models | self.inner.models_seen())
 
     def ending(self) -> dict | None:
         return self.inner.ending()
@@ -95,23 +147,29 @@ class SteadyChat:
     async def ask(self, text: str) -> Reply:
         self.calls += 1
         clock = asyncio.get_running_loop().time
-        started = clock()
-        reply = await self.first_try(text)
-        if reply is None:
-            waited = round(clock() - started, 3)
-            await self.inner.stop()
-            if len(self.resumes) >= RESUMES_MAX:
-                limit = f"after {RESUMES_MAX} resumes, the limit for 1 chat"
-                raise ChatError(f"no reply in {waited:.0f} s {limit}")
-            self.before_resume()
-            self.resumes.append({"call": self.calls, "waited_seconds": waited})
-            await self.resume()
+        for attempt in range(1, ATTEMPTS_MAX):
+            started = clock()
+            reply = await self.early_try(text, attempt)
+            if reply is not None:
+                break
+            await self.leave(round(clock() - started, 3))
+        else:
             reply = await self.inner.ask(text)
-        self.message = reply.message
-        return reply
+        self.message, self.replied_in = reply.message, self.session
+        return replace(reply, text="") if self.calls in self.empties else reply
 
-    async def first_try(self, text: str) -> Reply | None:
-        limit = CUT_SECONDS if self.calls in self.cuts else self.reply_seconds
+    async def leave(self, waited: float) -> None:
+        await self.inner.stop()
+        if len(self.resumes) >= RESUMES_MAX:
+            limit = f"after {RESUMES_MAX} resumes, the limit for 1 chat"
+            raise ChatError(f"no reply in {waited:.0f} s {limit}")
+        self.before_resume()
+        self.resumes.append({"call": self.calls, "waited_seconds": waited})
+        await self.resume()
+
+    async def early_try(self, text: str, attempt: int) -> Reply | None:
+        cut = attempt <= self.cuts.count(self.calls)
+        limit = CUT_SECONDS if cut else self.reply_seconds
         job = asyncio.ensure_future(self.inner.ask(text))
         try:
             await asyncio.wait({job}, timeout=limit)
@@ -129,7 +187,8 @@ class SteadyChat:
 
     async def resume(self) -> None:
         self.earlier_quota = self.quota_used
-        branch = Branch(self.session, self.message) if self.message else None
+        self.earlier_models = set(self.models_seen)
+        branch = Branch(self.replied_in, self.message) if self.message else None
         self.session = str(uuid.uuid4())
         self.inner = SwarmChat(self.model, self.system, session=self.session, branch=branch)
         await self.inner.open()

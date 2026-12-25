@@ -12,9 +12,8 @@ from midgame._sim_fakes import Container, FakeClaude, Result, Trial, VirtualLoop
 from midgame.chat import REPLY_TIMEOUT_SEC, ChatError, Reply
 from midgame.play import Call, Record
 from mixswarm import chat
-from mixswarm._sim_fakes import FakeChat, World
+from mixswarm._sim_fakes import ATTEMPTS_LIMIT, RESUMES_LIMIT, FakeChat, World
 
-RESUMES_LIMIT = 20
 PROCESS_CALLS = 12
 
 
@@ -25,11 +24,14 @@ class FakeInner:
         self.quota_used: float | None = None
         self.closed = False
         self.silence = True
+        self.calls: set[int] = set()
+        self.models: set[str] = set()
         talk.inners.append(self)
         place = len(talk.inners) - 1
         if place:
+            talk.check_quota()
             before, last = talk.inners[place - 1], f"m{talk.replies}"
-            wanted = (before.session, last) if talk.replies else None
+            wanted = (talk.replied_in, last) if talk.replies else None
             found = (branch.session, branch.message) if branch else None
             self.require("the_resume_point_is_the_last_reply", found == wanted, (found, wanted))
             self.require("a_resume_has_a_new_session", session != before.session)
@@ -37,6 +39,9 @@ class FakeInner:
 
     def require(self, invariant: str, good: bool, detail: object = "") -> None:
         self.world.require(self.talk.seat, invariant, good, detail)
+
+    def models_seen(self) -> set[str]:
+        return self.models
 
     def silent(self) -> bool:
         return self.silence
@@ -73,12 +78,17 @@ class FakeInner:
         talk.tries[call] += 1
         again = talk.tries[call] > 1
         if again:
-            limit = chat.CUT_SECONDS if call in self.world.cuts else self.world.reply_seconds
-            same = talk.asked.pop() == text and talk.tries[call] == 2 and self is talk.inners[-1]
-            self.require("a_stalled_call_is_asked_once_again", same, talk.tries[call])
-            waited = now - talk.first_at[call]
+            cut = talk.tries[call] <= 1 + self.world.cuts.count(call)
+            limit = chat.CUT_SECONDS if cut else self.world.reply_seconds
+            same = talk.asked.pop() == text and talk.tries[call] <= ATTEMPTS_LIMIT
+            same = same and self is talk.inners[-1] and call not in self.calls
+            self.require("a_new_chat_gets_the_same_text", same, talk.tries[call])
+            waited = now - talk.last_at[call]
+            if talk.tries[call] == ATTEMPTS_LIMIT:
+                self.world.inject("chat_stalls_twice")
             self.require("no_resume_without_a_stall", waited >= limit, (waited, limit))
-        talk.first_at.setdefault(call, now)
+        self.calls.add(call)
+        talk.last_at[call] = now
         talk.begin(text)
         try:
             async with asyncio.timeout(REPLY_TIMEOUT_SEC):
@@ -90,12 +100,16 @@ class FakeInner:
             self.silence = False
             raise
         self.quota_used = talk.quota_used
+        self.models.add(talk.model)
+        talk.replied_in = self.session
         return reply
 
     async def stall(self, call: int, again: bool) -> None:
         talk, world = self.talk, self.world
         silent = world.faults.get(talk.seat) == "chat_silent" and call >= talk.fault_at
-        random_stall = talk.stall_rng.random() < world.stall_rate * (0.05 if again else 1)
+        random_stall = talk.stall_rng.random() < world.stall_rate * (
+            world.again_rate if again else 1
+        )
         if silent or random_stall:
             world.inject("chat_silent" if again else "chat_stalls")
             await asyncio.sleep(10 * REPLY_TIMEOUT_SEC)
@@ -111,20 +125,24 @@ def check_stalls(world: World, logs: Path, record: dict) -> None:
     for row in record["seats"]:
         name, talk = row["seat"], world.chats[row["seat"]]
         calls = [resume["call"] for resume in row["resumes"]]
-        again = [call for call, tries in talk.tries.items() if tries > 1]
+        again = [call for call, tries in talk.tries.items() for _ in range(tries - 1)]
         extra = calls[len(again) :]
         good = calls[: len(again)] == again and (
             not extra or row["ending"] in ("failed", "cancelled")
         )
         world.require(name, "each_resume_is_recorded", good, (calls, again))
-        good = len(set(calls)) == len(calls) <= RESUMES_LIMIT
-        world.require(name, "one_resume_for_a_call", good, calls)
+        most = max((calls.count(call) for call in calls), default=0)
+        good = most < ATTEMPTS_LIMIT and len(calls) <= RESUMES_LIMIT
+        world.require(name, "two_resumes_for_a_call_at_most", good, calls)
+        wanted = [talk.model] if talk.replies else []
+        good = row["models_seen"] == wanted
+        world.require(name, "the_answering_models_are_recorded", good, row["models_seen"])
         keys = all(set(resume) == {"call", "waited_seconds"} for resume in row["resumes"])
         world.require(name, "a_resume_has_its_wait", keys, row["resumes"])
         if talk.lost() and row["ending"] != "cancelled":
             told = "no reply in" in str(row["error"]) and name in record["failed_seats"]
             other = bool(row["error"]) and "no reply in" not in str(row["error"])
-            world.require(name, "a_second_stall_fails_the_chat", told or other, row["error"])
+            world.require(name, "the_last_stall_fails_the_chat", told or other, row["error"])
         if row["error"] and "no reply in" in row["error"]:
             world.require(name, "only_a_lost_call_fails_the_chat", talk.lost(), row["error"])
         story = json.loads((logs / f"swarm-seat-{name}.json").read_text())["history"]
@@ -147,6 +165,8 @@ class Processes:
         self.trial.fault_at = rng.randint(1, PROCESS_CALLS - 1)
         self.made: list[FakeClaude] = []
         self.silences = 0
+        self.again_rng = random.Random(f"mixswarm-again/{result.seed}")
+        self.repeated = False
 
     async def spawn(self, program: str, *args: str, **options: Any) -> FakeClaude:
         assert program == "claude"
@@ -158,6 +178,9 @@ class Processes:
             self.result.require("process", "a_resumed_chat_is_saved", saved, session)
             if not saved:
                 raise ChatError("the saved chat is absent")
+        if self.trial.injected == "silent" and not self.repeated and self.again_rng.random() < 0.5:
+            self.repeated, self.trial.injected = True, ""
+            self.trial.fault_at = self.trial.asked
         self.made.append(FakeClaude(self.trial, args, options))
         return self.made[-1]
 
@@ -172,6 +195,7 @@ async def talk_to_processes(world: Processes, steady: chat.SteadyChat) -> str:
         except ChatError as error:
             problem = str(error)
             break
+        world.repeated = False
         tokens = (reply.input_tokens, reply.cached_tokens, reply.output_tokens)
         world.record.calls.append(Call(reply.message, *tokens))
         if world.trial.injected == "silent" and world.silences < 3:

@@ -259,7 +259,8 @@ def job_readings(server: Server, places: Places, job: str) -> list[Reading]:
             found.append(Reading(begin, max(begin, end or begin), quota_of(result)))
     if lost:
         begin = max((reading.begin for reading in found), default=LATEST)
-        found.append(Reading(begin, begin, None, False))
+        end = max((reading.end for reading in found), default=LATEST)
+        found.append(Reading(begin, end, None, False))
     return found
 
 
@@ -269,7 +270,7 @@ def read_quota(server: Server, places: Places, since: datetime | None) -> Quota:
 
 
 def newest_quota(readings: list[Reading], since: datetime | None) -> Quota:
-    counted = [reading for reading in readings if since is None or reading.begin >= since]
+    counted = [reading for reading in readings if since is None or reading.end >= since]
     known = [(reading.end, reading.value) for reading in counted if reading.value is not None]
     if not known:
         return Quota(None, "quota: no run showed a weekly value, the quota guard cannot work")

@@ -574,6 +574,11 @@
    "seed": 1,
    "invariant": "sizes_by_hand_are_the_sizes_of_the_runner",
    "found_with": "round 5: complete sizes given by hand did not replace the incomplete file that the runner reads at its end"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_last_end_counts",
+   "found_with": "round 5: the start limit of the quota readings cut a run that started before the limit and ended last"
   }
  ],
  "statistics": {

@@ -29,6 +29,7 @@ LOST_VALUE = (
 LOST = ("missing", "broken", "undated")
 Timed = tuple[str, int, int, float | None, str]
 ORDERS = 40
+CUT: list[Timed] = [("st-a", 0, 10, 0.8, ""), ("st-a", 3, 6, 0.7, "")]
 BEGIN = datetime(2026, 12, 24, 3, tzinfo=UTC)
 REAL_QUOTA, REAL_READ = screen_rows.newest_quota, screen_rows.read_quota
 REAL_JOB = screen_rows.job_readings
@@ -187,18 +188,21 @@ def put_timed(home: Path, runs: list[Timed]) -> None:
             (folder / "result.json").write_text(text[:40] if kind == "broken" else text)
 
 
-def told_truth(runs: list[Timed]) -> tuple[float | None, str]:
+def told_truth(runs: list[Timed], since: int) -> tuple[float | None, str]:
     dated = [run for run in runs if run[4] == ""]
+    ends = {job: max(run[2] for run in dated if run[0] == job) for job in {run[0] for run in dated}}
+    begun = {job: max(run[1] for run in dated if run[0] == job) for job in ends}
+    dated = [run for run in dated if run[2] >= since]
     known = [run for run in dated if run[3] is not None]
     if not known:
         return None, NO_VALUE
     last = max(known, key=lambda run: (run[2], run[3], run[1]))
     text = ""
     for job, begin, end, value, kind in runs:
-        begins = [run[1] for run in dated if run[0] == job]
-        if kind and (not begins or max(begins) >= last[1]):
+        late = job not in ends or ends[job] >= last[2] or begun[job] >= last[1]
+        if kind and late and (job not in ends or ends[job] >= since):
             return last[3], f"{LOST_VALUE}, {last[3]:.0%}"
-        if not kind and value is None and (end >= last[2] or begin >= last[1]):
+        if not kind and value is None and end >= since and (end >= last[2] or begin >= last[1]):
             text = f"{OLD_VALUE}, {last[3]:.0%}"
     return last[3], text
 
@@ -222,13 +226,16 @@ def check_order(result: Result) -> None:
                 kind = rng.choice(("", "", "", "", "", *LOST))
                 runs.append((job, begin, begin + rng.randrange(6), value, kind))
         cases.append(runs)
-    for runs in cases:
+    timed = [(runs, rng.randrange(14)) for runs in cases]
+    timed += [(CUT, since) for since in (0, 2, 6, 10, 11)] + [(runs, 0) for runs in cases]
+    for runs, since in timed:
         with tempfile.TemporaryDirectory(prefix="midgame-sim-") as raw:
             put_timed(Path(raw), runs)
             (Path(raw) / "jobs" / "st-b" / "logs").mkdir(parents=True)
-            code, told = guard(raw, [], [])
-        value, text = told_truth(runs)
-        case = (runs, code, told, value, text)
+            cut = BEGIN + timedelta(minutes=since) if since else None
+            code, told = guard(raw, [], [], cut)
+        value, text = told_truth(runs, since)
+        case = (runs, since, code, told, value, text)
         good = code == (runner_jobs.QUOTA if (value or 0) >= 0.78 else 0)
         result.require("quota.order", "the_last_end_counts", good, case)
         good = told == ([text] if text else [])
@@ -390,6 +397,10 @@ def skips_the_lost(server: Any, places: Any, job: str) -> Any:
     return [reading for reading in REAL_JOB(server, places, job) if reading.whole]
 
 
+def cuts_by_the_start(readings: list, since: Any) -> Any:
+    return REAL_QUOTA([one for one in readings if since is None or one.begin >= since], None)
+
+
 def by_the_start(readings: list, since: Any) -> Any:
     return REAL_QUOTA([replace(reading, end=reading.begin) for reading in readings], since)
 
@@ -419,6 +430,7 @@ def quota_cases(result: Result) -> None:
         ((screen_rows, "job_readings", skips_the_lost), check_order, "each_doubt_is_told"),
         ((screen_rows, "newest_quota", by_the_start), check_order, "the_last_end_counts"),
         ((screen_rows, "newest_quota", by_the_start), check_order, "each_doubt_is_told"),
+        ((screen_rows, "newest_quota", cuts_by_the_start), check_order, "the_last_end_counts"),
         ((screen.Screen, "dry_run", ends_with_2), dry, "a_known_value_needs_no_word"),
         ((screen.Screen, "dry_run", ends_with_2), dry, "a_run_without_a_value_is_told"),
     )

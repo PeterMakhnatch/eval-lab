@@ -108,6 +108,7 @@ class World:
     nudge_kind: str = "told"
     earlier: bool = False
     saved: Any = None
+    limit: float = 0.0
     seats: int = 0
     execs: int = 0
     queue_rate: float = 0.8

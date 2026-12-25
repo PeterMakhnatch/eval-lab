@@ -3,6 +3,7 @@ from typing import Any
 
 from midgame.chat import Reply, session_file
 from midgame.play import first_message
+from mixswarm import patches, saved
 from mixswarm.harbor_agent import RECORD_FILE, SwarmAgent
 from mixswarm.saved import SavedReply, SavedReplyError
 from mixswarm.seat import TOKENS, Seat
@@ -15,7 +16,7 @@ SAVE, USED, FIRST_TEXT, CHECK = (
     SavedReply.check,
 )
 
-START_ROW = Seat.start_row
+START_ROW, SETUP = Seat.start_row, SwarmAgent.setup
 
 
 def task_text_again(self: SwarmAgent, instruction: str, slot: int, turn: int) -> Seat:
@@ -69,6 +70,35 @@ def one_attempt(self: Seat) -> dict:
     return row | ({"first_call_attempts": 1} if row else {})
 
 
+def planned_attempts(self: Seat) -> dict:
+    row = START_ROW(self)
+    again = sum(resume["call"] == 1 for resume in self.chat.resumes)
+    return row | ({"first_call_attempts": min(len(self.asked_at), 1) + again} if row else {})
+
+
+async def chat_before_patch(self: SwarmAgent, environment: Any) -> None:
+    if not self.saved:
+        await SETUP(self, environment)
+        return
+    patch, self.start_patch = self.start_patch, None
+    await SETUP(self, environment)
+    self.start_patch, waiting = patch, [patch] if patch else []
+
+    def make_chat(seat: int, model: str, session: str) -> Any:
+        made = type(self).make_chat(self, seat, model, session)
+        first_open = made.open
+
+        async def opens() -> None:
+            await first_open()
+            if waiting:
+                await patches.apply(environment, self.checkout, waiting.pop())
+
+        made.open = opens
+        return made
+
+    vars(self)["make_chat"] = make_chat
+
+
 def any_model(self: SavedReply, model: str) -> None:
     try:
         CHECK(self, model)
@@ -116,6 +146,18 @@ SAVED_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     ),
     "a saved reply of another model is taken": (
         (SavedReply, "check", any_model),
+        "a_bad_saved_reply_means_no_ask",
+    ),
+    "a planned resume counts as an attempt": (
+        (Seat, "start_row", planned_attempts),
+        "the_first_call_has_its_attempts",
+    ),
+    "a saved chat opens before the start patch": (
+        (SwarmAgent, "setup", chat_before_patch),
+        "the_start_patch_is_applied_once_and_first",
+    ),
+    "a saved chat of each size is read": (
+        (saved, "SESSION_BYTES_MAX", 1 << 40),
         "a_bad_saved_reply_means_no_ask",
     ),
 }

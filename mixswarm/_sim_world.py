@@ -312,7 +312,7 @@ def play_swarm(
         values = {name: ",".join(map(str, calls)) for name, calls in planned.items()}
         with patched((os, "environ", values)):
             agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
-        error = drive(world, agent, seeds, limit)
+        error = drive(world, agent, seeds, world.limit or limit)
         if ended_early(world, error):
             result.scenarios += 1
             return world

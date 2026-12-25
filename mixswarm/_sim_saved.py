@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import uuid
 from dataclasses import dataclass
@@ -10,9 +11,14 @@ from mixswarm._sim_complete import NUDGES, TOKENS
 
 SECRET = "account-detail-of-the-saved-chat"
 SAVED_FAULTS = ("no file", "no reply", "a user row", "another model", "a torn row")
+TOO_BIG, BYTES_LIMIT = "too big", 64 << 20
 KIND_COVERS = tuple(f"saved start, {kind}" for kind in NUDGES)
 LATER_COVERS = ("saved start, then complete", "saved start, then a stall")
-SAVED_COVERS = (*KIND_COVERS, *LATER_COVERS, *(f"saved start, {name}" for name in SAVED_FAULTS))
+SAVED_COVERS = (
+    *KIND_COVERS,
+    *LATER_COVERS,
+    *(f"saved start, {name}" for name in (*SAVED_FAULTS, TOO_BIG)),
+)
 KEYS = ("resume_session", "resume_message", "first_message")
 
 
@@ -44,6 +50,8 @@ class Saved:
         file = midgame_chat.session_file(self.session)
         file.parent.mkdir(parents=True)
         file.write_text("\n".join(lines) + "\n")
+        if self.fault == TOO_BIG:
+            os.truncate(file, BYTES_LIMIT + 1)
 
     def check_first(self, world: Any, seat: str, text: str) -> None:
         wanted = NUDGES[self.kind] + (f"\n[command 0 of {world.steps_max}]" if world.told else "")
@@ -91,10 +99,7 @@ def check_saved(world: Any, logs: Path, record: dict, error: Exception | None) -
         good = good and (not found or tuple(found) == TOKENS)
         world.require(name, "the_first_call_has_its_tokens", good, (found, spent))
         tries, said = talk.tries[1], row["first_call_attempts"]
-        good = said == tries or (
-            row["ending"] in ("failed", "cancelled", "quota") and said >= tries
-        )
-        world.require(name, "the_first_call_has_its_attempts", good, (said, tries))
+        world.require(name, "the_first_call_has_its_attempts", said == tries, (said, tries))
         faults = world.result.faults
         faults[f"saved start, {saved.kind}"] += bool(calls)
         faults[LATER_COVERS[0]] += bool(row.get("completes"))
@@ -107,4 +112,6 @@ def check_saved(world: Any, logs: Path, record: dict, error: Exception | None) -
 def new_saved(rng: random.Random, model: str) -> Saved:
     names = [str(uuid.UUID(int=rng.getrandbits(128), version=4)) for _ in range(2)]
     fault = rng.choice(SAVED_FAULTS) if rng.random() < 0.25 else ""
+    if fault and random.Random(f"too big/{names[0]}").random() < 0.2:
+        fault = TOO_BIG
     return Saved(names[0], names[1], rng.choice(tuple(NUDGES)), model, fault)

@@ -68,13 +68,13 @@ class FakeGit:
         return command in (*self.names, *cleans, *fixed, f"chmod 644 {patches.UPLOAD}")
 
     def run(self, command: str, user: str | int | None) -> ExecResult:
-        world, asked = self.world, any(chat.asked for chat in self.world.chats.values())
+        world, opened = self.world, any(chat.opened for chat in self.world.chats.values())
         if command == f"{patches.start_command(CHECKOUT)} 2>&1":
-            good = self.start is None and not self.applied and not asked and user == "root"
+            good = self.start is None and not self.applied and not opened and user == "root"
             world.require("setup", "the_start_state_is_kept_first", good)
             self.start = files_of(world.checkout)
         if command == patches.apply_command(CHECKOUT):
-            good = not self.applied and not asked and user is None and patches.UPLOAD in self.data
+            good = not self.applied and not opened and user is None and patches.UPLOAD in self.data
             world.require("setup", "the_start_patch_is_applied_once_and_first", good, self.applied)
             if world.due("box", "start_patch_fails"):
                 world.inject("start_patch_fails")

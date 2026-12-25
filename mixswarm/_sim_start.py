@@ -46,6 +46,9 @@ def saved_world(result: Result) -> None:
         "again_rate": 0.3,
         "cuts": rng.choice(((), (), (1,), (1, 1), (2, 3, 3))),
     }
+    clock = random.Random(f"mixswarm-limit/{result.seed}")
+    if clock.random() < 0.15:
+        choices |= {"cuts": (1, 1), "limit": clock.uniform(0.5, 4)}
     with (
         tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw,
         patched((Path, "home", lambda: Path(raw))),

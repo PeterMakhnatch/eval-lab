@@ -123,6 +123,7 @@ class SteadyChat:
         self.reply_seconds, self.cuts, self.empties = reply_seconds, cuts, empties
         self.inner = SwarmChat(model, system, session=session, branch=start)
         self.before_resume: Callable[[], None] = no_check
+        self.first_asks = 0
         self.earlier_quota: float | None = None
         self.earlier_models: set[str] = set()
         self.message = start.message if start else ""
@@ -158,9 +159,13 @@ class SteadyChat:
                 break
             await self.leave(round(clock() - started, 3))
         else:
-            reply = await self.inner.ask(text)
+            reply = await self.send(text)
         self.message, self.replied_in = reply.message, self.session
         return replace(reply, text="") if self.calls in self.empties else reply
+
+    async def send(self, text: str) -> Reply:
+        self.first_asks += self.calls == 1
+        return await self.inner.ask(text)
 
     async def leave(self, waited: float) -> None:
         await self.inner.stop()
@@ -174,7 +179,7 @@ class SteadyChat:
     async def early_try(self, text: str, attempt: int) -> Reply | None:
         cut = attempt <= self.cuts.count(self.calls)
         limit = CUT_SECONDS if cut else self.reply_seconds
-        job = asyncio.ensure_future(self.inner.ask(text))
+        job = asyncio.ensure_future(self.send(text))
         try:
             await asyncio.wait({job}, timeout=limit)
             if not job.done() and not self.inner.silent():

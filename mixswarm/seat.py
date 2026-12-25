@@ -54,10 +54,8 @@ class Seat:
             return {}
         first = self.record.calls[0] if self.record.calls else None
         spent = {name: getattr(first, name) for name in TOKENS} if first else None
-        attempts = min(len(self.asked_at), 1)
-        attempts += sum(resume["call"] == 1 for resume in self.chat.resumes)
         found = {"resumed_from": self.resumed_from, "first_call_tokens": spent}
-        return {**found, "first_call_attempts": attempts}
+        return {**found, "first_call_attempts": self.chat.first_asks}
 
     def as_dict(self) -> dict:
         extra = [count for count in self.dropped if count]

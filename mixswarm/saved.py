@@ -47,7 +47,9 @@ class SavedReply:
         if not found:
             raise SavedReplyError(f"the saved chat {self.session} has no reply {self.message}")
         if found[0] != model:
-            raise SavedReplyError(f"the saved reply is from another model than {model}")
+            raise SavedReplyError(
+                f"the saved reply is from another model: {found[0][:80]}, not {model}"
+            )
 
 
 def reply_model(line: bytes, message: str) -> str:

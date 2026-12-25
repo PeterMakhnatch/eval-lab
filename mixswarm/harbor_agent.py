@@ -492,6 +492,7 @@ class SwarmAgent(BaseAgent):
     async def run(
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
+        assert self.checkout, "Harbor did not call setup"
         self.clock = (time.time(), asyncio.get_running_loop().time())
         self.seats = [self.make_seat(instruction, slot, 1) for slot in range(len(self.models))]
         try:

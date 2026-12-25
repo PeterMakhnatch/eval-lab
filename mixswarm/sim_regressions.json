@@ -589,6 +589,21 @@
    "seed": 4,
    "invariant": "a_bad_saved_reply_means_no_ask",
    "found_with": "a saved reply of another model is taken"
+  },
+  {
+   "seed": 37,
+   "invariant": "the_first_call_has_its_attempts",
+   "found_with": "a planned resume counts as an attempt"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_start_patch_is_applied_once_and_first",
+   "found_with": "a saved chat opens before the start patch"
+  },
+  {
+   "seed": 39,
+   "invariant": "a_bad_saved_reply_means_no_ask",
+   "found_with": "a saved chat of each size is read"
   }
  ]
 }

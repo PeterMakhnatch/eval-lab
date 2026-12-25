@@ -237,6 +237,11 @@ def expected_cells(job: dict) -> dict[tuple[str, str], int]:
     return cells
 
 
+def trial_config(trial: Path) -> tuple[Any, bool]:
+    config, bad, _ = read_json(trial / "config.json")
+    return (dig(read_json(trial / "result.json")[0], "config") if config is None else config), bad
+
+
 def job_runs(path: Path, sign: str | None = None, rule: DiskRule | None = None) -> list[Run]:
     job = json.loads(path.read_text(encoding="utf-8"))
     name, folder = job["job_name"], Path(job["jobs_dir"]) / job["job_name"]
@@ -246,9 +251,7 @@ def job_runs(path: Path, sign: str | None = None, rule: DiskRule | None = None) 
     folders = [entry for entry in scan(folder) if entry.is_dir() and not entry.is_symlink()]
     assert len(folders) <= TRIALS_MAX
     for trial in folders:
-        config, bad, _ = read_json(trial / "config.json")
-        if config is None:
-            config = dig(read_json(trial / "result.json")[0], "config")
+        config, bad = trial_config(trial)
         place = text_of(dig(config, "task", "path"))
         if place is None:
             print(f"{name}/{trial.name}: no readable config, counted as missing", file=sys.stderr)

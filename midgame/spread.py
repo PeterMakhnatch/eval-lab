@@ -13,7 +13,9 @@ from pathlib import Path
 from midgame.bounds import Span
 from midgame.criteria import points, share
 from midgame.spread_design import (
+    BLOCKS,
     FAMILIES,
+    IN_BLOCK,
     PASSES_KEY,
     RUNS,
     Cell,
@@ -45,6 +47,12 @@ class Spread:
     high: Fraction
     variance: Fraction | None
     noise: Fraction | None
+
+
+@dataclass(frozen=True)
+class BlockSpread:
+    noise: Fraction
+    excess: Fraction
 
 
 @dataclass(frozen=True)
@@ -125,6 +133,45 @@ def spread_of(moments: list[Moment]) -> Spread | None:
     ends = (Fraction(low, formula.scale), Fraction(high, formula.scale))
     whole = (Fraction(variance, formula.scale), Fraction(noise, formula.scale))
     return Spread(len(moments), total, *ends, *(whole if total == 1 else (None, None)))
+
+
+def block_noise(cell: Cell) -> Fraction:
+    assert cell.lost == 0 and len(cell.blocks) == BLOCKS and cell.planned == FULL, cell
+    assert IN_BLOCK["keep"] == IN_BLOCK["restart"] == FULL // BLOCKS
+    rates = [Fraction(passed, FULL // BLOCKS) for passed in cell.blocks]
+    center = sum(rates, Fraction(0)) / BLOCKS
+    total = sum(((rate - center) ** 2 for rate in rates), Fraction(0))
+    return total / (BLOCKS - 1) / BLOCKS
+
+
+def block_spread(moments: list[Moment], spread: Spread | None) -> BlockSpread | None:
+    formula = formula_of(moments)
+    tasks = tasks_of(moments)
+    lost = sum(m.keep.lost for m in moments) + sum(t.restart.lost + t.original.lost for t in tasks)
+    if formula is None or lost or spread is None or spread.variance is None:
+        return None
+    cells = [*(moment.keep for moment in moments), *(task.restart for task in tasks)]
+    weights = (*formula.keep_weights, *formula.restart_weights)
+    total = sum(
+        (weight * block_noise(cell) for weight, cell in zip(weights, cells, strict=True)),
+        Fraction(0),
+    )
+    noise = total * FULL * FULL * (FULL - 1) / formula.scale
+    assert noise >= 0
+    return BlockSpread(noise, spread.variance - noise)
+
+
+def noise_note(both: dict, limit: Fraction) -> str | None:
+    first, second = both["spread"], both["spread_with_block_noise"]
+    if second is None:
+        return None
+    assert first is not None and first.completions == 1
+    least = (limit / 100) ** 2
+    if (first.low < least) == (second.excess < least):
+        return None
+    pair = f"{root_points(first.low):.2f} against {root_points(second.excess):.2f}"
+    text = f"the 2 noise estimates disagree ({pair})"
+    return f"{text}: runs inside a block may not be independent"
 
 
 def root_points(excess: Fraction) -> float:
@@ -224,12 +271,16 @@ def group_report(moments: list[Moment]) -> dict:
     told = all(moment.passes is not None for moment in moments)
     unsolved = [moment for moment in moments if moment.passes is False]
     restart, original = kinds["restart"].span, kinds["original"].span
+    whole, rest = spread_of(moments), spread_of(unsolved) if told else None
+    second = block_spread(moments, whole)
     return {
         "moments": len(moments),
         "mean_d": minus(kinds["keep"].span, restart),
-        "spread": spread_of(moments),
+        "spread": whole,
+        "spread_with_block_noise": second,
         "already_pass": len(moments) - len(unsolved) if told else None,
-        "spread_without_already_pass": spread_of(unsolved) if told else None,
+        "spread_without_already_pass": rest,
+        "block_noise_without_already_pass": block_spread(unsolved, rest) if second else None,
         "shuffle_score": shuffle_score(moments),
         "lost": {kind: (cell.lost, cell.planned) for kind, cell in kinds.items()},
         "image": {
@@ -291,6 +342,7 @@ def report(design: object, rows: list, limit: Fraction = PLAN_LIMIT) -> dict:
         "limit_of_the_plan": limit == PLAN_LIMIT,
         "result": result,
         "reason": reason,
+        "noise_note": noise_note(groups[BOTH], limit),
         "family_stops": family_stops(groups),
         "completions": None if outcomes is None else {n: outcomes[n] for n in OUTCOMES},
         "groups": groups,
@@ -301,6 +353,9 @@ def report(design: object, rows: list, limit: Fraction = PLAN_LIMIT) -> dict:
 def exact(value: object) -> object:
     if isinstance(value, Fraction):
         return str(value)
+    if isinstance(value, BlockSpread):
+        points_text = round(root_points(value.excess), 4)
+        return {"N": value.noise, "V_minus_N": value.excess, "spread_points": points_text}
     assert isinstance(value, Spread), type(value).__name__
     return {
         "moments": value.moments,
@@ -327,15 +382,25 @@ def spread_text(spread: Spread | None) -> str:
     return f"{text} (V {square[0]}, N {square[1]}, {spread.moments} moments)"
 
 
+def block_text(second: BlockSpread | None, lost: int) -> str:
+    if lost:
+        return f"spread with block noise: not computed ({lost} unresolved runs)"
+    text = "no number" if second is None else f"{root_points(second.excess):.2f} points"
+    return f"spread with block noise (information only): {text}"
+
+
 def show_group(name: str, group: dict) -> None:
     solved, score, image = group["already_pass"], group["shuffle_score"], group["image"]
     print(f"{name}: {group['moments']} moments, mean d {points(group['mean_d'])} points")
+    unresolved = sum(gone for gone, _ in group["lost"].values())
     print(f"  spread: {spread_text(group['spread'])}")
+    print(f"  {block_text(group['spread_with_block_noise'], unresolved)}")
     if solved is None:
         print(f"  without moments that already pass: not told (no key {PASSES_KEY})")
     else:
         rest = spread_text(group["spread_without_already_pass"])
         print(f"  without the {solved} moments that already pass: {rest}")
+        print(f"    {block_text(group['block_noise_without_already_pass'], unresolved)}")
     text = "no number" if score is None else f"{score:.2f}"
     print(f"  shuffle score (no rule, graded runs only): {text}")
     lost = [f"{kind} {gone}/{planned}" for kind, (gone, planned) in group["lost"].items()]
@@ -359,6 +424,8 @@ def show(found: dict) -> None:
     if not found["limit_of_the_plan"]:
         print(f"WARNING: the limit of the plan is {float(PLAN_LIMIT):g} points, not this limit")
     print(f"RESULT: {found['result']}: {found['reason']}")
+    if found["noise_note"] is not None:
+        print(f"NOTE: {found['noise_note']}")
     for text in found["family_stops"]:
         print(f"FAMILY STOP: {text}")
 

@@ -5,8 +5,10 @@ import itertools
 import json
 import math
 import random
+import statistics
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 
@@ -78,17 +80,34 @@ def places_of(rows: Rows, families: tuple[str, ...], unsolved: bool) -> list[tup
     return sorted(mine)
 
 
-def second_spread(passed: Counts, places: list[tuple[str, str, str]]) -> Fraction | None:
+def wobble_of(rows: Rows) -> Callable[[str], Fraction]:
+    good = Counter((r["state"], r["block"]) for r in rows if r["graded"] and r["reward"] == 1)
+
+    def wobble(state: str) -> Fraction:
+        rates = [Fraction(good[state, block], 2) for block in range(1, 9)]
+        return statistics.variance(rates) / 8
+
+    return wobble
+
+
+def second_spread(
+    passed: Counts,
+    places: list[tuple[str, str, str]],
+    wobble: Callable[[str], Fraction] | None = None,
+) -> Fraction | None:
+    def error_of(state: str) -> Fraction:
+        return noise(passed[state]) if wobble is None else wobble(state)
+
     sizes, total = Counter(family for family, _, _ in places), Fraction(0)
     for (family, task, one), (group, other, two) in itertools.combinations(places, 2):
         if family != group:
             continue
         gap = Fraction(passed[one] - passed[two], 16)
-        error = noise(passed[one]) + noise(passed[two])
+        error = error_of(one) + error_of(two)
         if task != other:
-            starts = [passed[f"{name}-run0-s0"] for name in (task, other)]
-            gap -= Fraction(starts[0] - starts[1], 16)
-            error += noise(starts[0]) + noise(starts[1])
+            starts = [f"{name}-run0-s0" for name in (task, other)]
+            gap -= Fraction(passed[starts[0]] - passed[starts[1]], 16)
+            error += error_of(starts[0]) + error_of(starts[1])
         total += (gap * gap - error) / sizes[family]
     freedom = len(places) - len(sizes)
     return total / freedom if freedom > 0 else None
@@ -150,6 +169,21 @@ def inside(span: tuple[Fraction, Fraction], value: Fraction) -> bool:
     return span[0] <= value <= span[1]
 
 
+def check_blocks(result: Result, rows: Rows, name: str, found: dict) -> None:
+    group, families = found["groups"][name], FAMILIES if name == BOTH else (name,)
+    whole = not any(gone for gone, _ in group["lost"].values())
+    told, passed = found["moments"][0][PASSES_KEY] is not None, fill(random.Random(0), rows, 0)
+    for key, unsolved in (
+        ("spread_with_block_noise", False),
+        ("block_noise_without_already_pass", True),
+    ):
+        wanted, got = None, group[key]
+        if whole and (told or not unsolved):
+            wanted = second_spread(passed, places_of(rows, families, unsolved), wobble_of(rows))
+        same = got is None if wanted is None else got is not None and got.excess == wanted
+        result.require(f"spread.{name}", "the_block_noise_agrees", same, (key, wanted, got))
+
+
 def check_group(result: Result, rng: random.Random, rows: Rows, name: str, found: dict) -> None:
     def require(invariant: str, good: bool, detail: object = "") -> None:
         result.require(f"spread.{name}", invariant, good, detail)
@@ -197,6 +231,7 @@ def check_numbers(result: Result, rng: random.Random, design: dict, rows: Rows) 
     cells, places = cells_of(rows), places_of(rows, FAMILIES, False)
     for name in found["groups"]:
         check_group(result, rng, rows, name, found)
+        check_blocks(result, rows, name, found)
     for row in found["moments"]:
         same = tuple(row["keep"]) == cells[row["moment"]]
         result.require("spread.cells", "an_unmeasured_run_is_no_failure", same, row)
@@ -308,6 +343,7 @@ def check_files(result: Result, design: dict, rows: Rows, home: Path) -> None:
     for _ in range(2):
         code, lines, errors = run_tool(["check", str(path), *use, "--out"])
         last = [f"RESULT: {found['result']}: {found['reason']}"]
+        last += [f"NOTE: {found['noise_note']}"] if found["noise_note"] else []
         last += [f"FAMILY STOP: {text}" for text in found["family_stops"]]
         good = code == 0 and lines[-len(last) :] == last
         require("a_good_export_ends_with_its_result", good, (errors, lines[-2:]))

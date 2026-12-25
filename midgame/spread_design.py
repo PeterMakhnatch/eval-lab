@@ -36,8 +36,10 @@ class Cell:
     passed: int
     graded: int
     planned: int
+    blocks: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
+        assert not self.blocks or sum(self.blocks) == self.passed, self
         assert 0 <= self.passed <= self.graded <= self.planned and self.planned > 0, self
 
     @property
@@ -262,7 +264,9 @@ def last_attempts(rows: list, plan: dict[Place, dict], tasks: dict) -> dict[Plac
 
 def cell_of(kind: str, rows: list[dict]) -> Cell:
     assert len(rows) == RUNS[kind], f"{kind} has {len(rows)} runs"
-    return Cell(sum(row["reward"] == 1 for row in rows), sum(r["graded"] for r in rows), len(rows))
+    good = Counter(row["block"] for row in rows if row["reward"] == 1)
+    blocks = tuple(good[block] for block in range(1, BLOCKS + 1))
+    return Cell(sum(blocks), sum(row["graded"] for row in rows), len(rows), blocks)
 
 
 def read_pilot(design: object, rows: list) -> list[Moment]:

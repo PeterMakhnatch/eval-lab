@@ -170,6 +170,33 @@ def identity_cases(result: Result) -> None:
     require("a_seed_makes_the_schedule", good)
 
 
+def block_cases(result: Result) -> None:
+    def require(invariant: str, good: bool, detail: object = "") -> None:
+        result.require("spread.blocks", invariant, good, detail)
+
+    pilot = Pilot(NEAR, EVEN, [4] * 12)
+    found = {}
+    for name in ("equal pairs", "mixed pairs"):
+        for state in {row["state"] for row in pilot.rows if row["start"] == "snapshot"}:
+            mine = sorted((r for r in pilot.rows if r["state"] == state), key=lambda r: r["block"])
+            passed = sum(row["reward"] for row in mine)
+            if name == "mixed pairs":
+                mine = [*mine[::2], *mine[1::2]]
+            for place, row in enumerate(mine):
+                row["reward"] = int(place < passed)
+        found[name] = pilot.found()
+    results = [found[name]["result"] for name in found]
+    require("block_noise_never_changes_the_result", results == ["go on"] * 2, results)
+    notes = [found[name]["noise_note"] for name in found]
+    want = "the 2 noise estimates disagree (10.04 against 0.00)"
+    good = notes[1] is None and str(notes[0]).startswith(want)
+    require("equal_pairs_give_a_note", good, notes)
+    pilot.lose_runs(pilot.runs(pilot.origins[0], 0)[:1])
+    lost = pilot.found()
+    good = lost["noise_note"] is None and lost["groups"][BOTH]["spread_with_block_noise"] is None
+    require("an_unresolved_run_gives_no_second_number", good, lost["noise_note"])
+
+
 def number_cases(result: Result) -> None:
     def require(invariant: str, good: bool, detail: object = "") -> None:
         result.require("spread.numbers", invariant, good, detail)
@@ -221,7 +248,7 @@ def tool_cases(result: Result) -> None:
 
 
 def spread_cases(result: Result) -> None:
-    cases = (loss_cases, bound_cases, edge_cases, identity_cases, number_cases, tool_cases)
-    for case in cases:
+    cases = (loss_cases, bound_cases, edge_cases, identity_cases, block_cases, number_cases)
+    for case in (*cases, tool_cases):
         case(result)
-    result.scenarios += len(cases)
+    result.scenarios += len(cases) + 1

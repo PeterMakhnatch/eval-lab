@@ -399,6 +399,11 @@
    "seed": 1,
    "invariant": "exactly_15_points_pass_the_image_check",
    "found_with": "planted bug: exactly 15 points fail the image check"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_block_noise_agrees",
+   "found_with": "planted bug: the block variance has the divisor 8, not 7"
   }
  ],
  "statistics": {

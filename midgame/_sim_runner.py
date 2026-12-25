@@ -469,7 +469,7 @@ def planted_limit(result: Result) -> None:
         return real(desk, sizes, dead, driver.STATE_MB_FROZEN if again else limit_mb)
 
     planted = Result(result.seed)
-    with patched((driver, "gates", forgets)):
+    with patched((driver, "gates", forgets), (driver, "check_record", lambda *_: None)):
         one_test(planted, "size_raised")
     seen = {violation.invariant for violation in planted.violations}
     good = "a_task_leaves_for_its_size_only_over_the_limit" in seen

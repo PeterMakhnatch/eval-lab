@@ -117,7 +117,7 @@ def _help(app: Path, work: Path) -> None:
     assert "partner-report" in out and "trace-report" in out and "--license" in out and "review-trace" not in out
     code, gauge, err = _reader(app, work, ["tidegauge", "--help"])
     assert code == 0 and not err and "reader.pyz tidegauge" in gauge
-    assert all(command in gauge for command in ("audit", "score", "compare", "rank"))
+    assert all(command in gauge for command in ("audit", "score", "compare", "rank", "stale", "repairs"))
     assert not any(command in gauge for command in ("live", "process", "gate", "timeline", "plan"))
     assert _reader(app, work, ["help", "tidegauge"]) == (code, gauge, err)
     code, out, err = _reader(app, work, ["trace-report"])
@@ -260,6 +260,20 @@ def _harbor(app: Path, work: Path, rng: random.Random) -> None:
         _same(app, work, ["tidegauge", *args], gauge_cli.main)
 
 
+def _repairs(app: Path, work: Path, rng: random.Random) -> None:
+    assert _same(app, work, ["tidegauge", "repairs", "--demo", "--json", "--strict"], gauge_cli.main) == 2
+    base = dict(spec="helper", sym="helper", module="django/utils/text.py", mech="signature", anchor=[12, 91],
+                anchor_sym="save", trial=rng.randrange(30), textual_conflict=False, solo_pass=True,
+                solo_err="", merge_err="untrusted output")
+    blind = dict(base, cond="blind", merged_pass=False, interference=1, recovered=0)
+    comm = dict(base, cond="comm", merged_pass=True, interference=0, recovered=1)
+    path = work / "conditions.jsonl"
+    for evidence, expected in (([comm], 2), ([blind, comm], 0), ([blind, comm, comm], 3)):
+        path.write_text("".join(json.dumps(item) + "\n" for item in evidence))
+        args = ["tidegauge", "stale", str(path), "--json", "--strict"]
+        assert _same(app, work, args, gauge_cli.main) == expected
+
+
 def run(seed: int, root: Path) -> None:
     rng, work = random.Random(seed), root / str(seed)
     for name in ("cwd", "tmp", "home", "broken"):
@@ -271,6 +285,7 @@ def run(seed: int, root: Path) -> None:
     _messages(app, work, seed)
     _saved_runs(app, work, rng)
     _harbor(app, work, rng)
+    _repairs(app, work, rng)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

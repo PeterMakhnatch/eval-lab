@@ -304,6 +304,8 @@ Check the file hash against a trusted build before running a downloaded reader.
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
 | PluribusBench votes | `tidegauge pluribus DATASET` | Do the reported agreements follow from the recorded ballots and the voting rules? |
 | DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
+| Two repair branches | `tidegauge repairs runs.jsonl --strict` | Whether the tested combination contains each edit and passes the same checks. |
+| STALE consumer runs | `tidegauge stale realstale_batch_runs.jsonl` | Which message-conditioned passes still work with the original helper. |
 | Claims and tool effects | `tidegauge credit runs.jsonl --strict` | Whether the agent named in the report performed the operation that produced the receipt. |
 | Handoff Debt exports | `tidegauge handoff-debt runs.jsonl --checkpoints checkpoints.jsonl` | Gains and losses after a worker takes over. |
 | Two Harbor jobs | `tidegauge compare JOB_A JOB_B --sensitivity` | Whether task mix or missing scores could change the direction of the comparison. |
@@ -345,6 +347,27 @@ A `merge_regression` starts from a passing base. The reader rejects evidence tha
 It checks the supplied hashes and statuses. It cannot prove which files CI ran or that the tests cover both tickets.
 With `--strict`, exit 0 means every combination passed, 1 means a combined failure, 2 means unresolved evidence and 3 means invalid input.
 Unresolved evidence takes precedence over a measured failure. Without `--strict`, inspect the report.
+
+### Will the repaired consumer still work with the previous helper?
+
+Use the [STALE benchmark's constructed Django runs](https://github.com/illinoisdata/STALE-bench/blob/f7bc831e4eff08b9652acd893553824636ae3985/results/realstale_batch_runs.jsonl).
+Download that JSON Lines file separately. From an Eval Lab checkout, run the reader offline.
+
+```sh
+python3 -m tidegauge stale realstale_batch_runs.jsonl --strict --json
+```
+
+The pinned file has 216 rows. The reader pairs blind and message runs by helper, change mechanism and trial.
+It checks the source metadata and result labels before tallying each case.
+In these records, 89 of 108 message runs passed with the changed helper.
+Of those 89, 76 also passed with the original helper. The other 13 depended on the new version under the recorded tests.
+That dependency can be intentional. Check rollout order before treating a combined pass as safe for either deployment order.
+
+The paired question has a different denominator. Of 105 blind runs with a clean merge and a failing integration,
+88 passed with the changed helper in the message condition. The other 3 blind runs had textual conflicts.
+These are [constructed tasks](https://arxiv.org/abs/2609.25396v1). The counts do not estimate an incident rate in production.
+Missing counterparts stay in their condition totals and leave paired counts. With `--strict` they cause exit 2.
+Malformed files, duplicate trial conditions and inconsistent flags cause exit 3.
 
 ### Who earned the receipt?
 

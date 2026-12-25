@@ -16,12 +16,14 @@ from tidegauge.commands import (
     rank,
     repairs,
     score,
+    stale,
     timeline,
 )
 
 COMMANDS = {
     "audit": audit,
     "score": score,
+    "stale": stale,
     "compare": compare,
     "rank": rank,
     "repairs": repairs,

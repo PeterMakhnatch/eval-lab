@@ -5,10 +5,11 @@ import hashlib
 import json
 import os
 import re
-import stat
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+from ._snapshot import MAX_INPUT, read_snapshot
 
 HELP = "check independent repairs and their combination against four CI snapshots"
 DESCRIPTION = """Compare base, left, right and both for one shared test goal.
@@ -21,7 +22,6 @@ LIMIT = ("Fingerprints link the supplied files. The caller attests test executio
          "context file. Passing one snapshot does not establish that it includes both requested changes.")
 STAGES = ("base", "left", "right", "both")
 STATUSES = ("pass", "fail", "unknown")
-MAX_INPUT = 16 << 20
 MAX_ROWS = 16384
 MAX_CASES = 2048
 Data = dict[str, Any]
@@ -47,17 +47,6 @@ def _unique(pairs: list[tuple[str, Any]]) -> Data:
     return obj
 
 
-def _bytes(path: Path) -> bytes:
-    before = path.lstat()
-    _need(stat.S_ISREG(before.st_mode) and before.st_size <= MAX_INPUT)
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        current = os.fstat(stream.fileno())
-        _need(os.path.samestat(before, current) and before.st_ctime_ns == current.st_ctime_ns)
-        data = stream.read(MAX_INPUT + 1)
-        _need(len(data) == before.st_size and os.fstat(stream.fileno()).st_ctime_ns == current.st_ctime_ns)
-    return data
-
-
 def _row(obj: Any) -> Data:
     _need(isinstance(obj, dict) and obj.keys() == {"case", "stage", "status", "left", "right", "context"})
     _need(all(isinstance(v, str) for v in obj.values()))
@@ -72,7 +61,7 @@ def _record(fields: list[str], paths: list[Path]) -> Data:
     case, stage, status = fields
     before = [p.lstat() for p in paths]
     _need(len({(info.st_dev, info.st_ino) for info in before}) == 3)
-    left, right, context = (_bytes(p) for p in paths)
+    left, right, context = (read_snapshot(p) for p in paths)
     for p, info in zip(paths, before, strict=True):
         after = p.lstat()
         _need(os.path.samestat(info, after) and info.st_ctime_ns == after.st_ctime_ns)
@@ -82,7 +71,7 @@ def _record(fields: list[str], paths: list[Path]) -> Data:
 
 
 def _read(path: Path) -> list[Data]:
-    raw = _bytes(path)
+    raw = read_snapshot(path)
     _need(0 < len(raw) <= MAX_INPUT and raw.count(b"\n") <= MAX_ROWS)
     lines = raw.removesuffix(b"\n").split(b"\n")
     _need(1 <= len(lines) <= MAX_ROWS)

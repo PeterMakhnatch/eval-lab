@@ -14,6 +14,7 @@ from tidegauge.commands import (
     pluribus,
     process,
     rank,
+    repairs,
     score,
     timeline,
 )
@@ -23,6 +24,7 @@ COMMANDS = {
     "score": score,
     "compare": compare,
     "rank": rank,
+    "repairs": repairs,
     "plan": plan,
     "gate": gate,
     "handoff-debt": handoff_debt,

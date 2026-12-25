@@ -318,6 +318,34 @@ Trust the reader and its inputs. It can run Git as your user. It does not execut
 The three HTML views work offline. They can contain private task names and evidence hashes. Use a new output path each time.
 Harbor jobs and Repo Suites recordings have different formats. A Harbor job alone cannot supply a missing Repo Suites event log or Git bundle.
 
+### Do two working repairs break when combined?
+
+Use `python3 -m tidegauge repairs --demo` for a model-free example.
+For your own CI, test the same goal on four snapshots of two files.
+Use the original pair (`base`), the first repair alone (`left`), the second alone (`right`) and both repairs (`both`).
+Keep a small context file with the same test plan, runner image and hashes of the other inputs.
+
+Run this step once per snapshot in an isolated, immutable workspace. Supply the result from the actual test runner.
+
+```sh
+python3 -m tidegauge repairs --record "$CASE" "$STAGE" "$STATUS" \
+  --inputs orders.py refunds.py test-context.json > "$STAGE.jsonl"
+```
+
+Collect the four records from CI. Keep the file order fixed. Use one case ID per set of four.
+Status is `pass`, `fail` or `unknown`. Use `unknown` for timeouts and setup failures.
+
+```sh
+cat base.jsonl left.jsonl right.jsonl both.jsonl > runs.jsonl
+python3 -m tidegauge repairs runs.jsonl --strict --json
+```
+
+A `reciprocal_failure` means each edit fixed the original failure alone, but the combination failed.
+A `merge_regression` starts from a passing base. The reader rejects evidence that mixes file versions or contexts.
+It checks the supplied hashes and statuses. It cannot prove which files CI ran or that the tests cover both tickets.
+With `--strict`, exit 0 means every combination passed, 1 means a combined failure, 2 means unresolved evidence and 3 means invalid input.
+Unresolved evidence takes precedence over a measured failure. Without `--strict`, inspect the report.
+
 ### Who earned the receipt?
 
 A report can quote the right receipt and credit the wrong agent. Run `python3 -m tidegauge credit --demo` to see all 6 outcomes.

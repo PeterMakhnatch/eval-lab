@@ -102,7 +102,15 @@ def _locks(root: Path, rng: random.Random) -> None:
     leaked[w.PLANS.index((x, 3 - x))][1][1] = False
     data = (0, json.dumps(leaked))
     assert _invoke(args, [data, data], 1)["witness"]["reason"] == "unexpected_state"
-    for bad in ([SECRET, True], ["released", 1], ["blocked", False], ["free"], [None, True]):
+    for error in ("is_directory", "not_directory"):
+        trace = _history()
+        trace[w.PLANS.index((x, 3 - x))][1] = [error, False]
+        data = (0, json.dumps(trace))
+        item = _invoke(args, [data, data], 1)["witness"]
+        assert item["reason"] == "path_type_error" and item["steps"][-1]["observed"] == error
+        assert _invoke(args, [data, clean], 2)["status"] == "inconsistent"
+    assert _invoke(args, [(1, SECRET)], 2)["status"] == "unmeasured"
+    for bad in (["permission_denied", False], [SECRET, True], ["released", 1], ["blocked", False], ["free"], [None, True]):
         invalid = _history()
         invalid[0][0] = list(bad)
         assert _invoke(args, [(0, json.dumps(invalid))], 2)["status"] == "unmeasured"

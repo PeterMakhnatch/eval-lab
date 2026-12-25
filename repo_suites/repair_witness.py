@@ -31,17 +31,22 @@ print(json.dumps(values, separators=(",", ":")))
 ACTIONS = r'''import importlib, sys
 sys.path.insert(0, "/task")
 module = importlib.import_module(sys.argv[1])
-if sys.argv[2] == "try_lock":
-    result = module.try_lock(sys.argv[3])
-    assert type(result) is bool
-    print("acquired" if result else "blocked")
-else:
-    try:
-        module.unlock(sys.argv[3])
-    except RuntimeError:
-        print("free")
+try:
+    if sys.argv[2] == "try_lock":
+        result = module.try_lock(sys.argv[3])
+        assert type(result) is bool
+        print("acquired" if result else "blocked")
     else:
-        print("released")
+        try:
+            module.unlock(sys.argv[3])
+        except RuntimeError:
+            print("free")
+        else:
+            print("released")
+except IsADirectoryError:
+    print("is_directory")
+except NotADirectoryError:
+    print("not_directory")
 '''
 SEQUENCE = r'''import json, os, subprocess, sys, tempfile
 from pathlib import Path
@@ -54,7 +59,7 @@ def invoke(root, action):
         assert code == 0 and result.tell() < 32
         result.seek(0)
         output = result.read(32).decode("ascii")
-        assert output in ("acquired\n", "blocked\n", "released\n", "free\n")
+        assert output in ("acquired\n", "blocked\n", "released\n", "free\n", "is_directory\n", "not_directory\n")
     with os.scandir(root / "locks") as entries:
         empty = next(entries, None) is None
     return [output.strip(), empty]
@@ -117,12 +122,15 @@ def _trace(plan: tuple[int, ...], steps: Any) -> Row | None:
     first = None
     for op, item in zip(plan, steps, strict=True):
         options = ("blocked", "acquired") if op < 2 else ("released", "free")
-        if not isinstance(item, list) or len(item) != 2 or item[0] not in options or type(item[1]) is not bool:
+        allowed = (*options, "is_directory", "not_directory")
+        if not isinstance(item, list) or len(item) != 2 or item[0] not in allowed or type(item[1]) is not bool:
             raise _Missing("lock trace")
         expected = options[0 if held else 1]
         held = op < 2
         trace.append(dict(action=OPS[op], expected=expected, observed=item[0], empty=item[1]))
         reason = "unexpected_result" if item[0] != expected else "unexpected_state" if item[1] == held else None
+        if item[0] in ("is_directory", "not_directory"):
+            reason = "path_type_error"
         if first is None and reason:
             first = dict(reason=reason, steps=list(trace))
     return first

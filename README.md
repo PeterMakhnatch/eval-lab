@@ -95,6 +95,9 @@ In the scripted ID example, order 2,049 and refund 2 both use ID 4,097.
 The lock probe tries every sequence of one or two lock operations in a fresh log directory.
 It starts a separate Python process for each operation. Either service can release the shared lock in this task.
 The report includes the expected and observed return behavior and whether the lock directory is empty.
+A file and a directory can use exactly the same lock name. The roles can exclude one another successfully,
+then fail on release because one role unlinks a file and the other removes a directory.
+The probe reports the observed path type exception. Other unexpected process failures stay unmeasured.
 
 To inspect the exact combined pair from your replay, copy `cells.both.patch` from the report into `PATCH_SHA`.
 

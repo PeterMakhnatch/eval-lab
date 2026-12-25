@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from base64 import b64encode
 from collections.abc import Callable
 from hashlib import sha256
 from itertools import product
@@ -74,11 +75,34 @@ def _record(root: Path, rng: Random, require: Require, capture: Capture) -> None
     require("repairs", "exact-inputs", MARKER not in result.stdout and
             all(row[name] == sha256(path.read_bytes()).hexdigest()
                 for path, name in zip(files, ("left", "right", "context"), strict=True)))
-    for invalid in (args + ["--demo"], args + ["--strict"], args[:5], args[:-2] + [args[-3], args[-1]]):
+    for invalid in (args + ["--demo"], args + ["--strict"], args + ["--html"], args[:5], args[:-2] + [args[-3], args[-1]]):
         out = capture(invalid)
         require("repairs", "reject-capture", out.status == 3 and not out.stdout and MARKER not in out.stderr)
     files[2].write_bytes(b"")
     require("repairs", "empty-context", capture(args).status == 3)
+
+
+def _html(path: Path, rows: list[repairs.Data], require: Require, capture: Capture) -> None:
+    args = ["repairs", str(path), "--html", "--strict"]
+    _write(path, rows)
+    first = capture(args)
+    _write(path, list(reversed(rows)))
+    require("repairs", "html-stable", capture(args).stdout == first.stdout)
+    require("repairs", "html-known", first.status == 1 and first.stdout.count("<details ") == 16
+            and first.stdout.count('data-kind="fail"><summary') == 8)
+    require("repairs", "html-offline", first.stdout.count("<script>") == 1 and "https:" not in first.stdout
+            and MARKER not in first.stdout and "default-src 'none'" in first.stdout)
+    script = first.stdout.split("<script>")[1].split("</script>")[0].encode()
+    pin = b64encode(sha256(script).digest()).decode()
+    require("repairs", "html-csp", f"script-src 'sha256-{pin}'" in first.stdout)
+    for row in rows[:5]:
+        require("repairs", "html-pins", all(row[k] in first.stdout for k in ("left", "right", "context")))
+    example = capture(["repairs", "--demo", "--html", "--strict"])
+    require("repairs", "demo-html", example.status == 2 and "Scripted examples" in example.stdout
+            and "The combined snapshot does not contain" in example.stdout)
+    _write(path, [dict(rows[0], case="<script>" + MARKER)])
+    bad = capture(args)
+    require("repairs", "html-rejected", bad.status == 3 and not bad.stdout and MARKER not in bad.stderr)
 
 
 def run_checks(seed: int, root: Path, require: Require, capture: Capture) -> None:
@@ -117,6 +141,7 @@ def run_checks(seed: int, root: Path, require: Require, capture: Capture) -> Non
         record = json.loads(output.stdout)["cases"][0]
         require("repairs", fault, output.status == 2 and not output.exception and
                 record["outcome"] == "unverified" and fault in record["issues"])
+    _html(path, rows, require, capture)
     _reject(seed, path, a, require, capture)
     _record(root, rng, require, capture)
     if seed == 0:

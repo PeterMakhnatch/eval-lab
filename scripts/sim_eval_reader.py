@@ -262,6 +262,7 @@ def _harbor(app: Path, work: Path, rng: random.Random) -> None:
 
 def _repairs(app: Path, work: Path, rng: random.Random) -> None:
     assert _same(app, work, ["tidegauge", "repairs", "--demo", "--json", "--strict"], gauge_cli.main) == 2
+    assert _same(app, work, ["tidegauge", "repairs", "--demo", "--html", "--strict"], gauge_cli.main) == 2
     base = dict(spec="helper", sym="helper", module="django/utils/text.py", mech="signature", anchor=[12, 91],
                 anchor_sym="save", trial=rng.randrange(30), textual_conflict=False, solo_pass=True,
                 solo_err="", merge_err="untrusted output")

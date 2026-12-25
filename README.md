@@ -393,6 +393,17 @@ It checks the supplied hashes and statuses. It cannot prove which files CI ran o
 With `--strict`, exit 0 means every combination passed, 1 means a combined failure, 2 means unresolved evidence and 3 means invalid input.
 Unresolved evidence takes precedence over a measured failure. Without `--strict`, inspect the report.
 
+To share the comparison without a server, export one standalone HTML file.
+
+```sh
+python3 -m tidegauge repairs runs.jsonl --html > repairs.html
+```
+
+The page shows unverified cases first. Filter by outcome or search a case ID.
+Expand a row to compare the hashes CI recorded for each role and the shared context.
+The file contains case IDs and fingerprints. It has no source files or remote resources.
+`--html` preserves the same exit codes as the text report, including `--strict`.
+
 ### Will the repaired consumer still work with the previous helper?
 
 Use the [STALE benchmark's constructed Django runs](https://github.com/illinoisdata/STALE-bench/blob/f7bc831e4eff08b9652acd893553824636ae3985/results/realstale_batch_runs.jsonl).

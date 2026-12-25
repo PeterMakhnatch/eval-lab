@@ -33,7 +33,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--record", nargs=3, metavar=("CASE", "STAGE", "STATUS"))
     parser.add_argument("--inputs", nargs=3, type=Path, metavar=("LEFT", "RIGHT", "CONTEXT"))
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--json", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--html", action="store_true", help="render a standalone HTML audit on standard output")
+    output.add_argument("--json", action="store_true")
 
 
 def _need(ok: object) -> None:
@@ -147,7 +149,7 @@ def run(args: argparse.Namespace) -> int:
         raise ValueError("repairs requires FILE, --demo, or --record with --inputs")
     try:
         if args.record:
-            _need(not args.strict)
+            _need(not args.strict and not args.html)
             print(json.dumps(_record(args.record, args.inputs), sort_keys=True))
             return 0
         rows = _demo() if args.demo else _read(args.path)
@@ -162,7 +164,11 @@ def run(args: argparse.Namespace) -> int:
     unverified = counts.get("unverified", 0)
     failed = sum(r["observed"]["both"] == "fail" and not r["issues"] for r in cases)
     status = 2 if unverified else int(failed > 0)
-    if args.json:
+    if args.html:
+        from . import _repair_html
+
+        print(_repair_html.render(cases, grouped, LIMIT, args.demo))
+    elif args.json:
         print(json.dumps(dict(schema="tidegauge.repairs.v1", demo=args.demo, cases=cases, counts=counts,
                               runs=len(rows), failed=failed, unverified=unverified, limit=LIMIT), sort_keys=True))
     else:

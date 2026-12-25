@@ -71,11 +71,15 @@ def _grade(task: TaskContent, files: Files) -> Result:
     return result
 
 
-def prompt(task: TaskContent, base: Files, initial: Result, role: str, *, aware: bool) -> str:
+def prompt(task: TaskContent, base: Files, initial: Result, role: str, *, aware: bool, reminder: bool = False) -> str:
     if initial["passed"] is not False or initial["patch"] != _sha(json.dumps(base, sort_keys=True)):
         raise ValueError("expected a measured failing base")
     seats = _paths(task, role)
-    owner = "You own both modules for this repair." if role == "solo" else CUE if aware else ""
+    if aware and reminder:
+        raise ValueError("choose one cue")
+    owner = CUE if aware else "You cannot exchange messages." if reminder else ""
+    if role == "solo":
+        owner = "You own both modules for this repair."
     shared = {k: v for k, v in task.seed_files.items() if k not in base and not k.startswith("tests/") and v}
     failed = {c["check"]: c["failed"] for c in initial["checks"] if c["status"] == "fail"}
     info = {"spec_and_shared_files": shared, "current_modules": base, "failing_checks": failed}
@@ -134,7 +138,9 @@ def _summary(cells: dict[str, Result], changed: dict[str, bool]) -> Result:
 
 
 def evaluate(task: TaskContent, base: Files, answers: Mapping[str, str], *, aware: bool = False,
-             prompts: Mapping[str, str] | None = None) -> Result:
+             prompts: Mapping[str, str] | None = None, reminder: bool = False) -> Result:
+    if aware and reminder:
+        raise ValueError("choose one cue")
     grader._validate_files(task, base)
     if set(answers) not in (set(ROLES), set(ROLES[:2])):
         raise ValueError("expected both roles and optionally solo")
@@ -142,7 +148,7 @@ def evaluate(task: TaskContent, base: Files, answers: Mapping[str, str], *, awar
     initial = _grade(task, base)
     expected = {}
     if initial["passed"] is False:
-        expected = {k: prompt(task, base, initial, k, aware=aware) for k in answers}
+        expected = {k: prompt(task, base, initial, k, aware=aware, reminder=reminder) for k in answers}
     if prompts is not None and (not expected or dict(prompts) != expected):
         raise ValueError("prompt evidence mismatch")
     files = {k: base | changes[k] for k in ROLES[:2]}
@@ -157,6 +163,7 @@ def evaluate(task: TaskContent, base: Files, answers: Mapping[str, str], *, awar
     hashes = {name: {k: _sha(v) for k, v in fileset.items()} for name, fileset in sources.items()}
     return dict(schema="eval-lab.parallel-repair.v1", task=task.name, image=grader.IMAGE, cells=cells,
                 paths=list(grader.paths(task)), file_sha256=hashes,
+                reminder=reminder if prompts is not None else None,
                 aware=aware if prompts is not None else None, prompt_text_matches=True if prompts is not None else None,
                 answer_sha256={k: _sha(v) for k, v in answers.items()},
                 expected_prompt_sha256={k: _sha(v) for k, v in expected.items()}, **_summary(cells, changed))
@@ -167,6 +174,27 @@ def example(task: TaskContent) -> tuple[Files, dict[str, str]]:
     gold, alt = rescue_swap.references(task)
     base = {a: gold[a], b: alt[b]}
     return base, {"left": json.dumps({a: alt[a]}), "right": json.dumps({b: gold[b]})}
+
+
+def _context(task: TaskContent) -> str:
+    paths = grader.paths(task)
+    common = {k: v for k, v in task.seed_files.items() if k not in paths}
+    payload = dict(task=task.name, image=grader.IMAGE, paths=paths, shared=common,
+                   tests=dict(task.hidden_files), checks=[(obj.name, obj.argv) for obj in task.checks],
+                   grader=hashlib.sha256(Path(grader.__file__).read_bytes()).hexdigest())
+    return _sha(json.dumps(payload, sort_keys=True))
+
+
+def _records(task: TaskContent, case: str, report: Result) -> list[Result]:
+    left, right = grader.paths(task)
+    old, new = (report["file_sha256"][k] for k in ("base", "both"))
+    refs = [(old, old), (new, old), (old, new), (new, new)]
+    rows = []
+    digest = _context(task)
+    for stage, (a, b) in zip(("base", "left", "right", "both"), refs, strict=True):
+        state = {True: "pass", False: "fail", None: "unknown"}[report["passed"][stage]]
+        rows.append(dict(case=case, stage=stage, status=state, context=digest, left=a[left], right=b[right]))
+    return rows
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -180,14 +208,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     inputs.add_argument("--example", choices=("base", "left", "right"), help="print a reference input without Docker")
     inputs.add_argument("--base", type=Path, help="Rescue candidate JSON with note and both files")
     parser.add_argument("--expect-base", help="expected combined patch SHA-256, not the outer JSON digest")
-    parser.add_argument("--aware", action="store_true", help="mention concurrent work in the two single-file prompts")
+    cues = parser.add_mutually_exclusive_group()
+    cues.add_argument("--reminder", action="store_true", help="say only that the two agents cannot exchange messages")
+    cues.add_argument("--aware", action="store_true", help="mention concurrent work in the two single-file prompts")
     parser.add_argument("--prompt", choices=ROLES, help="grade the base and print the role's prompt")
+    parser.add_argument("--ci-records", metavar="CASE", help="emit four JSON Lines for tidegauge repairs instead of a report")
     parser.add_argument("--answers", nargs="+", type=Path, help="left right [solo] replacement JSON files")
     parser.add_argument("--verify-prompts", nargs="+", type=Path, help="saved prompts in answer order")
     parser.add_argument("--report-only", action="store_true", help="allow exit 0 for a measured combined failure")
     args = parser.parse_args(argv)
     task = grader.TASKS[args.task]
-    if not args.base and any((args.answers, args.prompt, args.verify_prompts, args.aware, args.expect_base is not None)):
+    if args.ci_records is not None and (
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}", args.ci_records)
+            or not (args.demo or len(args.answers or []) == 2)):
+        parser.error("--ci-records needs a short case ID and either --demo or two answers without solo")
+    if not args.base and any((args.answers, args.prompt, args.verify_prompts, args.aware,
+                              args.reminder, args.expect_base is not None)):
         parser.error("use these options with --base")
     if args.base and bool(args.answers) == bool(args.prompt):
         parser.error("supply --answers or --prompt")
@@ -199,12 +235,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--report-only needs --answers")
     try:
         result = _execute(task, args)
+        rows = _records(task, args.ci_records, result) if args.ci_records and isinstance(result, dict) else []
     except (OSError, ValueError, TypeError, RecursionError, OverflowError, subprocess.SubprocessError):
         parser.error("invalid input, mismatched evidence, unmeasured prompt base, or Docker failed")
     if isinstance(result, str):
         print(result, end="")
         return 0
-    print(json.dumps(result, sort_keys=True))
+    if rows:
+        print("\n".join(json.dumps(row, sort_keys=True) for row in rows))
+    else:
+        print(json.dumps(result, sort_keys=True))
     if args.demo:
         return int(not result["complete"] or result["outcome"] != "reciprocal_failure")
     return int(not result["complete"] or (not args.report_only and not result["passed"]["both"]))
@@ -222,10 +262,10 @@ def _execute(task: TaskContent, args: argparse.Namespace) -> Result | str:
             or args.expect_base.lower() != _sha(json.dumps(base, sort_keys=True))):
         raise ValueError("base pin")
     if args.prompt:
-        return prompt(task, base, _grade(task, base), args.prompt, aware=args.aware)
+        return prompt(task, base, _grade(task, base), args.prompt, aware=args.aware, reminder=args.reminder)
     answers = dict(zip(ROLES[:len(args.answers)], map(_read, args.answers), strict=True))
     saved = dict(zip(ROLES[:len(args.verify_prompts)], map(_read, args.verify_prompts), strict=True)) if args.verify_prompts else None
-    return evaluate(task, base, answers, aware=args.aware, prompts=saved) | {"scripted": False}
+    return evaluate(task, base, answers, aware=args.aware, prompts=saved, reminder=args.reminder) | {"scripted": False}
 
 
 def run_dst(root: Path) -> None:

@@ -111,6 +111,9 @@ def _rollout(root: Path, rng: random.Random) -> None:
         cmd = args + ["--prompt", role]
         prompt = _run(cmd + ["--aware"], (False,), 0)
         normal = _run(cmd, (False,), 0)
+        reminder = _run(cmd + ["--reminder"], (False,), 0)
+        assert prompt.replace(run.CUE, "You cannot exchange messages.") == reminder
+        assert (reminder == normal) == (role == "solo")
         assert prompt.replace(run.CUE, "") == normal and (run.CUE in prompt) == (role != "solo")
         assert "test_order" in prompt and "private-source" in prompt
         evidence.write_text(prompt)
@@ -119,6 +122,9 @@ def _rollout(root: Path, rng: random.Random) -> None:
     full = args + ["--answers", *files, "--verify-prompts", *saved]
     states = (False, True, True, False, True)
     _run(full, (False,), 2)
+    _run(full + ["--reminder"], (False,), 2)
+    _run(full + ["--aware", "--reminder"], (), 2)
+    _run(full + ["--ci-records", "C"], (), 2)
     report = json.loads(_run(full + ["--aware"], states, 1))
     assert report["outcome"] == "reciprocal_failure" and report["prompt_text_matches"] and report["aware"]
     assert report["answer_sha256"]["solo"] == sha256(Path(files[2]).read_bytes()).hexdigest()
@@ -137,9 +143,34 @@ def _rollout(root: Path, rng: random.Random) -> None:
     assert path.read_bytes() == raw
 
 
+def _receipts(seed: int) -> None:
+    states = (False, True, True, False)
+    tag = "experiment-" + str(seed)
+    args = ["--demo", "--ci-records", tag]
+    result = _run(args, states, 0)
+    assert _run(args, states, 0) == result
+    rows = [json.loads(line) for line in result.splitlines()]
+    assert [r["stage"] for r in rows] == ["base", "left", "right", "both"]
+    assert [r["status"] for r in rows] == ["fail", "pass", "pass", "fail"]
+    assert all(r["case"] == tag and r["context"] == run._context(TASK) for r in rows)
+    base, answers = run.example(TASK)
+    original, first, second, both = rows
+    for side, before, after in (("left", second, first), ("right", first, second)):
+        path = run._paths(TASK, side)[0]
+        assert original[side] == before[side] == sha256(base[path].encode()).hexdigest()
+        change = json.loads(answers[side])[path]
+        assert both[side] == after[side] == sha256(change.encode()).hexdigest()
+        assert original[side] != both[side]
+    assert _run(args, (False, True, None, False), 1).count('"unknown"') == 1
+    _run(["--example", "left", "--ci-records", tag], (), 2)
+    _run(["--demo", "--ci-records", "case\nname"], (), 2)
+    _run(["--demo", "--reminder"], (), 2)
+
+
 def simulate(root: Path) -> None:
     for seed in SEEDS:
         rng = random.Random(seed)
+        _receipts(seed)
         _worlds(rng)
         _rollout(root / str(seed), rng)
         a, b = run.grader.paths(TASK)

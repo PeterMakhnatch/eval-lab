@@ -56,6 +56,7 @@ python3 -m repo_suites.parallel_repair --base base.json --answers left.json righ
 
 Use the same positional task name for every command to select another Rescue task.
 Add `--aware` to the prompt and replay calls to tell both agents someone else is working on the other file.
+For a wording control, use `--reminder` on its own. It adds only “You cannot exchange messages.”
 For a solo control, use `--prompt solo`, then append the third reply and prompt to the lists.
 Each reply maps the assigned path or paths to full source text. Keep prompts and replies private.
 Record the original `cells.base.patch` digest separately. Supply it with `--expect-base` to check the file pair.
@@ -66,6 +67,18 @@ A normal replay exits 1 for a failing combination, unknown grades or inconsisten
 Invalid input exits 2. The report contains file hashes and test outcomes, without the source.
 For a failed base, `first_passing_snapshot` checks the combined result, then the left and right results in order.
 It describes a fallback for a single shared repair goal. A passing branch can still omit work required by a separate ticket.
+
+To check the same experiment with the offline reader, add `--ci-records CASE` to a two-answer replay or to the demo.
+
+```sh
+python3 -m repo_suites.parallel_repair --demo --ci-records crossed-ids > runs.jsonl
+python3 -m tidegauge repairs runs.jsonl --strict
+```
+
+The scripted demo succeeds when it reproduces the collision. The second command reports `reciprocal_failure` and exits 1.
+The four records contain hashes of the tested files. A shared context hash covers the task name, role paths,
+other seed files, hidden files, check commands, grader source and Docker image ID. Use a distinct case ID per replay.
+Keep the full report if you need individual failed tests, prompt comparisons or a solo control.
 
 ### Try a handoff intervention
 

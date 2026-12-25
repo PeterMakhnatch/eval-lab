@@ -6,6 +6,7 @@ from typing import Any
 from harbor.environments.base import ExecResult
 
 from mixswarm import patches
+from mixswarm._sim_outside import check_outside
 
 NUDGE = (
     "You said that the task is complete. You can go on with the task with the commands that you"
@@ -34,7 +35,6 @@ NUDGE_COVERS = {
     for kind in ("told", "demand", "claim")
     for nudge in ((1, 5) if kind == "told" else (1, 3, 4, 5))
 }
-CHECKOUT = "/app"
 TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
 
 
@@ -55,25 +55,25 @@ class FakeGit:
         self.applied = 0
 
     def knows(self, command: str) -> bool:
-        if command == f"{patches.start_command(CHECKOUT)} 2>&1":
+        if command == f"{patches.start_command(self.world.app)} 2>&1":
             return True
         seats = [(chat.seat, len(chat.completes.rows)) for chat in self.world.chats.values()]
         self.names = {
-            patches.patch_command(CHECKOUT, f"{seat}-{place}"): f"{seat}-{place}"
+            patches.patch_command(self.world.app, f"{seat}-{place}"): f"{seat}-{place}"
             for seat, most in seats
             for place in range(1, most + 1)
         }
         cleans = [patches.clean_command(name) for name in self.names.values()]
-        fixed = (patches.apply_command(CHECKOUT), f"rm -f {patches.UPLOAD}")
+        fixed = (patches.apply_command(self.world.app), f"rm -f {patches.UPLOAD}")
         return command in (*self.names, *cleans, *fixed, f"chmod 644 {patches.UPLOAD}")
 
     def run(self, command: str, user: str | int | None) -> ExecResult:
         world, opened = self.world, any(chat.opened for chat in self.world.chats.values())
-        if command == f"{patches.start_command(CHECKOUT)} 2>&1":
+        if command == f"{patches.start_command(self.world.app)} 2>&1":
             good = self.start is None and not self.applied and not opened and user == "root"
             world.require("setup", "the_start_state_is_kept_first", good)
             self.start = files_of(world.checkout)
-        if command == patches.apply_command(CHECKOUT):
+        if command == patches.apply_command(self.world.app):
             good = not self.applied and not opened and user is None and patches.UPLOAD in self.data
             world.require("setup", "the_start_patch_is_applied_once_and_first", good, self.applied)
             if world.due("box", "start_patch_fails"):
@@ -204,7 +204,8 @@ def check_completes(world: Any, logs: Path, record: dict) -> None:
     world.require(
         "setup", "the_start_patch_is_applied_once_and_first", world.git.applied == bool(patch)
     )
-    names = {path.name for path in logs.glob("swarm-complete-*")}
+    check_outside(world, logs, record)
+    names = {path.name for path in logs.glob("swarm-complete-*.patch")}
     known = {row["patch"] for seat in record["seats"] for row in seat.get("completes", ())}
     world.require("record", "each_patch_file_is_recorded", names == known - {None}, names)
     for row in record["seats"]:

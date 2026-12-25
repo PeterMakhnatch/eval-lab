@@ -27,7 +27,6 @@ from mixswarm._sim_empty import check_empties
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
     CHAT_FAULTS,
-    CHECKOUT,
     CLAIMS_LIMIT,
     PATCH_FAULTS,
     QUEUE_FAULTS,
@@ -37,6 +36,7 @@ from mixswarm._sim_fakes import (
     World,
     fake_units,
 )
+from mixswarm._sim_outside import write_start_files
 from mixswarm._sim_saved import check_bad_saved, check_saved
 from mixswarm._sim_stall import FakeInner, check_stalls
 from mixswarm._sim_tags import TEAM_ALONE, check_earlier, check_tags, check_team
@@ -258,6 +258,8 @@ def options_of(world: World, budget: str, slow: bool) -> dict[str, str]:
     options |= {"nudge_kind": world.nudge_kind} if world.nudge_kind != "told" else {}
     options |= {"earlier": "told"} if world.earlier else {}
     options |= world.saved.options() if world.saved else {}
+    options |= {"outside_files": "on"} if world.outside_files else {}
+    options |= write_start_files(world)
     return options
 
 
@@ -265,7 +267,8 @@ def ended_early(world: World, error: Exception | None) -> bool:
     if world.saved and world.saved.fault:
         check_bad_saved(world, error)
         return True
-    if world.injected["start_patch_fails"] or world.injected["upload_stalls"]:
+    stops = ("start_patch_fails", "upload_stalls", "unpack_fails")
+    if any(world.injected[name] for name in stops):
         good = isinstance(error, box.BoxError) and not world.chats
         world.require("setup", "a_bad_start_patch_means_no_ask", good, error)
         return True
@@ -487,7 +490,7 @@ def check_checkout(world: World, logs: Path, record: dict) -> None:
     if world.lost or world.injected["archive_fails"]:
         world.require("checkout", "a_lost_copy_is_named", bool(found["problem"]), found)
         return
-    world.require("checkout", "the_path_is_found", found["path"] == CHECKOUT, found)
+    world.require("checkout", "the_path_is_found", found["path"] == world.app, found)
     if world.injected["archive_too_big"]:
         good = found["saved"] == "listing" and (logs / "swarm-checkout.txt").exists()
         world.require("checkout", "a_big_checkout_gives_a_list", good, found)

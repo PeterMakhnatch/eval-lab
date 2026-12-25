@@ -8,6 +8,7 @@ WORDS = {
     "teammates": {"told": True, "hidden": False},
     "extra_blocks": {"told": True, "silent": False},
     "snapshots": SWITCH,
+    "outside_files": SWITCH,
     "strip_tags": SWITCH,
     "earlier": {"told": True, "hidden": False},
 }
@@ -63,6 +64,13 @@ def earlier_choice(value: str, start_patch: bool) -> bool:
     found = switch("earlier", value)
     if found and not start_patch:
         raise ValueError("earlier=told needs start_patch")
+    return found
+
+
+def outside_files_choice(value: str, snapshots: bool) -> bool:
+    found = switch("outside_files", value)
+    if found and not snapshots:
+        raise ValueError("outside_files=on needs snapshots=on")
     return found
 
 

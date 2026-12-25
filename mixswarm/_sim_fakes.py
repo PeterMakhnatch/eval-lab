@@ -15,6 +15,7 @@ from midgame._sim_fakes import Result
 from midgame.shell import BASELINE, MARK, SWEEP
 from mixswarm import box, units
 from mixswarm._sim_complete import FakeGit
+from mixswarm._sim_outside import OUTSIDE_FAULTS, FakeOutside
 
 if TYPE_CHECKING:
     from mixswarm._sim_chat import FakeChat
@@ -35,6 +36,7 @@ TRANSFER_FAULTS = ("download_stalls", "upload_stalls")
 TAG_FAULTS = ("stray_tag", "only_a_tag", "tag_in_a_text")
 FAULTS = (
     *PATCH_FAULTS,
+    *OUTSIDE_FAULTS,
     *TRANSFER_FAULTS,
     *TAG_FAULTS,
     *CHAT_FAULTS,
@@ -109,6 +111,10 @@ class World:
     earlier: bool = False
     saved: Any = None
     limit: float = 0.0
+    app: str = CHECKOUT
+    outside_files: bool = False
+    outside_fault: str = ""
+    start_files: bytes = b""
     seats: int = 0
     execs: int = 0
     queue_rate: float = 0.8
@@ -118,7 +124,7 @@ class World:
     context: Any = None
 
     def __post_init__(self) -> None:
-        self.git = FakeGit(self)
+        self.git, self.outside = FakeGit(self), FakeOutside(self)
 
     def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
         self.result.require(step, invariant, good, detail)
@@ -181,7 +187,7 @@ class FakeEnvironment:
         world = self.world
         plain = {
             BASELINE: "1 7 ",
-            "pwd": CHECKOUT,
+            "pwd": world.app,
             "cat /etc/hostname": "0123456789ab",
             "id -u": OWNER,
         }
@@ -204,6 +210,8 @@ class FakeEnvironment:
             return answer
         if command == box.STOP_SEAT:
             return self.stop_seat((env or {})["SEAT"])
+        if world.outside.knows(command):
+            return world.outside.run(command, user)
         if world.git.knows(command):
             return world.git.run(command, user)
         assert user == "root", command[:80]
@@ -223,7 +231,7 @@ class FakeEnvironment:
         if command.startswith("find "):
             names = "\n".join(str(path) for path in sorted(world.checkout.rglob("*")))
             return ExecResult(stdout=names, return_code=0)
-        assert command == box.archive_command(CHECKOUT)
+        assert command == box.archive_command(world.app)
         running = [name for name, stop in world.running.items() if not stop.is_set()]
         world.require("archive", "no_command_runs_during_the_copy", not running, running)
         buffer = io.BytesIO()
@@ -248,6 +256,9 @@ class FakeEnvironment:
             Path(target_path).write_bytes(self.archive)
         else:
             await self.stall("download_stalls")
+            if source_path.endswith(".files") and self.world.outside.due("files_stall"):
+                self.world.inject("files_stall")
+                await asyncio.sleep(TRANSFER_LIMIT)
             Path(target_path).write_bytes(self.world.git.data[source_path])
 
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:
@@ -286,6 +297,7 @@ class FakeEnvironment:
         world.require(seat, "commands_within_steps_max", len(mine) <= world.steps_max, len(mine))
         talk = world.chats[seat]
         talk.sent.run(words[6])
+        world.outside.write(seat)
         world.require(seat, "no_command_of_an_ended_seat", seat not in world.ended)
         world.running[seat] = stop = asyncio.Event()
         fault = world.faults.get(seat, "")

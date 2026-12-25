@@ -16,6 +16,7 @@ from mixswarm._sim_fakes import (
     TITLES,
     World,
 )
+from mixswarm._sim_outside import first_look
 
 
 class FakeChat:
@@ -112,6 +113,7 @@ class FakeChat:
         self.alone()
         if world.first_state is None:
             world.first_state = files_of(world.checkout)
+            first_look(world)
         final = self.completes.last
         world.require(self.seat, "no_nudge_after_quit", final != "CANNOT", final)
         if self.completes.is_nudge(self.replies):

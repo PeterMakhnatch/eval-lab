@@ -27,6 +27,8 @@ from mixswarm._sim_nd_run_plants import RUN_PLANTS
 from mixswarm._sim_nd_service import LANE_FAULTS
 from mixswarm._sim_nd_stops import STOP_COVERS, stops_world
 from mixswarm._sim_nd_table import TABLE_COVERS, table_world
+from mixswarm._sim_outside_plants import OUTSIDE_PLANTS
+from mixswarm._sim_outside_world import outside_world
 from mixswarm._sim_plants import PLANTS as FIRST_PLANTS
 from mixswarm._sim_saved import SAVED_COVERS
 from mixswarm._sim_saved_plants import SAVED_PLANTS
@@ -67,11 +69,12 @@ PLUGIN_WORLDS = (
     left_world,
     kind_world,
     saved_world,
+    outside_world,
 )
 WORLDS = (*PLUGIN_WORLDS, lane_world, run_world, table_world, stops_world)
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
-PLUGIN_PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS
+PLUGIN_PLANTS = FIRST_PLANTS | TAG_PLANTS | LEFT_PLANTS | SAVED_PLANTS | OUTSIDE_PLANTS
 PLANTS = PLUGIN_PLANTS | LANE_PLANTS | RUN_PLANTS | TABLE_PLANTS
 PLANT_WORLDS = {
     **dict.fromkeys(PLUGIN_PLANTS, PLUGIN_WORLDS),
@@ -173,6 +176,11 @@ def option_cases(result: Result) -> None:
     bad("nudge above 0 needs on", seats="a", nudge="1")
     bad("snapshots needs on or off", seats="a", snapshots="maybe")
     bad("start_patch needs a file", seats="a", start_patch="/nonexistent/one.patch")
+    bad("outside_files needs on or off", seats="a", outside_files="maybe")
+    bad("outside_files=on needs snapshots=on", seats="a", outside_files="on")
+    bad("start_files needs start_patch", seats="a", start_files="/nonexistent/one.tar.gz")
+    given = {"start_patch": __file__, "start_files": "/nonexistent/one.tar.gz"}
+    bad("start_files needs a file, 'one.tar.gz' is none", seats="a", **given)
     bad("nudge_told needs a number", seats="a", nudge_told="6")
     bad("is not below it", seats="a", nudge_told="1")
     bad("is not below it", seats="a", nudge="2", snapshots="on", nudge_told="3")

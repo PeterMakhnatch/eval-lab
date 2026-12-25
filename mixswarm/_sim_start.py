@@ -8,6 +8,7 @@ from midgame._sim_fakes import Result, patched
 from midgame.chat import Branch
 from mixswarm import chat
 from mixswarm._sim_left import KINDS
+from mixswarm._sim_outside import Entry, tar_of
 from mixswarm._sim_saved import Saved, new_saved
 from mixswarm._sim_world import MODELS, play_swarm
 
@@ -49,6 +50,9 @@ def saved_world(result: Result) -> None:
     clock = random.Random(f"mixswarm-limit/{result.seed}")
     if clock.random() < 0.15:
         choices |= {"cuts": (1, 1), "limit": clock.uniform(0.5, 4)}
+    if clock.random() < 0.3:
+        whole = choices["snapshots"]
+        choices |= {"outside_files": whole, "start_files": tar_of({"tmp/a": Entry("f", "a", 1)})}
     with (
         tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw,
         patched((Path, "home", lambda: Path(raw))),

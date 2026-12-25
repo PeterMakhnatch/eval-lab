@@ -16,7 +16,7 @@ from harbor.models.agent.context import AgentContext
 from midgame.chat import QUOTA_STOP, ChatError, Reply
 from midgame.play import BLOCK, REMINDER, Call, Record, Step, parse, play, strip_closing_tags
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, render, unwrap
-from mixswarm import box, messages, options, patches
+from mixswarm import box, messages, options, outside, patches
 from mixswarm.chat import (
     CUT_NAME,
     EMPTY_NAME,
@@ -70,6 +70,8 @@ class SwarmAgent(BaseAgent):
         resume_session: str = "",
         resume_message: str = "",
         first_message: str = "",
+        outside_files: str = "off",
+        start_files: str = "",
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -89,6 +91,8 @@ class SwarmAgent(BaseAgent):
             raise ValueError("snapshots needs on or off, and nudge above 0 needs on")
         self.strip_tags = options.switch("strip_tags", strip_tags)
         self.start_patch = patches.read_start_patch(start_patch)
+        self.outside_files = options.outside_files_choice(outside_files, self.snapshots)
+        self.start_files = outside.read_start_files(start_files, self.start_patch is not None)
         self.nudge_told = options.nudge_told_choice(nudge_told, self.nudge)
         self.nudge_kind = options.nudge_kind_choice(nudge_kind, self.nudge_told)
         self.earlier = options.earlier_choice(earlier, self.start_patch is not None)
@@ -143,8 +147,12 @@ class SwarmAgent(BaseAgent):
         self.checkout = await box.ask_line(environment, "pwd", SETUP_TIMEOUT_SEC)
         if self.snapshots:
             await patches.keep_start(environment, self.checkout)
+        if self.outside_files:
+            await outside.mark(environment)
         if self.start_patch:
             await patches.apply(environment, self.checkout, self.start_patch)
+        if self.start_files:
+            await outside.restore(environment, self.checkout, self.start_files)
         if self.queue:
             await box.install(environment)
 
@@ -206,9 +214,13 @@ class SwarmAgent(BaseAgent):
             tokens[name] = None if before is None or now is None else before + now
         row: dict[str, Any] = {"call": len(seat.record.calls) + 1, "commands_run": len(seat.steps)}
         row |= {"at": self.now(), "tokens": tokens, "patch": None, "nudged": False}
+        if self.outside_files:
+            row["files"] = None
         seat.completes.append(row)
         try:
             row["patch"] = await self.save_patch(seat, environment, len(seat.completes))
+            if self.outside_files and row["patch"]:
+                row["files"] = await self.save_files(seat, environment, len(seat.completes))
         except asyncio.CancelledError:
             self.keep_reply(seat, reply)
             raise
@@ -236,6 +248,18 @@ class SwarmAgent(BaseAgent):
         if problem:
             seat.lost_patches.append(f"{name} may not be whole: {problem}")
         return name
+
+    async def save_files(self, seat: Seat, environment: BaseEnvironment, place: int) -> dict:
+        name, label = f"swarm-complete-{seat.name}-{place}.files.tar.gz", f"{seat.name}-{place}"
+        try:
+            found, data = await outside.take(environment, self.checkout, label)
+            if data:
+                self.save(name, data)
+        except Exception as error:
+            found, data = {"problem": f"not saved: {told(error)}"}, b""
+        if found["problem"]:
+            seat.lost_patches.append(f"{name}: {found['problem']}")
+        return {"name": name if data else None, **found}
 
     def clean(self, command: str) -> tuple[str, int]:
         return strip_closing_tags(command) if self.strip_tags else (command, 0)
@@ -438,6 +462,8 @@ class SwarmAgent(BaseAgent):
                 **({"nudge": self.nudge} if self.nudge else {}),
                 **({"snapshots": True} if self.snapshots else {}),
                 **({"start_patch": self.start_patch.as_dict()} if self.start_patch else {}),
+                **({"outside_files": True} if self.outside_files else {}),
+                **({"start_files": self.start_files.as_dict()} if self.start_files else {}),
                 **({"strip_tags": True} if self.strip_tags else {}),
                 **({"teammates": "told"} if self.teammates == "told" and not self.queue else {}),
                 **({"nudge_told": self.nudge_told} if self.nudge_told else {}),

@@ -7,7 +7,15 @@ from pathlib import Path
 from midgame import spread
 from midgame._sim_fakes import Result, patched
 from midgame._sim_spread import run_tool
-from midgame._sim_spread_rows import Rows, count_rows, lose, planned_tasks, repeat_of, text_of
+from midgame._sim_spread_rows import (
+    Rows,
+    count_rows,
+    lose,
+    planned_tasks,
+    repeat_of,
+    text_of,
+    write_export,
+)
 from midgame.spread import BOTH, FAMILIES, root_points
 from midgame.spread_design import TASKS, build_design, read_lines
 
@@ -239,8 +247,8 @@ def tool_cases(result: Result) -> None:
         pilot.lose_runs(pilot.runs(pilot.keeps[place // 6], 0)[:1])
     with tempfile.TemporaryDirectory(prefix="midgame-spread-") as home:
         path, plan = Path(home) / "pilot.jsonl", Path(home) / "design.json"
-        path.write_text(text_of(pilot.rows), encoding="utf-8")
         plan.write_text(json.dumps(pilot.design), encoding="utf-8")
+        write_export(path, plan, text_of(pilot.rows))
         code, lines, errors = run_tool(["check", str(path), "--design", str(plan)])
         good = code == 0 and lines[-2].startswith("RESULT: no result: the unresolved runs decide: ")
         good = good and lines[-1].startswith("FAMILY STOP: repair lost 17 of 336 planned runs")

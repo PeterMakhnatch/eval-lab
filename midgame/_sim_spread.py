@@ -25,11 +25,14 @@ from midgame._sim_spread_rows import (
     planned_tasks,
     plant_losses,
     text_of,
+    write_export,
 )
+from midgame.export_mark import mark_of
 from midgame.spread import BOTH, FAMILIES, PASSES_KEY
 from midgame.spread_design import Cell, Moment, Task, build_design, read_lines
 
 PILOTS = 2
+REFUSED = "RESULT: no result: the input is refused"
 SHUFFLES = 12
 FILLS = 6
 TESTS = 4000
@@ -338,7 +341,7 @@ def check_files(result: Result, design: dict, rows: Rows, home: Path) -> None:
         require("a_seed_gives_1_design", code == 0 and same, errors)
     code, _, errors = run_tool(["design", str(tasks), str(plan), "--seed", str(int(seed) + 1)])
     require("a_frozen_design_is_not_replaced", code == 1 and "exists" in errors, errors)
-    path.write_text(text_of(rows), encoding="utf-8")
+    write_export(path, plan, text_of(rows))
     found, use = spread.report(design, read_lines(path.read_bytes())), ["--design", str(plan)]
     for _ in range(2):
         code, lines, errors = run_tool(["check", str(path), *use, "--out"])
@@ -357,10 +360,40 @@ def check_files(result: Result, design: dict, rows: Rows, home: Path) -> None:
     require("an_old_result_is_not_replaced", code == 1 and "exists" in errors, errors)
     whole = path.read_text(encoding="utf-8")
     for text in ("", "[" * 25_000, whole[:-40], whole.replace(": 0,", ": NaN,", 1), "7\n" * 3000):
-        path.write_text(text, encoding="utf-8")
+        write_export(path, plan, text)
         code, lines, errors = run_tool(["check", str(path), *use])
-        good = code == 1 and lines == ["RESULT: no result: the input is refused"]
+        good = code == 1 and lines == [REFUSED] and "mark" not in errors
         require("a_broken_file_is_refused", good and "spread:" in errors, (code, errors))
+    write_export(path, plan, whole)
+    check_marks(result, path, use)
+
+
+def check_marks(result: Result, path: Path, use: list[str]) -> None:
+    whole, mark = path.read_text(encoding="utf-8"), mark_of(path)
+    ledger, told = path.with_name("ledger.jsonl"), json.loads(mark.read_text(encoding="utf-8"))
+    kept = {place: place.read_text(encoding="utf-8") for place in (path, mark, ledger)}
+    repeats = [n for n, line in enumerate(whole.splitlines()) if json.loads(line)["attempt"] > 1]
+    lines = whole.splitlines(keepends=True)
+    cut = "".join(line for number, line in enumerate(lines) if number != max(repeats, default=0))
+    for place, text, words in (
+        (path, cut, f"the export has {len(lines) - 1} rows, its mark names {len(lines)}"),
+        (path, whole.replace('"graded": true', '"graded":  true', 1), "the export is not the one"),
+        (ledger, "another ledger\n", "the ledger is not the one"),
+        (ledger, None, "is not beside the export"),
+        (mark, None, "no completion mark"),
+        (mark, f"{len(lines)}\n", "does not have the keys"),
+        (mark, json.dumps({**told, "design_sha256": "0" * 64}), "the design is not the one"),
+        (mark, json.dumps({**told, "ledger": "../ledger.jsonl"}), "is not beside the export"),
+    ):
+        place.unlink()
+        if text is not None:
+            place.write_text(text, encoding="utf-8")
+        code, printed, errors = run_tool(["check", str(path), *use])
+        good = code == 1 and printed == [REFUSED] and words in errors
+        result.require("spread.mark", "a_wrong_mark_is_refused", good, (words, errors))
+        place.write_text(kept[place], encoding="utf-8")
+    code, _, errors = run_tool(["check", str(path), *use])
+    result.require("spread.mark", "a_good_mark_passes", code == 0, errors)
 
 
 def check_shuffle(result: Result, rng: random.Random) -> None:

@@ -2,7 +2,9 @@ import copy
 import json
 import random
 from collections.abc import Callable
+from pathlib import Path
 
+from midgame.export_mark import write_mark
 from midgame.spread_design import FAMILIES, PASSES_KEY, TASKS
 
 SPAN = 0.207
@@ -63,6 +65,13 @@ def count_rows(design: dict, passed: dict[str, int]) -> Rows:
 
 def text_of(rows: Rows) -> str:
     return "".join(json.dumps(row) + "\n" for row in rows)
+
+
+def write_export(path: Path, plan: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+    ledger = path.with_name("ledger.jsonl")
+    ledger.write_text("the ledger of this export\n", encoding="utf-8")
+    write_mark(path, plan.read_bytes(), ledger)
 
 
 def lose(rng: random.Random, row: dict) -> None:

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from midgame.bounds import Span
 from midgame.criteria import points, share
+from midgame.export_mark import check_mark
 from midgame.spread_design import (
     BLOCKS,
     FAMILIES,
@@ -433,6 +434,7 @@ def show(found: dict) -> None:
 def check(path: Path, design_path: Path, limit: Fraction, out: bool) -> int:
     try:
         frozen, data = design_path.read_bytes(), path.read_bytes()
+        check_mark(path, data, frozen)
         found = report(read_strict(frozen.decode("utf-8")), read_lines(data), limit)
         if out:
             hashes = [hashlib.sha256(content).hexdigest() for content in (data, frozen)]

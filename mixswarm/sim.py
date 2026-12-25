@@ -1,8 +1,8 @@
 import argparse
-import asyncio
 import hashlib
 import io
 import json
+import os
 import random
 import sys
 import tempfile
@@ -13,12 +13,20 @@ from pathlib import Path
 from typing import Any
 
 from midgame._sim_fakes import Result, patched
-from midgame.chat import QUOTA_STOP
 from midgame.shell import SWEEP, wrap
-from mixswarm import box, messages, units
+from mixswarm import box, chat, units
 from mixswarm._sim_fakes import FAULTS
-from mixswarm._sim_world import COVERS, parity_world, relay_world, swarm_world
-from mixswarm.harbor_agent import QuotaStop, Seat, SwarmAgent
+from mixswarm._sim_plants import PLANTS
+from mixswarm._sim_stall import process_world
+from mixswarm._sim_world import (
+    COVERS,
+    STALL_COVERS,
+    parity_world,
+    relay_world,
+    stall_world,
+    swarm_world,
+)
+from mixswarm.harbor_agent import SwarmAgent
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 FIXED_SEEDS = tuple(range(1, 201))
@@ -26,91 +34,8 @@ SEED_MAX = 2**64 - 1
 REGRESSIONS_MAX = 256
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
+ALL_COVERS = (*COVERS.values(), *STALL_COVERS.values())
 COVER = "both_options_run_together"
-
-
-def own_quota_only(self: SwarmAgent, seat: Seat) -> None:
-    used = seat.chat.quota_used
-    if used is not None and used >= QUOTA_STOP:
-        raise QuotaStop(f"stopped at {used:.0%} of the weekly quota")
-
-
-async def keep_claims(self: SwarmAgent, seat: Seat, environment: Any) -> None:
-    return None
-
-
-def sweep_everything(command: str, baseline: str, seats: int) -> str:
-    return wrap(command, baseline)
-
-
-def one_turn_more(self: SwarmAgent) -> range:
-    return range(1, self.relay + 2)
-
-
-async def all_turns_at_once(
-    self: SwarmAgent, first: Seat, instruction: str, environment: Any
-) -> None:
-    seats = [first, *(self.make_seat(instruction, first.slot, turn) for turn in self.turns()[1:])]
-    self.seats += seats[1:]
-    await asyncio.gather(*(self.run_seat(seat, environment) for seat in seats))
-
-
-async def no_sweep(environment: Any, agent: str) -> None:
-    return None
-
-
-def one_too_many(text: str, used: int, most: int) -> str:
-    return f"{text}\n[command {used + 1} of {most}]"
-
-
-def always_counted(self: SwarmAgent, seat: Seat, text: str) -> str:
-    return messages.with_count(text, len(seat.record.calls), self.steps_max) if seat.steps else text
-
-
-PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
-    "the queue takes no lock": (
-        (units, "lock", lambda handle: None),
-        "one_winner_for_each_claim",
-    ),
-    "the claim limit is 3": ((units, "CLAIMS_MAX", 3), "the_claim_limit_holds"),
-    "claims do not go back": ((SwarmAgent, "give_back", keep_claims), "ended_seats_hold_no_claim"),
-    "a seat looks only at its own quota": (
-        (SwarmAgent, "guard", own_quota_only),
-        "no_call_after_the_stop",
-    ),
-    "a seat stops the processes of all seats": (
-        (box, "seat_wrap", sweep_everything),
-        "no_seat_stops_a_command_of_another",
-    ),
-    "a slot runs 1 chat too many": (
-        (SwarmAgent, "turns", one_turn_more),
-        "a_slot_runs_at_most_relay_chats",
-    ),
-    "the chats of a slot run at the same time": (
-        (SwarmAgent, "run_slot", all_turns_at_once),
-        "one_chat_of_a_slot_at_a_time",
-    ),
-    "a chat is not swept before the next one": (
-        (box, "stop_seat", no_sweep),
-        "a_turn_starts_after_the_handover",
-    ),
-    "a chat keeps its claims for the next one": (
-        (SwarmAgent, "give_back", keep_claims),
-        "a_turn_starts_after_the_handover",
-    ),
-    "the command count is 1 too high": (
-        (messages, "with_count", one_too_many),
-        "each_result_has_its_count",
-    ),
-    "the budget section is absent": (
-        (messages, "BUDGET", ""),
-        "the_first_message_has_the_budget",
-    ),
-    "the count is there without the option": (
-        (SwarmAgent, "counted", always_counted),
-        "no_new_text_without_the_options",
-    ),
-}
 
 
 def read_regressions() -> dict:
@@ -134,7 +59,7 @@ def add_regression(row: dict) -> None:
 def run_seed(seed: int) -> Result:
     assert 0 <= seed <= SEED_MAX
     result = Result(seed)
-    for world in (swarm_world, relay_world, parity_world):
+    for world in (swarm_world, relay_world, stall_world, process_world, parity_world):
         try:
             world(result)
         except Exception as error:
@@ -170,6 +95,11 @@ def option_cases(result: Result) -> None:
     bad("steps_max needs", seats="a", steps_max="0")
     bad("steps_max needs", seats="a", steps_max="201")
     bad("budget needs told or hidden", seats="a", budget="maybe")
+    bad("reply_seconds needs", seats="a", reply_seconds="9")
+    bad("reply_seconds needs", seats="a", reply_seconds="301")
+    for text in ("0", "1,", "a", ",".join(["1"] * 21)):
+        with patched((os, "environ", {chat.CUT_NAME: text})):
+            bad(chat.CUT_NAME, seats="a")
     bad("relay needs", seats="a", relay="0")
     bad("relay needs", seats="a", relay="9")
     wanted: list[tuple[str, str | bool, bool]] = [("a", "", False), ("a,b", "", True)]
@@ -260,7 +190,7 @@ def check_plants(saved: dict) -> Result:
         if rows and good:
             seeds = ", ".join(str(row["seed"]) for row in rows)
             print(f"Planted fault caught: {name}. Seed {seeds}, invariant {invariant}.")
-    for name in COVERS.values():
+    for name in ALL_COVERS:
         rows = [row for row in saved["seeds"] if row["found_with"] == name]
         good = bool(rows) and all(run_seed(row["seed"]).faults[name] for row in rows)
         result.require("plants", COVER, good, name)
@@ -268,18 +198,18 @@ def check_plants(saved: dict) -> Result:
 
 
 def plants() -> int:
-    missed = 0
+    missed, known = 0, {row["found_with"] for row in read_regressions()["seeds"]}
     for name, (_, invariant) in PLANTS.items():
         seed = next((seed for seed in range(1, PLANT_SEEDS_MAX + 1) if caught(name, seed)), None)
         missed += seed is None
         print(f"{name}: {'NOT CAUGHT' if seed is None else f'caught with seed {seed}'}")
-        if seed is not None:
+        if seed is not None and name not in known:
             add_regression({"seed": seed, "invariant": invariant, "found_with": name})
-    for name in COVERS.values():
+    for name in ALL_COVERS:
         seed = next((seed for seed in range(201, 999) if run_seed(seed).faults[name]), None)
         missed += seed is None
         print(f"{name}: seed {seed}")
-        if seed is not None:
+        if seed is not None and name not in known:
             add_regression({"seed": seed, "invariant": COVER, "found_with": name})
     return int(bool(missed))
 
@@ -301,11 +231,11 @@ def check() -> int:
         result.require("runner", "a_seed_repeats_exactly", same)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, *COVERS.values(), "contested claims"} - set(+faults))
+    missing = sorted({*FAULTS, *ALL_COVERS, "contested claims"} - set(+faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results += [run_cases(), check_plants(saved)]
     contests = faults.pop("contested claims", 0)
-    relays = sum(faults.pop(name, 0) for name in COVERS.values())
+    relays = sum(faults.pop(name, 0) for name in ALL_COVERS)
     count = report(results)
     print(
         f"Seeds run: {len(seeds)} (+5 replays). Scenarios: {sum(r.scenarios for r in results)}."

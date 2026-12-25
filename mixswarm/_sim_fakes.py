@@ -20,7 +20,8 @@ CHAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "chat_does_not_
 SHELL_FAULTS = ("command_hangs", "container_lost", "cancelled")
 QUEUE_FAULTS = ("log_garbage", "log_torn", "log_emptied", "log_is_a_link", "log_is_a_folder")
 BOX_FAULTS = ("archive_too_big", "archive_changes", "archive_fails", "record_is_a_folder")
-FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS)
+STALL_FAULTS = ("chat_stalls", "chat_is_slow")
+FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS, *STALL_FAULTS)
 CLAIMS_LIMIT = 2
 TITLES = (
     "lexer: CRLF",
@@ -63,6 +64,9 @@ class World:
     told: bool = False
     slots: dict[int, list[str]] = field(default_factory=dict)
     swept: set[str] = field(default_factory=set)
+    stall_rate: float = 0.0
+    reply_seconds: int = 300
+    cuts: tuple[int, ...] = ()
 
     def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
         self.result.require(step, invariant, good, detail)
@@ -119,6 +123,10 @@ class FakeChat:
         self.ran = False
         self.fault_at = self.rng.randint(1, 3)
         self.length = self.rng.randint(1, world.steps_max + 1)
+        self.inners: list[Any] = []
+        self.stall_rng = random.Random(f"stall/{seed}")
+        self.tries: Counter = Counter()
+        self.first_at: dict[int, float] = {}
         world.chats[seat] = self
 
     async def open(self) -> None:
@@ -146,6 +154,12 @@ class FakeChat:
             good = "[command " not in text
             self.world.require(self.seat, "no_new_text_without_the_options", good, said)
 
+    def lost(self) -> bool:
+        if len(self.asked) == self.replies:
+            return False
+        tries, cuts = self.tries[self.replies + 1], len(self.inners) - 1
+        return tries == 2 or cuts == 20
+
     def ending(self) -> dict | None:
         return None
 
@@ -155,6 +169,10 @@ class FakeChat:
             raise ChatError(f"planted: {name}")
 
     async def ask(self, text: str) -> Reply:
+        self.begin(text)
+        return await self.answer(text)
+
+    def begin(self, text: str) -> None:
         world = self.world
         seen = [chat.quota_used or 0 for chat in world.chats.values()]
         world.require(
@@ -168,12 +186,12 @@ class FakeChat:
         self.asked.append(text)
         good = self.opened and not self.closed and len(self.asked) <= world.steps_max
         world.require(self.seat, "asks_within_steps_max", good, len(self.asked))
+
+    async def answer(self, text: str) -> Reply:
+        world = self.world
         await asyncio.sleep(self.rng.uniform(1, 40))
         if len(self.asked) >= self.fault_at:
             self.fail("chat_dies")
-            if world.due(self.seat, "chat_silent"):
-                await asyncio.sleep(300)
-                self.fail("chat_silent")
         self.quota_used = 0.85 if (self.quota_used or 0) >= QUOTA_STOP else 0.35
         if world.due(self.seat, "quota") and len(self.asked) >= self.fault_at:
             world.inject("quota")

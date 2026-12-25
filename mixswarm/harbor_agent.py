@@ -13,10 +13,11 @@ from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
-from midgame.chat import QUOTA_STOP, ChatError, ClaudeChat, Reply
+from midgame.chat import QUOTA_STOP, ChatError, Reply
 from midgame.play import STEPS_MAX, SYSTEM, Record, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap
 from mixswarm import box, messages
+from mixswarm.chat import REPLY_SECONDS_MAX, REPLY_SECONDS_MIN, SteadyChat, cut_calls
 
 SEATS_MAX = 8
 RELAY_MAX = 8
@@ -73,6 +74,7 @@ class Seat:
             "asks": len(self.asked_at),
             "calls": len(self.record.calls),
             "tokens": {name: self.record.tokens(name) for name in names},
+            "resumes": self.chat.resumes,
             "asked_at": self.asked_at,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
@@ -92,6 +94,7 @@ class SwarmAgent(BaseAgent):
         queue: str | bool = "",
         budget: str = "hidden",
         relay: int | str = 1,
+        reply_seconds: int | str = REPLY_SECONDS_MAX,
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -111,6 +114,11 @@ class SwarmAgent(BaseAgent):
         self.relay = int(str(relay))
         if not 1 <= self.relay <= RELAY_MAX:
             raise ValueError(f"relay needs a number from 1 to {RELAY_MAX}")
+        self.reply_seconds = int(str(reply_seconds))
+        if not REPLY_SECONDS_MIN <= self.reply_seconds <= REPLY_SECONDS_MAX:
+            span = f"{REPLY_SECONDS_MIN} to {REPLY_SECONDS_MAX}"
+            raise ValueError(f"reply_seconds needs a number from {span}")
+        self.cuts = cut_calls()
         self.baseline = self.checkout = ""
         self.seats: list[Seat] = []
         self.clock = (0.0, 0.0)
@@ -123,7 +131,13 @@ class SwarmAgent(BaseAgent):
         return "0.1.0"
 
     def make_chat(self, seat: int, model: str, session: str) -> Any:
-        return ClaudeChat(model, SYSTEM, session=session, branch=None)
+        return SteadyChat(
+            model,
+            SYSTEM,
+            session=session,
+            reply_seconds=self.reply_seconds,
+            cuts=self.cuts,
+        )
 
     def now(self) -> float:
         wall, loop = self.clock
@@ -184,7 +198,9 @@ class SwarmAgent(BaseAgent):
         model, session = self.models[slot], str(uuid.uuid4())
         chat = self.make_chat(slot, model.split("/")[-1], session)
         name = f"a{slot}" if turn == 1 else f"a{slot}r{turn}"
-        return Seat(name, model, chat, Record(session, [text], 0), slot, turn)
+        seat = Seat(name, model, chat, Record(session, [text], 0), slot, turn)
+        chat.before_resume = partial(self.guard, seat)
+        return seat
 
     def turns(self) -> range:
         return range(1, self.relay + 1)
@@ -265,6 +281,8 @@ class SwarmAgent(BaseAgent):
                 "queue": self.queue,
                 "budget": self.budget,
                 "relay": self.relay,
+                "reply_seconds": self.reply_seconds,
+                **({"test_cut_calls": self.cuts} if self.cuts else {}),
             },
             "started_at": self.clock[0],
             "ended_at": self.now(),

@@ -74,6 +74,71 @@
    "seed": 205,
    "invariant": "both_options_run_together",
    "found_with": "budget and relay, queue off"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_stalled_call_is_asked_once_again",
+   "found_with": "a resume asks another text"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_stalled_call_is_asked_once_again",
+   "found_with": "a lost call is asked 3 times"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_resume_point_is_the_last_reply",
+   "found_with": "a resume forgets the talk"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_stalled_process_is_closed_first",
+   "found_with": "the stalled chat stays open"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_stalled_process_has_ended",
+   "found_with": "the stalled process goes on"
+  },
+  {
+   "seed": 20,
+   "invariant": "the_resumes_hold_the_limit",
+   "found_with": "a chat has no resume limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_second_stall_fails_the_chat",
+   "found_with": "a second stall looks like a good end"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_resume_without_a_stall",
+   "found_with": "a healthy chat is resumed"
+  },
+  {
+   "seed": 54,
+   "invariant": "no_call_after_the_stop",
+   "found_with": "a resume does not look at the quota"
+  },
+  {
+   "seed": 10,
+   "invariant": "the_quota_is_known_after_a_resume",
+   "found_with": "a resume forgets the quota"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_resumed_chat_is_saved",
+   "found_with": "a resumed chat is not saved"
+  },
+  {
+   "seed": 211,
+   "invariant": "both_options_run_together",
+   "found_with": "stalls, budget and relay, queue on"
+  },
+  {
+   "seed": 215,
+   "invariant": "both_options_run_together",
+   "found_with": "stalls, budget and relay, queue off"
   }
  ]
 }

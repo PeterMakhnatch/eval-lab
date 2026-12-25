@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
 import random
 import re
 import tarfile
@@ -18,7 +19,7 @@ from midgame._sim_fakes import Result, VirtualLoop, patched
 from midgame.chat import ChatError
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
-from mixswarm import harbor_agent, units
+from mixswarm import chat, harbor_agent, units
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
     CHAT_FAULTS,
@@ -31,6 +32,7 @@ from mixswarm._sim_fakes import (
     World,
     fake_units,
 )
+from mixswarm._sim_stall import FakeInner, check_stalls
 from mixswarm.harbor_agent import SwarmAgent
 from mixswarm.messages import TEAM_FILE
 
@@ -40,6 +42,10 @@ START = 1_800_000_000.0
 ENDINGS = ("done", "quit", "cap", "failed", "quota", "cancelled")
 SEAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "command_hangs")
 COVERS = {True: "budget and relay, queue on", False: "budget and relay, queue off"}
+STALL_COVERS = {
+    True: "stalls, budget and relay, queue on",
+    False: "stalls, budget and relay, queue off",
+}
 BUDGET_NAMES = {True: "told", False: "hidden"}
 STEP_KEYS = {"at", "command", "seconds", "code", "output_chars"}
 
@@ -70,12 +76,21 @@ def pick_faults(rng: random.Random, seats: int, queue: bool) -> dict[str, str]:
 
 @contextlib.contextmanager
 def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
-    slots, make_chat = iter(range(len(seeds))), SwarmAgent.make_chat
+    make_chat = SwarmAgent.make_chat
     chosen: list[int] = []
+    talks: dict[Any, FakeChat] = {}
 
     def make(model: str, system: str, *, session: str, branch: Any) -> FakeChat:
         assert system and session and branch is None
-        slot = chosen.pop() if chosen else next(slots)
+        return talk(model, 0)
+
+    def make_inner(model: str, system: str, *, session: str, branch: Any) -> FakeInner:
+        assert system and session
+        if chosen:
+            return FakeInner(talk(model, chosen.pop()), session, branch)
+        return FakeInner(talks[asyncio.current_task()], session, branch, talks)
+
+    def talk(model: str, slot: int) -> FakeChat:
         name = world.next_name(slot)
         turn = len(world.slots[slot])
         seed = seeds[slot] if turn == 1 else random.Random(f"{seeds[slot]}/{turn}").getrandbits(48)
@@ -83,13 +98,15 @@ def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
 
     def make_for(self: SwarmAgent, seat: int, model: str, session: str) -> Any:
         chosen.append(seat)
-        return make_chat(self, seat, model, session)
+        made = make_chat(self, seat, model, session)
+        made.inner.talks = talks
+        return made
 
     async def docker(*args: str) -> str:
         return "0123456789ab" + "0" * 52
 
     with patched(
-        (harbor_agent, "ClaudeChat", make),
+        (chat, "SwarmChat", make_inner),
         (SwarmAgent, "make_chat", make_for),
         (harbor_agent, "time", SimpleNamespace(time=lambda: START)),
         (midgame_agent, "ClaudeChat", make),
@@ -127,9 +144,23 @@ def relay_world(result: Result) -> None:
     play_swarm(result, rng, rng.choice(("told", "told", "hidden")), rng.choice((1, 2, 2, 3, 8)))
 
 
-def play_swarm(result: Result, rng: random.Random, budget: str, relay: int) -> None:
+def stall_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-stall/{result.seed}")
+    stalls = {
+        "stall_rate": rng.choice((0.05, 0.2, 0.2, 1.0)),
+        "reply_seconds": rng.choice((10, 30, 60, 300, 300)),
+        "cuts": rng.choice(((), (), (), (1,), (2, 3))),
+    }
+    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), stalls)
+
+
+def play_swarm(
+    result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
+) -> None:
     seats, steps_max = rng.choice((1, 2, 2, 3, 3, 3, 4, 8)), rng.randint(3, 20)
     queue = seats > 1 and rng.random() < 0.8
+    if stalls:
+        steps_max += rng.choice((0, 0, 20))
     models = [rng.choice(MODELS) for _ in range(seats)]
     seeds = [rng.getrandbits(48) for _ in range(seats)]
     plan = pick_faults(rng, seats, queue)
@@ -139,14 +170,17 @@ def play_swarm(result: Result, rng: random.Random, budget: str, relay: int) -> N
     with tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw:
         world = new_world(result, Path(raw), seats, steps_max, plan)
         world.relay, world.told = relay, budget == "told"
+        for name, value in (stalls or {}).items():
+            setattr(world, name, value)
         logs = world.root / "trial__abc" / "agent"
         if world.due("box", "record_is_a_folder"):
             world.inject("record_is_a_folder")
             (logs / harbor_agent.RECORD_FILE).mkdir()
         options = {"seats": ",".join(models), "steps_max": str(steps_max)}
-        agent = SwarmAgent(
-            logs, **options, queue="on" if queue else "off", budget=budget, relay=str(relay)
-        )
+        options |= {"budget": budget, "relay": str(relay)}
+        options |= {"reply_seconds": str(world.reply_seconds)} if stalls else {}
+        with patched((os, "environ", {chat.CUT_NAME: ",".join(map(str, world.cuts))})):
+            agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
         error = drive(world, agent, seeds, limit)
         if isinstance(error, TimeoutError):
             world.inject("cancelled")
@@ -154,6 +188,7 @@ def play_swarm(result: Result, rng: random.Random, budget: str, relay: int) -> N
         check_error(world, record, error)
         check_seats(world, record)
         check_slots(world, record, models)
+        check_stalls(world, logs, record)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -163,6 +198,8 @@ def play_swarm(result: Result, rng: random.Random, budget: str, relay: int) -> N
         result.faults["contested claims"] += world.contests
         if budget == "told" and any(len(names) > 1 for names in world.slots.values()):
             result.faults[COVERS[queue]] += 1
+            if any(len(talk.inners) > 1 for talk in world.chats.values()):
+                result.faults[STALL_COVERS[queue]] += 1
 
 
 def later(rng: random.Random, name: str, relay: int) -> str:
@@ -214,7 +251,10 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
         world.require("run", "the_quota_stop_is_named", text, error)
     for row in record["seats"]:
         planted = world.faults.get(row["seat"], "")
-        if world.injected["quota"] or world.lost or planted in SEAT_FAULTS:
+        talk = world.chats[row["seat"]]
+        lost_twice = talk.lost()
+        lost_twice = lost_twice or "planted: chat_does_not_close" in str(row["error"])
+        if world.injected["quota"] or world.lost or planted in SEAT_FAULTS or lost_twice:
             continue
         good = row["ending"] in ("done", "quit", "cap")
         world.require(row["seat"], "a_failed_seat_ends_no_other", good, row["error"])
@@ -223,10 +263,10 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
 def check_seats(world: World, record: dict) -> None:
     queue, others = record["options"]["queue"], len(world.slots) - 1
     team = TEAM_FILE.read_text().rstrip("\n").format(others=others, units="units") if queue else ""
-    for name, chat in world.chats.items():
-        if not chat.asked:
+    for name, talk in world.chats.items():
+        if not talk.asked:
             continue
-        head, text = first_message(TASK) + team, chat.asked[0]
+        head, text = first_message(TASK) + team, talk.asked[0]
         parts = re.findall(r"^## (.+)$", text.removeprefix(head), re.MULTILINE)
         wanted = ["Earlier work"] * ("r" in name) + ["Budget"] * world.told
         good = text.startswith(head) and (parts == wanted if wanted else text == head)

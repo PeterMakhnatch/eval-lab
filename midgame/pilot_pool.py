@@ -101,7 +101,9 @@ def check_outcomes(rows: object, pool: dict) -> dict[str, list[dict]]:
         good = isinstance(row, dict) and set(row) == OUTCOME_KEYS and type(row["usable"]) is bool
         good = good and all(type(row[key]) is int for key in ("run", "step"))
         good = good and isinstance(row["name"], str) and bool(RUN_NAME.fullmatch(row["name"]))
-        refuse(good, f"pool run {number} does not have usable keys")
+        refuse(
+            good and isinstance(row["task"], str), f"pool run {number} does not have usable keys"
+        )
         refuse(row["task"] in found, f"pool run {number}: {row['task']!r} is not in the pool plan")
         found[row["task"]].append(row)
     names = [(row["task"], row["name"]) for row in rows]
@@ -189,6 +191,7 @@ def act(args: argparse.Namespace) -> int:
         write_new(args.pool, json.dumps(build_pool(lists, args.seed), indent=1) + "\n")
         return 0
     lines = args.outcomes.read_text(encoding="utf-8").splitlines()
+    refuse(len(lines) <= POOL_MAX, f"{args.outcomes.name} has more than {POOL_MAX} pool runs")
     pool = read_strict(args.pool.read_text(encoding="utf-8"))
     found = read_pool(pool, [read_strict(line) for line in lines])
     show(found)

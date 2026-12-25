@@ -14,7 +14,7 @@ from midgame.spread_design import FAMILIES, read_strict
 POOLS = 6
 WAVES_MAX = 200
 BAD_POOLS = ("other_step", "unasked_run", "unknown_task", "same_name", "early_reserve", "text_flag")
-BAD_POOLS += ("fifth_run", "other_seed")
+BAD_POOLS += ("fifth_run", "other_seed", "list_as_task")
 POOL_FAULTS = tuple(f"pool: {name}" for name in (*BAD_POOLS, "task_left", "broken_family"))
 Hits = dict[str, list[bool]]
 
@@ -118,6 +118,8 @@ def bad_pool(rng: random.Random, kind: str, plan: dict, rows: list[dict]) -> Non
         rows.append({"task": name, "run": 1, "step": step, "name": "early", "usable": True})
         for mine in rows:
             mine["usable"] = True
+    elif kind == "list_as_task":
+        row["task"] = [row["task"]]
     elif kind == "text_flag":
         row["usable"] = "yes"
     elif kind == "fifth_run":
@@ -154,6 +156,11 @@ def check_files(result: Result, plan: dict, rows: list[dict], home: Path) -> Non
     told = [f"RESULT: no result: the family {name} is repaired first" for name in found.broken]
     good = code == 0 and [line for line in lines if line.startswith("RESULT")] == told
     result.require("pool.tool", "a_broken_family_is_told", good, (lines, err))
+    many = home / "many"
+    many.write_text("not read\n" * 65)
+    code, _, err = tool("next", str(path), str(many))
+    good = code == 1 and "many has more than 64 pool runs" in err
+    result.require("pool.tool", "the_limit_comes_before_the_lines", good, err)
     code, _, err = tool("tasks", str(path), str(done), str(table))
     good = code == int(found.tasks is None) and table.exists() == (code == 0)
     result.require("pool.tool", "only_a_whole_pool_has_a_table", good, err)

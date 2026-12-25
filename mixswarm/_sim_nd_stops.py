@@ -1,5 +1,6 @@
 import contextlib
 import io
+import shutil
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -23,13 +24,21 @@ def option(step: str, **values: object) -> Change:
 
 
 def in_state(**values: object) -> Change:
-    return lambda book, unit: book.save("nd", unit, unit.state | values)
+    return lambda book, unit: book.save(unit.folder, unit, unit.state | values)
 
 
 def without(*keys: str) -> Change:
     def change(book: Book, unit: UnitTruth) -> None:
         kept = {key: value for key, value in unit.state.items() if key not in keys}
-        book.save("nd", unit, kept)
+        book.save(unit.folder, unit, kept)
+
+    return change
+
+
+def in_folder(folder: str) -> Change:
+    def change(book: Book, unit: UnitTruth) -> None:
+        (book.state / unit.folder / f"{unit.name}.json").unlink()
+        book.save(folder, unit, unit.state)
 
     return change
 
@@ -39,6 +48,11 @@ def other_patch(step: str) -> Change:
         record["options"]["start_patch"]["sha256"] = "c" * 64
 
     return in_job(step, edit)
+
+
+def number_of_patch(step: str, number: int) -> Change:
+    name = f"swarm-complete-a0-{number}.patch"
+    return in_job(step, lambda record, _: record["options"]["start_patch"].update(name=name))
 
 
 def first_moment(**values: object) -> Change:
@@ -119,8 +133,59 @@ STOPS: dict[str, tuple[int, Change, str]] = {
     "run number of design 3": (1, in_state(design=3, plugin=PLUGINS[3]), "run number below 3"),
     "run number of design 5": (3, in_state(design=5), "not 5 or 6"),
     "an unknown key": (1, in_state(freshest="x"), "unknown keys"),
+    "nudge of design 6": (7, option("base", nudge=1), "has nudge 1, expected 5"),
+    "design 6 in the other folder": (7, in_folder("nd"), "not of this folder"),
+    "design 5 in the push folder": (5, in_folder("nd-push"), "not of this folder"),
+    "plugin of design 6": (7, in_state(plugin="v9 8583029e7000"), "ran on plugin v9"),
+    "a later patch without a complete": (
+        8,
+        in_state(patch5="/made/up", grade5="none: x"),
+        "patch5",
+    ),
+    "patch number of a grade": (7, number_of_patch("grade", 2), "expected patch 1"),
+    "patch path of another job": (
+        8,
+        in_state(patch="/x/swarm-complete-a0-1.patch"),
+        "is not patch",
+    ),
 }
-STOP_COVERS = tuple(f"table stop: {name}" for name in STOPS)
+Input = Callable[[Book, UnitTruth], None]
+
+
+def no_state(book: Book, unit: UnitTruth) -> None:
+    shutil.rmtree(book.state)
+
+
+def no_unit_file(book: Book, unit: UnitTruth) -> None:
+    for place in book.state.glob("*/*.json"):
+        place.unlink()
+
+
+def no_runs(book: Book, unit: UnitTruth) -> None:
+    shutil.rmtree(book.runs)
+
+
+def no_named_job(book: Book, unit: UnitTruth) -> None:
+    for place in book.runs.glob("*/swarm-record.json"):
+        place.unlink()
+
+
+def one_named_job(book: Book, unit: UnitTruth) -> None:
+    for job in sorted(unit.jobs.values(), key=lambda job: job.name)[1:]:
+        shutil.rmtree(book.runs / job.name)
+
+
+INPUTS: dict[str, tuple[Input, str]] = {
+    "no state folder": (no_state, "no state folder"),
+    "no unit file": (no_unit_file, "0 unit files"),
+    "no runs folder": (no_runs, "no runs folder"),
+    "no named job": (no_named_job, "jobs that the state files name"),
+    "1 named job": (one_named_job, ""),
+}
+STOP_COVERS = (
+    *(f"table stop: {name}" for name in STOPS),
+    *(f"table input: {name}" for name in INPUTS),
+)
 
 
 def stop_text(book: Book) -> str:
@@ -146,6 +211,31 @@ def one_stop(result: Result, rng: Random, folder: Path, name: str) -> None:
     result.faults[f"table stop: {name}"] += 1
 
 
+def run_main(book: Book, out: Path, *more: str) -> tuple[int, list[str]]:
+    words = ["--state", str(book.state), "--runs", str(book.runs), "--out", str(out), *more]
+    warned = io.StringIO()
+    with contextlib.redirect_stderr(warned):
+        code = nd_table.main(words)
+    return code, warned.getvalue().splitlines()
+
+
+def one_input(result: Result, rng: Random, folder: Path, name: str) -> None:
+    change, text = INPUTS[name]
+    book = Book(rng, folder / "state", folder / "runs")
+    book.runs.mkdir()
+    unit = add_unit(book, rng.choice("SO"), "click", rng.choice((1, 3, 7)), "whole")
+    out = folder / "table.json"
+    change(book, unit)
+    code, lines = run_main(book, out)
+    good = (code, out.exists()) == ((2, False) if text else (0, True))
+    good = good and (not text or (len(lines) == 1 and text in lines[0]))
+    result.require("table", "an_absent_input_is_a_hard_stop", good, (name, code, lines))
+    code, lines = run_main(book, out, "--allow-empty")
+    good = code == 0 and out.exists()
+    result.require("table", "an_absent_input_can_be_allowed", good, (name, code, lines))
+    result.faults[f"table input: {name}"] += 1
+
+
 def stops_world(result: Result) -> None:
     rng = Random(f"nd-stops/{result.seed}")
     names = list(STOPS)
@@ -153,4 +243,6 @@ def stops_world(result: Result) -> None:
     for place in range(first, first + STOPS_A_SEED):
         with tempfile.TemporaryDirectory(prefix="mixswarm-nd-") as folder:
             one_stop(result, rng, Path(folder), names[place % len(names)])
+    with tempfile.TemporaryDirectory(prefix="mixswarm-nd-") as folder:
+        one_input(result, rng, Path(folder), list(INPUTS)[result.seed % len(INPUTS)])
     result.scenarios += 1

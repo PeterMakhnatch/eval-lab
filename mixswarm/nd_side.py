@@ -2,6 +2,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from mixswarm.nd_branches import branch, usd
 from mixswarm.nd_records import (
     bug_set,
     check_measured,
@@ -10,7 +11,7 @@ from mixswarm.nd_records import (
     check_told,
     load_job,
 )
-from mixswarm.nd_rows import branch, own, usd
+from mixswarm.nd_rows import own
 from mixswarm.nd_rules import (
     DEPTH_STEPS,
     MODELS,
@@ -190,20 +191,18 @@ def add_repeats(
             }
 
 
-def add_joins(rows: list[dict]) -> None:
-    ready = [row for row in rows if row["first_complete"]]
+def add_joins(rows: list[dict], partners: dict[str, dict | None]) -> None:
+    ready = [(row, first) for row in rows if (first := partners[row["unit"]]) is not None]
     for row in rows:
         row["joins"] = {"same_model": [], "other_model": []}
         others = (
-            [other for other in ready if other is not row and other["task"] == row["task"]]
+            [pair for pair in ready if pair[0] is not row and pair[0]["task"] == row["task"]]
             if row["first_complete"]
             else []
         )
-        for other in others:
+        for other, first in others:
             kind = "same_model" if other["base_model"] == row["base_model"] else "other_model"
-            gained = sorted(
-                set(other["first_complete"]["repaired"]) - set(row["first_complete"]["repaired"])
-            )
+            gained = sorted(set(first["repaired"]) - set(row["first_complete"]["repaired"]))
             row["joins"][kind].append(
-                {"with": other["unit"], "gained": gained, "usd": other["first_complete"]["usd"]}
+                {"with": other["unit"], "gained": gained, "usd": first["usd"]}
             )

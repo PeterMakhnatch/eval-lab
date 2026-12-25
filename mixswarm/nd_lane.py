@@ -1,16 +1,17 @@
 import argparse
+import contextlib
 import fcntl
 import json
+import re
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from mixswarm import nd_files, nd_places
+from mixswarm import nd_count, nd_files, nd_places
 from mixswarm.nd_places import TOOLS, Places
-from mixswarm.nd_run import ENDED
 
 QUOTA_STOP = 0.70
 TRIES_MAX, TRIES_MOST = 2, 10
@@ -20,6 +21,8 @@ RUNNER_SECONDS = 7 * 3600
 TIMED_OUT = 124
 ENDED_SHOWN = 260
 WORDS = "WORDS: "
+LOG, LOG_READ_MAX = "nextdollar.log", 1 << 20
+LOG_QUOTA = re.compile(r"\] try \d+ exit -?\d+ quota ([\d.]+) ")
 OTHER = {"S": "O", "O": "S", "H": "S"}
 
 Unit = tuple[str, str, int]
@@ -56,41 +59,28 @@ def start_runner(command: list[str], sink: IO[bytes]) -> int:
     return done.returncode
 
 
-def lock_output(stream: IO[bytes], out: Path) -> None:
+def lock_file(stream: IO[bytes], owner: str) -> None:
     try:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise LaneError(f"the runner of {out.name} is still at work") from None
+        raise LaneError(f"{owner} is still at work") from None
 
 
 def now() -> float:
     return time.time()
 
 
-def last_json(text: str) -> dict | None:
-    start, end = text.rfind("\n{\n"), text.rfind("\n}\n")
-    if start < 0 or end < start:
-        return None
-    try:
-        return json.loads(text[start : end + 2])
-    except ValueError:
-        return None
-
-
 def last_line(text: str) -> str:
     return text.strip().splitlines()[-1] if text.strip() else "no output"
 
 
-def is_lost(row: dict | None) -> bool:
-    if row is None or row.get("exception") or row.get("reward") is None:
-        return True
-    return bool(row.get("failed_seats")) or bool(row["reward"].get("grader_failed"))
-
-
-def quota_of(row: dict | None) -> float:
-    seen = (row or {}).get("quota")
-    known = isinstance(seen, int | float) and not isinstance(seen, bool)
-    return min(1.0, max(0.0, float(seen))) if known else 0.0
+def last_quota(path: Path) -> float | None:
+    if not path.exists():
+        return None
+    with open(path, "rb") as source:
+        source.seek(max(0, path.stat().st_size - LOG_READ_MAX))
+        found = LOG_QUOTA.findall(source.read().decode(errors="replace"))
+    return float(found[-1]) if found else None
 
 
 def job_of(row: dict) -> str:
@@ -113,7 +103,7 @@ class Lane:
     def log(self, text: str) -> None:
         stamp = time.strftime("%m-%d %H:%M:%SZ", time.gmtime(now()))
         line = f"{stamp} {text}".replace("\n", " ")
-        nd_files.append_line(self.places.home / "nextdollar.log", line)
+        nd_files.append_line(self.places.home / LOG, line)
         print(line, flush=True)
 
     def stop_asked(self) -> bool:
@@ -125,19 +115,20 @@ class Lane:
         assert 1 <= number <= self.tries_max
         return self.places.tmp / f"nd-{label}-try{number}.out"
 
-    def finished(self, out: Path, words: list[str]) -> Attempt | None:
+    def read_attempt(self, out: Path, words: list[str]) -> Attempt | None:
         if not out.exists():
             return None
         with open(out, "rb") as source:
-            lock_output(source, out)
+            lock_file(source, f"the runner of {out.name}")
             text = source.read().decode(errors="replace")
-        end, ended = out.with_suffix(".end"), last_line(text)
-        if not end.exists() and not ended.startswith(ENDED):
+        end, row = out.with_suffix(".end"), nd_count.last_json(text)
+        row = row or nd_count.saved_row(self.places.jobs, text)
+        if not end.exists() and row is None:
             return None
         if text.partition("\n")[0] != WORDS + json.dumps(words):
             raise LaneError(f"{out.name} is from other options: move it away to run the step")
         code = int(end.read_text()) if end.exists() else 0
-        return Attempt(code, last_json(text), ended[:ENDED_SHOWN])
+        return Attempt(code, row, last_line(text)[:ENDED_SHOWN])
 
     def buy(self, out: Path, words: list[str]) -> Attempt:
         end = out.with_suffix(".end")
@@ -146,40 +137,57 @@ class Lane:
         command = [str(self.places.python), "-B", "-m", "mixswarm.nd_run", seat]
         command += [*self.places.words(), *rest, "--quota-seen", f"{self.quota:.2f}"]
         with open(out, "ab") as sink:
-            lock_output(sink, out)
-            if end.exists():
-                raise LaneError(f"another lane ran {out.name}")
+            lock_file(sink, f"the runner of {out.name}")
             nd_files.start_output(sink, WORDS + json.dumps(words))
             code = start_runner(command, sink)
+        found = self.read_attempt(out, words)
         nd_files.save_whole(end, str(code))
-        text = out.read_bytes().decode(errors="replace")
-        return Attempt(code, last_json(text), last_line(text)[:ENDED_SHOWN])
+        return Attempt(code, found.row, found.ended) if found else Attempt(code, None, "no trial")
 
     def run_step(self, unit: Unit, step: str, words: list[str]) -> dict | None:
         label = f"{name_of(unit)}-{step}"
         for number in range(1, self.tries_max + 1):
             out = self.output(label, number)
-            attempt, source = self.finished(out, words), "read again: "
+            attempt, source = self.read_attempt(out, words), "read again: "
             if attempt is None:
                 if self.stop_asked():
                     raise LaneStop
                 attempt, source = self.buy(out, words), ""
-                self.quota = max(self.quota, quota_of(attempt.row))
-            row = attempt.row
-            lost = is_lost(row)
+                self.quota = max(self.quota, nd_count.quota_of(attempt.row))
+            problem = nd_count.problem_of(attempt.row, words[0])
+            word = f"NOT A MEASUREMENT: {problem}; " if problem else "counted: "
             self.log(
                 f"[{label}] try {number} exit {attempt.code} quota {self.quota:.2f}"
-                f" {'NOT A MEASUREMENT' if lost else 'counted'}: {source}{attempt.ended}"
+                f" {word}{source}{attempt.ended}"
             )
-            if not lost:
-                return row
+            if problem is None:
+                return attempt.row
         return None
 
-    def run_units(self, name: str, units: list[Unit], run: Callable[[Unit], bool]) -> int:
+    @contextlib.contextmanager
+    def hold(self, folder: str, unit: Unit) -> Iterator[None]:
+        name = f"{folder}-{name_of(unit)}"
+        with open(self.places.tmp / f"{name}.lock", "ab") as stream:
+            lock_file(stream, f"another lane with the unit {name}")
+            yield
+
+    def start_line(self, text: str) -> None:
+        saved = last_quota(self.places.home / LOG)
+        shown = "none" if saved is None else f"{saved:.2f}"
+        self.log(
+            f"{text}, quota seen by the operator {self.quota:.2f} (this value is used),"
+            f" last saved {shown}"
+        )
+
+    def run_units(
+        self, name: str, folder: str, units: list[Unit], run: Callable[[Unit], bool]
+    ) -> int:
+        (self.places.home / folder).mkdir(exist_ok=True)
         lost_in_row = 0
         for unit in units:
             try:
-                lost = run(unit)
+                with self.hold(folder, unit):
+                    lost = run(unit)
             except LaneStop:
                 self.log(f"{name} stops: stop file or quota {self.quota:.2f}")
                 return 0

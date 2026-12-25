@@ -1,5 +1,6 @@
 import math
 from fractions import Fraction
+from typing import Any
 
 from mixswarm.nd_rules import (
     ARMS_5,
@@ -7,9 +8,11 @@ from mixswarm.nd_rules import (
     CELLS,
     COLD_ARMS,
     DEPTH_STEPS,
+    DESIGNS_IN,
     MODELS,
     OTHER,
     PRIMARY,
+    PUSH_MESSAGES,
     REPEATS,
     SEQUENCES,
     UNITS_MAX,
@@ -22,7 +25,7 @@ def sign_test(more: int, less: int) -> float | None:
     if total == 0:
         return None
     tail = sum(math.comb(total, count) for count in range(min(more, less) + 1))
-    return round(min(1.0, 2 * tail / 2**total), 6)
+    return float(min(Fraction(1), Fraction(2 * tail, 2**total)))
 
 
 def net(row: dict, arm: str) -> int:
@@ -101,7 +104,7 @@ def sequence_row(name: str, letter: str, arm: str | None, rows: list[dict]) -> d
 
 
 def sequence_summary(rows: list[dict]) -> dict:
-    whole = [row for row in rows if row["design"] != 5]
+    whole = [row for row in rows if row["design"] in (2, 3)]
     cells = {
         letter: {
             (row["task"], row["run"], row["design"]): row
@@ -167,7 +170,7 @@ def by_task(whole: list[dict]) -> list[dict]:
     return [task_row(task, [row for row in whole if row["task"] == task]) for task in order]
 
 
-def join_summary(whole: list[dict], kind: str, arm: str) -> dict:
+def join_summary(whole: list[dict], kind: str, arm: str, version: int) -> dict:
     rows = [row for row in whole if arm in row["branches"] and row["joins"][kind]]
     means = [
         Fraction(sum(len(join["gained"]) for join in row["joins"][kind]), len(row["joins"][kind]))
@@ -177,14 +180,16 @@ def join_summary(whole: list[dict], kind: str, arm: str) -> dict:
         math.fsum(join["usd"] for join in row["joins"][kind]) / len(row["joins"][kind])
         for row in rows
     ]
-    gains = [len(row["branches"][arm]["gained"]) for row in rows]
+    gains, lost = ([len(row["branches"][arm][key]) for row in rows] for key in ("gained", "lost"))
+    nets = [gain - loss for gain, loss in zip(gains, lost, strict=True)]
     more, less = (
-        sum(gain > mean for gain, mean in zip(gains, means, strict=True)),
-        sum(gain < mean for gain, mean in zip(gains, means, strict=True)),
+        sum(gain > mean for gain, mean in zip(nets, means, strict=True)),
+        sum(gain < mean for gain, mean in zip(nets, means, strict=True)),
     )
     return {
         "units": len(rows),
         "arm_gained": sum(gains),
+        **({"arm_lost": sum(lost)} if version == 6 else {}),
         "arm_usd": round(math.fsum(row["branches"][arm]["extra_usd"] for row in rows), 4),
         "join_gained": round(float(sum(means)), 4),
         "join_usd": round(math.fsum(prices), 4),
@@ -305,3 +310,107 @@ def summary_of(
         )
     summary["sequences"] = sequence_summary(whole)
     return summary, whole
+
+
+def push_block(rows: list[dict]) -> dict:
+    counted = {
+        row["unit"]: [part for part in row["push"] if not part["told_false"]] for row in rows
+    }
+    steps: list[dict[str, Any]] = []
+    for message in PUSH_MESSAGES:
+        parts = [part for found in counted.values() for part in found if part["message"] == message]
+        colds = [part["usd_cold"] for part in parts]
+        steps.append(
+            {
+                "message": message,
+                "units": len(parts),
+                "gained": sum(len(part["gained"]) for part in parts),
+                "lost": sum(len(part["lost"]) for part in parts),
+                "repaired_sum": sum(len(part["repaired"]) for part in parts),
+                "usd": round(math.fsum(part["usd"] for part in parts), 4),
+                "usd_cold": None if None in colds else round(math.fsum(colds), 4),
+                "commands": sum(part["commands"] for part in parts),
+                "zero_commands": sum(part["commands"] == 0 for part in parts),
+            }
+        )
+    first = sum(len(row["first_complete"]["repaired"]) for row in rows)
+    end = sum(
+        len((counted[row["unit"]] or [row["first_complete"]])[-1]["repaired"]) for row in rows
+    )
+    price = round(math.fsum(step["usd"] for step in steps), 4)
+    return {
+        "units": len(rows),
+        "bugs_possible": sum(row["bugs"] for row in rows),
+        "first_complete": first,
+        "end": end,
+        "extra_usd": price,
+        "usd_for_each_net_bug": round(price / (end - first), 4) if end > first else None,
+        "steps": steps,
+    }
+
+
+def push_summary(whole: list[dict]) -> dict:
+    rows = [row for row in whole if row["design"] == 6]
+    return {
+        "all": push_block(rows),
+        "by_base_model": {
+            model: push_block([row for row in rows if row["base_model"] == model])
+            for model in MODELS.values()
+        },
+    }
+
+
+def bugs_left_summary(rows: list[dict], partners: dict[str, dict | None]) -> dict:
+    found: dict[str, Any] = {
+        "first_completes": 0,
+        "with_bugs_left": 0,
+        "in_lost_units": 0,
+        "by_design": {},
+    }
+    for number in DESIGNS_IN[6]:
+        ready = [
+            (row, first)
+            for row in rows
+            if row["design"] == number and (first := partners[row["unit"]])
+        ]
+        left = sum(len(first["repaired"]) < row["bugs"] for row, first in ready)
+        found["by_design"][str(number)] = {"first_completes": len(ready), "with_bugs_left": left}
+        found["first_completes"] += len(ready)
+        found["with_bugs_left"] += left
+        found["in_lost_units"] += sum(row["state"] == "lost" for row, _ in ready)
+    return found
+
+
+def pending_summary(rows: list[dict]) -> dict:
+    found = {}
+    for arm in ARMS_5:
+        data = arm_summary(
+            [row for row in rows if row["state"] == "running" and arm in row["branches"]], arm
+        )
+        found[arm] = {
+            "units": data["units"],
+            "gained": data["gained"],
+            "lost": data["lost"],
+            "usd": data["extra_usd"],
+        }
+    return found
+
+
+def add_version_6(
+    summary: dict, rows: list[dict], falses: list[dict], partners: dict[str, dict | None]
+) -> None:
+    whole = [row for row in rows if row["state"] == "complete"]
+    counts = {
+        str(number): sum(row["design"] == number for row in whole if "toldfirst" in row["branches"])
+        for number in (5, 6)
+    }
+    summary["arms"]["toldfirst"]["units_by_design"] = counts
+    summary |= {
+        "push": push_summary(whole),
+        "false_told": falses,
+        "false_told_in_lost_units": sum(
+            row["state"] == "lost" for part in falses for row in rows if row["unit"] == part["unit"]
+        ),
+        "first_complete_check": bugs_left_summary(rows, partners),
+        "arms_pending": pending_summary(rows),
+    }

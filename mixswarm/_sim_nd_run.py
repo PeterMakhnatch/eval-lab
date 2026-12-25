@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from random import Random
 from types import SimpleNamespace
-from typing import Any
+from typing import IO, Any
 
 from midgame._sim_fakes import Result, patched
 from mixswarm import nd_launch, nd_net, nd_run
@@ -19,7 +19,22 @@ from mixswarm.harbor_agent import SwarmAgent
 from mixswarm.nd_grade import GradeSwarm
 
 LIVE, DEAD = 4_000_001, 4_000_002
-HARBOR_KINDS = ("good", "good", "good", "no trial", "2 trials", "no folder", "too long", "exit 1")
+COUNTED_KINDS = ("good", "exit 1", "too long, trial saved")
+HARBOR_KINDS = (
+    *COUNTED_KINDS,
+    "good",
+    "good",
+    "no trial",
+    "2 trials",
+    "no folder",
+    "too long",
+)
+SEAT_MODELS = {
+    "H": "claude-haiku-5-5",
+    "S": "claude-sonnet-5-6",
+    "O": "claude-opus-5-6",
+    "G": "grade",
+}
 RUN_COVERS = tuple(f"harbor run: {kind}" for kind in dict.fromkeys(HARBOR_KINDS))
 LEAST = {
     "nudge": "v7",
@@ -39,6 +54,7 @@ class Host:
     configs: list[dict] = field(default_factory=list)
     ready: list[int] = field(default_factory=list)
     kind: str = "good"
+    lane: Path = Path()
 
     def require(self, name: str, good: bool, detail: object = "") -> None:
         self.result.require("runner", name, good, detail)
@@ -72,7 +88,13 @@ class Host:
                 found.append(slot)
         return found
 
-    def harbor(self, command: list[str], log: Path, values: dict[str, str]) -> int:
+    def run(self, command: list[str], *, stdout: IO[bytes], timeout: float, **more: Any) -> Any:
+        values = more["env"]
+        self.require("harbor_has_its_time_limit", 0 < timeout < 7 * 3600, timeout)
+        held = [os.fstat(handle).st_ino for handle in more["pass_fds"]]
+        self.require("harbor_holds_the_lock_of_the_lane", self.lane.stat().st_ino in held, held)
+        good = more["stdin"] == subprocess.DEVNULL and more["stderr"] == subprocess.STDOUT
+        self.require("harbor_has_its_own_log", good and stdout.name.endswith(".log"), stdout.name)
         config = json.loads(Path(command[-1]).read_text())
         self.configs.append(config)
         own = [
@@ -97,14 +119,16 @@ class Host:
         self.require("harbor_runs_the_plugin_of_the_unit", good, (command, plugin))
         self.result.faults[f"harbor run: {self.kind}"] += 1
         if self.kind == "too long":
-            raise subprocess.TimeoutExpired(command, nd_run.HARBOR_SECONDS)
+            raise subprocess.TimeoutExpired(command, timeout)
         folder = Path(config["jobs_dir"]) / config["job_name"]
         for place in range({"no folder": 0, "no trial": 1, "2 trials": 2}.get(self.kind, 1)):
             trial = folder / f"trial{place}"
             trial.mkdir(parents=True)
             if self.kind != "no trial":
                 (trial / "result.json").write_text(json.dumps({"exception_info": None}))
-        return int(self.kind == "exit 1")
+        if self.kind == "too long, trial saved":
+            raise subprocess.TimeoutExpired(command, timeout)
+        return SimpleNamespace(returncode=int(self.kind == "exit 1"))
 
 
 def fake_kill(process: int, signal: int) -> None:
@@ -128,7 +152,7 @@ def options_of(rng: Random, patch: Path) -> dict[str, str]:
 
 def check_run(host: Host, options: dict[str, str], seats: str, code: int, said: str) -> None:
     last = said.strip().splitlines()[-1]
-    good = (code == 0) == (host.kind in ("good", "exit 1"))
+    good = (code == 0) == (host.kind in COUNTED_KINDS)
     good = good and last.startswith("RUN ENDED:" if code == 0 else "RUN FAILED:")
     host.require("a_run_without_1_trial_has_failed", good, (host.kind, code, last))
     marks = (host.home / "tmp" / "net-slots").glob("*.pid")
@@ -137,7 +161,7 @@ def check_run(host: Host, options: dict[str, str], seats: str, code: int, said: 
     agent = host.configs[-1]["agents"][0]
     given = {name: agent["kwargs"].get(name) for name in options}
     host.require("harbor_gets_each_option", given == options, (given, options))
-    models = ",".join(nd_run.MODELS[letter] for letter in seats)
+    models = ",".join(SEAT_MODELS[letter] for letter in seats)
     host.require("harbor_gets_the_models", agent["kwargs"]["seats"] == models, agent)
     grader = agent["import_path"] == "mixswarm.nd_grade:GradeSwarm"
     host.require("only_a_grade_run_has_the_grader", grader == (seats == "G"), agent)
@@ -188,10 +212,18 @@ def run_world(result: Result) -> None:
         patch.write_text("made up\n")
         host = Host(rng, home, result)
         host.fill()
-        with patched(
-            (nd_net, "docker", host.docker),
-            (nd_net.os, "kill", fake_kill),
-            (nd_run, "harbor", host.harbor),
+        host.lane = home / "lane.out"
+        fake = SimpleNamespace(run=host.run)
+        for word in ("DEVNULL", "STDOUT", "TimeoutExpired", "SubprocessError"):
+            setattr(fake, word, getattr(subprocess, word))
+        with (
+            open(host.lane, "ab") as lane,
+            patched(
+                (nd_net, "docker", host.docker),
+                (nd_net.os, "kill", fake_kill),
+                (nd_run, "subprocess", fake),
+                (nd_run, "LANE_OUTPUT", lane.fileno()),
+            ),
         ):
             one_run(host, patch, folder)
         result.scenarios += 1

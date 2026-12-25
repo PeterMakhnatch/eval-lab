@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterable
 from fractions import Fraction
 from typing import Any
 
-from mixswarm._sim_nd_jobs import LIST_PRICES, MODEL_NAMES, OTHER_LETTER, Job
+from mixswarm._sim_nd_jobs import LIST_PRICES, MODEL_NAMES, OTHER_LETTER, Job, Moment
 from mixswarm._sim_nd_truth import Arm, UnitTruth
 
 ARMS = ("keep", "keep2", "keeptold", "toldfirst", "fresh", "freshtold", "swap")
@@ -56,7 +56,7 @@ def same_p(shown: float | None, more: int, less: int) -> bool:
     exact = slow_sign_p(more, less)
     if shown is None or exact is None:
         return shown is None and exact is None
-    return abs(Fraction(shown) - exact) <= Fraction(1, 10**6)
+    return shown > 0 and abs(Fraction(shown) - exact) <= exact / 10**12
 
 
 def start_bugs(unit: UnitTruth) -> frozenset[int]:
@@ -85,17 +85,34 @@ def total_usd(arms: Iterable[Arm]) -> Fraction:
     return sum((arm.usd for arm in arms), Fraction(0))
 
 
+def cold_part(letter: str, start: Moment, end: Moment) -> tuple[Fraction, Fraction] | None:
+    after = end.calls[start.call :]
+    if not start.nudged or not after:
+        return None
+    contexts = [call.plain + call.cached for call in after]
+    new_before = sum(call.plain + call.written for call in start.calls)
+    plain, cached, _ = LIST_PRICES[letter]
+    gap = Fraction(plain - cached) / 1_000_000
+    return min(Fraction(sum(contexts), len(contexts)), Fraction(new_before)) * gap, (
+        after[0].cached * gap
+    )
+
+
 def cold_usd(unit: UnitTruth, arm: str) -> Fraction | None:
     base = unit.jobs["base"]
-    first = base.said[0]
     second = base.said[1] if len(base.said) > 1 else base.end
-    calls = second.call - first.call
-    if not first.nudged or calls < 1:
-        return None
-    use = second.use - first.use
-    context = min(Fraction(use.plain + use.cached, calls), Fraction(first.use.plain))
-    plain, cached, _ = LIST_PRICES[unit.letter]
-    return unit.arms[arm].usd + context * (plain - cached) / 1_000_000
+    part = cold_part(unit.letter, base.said[0], second)
+    return None if part is None else unit.arms[arm].usd + part[0]
+
+
+def check_cold(
+    require: Require, warm: Fraction, part: tuple[Fraction, Fraction] | None, shown: Any
+) -> None:
+    good = near(shown, None if part is None else warm + part[0])
+    require("the_cold_price_is_true", good, shown)
+    if part is not None and shown is not None:
+        good = Fraction(shown) + CENT >= warm + part[1]
+        require("the_cold_price_is_never_too_low", good, (shown, float(warm + part[1])))
 
 
 def check_unit(require: Require, unit: UnitTruth, row: dict) -> None:
@@ -124,8 +141,11 @@ def check_arm(require: Require, unit: UnitTruth, name: str, arm: Arm, shown: dic
     good = good and abs(shown["extra_seconds"] - arm.seconds) <= 0.5
     require("commands_and_seconds_are_true", good, (unit.name, name))
     if name in SAME_CHAT:
-        good = near(shown["usd_cold"], cold_usd(unit, name))
-        require("the_cold_price_is_true", good, (unit.name, name, shown["usd_cold"]))
+        base = unit.jobs["base"]
+        second = base.said[1] if len(base.said) > 1 else base.end
+        check_cold(
+            require, arm.usd, cold_part(unit.letter, base.said[0], second), shown["usd_cold"]
+        )
 
 
 def check_totals(require: Require, arms: dict, whole: Units, names: Iterable[str]) -> None:
@@ -141,6 +161,12 @@ def check_totals(require: Require, arms: dict, whole: Units, names: Iterable[str
         each = price / (gained - lost) if gained > lost else None
         good = near(shown["usd_for_each_net_bug"], each, len(having) + 1)
         require("usd_for_each_net_bug_is_true", good, (name, shown))
+        if name in SAME_CHAT:
+            colds = [cold_usd(unit, name) for unit in having]
+            known = [cold for cold in colds if cold is not None]
+            total = sum(known, Fraction(0)) if len(known) == len(colds) else None
+            good = near(shown["usd_cold"], total, 2 * len(having))
+            require("the_cold_total_is_true", good, (name, shown))
 
 
 def check_pairs(require: Require, pairs: list[dict], whole: Units) -> None:
@@ -180,11 +206,11 @@ def check_primary(require: Require, summary: dict, whole: Units) -> None:
         require("the_wins_needed_are_exact", good, (name, shown))
 
 
-def others_of(unit: UnitTruth, units: Units, same: bool) -> Units:
+def others_of(unit: UnitTruth, units: Units, same: bool) -> list[tuple[str, Moment, Fraction]]:
     return [
-        other
+        (other.name, other.partner, other.partner.use.usd(other.letter))
         for other in units
-        if other.first and other is not unit and other.task == unit.task
+        if other.partner and other is not unit and other.task == unit.task
         if (other.letter == unit.letter) == same
     ]
 
@@ -195,24 +221,25 @@ def check_joins(require: Require, table: dict, units: Units) -> None:
         for unit, row in zip(units, table["units"], strict=True):
             others = others_of(unit, units, kind == "same_model") if unit.first else []
             shown = [(join["with"], join["gained"]) for join in row["joins"][kind]]
-            true = [(other.name, sorted(start_bugs(other) - start_bugs(unit))) for other in others]
+            true = [(name, sorted(their.bugs - start_bugs(unit))) for name, their, _ in others]
             require("a_join_uses_the_right_other_units", shown == true, (unit.name, kind, shown))
         joined = [(unit, others_of(unit, units, kind == "same_model")) for unit in whole]
         joined = [(unit, others) for unit, others in joined if arm in unit.arms and others]
         means = [
-            Fraction(
-                sum(len(start_bugs(other) - start_bugs(unit)) for other in others), len(others)
-            )
+            Fraction(sum(len(their.bugs - start_bugs(unit)) for _, their, _ in others), len(others))
             for unit, others in joined
         ]
         price = sum(
-            (sum(map(first_usd, them), Fraction(0)) / len(them) for _, them in joined), Fraction(0)
+            (sum((usd for _, _, usd in them), Fraction(0)) / len(them) for _, them in joined),
+            Fraction(0),
         )
         gains = [gain(unit, arm) for unit, _ in joined]
+        nets = [net(unit, arm) for unit, _ in joined]
         shown = table["summary"]["join"][kind]
-        more = sum(mine > mean for mine, mean in zip(gains, means, strict=True))
-        less = sum(mine < mean for mine, mean in zip(gains, means, strict=True))
+        more = sum(mine > mean for mine, mean in zip(nets, means, strict=True))
+        less = sum(mine < mean for mine, mean in zip(nets, means, strict=True))
         good = (shown["units"], shown["arm_gained"]) == (len(joined), sum(gains))
+        good = good and shown.get("arm_lost", sum(gains) - sum(nets)) == sum(gains) - sum(nets)
         good = good and near(shown["join_gained"], sum(means, Fraction(0)))
         good = good and near(shown["join_usd"], price, len(joined))
         good = good and (shown["more"], shown["less"]) == (more, less)
@@ -221,7 +248,7 @@ def check_joins(require: Require, table: dict, units: Units) -> None:
 
 
 def check_sequences(require: Require, shown: dict, whole: Units) -> None:
-    cells = {unit.name: unit for unit in whole if unit.design != 5}
+    cells = {unit.name: unit for unit in whole if unit.design in (2, 3)}
     pairs = [
         (unit, cells[f"O{name[1:]}"])
         for name, unit in cells.items()

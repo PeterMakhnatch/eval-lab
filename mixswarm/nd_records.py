@@ -3,7 +3,6 @@ from pathlib import Path
 
 from mixswarm.nd_rules import (
     BUGS,
-    DESIGN,
     DESIGNS,
     ENDINGS,
     FIRST_LOST,
@@ -18,9 +17,11 @@ from mixswarm.nd_rules import (
     PLUGIN,
     PLUGIN_2,
     PLUGIN_FIRST_3,
+    PUSH_MESSAGES,
     SECOND_LOST,
     SECOND_NONE,
     TOKENS,
+    Lost,
     matched,
     must,
     read_json,
@@ -76,6 +77,10 @@ def check_bug_order(runs: Path, tasks: set[str], jobs: set[str]) -> dict[str, in
 
 def bug_set(found: dict) -> list[int]:
     return [number for number, row in enumerate(found["eval"]["subtasks"], 1) if row["resolved"]]
+
+
+def patch_number(step: str) -> int:
+    return int(step[len("grade") :] or 1) if step.startswith("grade") else 1
 
 
 def check_name(unit: tuple[str, str, int], step: str, found: dict, tasks: set[str]) -> None:
@@ -146,7 +151,7 @@ def check_options(design: int, step: str, found: dict) -> None:
     if step == "base":
         must(given is None, f"{job} (base) has a start patch")
         return
-    number = 2 if step == "grade2" else 1
+    number = patch_number(step)
     must(
         isinstance(given, dict) and len(given.get("sha256") or "") == 64,
         f"{job} ({step}) has no start patch",
@@ -167,7 +172,10 @@ def check_patches(name: str, state: dict, jobs: dict) -> None:
         len(set(marks.values())) <= 1,
         f"{name}: the start patches of {', '.join(marks)} are not the same",
     )
-    for key, number in (("patch", 1), ("patch2", 2)):
+    for key, number in (
+        ("patch", 1),
+        *((f"patch{number}", number) for number in PUSH_MESSAGES[1:]),
+    ):
         path = state.get(key)
         fits = path is None or (
             state["base"] in Path(path).parts
@@ -226,6 +234,37 @@ def check_measured(step: str, found: dict) -> None:
         check_tokens(step, seat["tokens"])
 
 
+def measured(step: str, found: dict) -> bool:
+    try:
+        check_measured(step, found)
+    except Lost:
+        return False
+    return True
+
+
+def check_push_texts(name: str, state: dict, moments: list[dict]) -> None:
+    said = len(moments)
+    for number in PUSH_MESSAGES[1:]:
+        text, path = state.get(f"grade{number}"), state.get(f"patch{number}")
+        none, lost = (
+            isinstance(text, str) and text.startswith(word) for word in ("none:", "lost:")
+        )
+        must(
+            not none or said < number,
+            f"{name}: grade{number} is none but the base chat has {said} completes",
+        )
+        must(
+            not lost or (said >= number and not path),
+            f"{name}: grade{number} is lost but does not fit the completes",
+        )
+        saved = said >= number and not lost
+        must(bool(path) == saved, f"{name}: patch{number} does not fit the completes")
+        must(
+            not saved or moments[number - 1]["patch"],
+            f"{name}: patch{number} is set but complete {number} has no patch",
+        )
+
+
 def check_texts(name: str, state: dict, moments: list[dict]) -> None:
     note, second, said = state.get("note"), state.get("grade2"), len(moments)
     must(note in (None, NO_COMPLETE, FIRST_LOST), f"{name}: the note has an unknown text")
@@ -239,6 +278,9 @@ def check_texts(name: str, state: dict, moments: list[dict]) -> None:
         f"{name}: patch is set but the first complete has no patch",
     )
     if note is not None:
+        return
+    if state.get("design") == 6:
+        check_push_texts(name, state, moments)
         return
     must(
         second != SECOND_NONE or said == 1,
@@ -262,7 +304,7 @@ def check_nudges(name: str, design: int, moments: list[dict]) -> None:
         len(moments) <= most + 1 and not any(moment["nudged"] for moment in moments[most:]),
         f"{name}: the base chat got more than {most} nudges",
     )
-    texts = {2: (), 3: NUDGE_TEXTS, 5: NUDGE_TEXTS[1:]}[design]
+    texts = {2: (), 3: NUDGE_TEXTS, 5: NUDGE_TEXTS[1:], 6: ("told",) * len(PUSH_MESSAGES)}[design]
     for moment, text in zip(moments, texts, strict=False):
         must(
             not moment["nudged"] or moment.get("nudge_text") == text,
@@ -274,7 +316,7 @@ def check_moments(name: str, state: dict, base: dict) -> list[dict]:
     seat = base["record"]["seats"][0]
     moments = seat.get("completes")
     must(
-        isinstance(moments, list) and len(moments) <= DESIGN["nudge"] + 1,
+        isinstance(moments, list) and len(moments) <= DESIGNS[state.get("design", 2)]["nudge"] + 1,
         f"{name}: the base record has no usable completes list",
     )
     for moment in moments:

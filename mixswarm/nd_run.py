@@ -21,13 +21,15 @@ SEATS_MAX = 8
 STEPS_MAX = 200
 QUOTA_LIMIT = 0.78
 HARBOR_SECONDS = 6 * 3600
+LANE_OUTPUT = 1
 HERE = Path(__file__).resolve().parent
 LAUNCHER, NETWORK = HERE / "nd_launch.py", HERE / "nd_net.yaml"
 AGENT, GRADER = "mixswarm.harbor_agent:SwarmAgent", "mixswarm.nd_grade:GradeSwarm"
-RECORD = "agent/swarm-record.json"
-ENDED = "RUN ENDED:"
+RECORD, EVALUATION = "agent/swarm-record.json", "verifier/eval.json"
+ENDED, JOB, STARTS = "RUN ENDED:", "job ", " starts"
+TIMED_OUT = 124
 CHAT_KEYS = ("seat", "model", "ending", "calls", "tokens", "error")
-CHAT_KEYS_NEW = ("extra_blocks", "commands_run", "completes")
+CHAT_KEYS_NEW = ("extra_blocks", "commands_run", "completes", "models_seen")
 
 
 class RunError(Exception):
@@ -148,17 +150,28 @@ def shape_of(options: argparse.Namespace) -> str:
 
 
 def harbor(command: list[str], log: Path, values: dict[str, str]) -> int:
-    with open(log, "wb") as sink:
-        done = subprocess.run(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=sink,
-            stderr=subprocess.STDOUT,
-            env=values,
-            timeout=HARBOR_SECONDS,
-            check=False,
-        )
+    lane_lock = os.dup(LANE_OUTPUT)
+    try:
+        with open(log, "wb") as sink:
+            done = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                env=values,
+                pass_fds=(lane_lock,),
+                timeout=HARBOR_SECONDS,
+                check=False,
+            )
+    except subprocess.TimeoutExpired:
+        return TIMED_OUT
+    finally:
+        os.close(lane_lock)
     return done.returncode
+
+
+def finished_trials(folder: Path) -> list[Path]:
+    return sorted(place.parent for place in folder.glob("*/result.json"))
 
 
 def run_job(job: str, config: dict, plugin: Path, places: Places) -> Path:
@@ -173,8 +186,7 @@ def run_job(job: str, config: dict, plugin: Path, places: Places) -> Path:
     with nd_net.slot(places.tmp / "net-slots") as (agent_subnet, verifier_subnet):
         values |= {"MIXSWARM_SUBNET": agent_subnet, "MIXSWARM_SUBNET_V": verifier_subnet}
         code = harbor(command, path.with_suffix(".log"), values)
-    folder = places.jobs / job
-    trials = sorted(place.parent for place in folder.glob("*/result.json"))
+    trials = finished_trials(places.jobs / job)
     need(len(trials) == 1, f"{job}: {len(trials)} trials, Harbor exit {code}")
     return trials[0]
 
@@ -185,13 +197,20 @@ def chat_of(seat: dict) -> dict:
     return chat | {"commands": len(seat["steps"])}
 
 
+def evaluation_of(trial: Path) -> dict | None:
+    path = trial / EVALUATION
+    if not path.exists():
+        return None
+    return {"error": json.loads(path.read_text()).get("error")}
+
+
 def look(trial: Path) -> dict:
     result = json.loads((trial / "result.json").read_text())
     problem = (result.get("exception_info") or {}).get("exception_message")
     reward_file, record_file = trial / "verifier" / "reward.json", trial / RECORD
     reward = json.loads(reward_file.read_text()) if reward_file.exists() else None
     row = {"trial": str(trial), "exception": problem, "reward": reward}
-    row |= {"chats": [], "failed_seats": None}
+    row |= {"chats": [], "failed_seats": None, "evaluation": evaluation_of(trial)}
     if not record_file.exists():
         return row
     record = json.loads(record_file.read_text())
@@ -226,7 +245,7 @@ def parser_of() -> argparse.ArgumentParser:
     parser.add_argument("--relay", type=int, default=1)
     parser.add_argument("--budget", choices=("told", "hidden"), default="told")
     parser.add_argument("--steps-max", type=int, default=60)
-    parser.add_argument("--reply-seconds", type=int, default=90)
+    parser.add_argument("--reply-seconds", type=int, default=300)
     parser.add_argument("--extra-blocks", choices=("told", "silent"), default="told")
     parser.add_argument("--blocks", type=int, default=5)
     parser.add_argument("--nudge", type=int, default=0)
@@ -249,7 +268,7 @@ def main(argv: list[str]) -> int:
             folder.mkdir(exist_ok=True)
         shape = shape_of(options)
         job = job_name(shape, options, datetime.now(UTC))
-        print(f"job {job} starts", flush=True)
+        print(f"{JOB}{job}{STARTS}", flush=True)
         config = job_config(job, options, places)
         row = look(run_job(job, config, places.plugin(options.plugin), places))
     except (

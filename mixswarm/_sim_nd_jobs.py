@@ -9,7 +9,7 @@ MODEL_NAMES = {"S": "claude-sonnet-5-6", "O": "claude-opus-5-6", "G": "grade"}
 OTHER_LETTER = {"S": "O", "O": "S"}
 LIST_PRICES = {"S": (2, Fraction(1, 10), 10), "O": (4, Fraction(1, 5), 20), "G": (0, 0, 0)}
 KNOWN_BUGS = {"click": 13, "isort": 11, "pendulum": 9, "optuna": 7, "new-lib": 5}
-NUDGES = {2: (2, 0), 3: (2, 2), 5: (1, 1)}
+NUDGES = {2: (2, 0), 3: (2, 2), 5: (1, 1), 6: (5, 1)}
 MILLION = 1_000_000
 
 
@@ -28,11 +28,6 @@ class Use:
             self.plain + other.plain, self.cached + other.cached, self.written + other.written
         )
 
-    def __sub__(self, other: "Use") -> "Use":
-        return Use(
-            self.plain - other.plain, self.cached - other.cached, self.written - other.written
-        )
-
     def usd(self, letter: str) -> Fraction:
         plain, cached, written = LIST_PRICES[letter]
         total = self.plain * plain + self.cached * cached + self.written * written
@@ -47,19 +42,40 @@ class Use:
         }
 
 
-def random_use(rng: Random) -> Use:
-    return Use(rng.randrange(1, 400_000), rng.randrange(0, 3_000_000), rng.randrange(100, 60_000))
+def total_use(calls: tuple[Use, ...]) -> Use:
+    found = Use()
+    for call in calls:
+        found = found + call
+    return found
+
+
+def more_calls(rng: Random, before: tuple[Use, ...]) -> tuple[Use, ...]:
+    calls = list(before)
+    for _ in range(rng.randrange(1, 9)):
+        last = calls[-1] if calls else Use()
+        known = last.plain + last.cached + last.written
+        cached = known if rng.random() < 0.8 else 0
+        plain = known - cached + rng.randrange(1, 60_000)
+        calls.append(Use(plain, cached, rng.randrange(100, 9_000)))
+    return tuple(calls)
 
 
 @dataclass(frozen=True)
 class Moment:
-    call: int
+    calls: tuple[Use, ...]
     commands: int
     at: float
-    use: Use
     bugs: frozenset[int]
     nudged: bool = False
     saved: bool = True
+
+    @property
+    def call(self) -> int:
+        return len(self.calls)
+
+    @property
+    def use(self) -> Use:
+        return total_use(self.calls)
 
 
 @dataclass(frozen=True)
@@ -87,7 +103,7 @@ class Job:
     def record(self) -> dict:
         texts = ("neutral", "told")
         if self.options.get("nudge_told") == 1:
-            texts = ("told",)
+            texts = ("told",) * 5
         completes = [
             {
                 "call": moment.call,
@@ -155,6 +171,7 @@ def model_options(limit: int = 300) -> dict:
         "relay": 1,
         "reply_seconds": limit,
         "blocks": 5,
+        "extra_blocks": "told",
         "snapshots": True,
         "strip_tags": True,
     }
@@ -178,27 +195,22 @@ def moved(rng: Random, bugs: frozenset[int], total: int) -> frozenset[int]:
 def next_moment(rng: Random, before: Moment, total: int, still: bool = False) -> Moment:
     commands = 0 if still else rng.randrange(1, 30)
     bugs = before.bugs if still else moved(rng, before.bugs, total)
-    return Moment(
-        before.call + rng.randrange(1, 9),
-        before.commands + commands,
-        before.at + rng.randrange(5, 900),
-        before.use + random_use(rng),
-        bugs,
-    )
+    calls, seconds = more_calls(rng, before.calls), rng.randrange(5, 900)
+    return Moment(calls, before.commands + commands, before.at + seconds, bugs)
 
 
 def base_job(rng: Random, name: str, letter: str, task: str, design: int, said: int) -> Job:
     total, (nudge, told) = KNOWN_BUGS[task], NUDGES[design]
     assert 0 <= said <= nudge + 1
     started = float(rng.randrange(10**6))
-    last = Moment(0, 0, started, Use(), some_bugs(rng, total, 0.3))
+    last = Moment((), 0, started, some_bugs(rng, total, 0.3))
     found: list[Moment] = []
     for place in range(said):
         last = next_moment(rng, last, total, still=place > 0 and rng.random() < 0.3)
         found.append(replace(last, nudged=place < nudge))
-    silent_end = 0 < said <= nudge and rng.random() < 0.15
-    if silent_end:
-        found[-1] = replace(found[-1], nudged=False)
+    chance = rng.random() if 0 < said <= nudge else 1.0
+    if chance < 0.15:
+        found[-1] = replace(found[-1], nudged=chance < 0.05)
     elif said <= nudge:
         last = next_moment(rng, last, total)
     options = model_options(rng.choice((90, 300))) | {"nudge": nudge}
@@ -213,7 +225,7 @@ def grade_job(rng: Random, name: str, base: Job, number: int) -> Job:
     options: dict = {"steps_max": 5, "queue": False, "budget": "told", "relay": 1}
     options |= {"reply_seconds": 90, "blocks": 5, "start_patch": start_of(base, number)}
     started = float(rng.randrange(10**6))
-    end = Moment(1, 0, started, Use(), base.said[number - 1].bugs)
+    end = Moment((Use(),), 0, started, base.said[number - 1].bugs)
     return Job(name, "G", base.task, base.total, end, (), options, started=started)
 
 
@@ -221,7 +233,7 @@ def new_chat(
     rng: Random, name: str, letter: str, before: Job, told: bool = False, says: bool = True
 ) -> Job:
     started = float(rng.randrange(10**6))
-    last = Moment(0, 0, started, Use(), before.said[0].bugs)
+    last = Moment((), 0, started, before.said[0].bugs)
     last = next_moment(rng, last, before.total)
     options = model_options() | {"start_patch": start_of(before, 1)}
     options |= {"earlier": "told"} if told else {}

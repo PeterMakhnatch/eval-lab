@@ -3,8 +3,8 @@ import sys
 from pathlib import Path
 
 from mixswarm import nd_lane
-from mixswarm.nd_lane import Lane, Unit
-from mixswarm.nd_units import Plan, words_of
+from mixswarm.nd_lane import Lane, LaneError, Unit
+from mixswarm.nd_units import plan_of_base, words_of
 
 STEPS = ("fresh2", "fresh3")
 FIRST_PLUGIN = "v8"
@@ -19,13 +19,14 @@ def patch_of_job(jobs: Path, job: str) -> str | None:
 def run_unit(lane: Lane, unit: Unit) -> bool:
     places, name = lane.places, nd_lane.name_of(unit)
     first = nd_lane.read_state(places.units / f"{name}.json")
-    counted = isinstance(first.get("fresh"), str) and not first.get("note")
-    assert counted, f"{name} has no counted fresh step"
+    if not isinstance(first.get("fresh"), str) or first.get("note"):
+        raise LaneError(f"{name} has no counted fresh step")
     plugin = str(first.get("plugin", FIRST_PLUGIN)).split()[0]
     place, mark = places.home / "nd-depth" / f"{name}.json", places.plugin_mark(plugin)
     state = nd_lane.read_state(place) or {"plugin": mark}
-    assert state["plugin"] == mark, f"{place.name} ran with another plugin"
-    before, plan = first["fresh"], Plan(plugin, reply_seconds=300)
+    if state["plugin"] != mark:
+        raise LaneError(f"{place.name} ran with another plugin")
+    before, plan = first["fresh"], plan_of_base(lane, first, plugin, 2)
     for step in STEPS:
         if state.get("note"):
             break
@@ -49,9 +50,8 @@ def main(argv: list[str]) -> int:
     nd_lane.add_options(parser)
     options = parser.parse_args(argv)
     units, lane = nd_lane.read_units(options.units_file), nd_lane.lane_of(options)
-    (lane.places.home / "nd-depth").mkdir(exist_ok=True)
-    lane.log(f"depth starts: {len(units)} units, quota {lane.quota:.2f}, steps {', '.join(STEPS)}")
-    return lane.run_units("depth", units, lambda unit: run_unit(lane, unit))
+    lane.start_line(f"depth starts: {len(units)} units, steps {', '.join(STEPS)}")
+    return lane.run_units("depth", "nd-depth", units, lambda unit: run_unit(lane, unit))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 from typing import IO
 
@@ -25,7 +26,11 @@ def replace(draft: Path, path: Path) -> None:
     os.replace(draft, path)
 
 
+def draft_of(path: Path) -> Path:
+    return path.with_name(f"{path.name}.{os.getpid()}-{secrets.token_hex(8)}.new")
+
+
 def save_whole(path: Path, text: str) -> None:
-    draft = path.with_name(f"{path.name}.new")
+    draft = draft_of(path)
     write_text(draft, text)
     replace(draft, path)

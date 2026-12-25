@@ -616,7 +616,7 @@
    "found_with": "a lane does not read an ended run again"
   },
   {
-   "seed": 7,
+   "seed": 3,
    "invariant": "a_step_has_a_bounded_number_of_tries",
    "found_with": "the exit code of a run is not saved"
   },
@@ -631,47 +631,47 @@
    "found_with": "a run with a problem is counted"
   },
   {
-   "seed": 2,
+   "seed": 3,
    "invariant": "no_try_after_the_stop",
    "found_with": "the stop file is not looked at"
   },
   {
-   "seed": 4,
+   "seed": 1,
    "invariant": "no_try_after_the_stop",
    "found_with": "the quota limit is not looked at"
   },
   {
-   "seed": 4,
+   "seed": 2,
    "invariant": "no_try_after_the_stop",
    "found_with": "the quota of a run is not read"
   },
   {
-   "seed": 2,
+   "seed": 5,
    "invariant": "each_arm_starts_from_the_saved_patch",
    "found_with": "swap starts from the second patch"
   },
   {
-   "seed": 1,
+   "seed": 5,
    "invariant": "each_step_has_its_treatment",
    "found_with": "freshtold is not told"
   },
   {
-   "seed": 1,
+   "seed": 5,
    "invariant": "each_step_has_its_treatment",
    "found_with": "swap keeps the model"
   },
   {
-   "seed": 1,
+   "seed": 5,
    "invariant": "each_step_has_its_treatment",
    "found_with": "a repeat of fresh is told"
   },
   {
-   "seed": 1,
+   "seed": 5,
    "invariant": "each_arm_starts_from_the_saved_patch",
    "found_with": "each chat of a chain starts from 1 patch"
   },
   {
-   "seed": 12,
+   "seed": 15,
    "invariant": "a_unit_without_a_first_complete_has_no_arm",
    "found_with": "a unit without a complete gets its arms"
   },
@@ -684,6 +684,76 @@
    "seed": 1,
    "invariant": "no_second_runner_beside_a_live_one",
    "found_with": "a live runner is not seen"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_counted_step_is_never_bought_again",
+   "found_with": "a saved trial of a dead runner is not looked for"
+  },
+  {
+   "seed": 8,
+   "invariant": "a_unit_has_1_lane_at_a_time",
+   "found_with": "2 lanes work on 1 unit"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_draft_has_a_new_name",
+   "found_with": "2 lanes write 1 draft"
+  },
+  {
+   "seed": 7,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run without a record counts"
+  },
+  {
+   "seed": 7,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run of another model counts"
+  },
+  {
+   "seed": 12,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run with a test option counts"
+  },
+  {
+   "seed": 13,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run without an evaluation counts"
+  },
+  {
+   "seed": 5,
+   "invariant": "each_step_has_its_treatment",
+   "found_with": "a repeat has the reply limit of a constant"
+  },
+  {
+   "seed": 5,
+   "invariant": "each_step_has_its_treatment",
+   "found_with": "a depth run has the reply limit of a constant"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_stop_is_never_inside_a_state_write",
+   "found_with": "the saved quota wins over the operator"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_start_line_has_both_quota_values",
+   "found_with": "the start line does not show the saved quota"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_runner_has_its_time_limit",
+   "found_with": "the runner has no usable time limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_run_number_of_another_design_is_refused",
+   "found_with": "a run number of another design is taken"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_table_reads_each_final_state",
+   "found_with": "a later patch is not kept"
   },
   {
    "seed": 1,
@@ -717,6 +787,26 @@
   },
   {
    "seed": 1,
+   "invariant": "harbor_gets_the_models",
+   "found_with": "S and O have the models exchanged"
+  },
+  {
+   "seed": 1,
+   "invariant": "harbor_has_its_time_limit",
+   "found_with": "harbor has no usable time limit"
+  },
+  {
+   "seed": 1,
+   "invariant": "harbor_holds_the_lock_of_the_lane",
+   "found_with": "harbor does not hold the lock of the lane"
+  },
+  {
+   "seed": 4,
+   "invariant": "a_run_without_1_trial_has_failed",
+   "found_with": "a trial saved before the time limit is lost"
+  },
+  {
+   "seed": 1,
    "invariant": "usd_uses_the_list_prices",
    "found_with": "Sonnet has another price"
   },
@@ -731,27 +821,27 @@
    "found_with": "keep costs the whole chat"
   },
   {
-   "seed": 1,
+   "seed": 2,
    "invariant": "gained_and_lost_are_from_the_first_complete",
    "found_with": "gained is from the second complete"
   },
   {
-   "seed": 5,
+   "seed": 1,
    "invariant": "an_arm_total_has_the_complete_units_only",
    "found_with": "a lost unit is in the totals"
   },
   {
-   "seed": 3,
+   "seed": 12,
    "invariant": "an_arm_total_has_the_complete_units_only",
    "found_with": "a running unit is in the totals"
   },
   {
-   "seed": 5,
+   "seed": 1,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a false told text is not seen"
   },
   {
-   "seed": 6,
+   "seed": 9,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a step lost in the log is not seen"
   },
@@ -786,7 +876,7 @@
    "found_with": "the primary pair is the wrong way round"
   },
   {
-   "seed": 1,
+   "seed": 102,
    "invariant": "the_wins_needed_are_exact",
    "found_with": "1 win too few is enough"
   },
@@ -801,7 +891,7 @@
    "found_with": "the cold price has all input"
   },
   {
-   "seed": 1,
+   "seed": 2,
    "invariant": "each_chain_step_is_compared_with_the_one_before",
    "found_with": "a chain step is compared with nothing"
   },
@@ -824,6 +914,91 @@
    "seed": 5,
    "invariant": "an_unsound_unit_is_a_hard_stop",
    "found_with": "the plugin is not looked at"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_cold_price_is_true",
+   "found_with": "the cold price leaves the output out"
+  },
+  {
+   "seed": 3,
+   "invariant": "the_cold_price_is_true",
+   "found_with": "a message without a call has a cold price"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_join_uses_the_right_other_units",
+   "found_with": "a lost unit is no join partner"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_join_total_is_true",
+   "found_with": "a join counts gained bugs only"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_false_told_text_has_a_row",
+   "found_with": "a false told text of a lost unit is left out"
+  },
+  {
+   "seed": 7,
+   "invariant": "each_false_told_text_has_a_row",
+   "found_with": "a later lost step hides a false told text"
+  },
+  {
+   "seed": 6,
+   "invariant": "each_false_told_text_has_a_row",
+   "found_with": "a neutral nudge counts as told"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_message_is_compared_with_the_state_before_it",
+   "found_with": "a message is compared with the first complete"
+  },
+  {
+   "seed": 34,
+   "invariant": "a_false_told_text_is_seen",
+   "found_with": "a message after a false told text is in the sums"
+  },
+  {
+   "seed": 2,
+   "invariant": "an_arm_of_a_running_unit_is_pending",
+   "found_with": "a pending arm is not shown"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_small_p_is_never_0",
+   "found_with": "a small p is rounded to 0"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_absent_input_is_a_hard_stop",
+   "found_with": "an absent input is an empty table"
+  },
+  {
+   "seed": 4,
+   "invariant": "an_absent_input_is_a_hard_stop",
+   "found_with": "1 pulled job is not enough"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_absent_input_can_be_allowed",
+   "found_with": "an absent input can not be allowed"
+  },
+  {
+   "seed": 47,
+   "invariant": "the_recount_sees_an_absent_part",
+   "found_with": "the recount does not see an absent unit"
+  },
+  {
+   "seed": 3,
+   "invariant": "the_recount_sees_an_absent_part",
+   "found_with": "the recount does not see an absent first complete"
+  },
+  {
+   "seed": 5,
+   "invariant": "the_recount_sees_an_absent_part",
+   "found_with": "the recount does not see an absent branch"
   },
   {
    "seed": 1,

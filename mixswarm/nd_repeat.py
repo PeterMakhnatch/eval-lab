@@ -3,8 +3,8 @@ import sys
 from pathlib import Path
 
 from mixswarm import nd_lane
-from mixswarm.nd_lane import Lane, Unit
-from mixswarm.nd_units import Plan, words_of
+from mixswarm.nd_lane import Lane, LaneError, Unit
+from mixswarm.nd_units import plan_of_base, words_of
 
 STEPS = {"fresh_b": "fresh", "freshtold_b": "freshtold"}
 NEEDED = ("grade", "fresh", "freshtold", "patch", "plugin")
@@ -23,11 +23,12 @@ def run_unit(lane: Lane, unit: Unit) -> bool:
         lane.log(f"[{name}] repeat skips the unit: no design 3 unit with both new chats yet")
         return False
     plugin = first["plugin"].split()[0]
-    good = first["plugin"] == places.plugin_mark(plugin)
-    assert good, f"{name} ran with another commit of {plugin}"
-    place, plan = places.home / "nd-repeat" / f"{name}.json", Plan(plugin, 3, reply_seconds=300)
+    if first["plugin"] != places.plugin_mark(plugin):
+        raise LaneError(f"{name} ran with another commit of {plugin}")
+    place, plan = places.home / "nd-repeat" / f"{name}.json", plan_of_base(lane, first, plugin, 3)
     state = nd_lane.read_state(place) or {"plugin": first["plugin"]}
-    assert state["plugin"] == first["plugin"], f"{place.name} ran with another plugin"
+    if state["plugin"] != first["plugin"]:
+        raise LaneError(f"{place.name} ran with another plugin")
     for step, arm in STEPS.items():
         if state.get(step):
             continue
@@ -44,9 +45,8 @@ def main(argv: list[str]) -> int:
     nd_lane.add_options(parser)
     options = parser.parse_args(argv)
     units, lane = nd_lane.read_units(options.units_file), nd_lane.lane_of(options)
-    (lane.places.home / "nd-repeat").mkdir(exist_ok=True)
-    lane.log(f"repeat starts: {len(units)} units, quota {lane.quota:.2f}, steps {', '.join(STEPS)}")
-    return lane.run_units("repeat", units, lambda unit: run_unit(lane, unit))
+    lane.start_line(f"repeat starts: {len(units)} units, steps {', '.join(STEPS)}")
+    return lane.run_units("repeat", "nd-repeat", units, lambda unit: run_unit(lane, unit))
 
 
 if __name__ == "__main__":

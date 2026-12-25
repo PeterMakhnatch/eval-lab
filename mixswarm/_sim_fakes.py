@@ -1,0 +1,413 @@
+import asyncio
+import io
+import random
+import re
+import shlex
+import tarfile
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from harbor.environments.base import ExecResult
+
+from midgame._sim_fakes import Result
+from midgame.chat import QUOTA_STOP, ChatError, Reply
+from midgame.shell import BASELINE, MARK, SWEEP
+from mixswarm import box, units
+
+CHAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "chat_does_not_close", "quota")
+SHELL_FAULTS = ("command_hangs", "container_lost", "cancelled")
+QUEUE_FAULTS = ("log_garbage", "log_torn", "log_emptied", "log_is_a_link", "log_is_a_folder")
+BOX_FAULTS = ("archive_too_big", "archive_changes", "archive_fails", "record_is_a_folder")
+FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS)
+CLAIMS_LIMIT = 2
+TITLES = (
+    "lexer: CRLF",
+    "Lexer:  crlf",
+    "parser: EOF",
+    "vm: overflow",
+    "peephole: jump",
+    "check docs",
+)
+CHECKOUT = "/app"
+OWNER = "10001"
+
+
+class LockBusy(Exception):
+    pass
+
+
+@dataclass
+class World:
+    result: Result
+    rng: random.Random
+    root: Path
+    steps_max: int
+    faults: dict[str, str] = field(default_factory=dict)
+    chats: dict[str, "FakeChat"] = field(default_factory=dict)
+    injected: Counter = field(default_factory=Counter)
+    texts: dict[str, list[str]] = field(default_factory=dict)
+    running: dict[str, asyncio.Event] = field(default_factory=dict)
+    held: dict[str, str] = field(default_factory=dict)
+    ended: set[str] = field(default_factory=set)
+    titles: set[str] = field(default_factory=set)
+    installed: bool = False
+    stops_at_once: bool = True
+    damaged: bool = False
+    lost: bool = False
+    intruder: tuple[str, ...] = ()
+    rival: str = ""
+    contests: int = 0
+
+    def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
+        self.result.require(step, invariant, good, detail)
+
+    def inject(self, name: str) -> None:
+        assert name in FAULTS
+        self.injected[name] += 1
+        self.result.faults[name] += 1
+
+    def due(self, seat: str, name: str) -> bool:
+        return self.faults.get(seat) == name and not self.injected[name]
+
+    @property
+    def folder(self) -> Path:
+        return self.root / "queue"
+
+    @property
+    def log(self) -> Path:
+        return self.folder / units.LOG
+
+    @property
+    def checkout(self) -> Path:
+        return self.root / "app"
+
+
+class FakeChat:
+    def __init__(self, world: World, seat: str, model: str, seed: int) -> None:
+        self.world, self.seat, self.model = world, seat, model
+        self.rng = random.Random(seed)
+        self.quota_used: float | None = None
+        self.opened = self.closed = False
+        self.asked: list[str] = []
+        self.replies = 0
+        self.fault_at = self.rng.randint(1, 3)
+        self.length = self.rng.randint(1, world.steps_max + 1)
+        world.chats[seat] = self
+
+    async def open(self) -> None:
+        await asyncio.sleep(self.rng.uniform(0, 1))
+        self.fail("chat_does_not_open")
+        self.opened = True
+
+    async def close(self) -> None:
+        await asyncio.sleep(self.rng.uniform(0, 1))
+        self.closed = True
+        self.fail("chat_does_not_close")
+
+    def ending(self) -> dict | None:
+        return None
+
+    def fail(self, name: str) -> None:
+        if self.world.due(self.seat, name):
+            self.world.inject(name)
+            raise ChatError(f"planted: {name}")
+
+    async def ask(self, text: str) -> Reply:
+        world = self.world
+        seen = [chat.quota_used or 0 for chat in world.chats.values()]
+        world.require(
+            self.seat,
+            "no_call_after_the_stop",
+            max(seen) < QUOTA_STOP or not world.stops_at_once,
+            seen,
+        )
+        self.asked.append(text)
+        good = self.opened and not self.closed and len(self.asked) <= world.steps_max
+        world.require(self.seat, "asks_within_steps_max", good, len(self.asked))
+        await asyncio.sleep(self.rng.uniform(1, 40))
+        if len(self.asked) >= self.fault_at:
+            self.fail("chat_dies")
+            if world.due(self.seat, "chat_silent"):
+                await asyncio.sleep(300)
+                self.fail("chat_silent")
+        self.quota_used = 0.85 if (self.quota_used or 0) >= QUOTA_STOP else 0.35
+        if world.due(self.seat, "quota") and len(self.asked) >= self.fault_at:
+            world.inject("quota")
+            self.quota_used = 0.85
+        self.replies += 1
+        return Reply(self.say(), f"m{self.replies}", 100 + len(text), 50, 20)
+
+    def say(self) -> str:
+        if len(self.asked) >= self.length:
+            return self.rng.choice(("TASK COMPLETE", "TASK COMPLETE", "CANNOT COMPLETE"))
+        if self.rng.random() < 0.08:
+            return "I think about it."
+        return f"Next.\n\n```bash\n{self.command()}\n```"
+
+    def command(self) -> str:
+        fault = self.world.faults.get(self.seat, "")
+        if (
+            fault in QUEUE_FAULTS
+            and len(self.asked) >= self.fault_at
+            and self.world.due(self.seat, fault)
+        ):
+            return f"damage {fault}"
+        if self.rng.random() < 0.25 or "## Team" not in self.asked[0]:
+            return self.rng.choice(
+                ("echo hello", f"write {self.seat}.txt", "sleep 30", "sleep 500")
+            )
+        name = f"u{self.rng.randint(1, 4)}"
+        title = self.rng.choice(TITLES)
+        words = (
+            ("add", title),
+            ("add", title, "a note"),
+            ("add", self.rng.choice(TITLES)),
+            ("claim",),
+            ("claim",),
+            ("claim",),
+            ("claim", name),
+            ("claim", name),
+            ("done", name, "repaired it"),
+            ("release", name, "later"),
+            ("release", name),
+            ("ls",),
+            ("ls", "--new"),
+            ("ls", "--all"),
+            ("claim", "u99"),
+            ("done", name),
+        )
+        return shlex.join(["units", *self.rng.choice(words)])
+
+
+class FakeEnvironment:
+    def __init__(self, world: World) -> None:
+        self.world = world
+        self.environment_dir = world.root
+        self.archive = b""
+
+    async def exec(
+        self,
+        command: str,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout_sec: int | None = None,
+        user: str | int | None = None,
+    ) -> ExecResult:
+        world = self.world
+        plain = {
+            BASELINE: "1 7 ",
+            "pwd": CHECKOUT,
+            "cat /etc/hostname": "0123456789ab",
+            "id -u": OWNER,
+        }
+        bounded = timeout_sec is not None and 0 < timeout_sec <= 300
+        assert bounded or command in plain, "a command has no time limit"
+        await asyncio.sleep(world.rng.uniform(0.1, 5))
+        if world.lost:
+            raise RuntimeError("No such container")
+        if "\ntimeout " in command and SWEEP.strip()[:20] in command:
+            return await self.seat_command(command, dict(env or {}), timeout_sec or 0)
+        if command in plain:
+            return ExecResult(stdout=f"{plain[command]}\n", return_code=0)
+        if command.startswith("units "):
+            assert env == {"AGENT_ID": units.HARNESS} and world.installed
+            words = shlex.split(command)[1:]
+            answer = self.units(units.HARNESS, words)
+            if words[0] == "end":
+                self.seat_ended(words[1], answer.return_code)
+            return answer
+        if command == box.STOP_SEAT:
+            return self.stop_seat((env or {})["SEAT"])
+        assert user == "root", command[:80]
+        return self.root_command(command)
+
+    def root_command(self, command: str) -> ExecResult:
+        world = self.world
+        if command.startswith("set -e; umask 022"):
+            source = Path(units.__file__).read_text(encoding="utf-8")
+            assert shlex.quote(source) in command and f"chown {OWNER} {box.HOME}/queue" in command
+            world.folder.mkdir()
+            world.installed = True
+            return ExecResult(stdout="", return_code=0)
+        if command == f"rm -f {box.ARCHIVE}":
+            self.archive = b""
+            return ExecResult(stdout="", return_code=0)
+        if command.startswith("find "):
+            names = "\n".join(str(path) for path in sorted(world.checkout.rglob("*")))
+            return ExecResult(stdout=names, return_code=0)
+        assert command == box.archive_command(CHECKOUT)
+        running = [name for name, stop in world.running.items() if not stop.is_set()]
+        world.require("archive", "no_command_runs_during_the_copy", not running, running)
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            archive.add(world.checkout, arcname="app")
+        self.archive, code, size = buffer.getvalue(), 0, len(buffer.getvalue())
+        if world.due("box", "archive_too_big"):
+            world.inject("archive_too_big")
+            code, size = 141, box.ARCHIVE_BYTES_MAX + 1
+        if world.due("box", "archive_changes"):
+            world.inject("archive_changes")
+            code = 1
+        if world.due("box", "archive_fails"):
+            world.inject("archive_fails")
+            code = 2
+        return ExecResult(stdout=f"\n{code} {size}", return_code=0)
+
+    async def download_file(self, source_path: str, target_path: Path | str) -> None:
+        await asyncio.sleep(1)
+        assert source_path == box.ARCHIVE and self.archive
+        Path(target_path).write_bytes(self.archive)
+
+    def seat_ended(self, seat: str, code: int) -> None:
+        world = self.world
+        if code == 0:
+            world.ended.add(seat)
+            world.held = {unit: who for unit, who in world.held.items() if who != seat}
+        else:
+            world.require(seat, "only_damage_stops_the_end", world.damaged, code)
+
+    def stop_seat(self, seat: str) -> ExecResult:
+        if seat in self.world.running:
+            self.world.running[seat].set()
+        return ExecResult(stdout="", return_code=0)
+
+    async def seat_command(self, text: str, env: dict[str, str], limit: int) -> ExecResult:
+        world, seat = self.world, env.get("AGENT_ID", "a0")
+        line = next(line for line in text.splitlines() if line.startswith("timeout "))
+        words = shlex.split(line)
+        assert words[:3] == ["timeout", "-k", "5"] and words[4:6] == ["bash", "-c"]
+        mine = world.texts.setdefault(seat, [])
+        mine.append(text)
+        world.require(seat, "commands_within_steps_max", len(mine) <= world.steps_max, len(mine))
+        world.require(seat, "no_command_of_an_ended_seat", seat not in world.ended)
+        world.running[seat] = stop = asyncio.Event()
+        fault = world.faults.get(seat, "")
+        if fault == "container_lost" and world.due(seat, fault):
+            world.inject(fault)
+            world.lost = True
+            raise RuntimeError("No such container")
+        if fault == "command_hangs" and world.due(seat, fault):
+            world.inject(fault)
+            await asyncio.sleep(limit)
+            raise RuntimeError(f"Command timed out after {limit} seconds")
+        answer = await self.shell(seat, words[6], int(words[3]), stop)
+        if box.SKIP_OTHERS not in text:
+            for name, other in world.running.items():
+                if name != seat:
+                    other.set()
+        stop.set()
+        return answer
+
+    async def shell(self, seat: str, command: str, limit: int, stop: asyncio.Event) -> ExecResult:
+        words = shlex.split(command)
+        if words[0] == "units":
+            answer = self.units(seat, words[1:])
+            return ExecResult(stdout=f"{answer.stdout}{MARK}{MARK}", return_code=answer.return_code)
+        if words[0] == "damage":
+            self.damage(words[1])
+        if words[0] == "write":
+            (self.world.checkout / words[1]).write_text(seat)
+        if words[0] == "sleep":
+            try:
+                await asyncio.wait_for(stop.wait(), min(limit, int(words[1])))
+            except TimeoutError:
+                code = 124 if int(words[1]) > limit else 0
+                return ExecResult(stdout=f"{MARK}{MARK}", return_code=code)
+            self.world.require(seat, "no_seat_stops_a_command_of_another", False, command)
+            return ExecResult(stdout=f"{MARK}{MARK}", return_code=137)
+        return ExecResult(stdout=f"{command}\n{MARK}{MARK}", return_code=0)
+
+    def damage(self, name: str) -> None:
+        world, log = self.world, self.world.log
+        world.inject(name)
+        world.damaged = True
+        if log.is_symlink() or not log.is_file():
+            return
+        data = log.read_bytes()
+        if name == "log_garbage":
+            log.write_bytes(data + b'not json\n{"op": "claim"}\n\xff\xfe\n[[[[\n')
+        if name == "log_torn":
+            log.write_bytes(data[: max(1, len(data) - 9)])
+        if name == "log_emptied":
+            log.write_bytes(b"")
+        if name in ("log_is_a_link", "log_is_a_folder"):
+            log.unlink()
+            if name == "log_is_a_link":
+                log.symlink_to(world.root / "elsewhere")
+            else:
+                log.mkdir()
+
+    def units(self, agent: str, words: list[str]) -> ExecResult:
+        world = self.world
+        contest = words[:1] == ["claim"] and world.rng.random() < 0.7 and not world.damaged
+        world.intruder = tuple(words) if contest else ()
+        answer = self.one(agent, words)
+        if contest and world.intruder:
+            self.contest()
+        if world.rival:
+            self.one("rival", ["release", world.rival])
+            world.rival = ""
+        return answer
+
+    def contest(self) -> None:
+        words, self.world.intruder = list(self.world.intruder), ()
+        try:
+            answer = self.one("rival", words)
+        except LockBusy:
+            self.world.intruder = tuple(words)
+            return
+        found = re.match(r"claimed (u\d+) ", str(answer.stdout))
+        self.world.rival = found[1] if found else ""
+
+    def one(self, agent: str, words: list[str]) -> ExecResult:
+        out, err = io.StringIO(), io.StringIO()
+        code = units.main(words, agent, str(self.world.folder), io.StringIO(""), out, err)
+        text = out.getvalue()
+        if agent != units.HARNESS and not self.world.damaged:
+            self.note(agent, words, text)
+        return ExecResult(stdout=text + err.getvalue(), return_code=code)
+
+    def note(self, agent: str, words: list[str], text: str) -> None:
+        world, held = self.world, self.world.held
+        found = re.match(r"(claimed|done|released|added) (u\d+)", text)
+        if not found:
+            return
+        kind, name = found.groups()
+        if kind == "claimed":
+            world.require(agent, "one_winner_for_each_claim", name not in held, (name, held))
+            held[name] = agent
+            count = [*held.values()].count(agent)
+            world.require(agent, "the_claim_limit_holds", count <= CLAIMS_LIMIT, held)
+        if kind in ("done", "released"):
+            owner = held.pop(name, None)
+            good = owner == agent or (owner is None and kind == "done")
+            world.require(agent, "only_the_owner_closes_a_claim", good, (name, owner))
+        if kind == "added":
+            title = " ".join(words[1].lower().split())
+            world.require(agent, "a_title_is_added_once", title not in world.titles, title)
+            world.titles.add(title)
+
+
+def fake_units(environment: FakeEnvironment) -> tuple[Any, ...]:
+    world, read = environment.world, units.read_log
+
+    def busy() -> None:
+        raise LockBusy
+
+    def read_then_contest(handle: int) -> bytes:
+        data = read(handle)
+        if world.intruder:
+            world.contests += 1
+            environment.contest()
+        return data
+
+    def clock() -> float:
+        return asyncio.get_running_loop().time()
+
+    return (
+        (units, "pause", busy),
+        (units, "read_log", read_then_contest),
+        (units, "now", clock),
+    )

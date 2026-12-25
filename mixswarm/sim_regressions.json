@@ -1,0 +1,34 @@
+{
+ "seeds": [
+  {
+   "seed": 1164115433906158532,
+   "invariant": "the_record_is_complete",
+   "found_with": "hunt"
+  },
+  {
+   "seed": 1,
+   "invariant": "one_winner_for_each_claim",
+   "found_with": "the queue takes no lock"
+  },
+  {
+   "seed": 17,
+   "invariant": "the_claim_limit_holds",
+   "found_with": "the claim limit is 3"
+  },
+  {
+   "seed": 3,
+   "invariant": "ended_seats_hold_no_claim",
+   "found_with": "claims do not go back"
+  },
+  {
+   "seed": 13,
+   "invariant": "no_call_after_the_stop",
+   "found_with": "a seat looks only at its own quota"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_seat_stops_a_command_of_another",
+   "found_with": "a seat stops the processes of all seats"
+  }
+ ]
+}

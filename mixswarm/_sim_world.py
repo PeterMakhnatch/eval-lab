@@ -1,0 +1,273 @@
+import asyncio
+import contextlib
+import hashlib
+import json
+import random
+import tarfile
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from harbor.models.agent.context import AgentContext
+
+from midgame import harbor_agent as midgame_agent
+from midgame._sim_fakes import Result, VirtualLoop, patched
+from midgame.chat import ChatError
+from midgame.harbor_agent import MidgameAgent
+from midgame.play import first_message
+from mixswarm import harbor_agent, units
+from mixswarm._sim_fakes import (
+    BOX_FAULTS,
+    CHAT_FAULTS,
+    CHECKOUT,
+    CLAIMS_LIMIT,
+    QUEUE_FAULTS,
+    SHELL_FAULTS,
+    FakeChat,
+    FakeEnvironment,
+    World,
+    fake_units,
+)
+from mixswarm.harbor_agent import SwarmAgent
+
+MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")
+TASK = "Do the work."
+START = 1_800_000_000.0
+ENDINGS = ("done", "quit", "cap", "failed", "quota", "cancelled")
+SEAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "command_hangs")
+STEP_KEYS = {"at", "command", "seconds", "code", "output_chars"}
+
+
+def new_world(result: Result, root: Path, seats: int, steps_max: int, plan: dict) -> World:
+    world = World(result, random.Random(result.seed + 1), root, steps_max, plan)
+    world.checkout.mkdir(parents=True)
+    (world.checkout / "run.py").write_text("print(1)\n")
+    (root / "trial__abc" / "agent").mkdir(parents=True)
+    assert 1 <= seats <= harbor_agent.SEATS_MAX
+    return world
+
+
+def pick_faults(rng: random.Random, seats: int, queue: bool) -> dict[str, str]:
+    plan: dict[str, str] = {}
+    if rng.random() < 0.35:
+        return plan
+    kinds = [name for name in (*CHAT_FAULTS, *SHELL_FAULTS) if name != "cancelled"]
+    kinds += QUEUE_FAULTS if queue else ()
+    for _ in range(rng.randint(1, 2)):
+        plan[f"a{rng.randrange(seats)}"] = rng.choice(kinds)
+    if rng.random() < 0.3:
+        plan["box"] = rng.choice(BOX_FAULTS)
+    if rng.random() < 0.15:
+        plan["run"] = "cancelled"
+    return plan
+
+
+@contextlib.contextmanager
+def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
+    names = iter(range(len(seeds)))
+
+    def make(model: str, system: str, *, session: str, branch: Any) -> FakeChat:
+        assert system and session and branch is None
+        place = next(names)
+        return FakeChat(world, f"a{place}", model, seeds[place])
+
+    async def docker(*args: str) -> str:
+        return "0123456789ab" + "0" * 52
+
+    with patched(
+        (harbor_agent, "ClaudeChat", make),
+        (harbor_agent, "time", SimpleNamespace(time=lambda: START)),
+        (midgame_agent, "ClaudeChat", make),
+        (midgame_agent, "docker", docker),
+    ):
+        yield
+
+
+def drive(world: World, agent: Any, seeds: list[int], limit: float | None) -> Exception | None:
+    environment: Any = FakeEnvironment(world)
+    context = AgentContext()
+
+    async def trial() -> None:
+        await agent.setup(environment)
+        async with asyncio.timeout(limit):
+            await agent.run(TASK, environment, context)
+
+    loop = VirtualLoop()
+    try:
+        with fake_chats(world, seeds), patched(*fake_units(environment)):
+            loop.run_until_complete(trial())
+    except Exception as error:
+        return error
+    finally:
+        loop.close()
+    return None
+
+
+def swarm_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm/{result.seed}")
+    seats, steps_max = rng.choice((1, 2, 2, 3, 3, 3, 4, 8)), rng.randint(3, 20)
+    queue = seats > 1 and rng.random() < 0.8
+    models = [rng.choice(MODELS) for _ in range(seats)]
+    seeds = [rng.getrandbits(48) for _ in range(seats)]
+    plan = pick_faults(rng, seats, queue)
+    limit = rng.uniform(20, 300) if plan.get("run") else None
+    with tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw:
+        world = new_world(result, Path(raw), seats, steps_max, plan)
+        logs = world.root / "trial__abc" / "agent"
+        if world.due("box", "record_is_a_folder"):
+            world.inject("record_is_a_folder")
+            (logs / harbor_agent.RECORD_FILE).mkdir()
+        options = {"seats": ",".join(models), "steps_max": str(steps_max)}
+        agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
+        error = drive(world, agent, seeds, limit)
+        if isinstance(error, TimeoutError):
+            world.inject("cancelled")
+        record = check_record(world, logs, models, queue, error)
+        check_error(world, record, error)
+        check_seats(world, record)
+        if queue:
+            check_queue(world, logs, record)
+        check_checkout(world, logs, record)
+        result.scenarios += 1
+        text = json.dumps([record["seats"], record["queue"]], sort_keys=True)
+        result.events.append(hashlib.sha256(text.encode()).hexdigest())
+        result.faults["contested claims"] += world.contests
+
+
+def check_record(
+    world: World, logs: Path, models: list[str], queue: bool, error: Exception | None
+) -> dict:
+    record = json.loads((logs / harbor_agent.RECORD_FILE).read_text())
+    whole = [row["model"] for row in record["seats"]] == models and record["checkout"] is not None
+    world.require("record", "the_record_is_complete", whole, record["checkout"])
+    world.require("record", "the_queue_is_reported", (record["queue"] is not None) == queue)
+    for row in record["seats"]:
+        name, chat = row["seat"], world.chats[row["seat"]]
+        ran = len(world.texts.get(name, []))
+        good = row["ending"] in ENDINGS and row["ended_at"] >= row["started_at"] > 0
+        world.require(name, "each_seat_has_an_ending", good, row["ending"])
+        steps, tokens = row["steps"], row["tokens"]
+        kept = len(steps) in (ran, ran + (row["ending"] in ("cancelled", "failed")))
+        world.require(name, "a_row_for_each_command", kept, (len(steps), ran))
+        whole = all(set(step) == STEP_KEYS and step["at"] and step["command"] for step in steps)
+        ends = [step["output_chars"] is not None for step in steps]
+        world.require(name, "each_row_is_complete", whole and all(ends[:-1]), steps[-1:])
+        good = row["calls"] == chat.replies and row["asks"] == len(chat.asked)
+        world.require(name, "each_call_is_counted", good, row["calls"])
+        world.require(name, "tokens_are_summed", tokens["output_tokens"] == 20 * chat.replies)
+        world.require(name, "the_chat_is_closed", chat.closed or error is not None)
+        story = json.loads((logs / f"swarm-seat-{name}.json").read_text())
+        good = len(story["calls"]) == chat.replies and "session" not in story
+        world.require(name, "the_story_has_no_session_name", good)
+    return record
+
+
+def check_error(world: World, record: dict, error: Exception | None) -> None:
+    endings = [row["ending"] for row in record["seats"]]
+    failed = [row["seat"] for row in record["seats"] if row["error"]]
+    world.require("run", "failed_seats_are_named", record["failed_seats"] == failed, failed)
+    if world.injected["cancelled"]:
+        return
+    wanted = "quota" in endings or len(failed) == len(endings)
+    detail = (endings, str(error))
+    world.require("run", "the_run_is_an_error_when_stated", (error is not None) == wanted, detail)
+    if "quota" in endings:
+        text = isinstance(error, ChatError) and "of the weekly quota" in str(error)
+        world.require("run", "the_quota_stop_is_named", text, error)
+    for row in record["seats"]:
+        planted = world.faults.get(row["seat"], "")
+        if world.injected["quota"] or world.lost or planted in SEAT_FAULTS:
+            continue
+        good = row["ending"] in ("done", "quit", "cap")
+        world.require(row["seat"], "a_failed_seat_ends_no_other", good, row["error"])
+
+
+def check_seats(world: World, record: dict) -> None:
+    team = "## Team" if record["options"]["queue"] else ""
+    for name, chat in world.chats.items():
+        if chat.asked:
+            good = chat.asked[0].startswith(first_message(TASK)) and team in chat.asked[0]
+            alone = team or chat.asked[0] == first_message(TASK)
+            world.require(name, "the_first_message_is_right", bool(good and alone))
+    if not team:
+        world.require("queue", "no_queue_when_off", not world.installed)
+
+
+def check_queue(world: World, logs: Path, record: dict) -> None:
+    lines = (logs / harbor_agent.QUEUE_FILE).read_text().splitlines()
+    events, found = [json.loads(line) for line in lines], record["queue"]
+    if world.lost or world.damaged:
+        good = found["problem"] or found["damaged"] or not found["whole"]
+        told = bool(good) or (world.damaged and not world.lost and found["events"] == len(lines))
+        world.require("queue", "damage_is_reported", told, found)
+        world.require("queue", "damage_is_not_whole", not world.lost or not found["whole"], found)
+        return
+    numbers = [event["n"] for event in events]
+    whole = found["whole"] and numbers == [*range(1, len(events) + 1)]
+    world.require("queue", "the_event_log_is_whole", whole, found)
+    owners: dict[str, str] = {}
+    for event in events:
+        name, agent = event["unit"], event["agent"]
+        if event["op"] == "claim":
+            world.require("queue", "one_owner_in_the_log", name not in owners, event)
+            owners[name] = agent
+            count = [*owners.values()].count(agent)
+            world.require("queue", "the_limit_holds_in_the_log", count <= CLAIMS_LIMIT, event)
+        if event["op"] in ("done", "release"):
+            owners.pop(name, None)
+    world.require("queue", "ended_seats_hold_no_claim", not owners, owners)
+    ends = {event["text"] for event in events if event["op"] == "end"}
+    world.require("queue", "each_seat_has_ended", ends == set(world.chats), ends)
+    back = sum(len(row["claims_given_back"]) for row in record["seats"])
+    said = sum(event["op"] == "release" and event["agent"] == units.HARNESS for event in events)
+    world.require("queue", "claims_given_back_are_counted", back <= said, (back, said))
+
+
+def check_checkout(world: World, logs: Path, record: dict) -> None:
+    found = record["checkout"]
+    if world.lost or world.injected["archive_fails"]:
+        world.require("checkout", "a_lost_copy_is_named", bool(found["problem"]), found)
+        return
+    world.require("checkout", "the_path_is_found", found["path"] == CHECKOUT, found)
+    if world.injected["archive_too_big"]:
+        good = found["saved"] == "listing" and (logs / "swarm-checkout.txt").exists()
+        world.require("checkout", "a_big_checkout_gives_a_list", good, found)
+        return
+    with tarfile.open(logs / "swarm-checkout.tar.gz") as archive:
+        names = {name.removeprefix("app/") for name in archive.getnames()} - {"app"}
+    wanted = {path.name for path in world.checkout.iterdir()}
+    world.require("checkout", "the_copy_has_each_file", names == wanted, (names, wanted))
+    changed = bool(world.injected["archive_changes"]) == bool(found["problem"])
+    world.require("checkout", "a_change_is_named", changed, found)
+
+
+def parity_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-parity/{result.seed}")
+    model, steps_max, seeds = rng.choice(MODELS), rng.randint(2, 12), [rng.getrandbits(48)]
+    fault = rng.choice(("", "", "chat_dies", "quota", "command_hangs", "container_lost"))
+    seen = []
+    for kind in ("midgame", "swarm"):
+        with tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw:
+            world = new_world(result, Path(raw), 1, steps_max, {"a0": fault})
+            world.stops_at_once = kind == "swarm"
+            logs = world.root / "trial__abc" / "agent"
+            agent: Any = (
+                SwarmAgent(logs, seats=model, steps_max=str(steps_max), queue="off")
+                if kind == "swarm"
+                else MidgameAgent(logs, model_name=model, steps_max=steps_max)
+            )
+            error = drive(world, agent, seeds, None)
+            name = "swarm-seat-a0.json" if kind == "swarm" else midgame_agent.RECORD_FILE
+            history = json.loads((logs / name).read_text())["history"]
+            asked = world.chats["a0"].asked
+            seen.append([world.texts.get("a0", []), asked, history, str(error)])
+    midgame, swarm = seen
+    good = midgame[0] == swarm[0]
+    if fault == "quota":
+        good = good and all(a[: len(b)] == b for a, b in zip(midgame[1:3], swarm[1:3], strict=True))
+    else:
+        good = good and midgame == swarm
+    result.require("parity", "one_seat_plays_like_midgame", good, (midgame[3], swarm[3]))
+    result.scenarios += 1

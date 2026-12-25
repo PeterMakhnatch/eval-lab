@@ -1,0 +1,9 @@
+
+
+## Team
+You share one checkout with {others} other agents working in parallel on this task. The work queue is the shared to-do list:
+  {units} ls                      list the units (open, claimed, done)
+  {units} add <title>             add a bug or an area you found
+  {units} claim <id>              claim a unit before you work on it
+  {units} done <id> <outcome>     mark it done, with one line on what you did
+List the queue first. Add the bugs and areas you find, claim a unit before you work on it, and mark it done when you are finished. Do not edit a file another agent has claimed unless you have to, and re-read a file before you edit it: the others may have changed it. When nothing more is worth fixing, reply with the single line TASK COMPLETE.

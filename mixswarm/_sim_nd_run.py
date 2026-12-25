@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from random import Random
@@ -35,13 +36,23 @@ SEAT_MODELS = {
     "O": "claude-opus-5-6",
     "G": "grade",
 }
-RUN_COVERS = tuple(f"harbor run: {kind}" for kind in dict.fromkeys(HARBOR_KINDS))
+MESSAGES: dict[str, tuple[tuple[str, ...], str, int, str]] = {
+    "neutral": ((), "-g1-kn", 0, "told"),
+    "told": (("--nudge-told", "1", "--nudge-kind", "told"), "-g1t1-kn", 1, "told"),
+    "demand": (("--nudge-told", "1", "--nudge-kind", "demand"), "-g1t1d-kn", 1, "demand"),
+    "claim": (("--nudge-told", "1", "--nudge-kind", "claim"), "-g1t1c-kn", 1, "claim"),
+}
+RUN_COVERS = (
+    *(f"harbor run: {kind}" for kind in dict.fromkeys(HARBOR_KINDS)),
+    *(f"message kind: {kind}" for kind in MESSAGES),
+)
 LEAST = {
     "nudge": "v7",
     "start_patch": "v7",
     "strip_tags": "v8",
     "nudge_told": "v9",
     "earlier": "v9",
+    "nudge_kind": "v11",
 }
 
 
@@ -77,6 +88,22 @@ class Host:
                 part = self.rng.choice(("0/28", "16/28", "0/24", "8/29"))
                 self.used.append(f"10.213.{slot}.{part}")
         self.used.append("fd00::/64")
+
+    @contextlib.contextmanager
+    def boundary(self) -> Iterator[None]:
+        fake = SimpleNamespace(run=self.run)
+        for word in ("DEVNULL", "STDOUT", "TimeoutExpired", "SubprocessError"):
+            setattr(fake, word, getattr(subprocess, word))
+        with (
+            open(self.lane, "ab") as lane,
+            patched(
+                (nd_net, "docker", self.docker),
+                (nd_net.os, "kill", fake_kill),
+                (nd_run, "subprocess", fake),
+                (nd_run, "LANE_OUTPUT", lane.fileno()),
+            ),
+        ):
+            yield
 
     def free(self) -> list[int]:
         folder, found = self.home / "tmp" / "net-slots", []
@@ -144,13 +171,15 @@ def options_of(rng: Random, patch: Path) -> dict[str, str]:
         nudge = rng.randrange(1, 6)
         found |= {"nudge": str(nudge), "snapshots": "on"}
         found |= {"nudge_told": str(rng.randrange(1, nudge + 1))} if rng.random() < 0.6 else {}
+    if rng.random() < 0.4:
+        found |= {"nudge_kind": rng.choice(("demand", "claim"))}
     if rng.random() < 0.5:
         found |= {"start_patch": str(patch)}
         found |= {"earlier": "told"} if rng.random() < 0.5 else {}
     return found | ({"strip_tags": "on"} if rng.random() < 0.5 else {})
 
 
-def check_run(host: Host, options: dict[str, str], seats: str, code: int, said: str) -> None:
+def check_run(host: Host, options: dict[str, str], seats: str, code: object, said: str) -> None:
     last = said.strip().splitlines()[-1]
     good = (code == 0) == (host.kind in COUNTED_KINDS)
     good = good and last.startswith("RUN ENDED:" if code == 0 else "RUN FAILED:")
@@ -161,6 +190,11 @@ def check_run(host: Host, options: dict[str, str], seats: str, code: int, said: 
     agent = host.configs[-1]["agents"][0]
     given = {name: agent["kwargs"].get(name) for name in options}
     host.require("harbor_gets_each_option", given == options, (given, options))
+    kind = options.get("nudge_kind", "")[:1]
+    part = f"-g{options.get('nudge')}t{options.get('nudge_told')}{kind}-k"
+    job = host.configs[-1]["job_name"]
+    good = "nudge_told" not in options or part in job
+    host.require("the_job_name_has_the_kind_of_the_message", good, (job, part))
     models = ",".join(SEAT_MODELS[letter] for letter in seats)
     host.require("harbor_gets_the_models", agent["kwargs"]["seats"] == models, agent)
     grader = agent["import_path"] == "mixswarm.nd_grade:GradeSwarm"
@@ -173,12 +207,23 @@ def check_run(host: Host, options: dict[str, str], seats: str, code: int, said: 
     host.require("the_plugin_takes_each_option", not problem, problem)
 
 
+def start(host: Host, words: list[str]) -> tuple[object, bool, str]:
+    host.ready, before, said = host.free(), len(host.configs), io.StringIO()
+    code: object = None
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        try:
+            code = nd_run.main(words)
+        except SystemExit as stop:
+            code = stop.code
+    return code, len(host.configs) > before, said.getvalue()
+
+
 def one_run(host: Host, patch: Path, folder: Path) -> None:
     rng = host.rng
     options, seats = options_of(rng, patch), rng.choice(("S", "O", "SO", "H", "G"))
     if seats == "G":
         options |= {"start_patch": str(patch)}
-    plugin = rng.choice(("v7", "v8", "v9", "v10"))
+    plugin = rng.choice(("v7", "v8", "v9", "v10", "v11", "v11"))
     old = [name for name in options if int(plugin[1:]) < int(LEAST.get(name, "v0")[1:])]
     host.kind = rng.choice(HARBOR_KINDS)
     words = [seats, "--home", str(host.home), "--python", "/made/up/python", "--task", "click"]
@@ -188,14 +233,31 @@ def one_run(host: Host, patch: Path, folder: Path) -> None:
         "0.1",
         *(f"--{key.replace('_', '-')}={options[key]}" for key in options),
     ]
-    host.ready, before, said = host.free(), len(host.configs), io.StringIO()
-    with contextlib.redirect_stdout(said):
-        code = nd_run.main(words)
-    ran = len(host.configs) > before
-    good = ran == (not old and bool(host.ready))
-    host.require("only_a_sound_run_starts", good, (plugin, old, host.ready, said.getvalue()))
+    code, ran, said = start(host, words)
+    alone = "nudge_kind" in options and "nudge_told" not in options
+    good = ran == (not old and not alone and bool(host.ready))
+    host.require("only_a_sound_run_starts", good, (plugin, old, host.ready, said))
     if ran:
-        check_run(host, options, seats, code, said.getvalue())
+        check_run(host, options, seats, code, said)
+
+
+def message_case(host: Host, folder: Path) -> None:
+    for kind, (more, shape, told, sent) in MESSAGES.items():
+        words = ["S", "--home", str(host.home), "--python", "/made/up/python"]
+        words += ["--plugins", str(folder), "--tasks", "/made/up/tasks", "--quota-seen", "0.10"]
+        words += ["--queue", "off", "--plugin", "v11", "--task", "click", "--run", "9"]
+        words += ["--steps-max", "200", "--budget", "hidden", "--strip-tags", "on"]
+        words += ["--reply-seconds", "300", "--snapshots", "on", "--nudge", "1", *more]
+        code, ran, said = start(host, words)
+        host.require("each_kind_of_message_starts_a_run", ran and code == 0, (kind, code, said))
+        if ran:
+            config = host.configs[-1]
+            agent = SwarmAgent(host.home / "logs", **config["agents"][0]["kwargs"])
+            found = (agent.nudge, agent.nudge_told, agent.nudge_kind)
+            good = found == (1, told, sent) and shape in config["job_name"]
+            detail = (kind, found, config["job_name"])
+            host.require("each_kind_of_message_reaches_the_plugin", good, detail)
+            host.result.faults[f"message kind: {kind}"] += 1
 
 
 def run_world(result: Result) -> None:
@@ -203,7 +265,7 @@ def run_world(result: Result) -> None:
     with tempfile.TemporaryDirectory(prefix="mixswarm-nd-") as name:
         folder, home = Path(name), Path(name) / "home"
         home.mkdir()
-        for plugin in ("v7", "v8", "v9", "v10"):
+        for plugin in ("v7", "v8", "v9", "v10", "v11"):
             place = folder / f"mixswarm-{plugin}"
             (place / "mixswarm").mkdir(parents=True)
             (place / "mixswarm" / "harbor_agent.py").write_text("extra_blocks")
@@ -212,20 +274,13 @@ def run_world(result: Result) -> None:
         patch.write_text("made up\n")
         host = Host(rng, home, result)
         host.fill()
-        host.lane = home / "lane.out"
-        fake = SimpleNamespace(run=host.run)
-        for word in ("DEVNULL", "STDOUT", "TimeoutExpired", "SubprocessError"):
-            setattr(fake, word, getattr(subprocess, word))
-        with (
-            open(host.lane, "ab") as lane,
-            patched(
-                (nd_net, "docker", host.docker),
-                (nd_net.os, "kill", fake_kill),
-                (nd_run, "subprocess", fake),
-                (nd_run, "LANE_OUTPUT", lane.fileno()),
-            ),
-        ):
+        clean = Host(rng, folder / "messages", result)
+        clean.home.mkdir()
+        host.lane = clean.lane = home / "lane.out"
+        with host.boundary():
             one_run(host, patch, folder)
+        with clean.boundary():
+            message_case(clean, folder)
         result.scenarios += 1
     launch_case(result, rng)
 

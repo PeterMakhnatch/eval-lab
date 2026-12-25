@@ -16,6 +16,7 @@ from mixswarm.nd_records import (
     check_told,
     load_job,
     measured,
+    other_message,
     replies_of,
 )
 from mixswarm.nd_rules import (
@@ -133,6 +134,9 @@ def fill_unit(
     row |= replies_of(jobs)
     check_patches(row["unit"], state, jobs)
     row["partner"], row["false_told"] = early_facts(row, state, jobs)
+    other = other_message(jobs["base"]) if jobs.get("base") else None
+    if other is not None:
+        raise Lost(other)
     for step, found in jobs.items():
         if found is not None:
             check_measured(step, found)

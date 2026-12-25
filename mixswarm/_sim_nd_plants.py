@@ -1,25 +1,21 @@
 import contextlib
 import math
-import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from midgame._sim_fakes import patched
 from mixswarm import (
     nd_branches,
     nd_count,
     nd_depth,
     nd_files,
     nd_lane,
-    nd_net,
     nd_push,
     nd_records,
     nd_recount,
     nd_repeat,
     nd_rows,
-    nd_run,
     nd_side,
     nd_summary,
     nd_table,
@@ -31,10 +27,10 @@ from mixswarm.nd_units import Plan
 Plant = tuple[tuple[Any, str, Any], str]
 SONNET, OPUS = "claude-sonnet-5-6", "claude-opus-5-6"
 LANE_OF, WORDS_OF, AFTER_BASE = nd_lane.lane_of, nd_units.words_of, nd_units.after_base
-SAVE_WHOLE, PATCH_OF_JOB, TAKE_SLOT = nd_files.save_whole, nd_depth.patch_of_job, nd_net.take_slot
+SAVE_WHOLE, PATCH_OF_JOB = nd_files.save_whole, nd_depth.patch_of_job
 BRANCH, BRANCHES_OF, SUMMARY_OF = nd_branches.branch, nd_rows.branches_of, nd_table.summary_of
 ADD_JOINS, WINS_NEEDED, DEPTH_ROW = nd_table.add_joins, nd_summary.wins_needed, nd_side.depth_row
-AGENT_OPTIONS, HARBOR, PLAN_OF_BASE = nd_run.agent_options, nd_run.harbor, nd_units.plan_of_base
+PLAN_OF_BASE = nd_units.plan_of_base
 COLD_EXTRA, PROBLEM_OF, START_LINE = nd_branches.cold_extra, nd_count.problem_of, Lane.start_line
 ADD_VERSION_6, EARLY_FACTS = nd_table.add_version_6, nd_rows.early_facts
 JOIN_SUMMARY, PUSH_ROWS, SIGN_TEST = nd_table.join_summary, nd_push.push_rows, nd_summary.sign_test
@@ -87,17 +83,6 @@ def arms_without_a_complete(state: dict, row: dict, plan: Plan, mark: str) -> No
 def always_the_first_patch() -> Callable[[Path, str], str | None]:
     known: dict[Path, str | None] = {}
     return lambda jobs, job: known.setdefault(jobs, PATCH_OF_JOB(jobs, job))
-
-
-@contextlib.contextmanager
-def slot_is_kept(folder: Path) -> Iterator[tuple[str, str]]:
-    yield TAKE_SLOT(folder)[1]
-
-
-def forgotten_option(options: Any, plugin: Path) -> dict[str, str]:
-    found = AGENT_OPTIONS(options, plugin)
-    found.pop("nudge_told", None)
-    return found
 
 
 def from_the_second_complete(design: int, jobs: dict, moments: list, start: list) -> dict:
@@ -194,11 +179,6 @@ def first_2_patches(state: dict, row: dict, plan: Plan, mark: str) -> None:
     AFTER_BASE(state, row, plan, mark)
     for number in nd_units.LATER:
         state.pop(f"patch{number}", None)
-
-
-def lane_without_a_lock(command: list[str], log: Path, values: dict[str, str]) -> int:
-    with patched((nd_run.os, "dup", lambda handle: os.open(os.devnull, os.O_RDONLY))):
-        return HARBOR(command, log, values)
 
 
 def only_whole_partners(rows: list[dict], partners: dict) -> None:
@@ -385,45 +365,6 @@ LANE_PLANTS: dict[str, Plant] = {
         "the_table_reads_each_final_state",
     ),
 }
-RUN_PLANTS: dict[str, Plant] = {
-    "a network slot is kept": ((nd_net, "slot", slot_is_kept), "the_network_slot_goes_back"),
-    "a network in use is taken": (
-        (nd_net, "is_taken", lambda pair, used: False),
-        "a_run_has_its_own_2_networks",
-    ),
-    "a slot of a live run is taken": (
-        (nd_net, "alive", lambda process: False),
-        "a_live_slot_is_not_taken",
-    ),
-    "each slot has the subnets of slot 0": (
-        (nd_net, "subnets_of", lambda slot: ("10.213.0.0/28", "10.213.0.16/28")),
-        "a_slot_has_its_own_subnets",
-    ),
-    "harbor does not get nudge_told": (
-        (nd_run, "agent_options", forgotten_option),
-        "harbor_gets_each_option",
-    ),
-    "a grade run asks a model": (
-        (nd_run, "GRADER", nd_run.AGENT),
-        "only_a_grade_run_has_the_grader",
-    ),
-    "S and O have the models exchanged": (
-        (nd_run, "MODELS", nd_run.MODELS | {"S": OPUS, "O": SONNET}),
-        "harbor_gets_the_models",
-    ),
-    "harbor has no usable time limit": (
-        (nd_run, "HARBOR_SECONDS", 30 * 24 * 3600),
-        "harbor_has_its_time_limit",
-    ),
-    "harbor does not hold the lock of the lane": (
-        (nd_run, "harbor", lane_without_a_lock),
-        "harbor_holds_the_lock_of_the_lane",
-    ),
-    "a trial saved before the time limit is lost": (
-        (nd_run, "finished_trials", lambda folder: []),
-        "a_run_without_1_trial_has_failed",
-    ),
-}
 TRUE_STATE, TOTAL = "each_unit_has_its_true_state", "an_arm_total_has_the_complete_units_only"
 PRICED, UNSOUND = "usd_uses_the_list_prices", "an_unsound_unit_is_a_hard_stop"
 EXACT, COLD = "the_sign_test_is_exact", "the_cold_price_is_true"
@@ -515,6 +456,8 @@ TABLE_PLANTS: dict[str, Plant] = {
         (nd_rows, "early_facts", early_facts_of_whole_units),
         FALSE_ROWS,
     ),
+    "a demand or a claim counts as told": ((nd_rows, "other_message", nothing), TRUE_STATE),
+    "a demand or a claim is a false told text": ((nd_push, "other_message", nothing), FALSE_ROWS),
     "a neutral nudge counts as told": ((nd_push, "TOLD_DESIGNS", (2, 3, 5, 6)), FALSE_ROWS),
     "a message is compared with the first complete": (
         (nd_push, "push_rows", push_from_the_first),

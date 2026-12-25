@@ -11,7 +11,7 @@ from random import Random
 from midgame._sim_fakes import Result
 from mixswarm import nd_recount, nd_show, nd_summary, nd_table
 from mixswarm._sim_nd_chain import check_version_6, note_rare
-from mixswarm._sim_nd_oracle import check_table
+from mixswarm._sim_nd_oracle import FLIPS_MAX, check_table, slow_wins_needed
 from mixswarm._sim_nd_truth import KINDS, Book, make_book
 
 UNITS_MAX = 14
@@ -95,6 +95,12 @@ def chance_case(result: Result, rng: Random) -> None:
         require(result, "a_small_p_is_never_0", good, (wins, losses, text))
 
 
+def wins_case(result: Result, rng: Random) -> None:
+    flips = rng.randrange(FLIPS_MAX + 1)
+    shown, exact = nd_summary.wins_needed(flips), slow_wins_needed(flips)
+    require(result, "the_wins_needed_are_exact", shown == exact, (flips, shown, exact))
+
+
 def older_tables(result: Result, folder: Path, book: Book, version: int) -> None:
     out = folder / "older.json"
     code, _, warned = run_tool(folder, out, version)
@@ -129,6 +135,7 @@ def table_world(result: Result) -> None:
         check_version_6(partial(require, result), table, book.units)
         recount_cases(result, rng, table, book)
         chance_case(result, rng)
+        wins_case(result, rng)
         good = all(unit.name in said for unit in book.units)
         require(result, "the_print_names_each_unit", good, said)
         older_tables(result, folder, book, rng.choice((2, 3, 4)))

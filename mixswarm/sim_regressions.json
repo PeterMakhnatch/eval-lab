@@ -756,37 +756,62 @@
    "found_with": "a later patch is not kept"
   },
   {
-   "seed": 1,
+   "seed": 2,
    "invariant": "the_network_slot_goes_back",
    "found_with": "a network slot is kept"
   },
   {
-   "seed": 4,
+   "seed": 26,
    "invariant": "a_run_has_its_own_2_networks",
    "found_with": "a network in use is taken"
   },
   {
-   "seed": 6,
+   "seed": 15,
    "invariant": "a_live_slot_is_not_taken",
    "found_with": "a slot of a live run is taken"
   },
   {
-   "seed": 6,
+   "seed": 15,
    "invariant": "a_slot_has_its_own_subnets",
    "found_with": "each slot has the subnets of slot 0"
   },
   {
-   "seed": 1,
+   "seed": 3,
    "invariant": "harbor_gets_each_option",
    "found_with": "harbor does not get nudge_told"
   },
   {
-   "seed": 6,
+   "seed": 12,
+   "invariant": "harbor_gets_each_option",
+   "found_with": "harbor does not get nudge_kind"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_kind_of_message_starts_a_run",
+   "found_with": "the runner does not know the word --nudge-kind"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_kind_of_message_reaches_the_plugin",
+   "found_with": "each kind of message is sent as told"
+  },
+  {
+   "seed": 1,
+   "invariant": "only_a_sound_run_starts",
+   "found_with": "a plugin without nudge_kind takes it"
+  },
+  {
+   "seed": 12,
+   "invariant": "the_job_name_has_the_kind_of_the_message",
+   "found_with": "the job name does not have the kind"
+  },
+  {
+   "seed": 2,
    "invariant": "only_a_grade_run_has_the_grader",
    "found_with": "a grade run asks a model"
   },
   {
-   "seed": 1,
+   "seed": 3,
    "invariant": "harbor_gets_the_models",
    "found_with": "S and O have the models exchanged"
   },
@@ -801,7 +826,7 @@
    "found_with": "harbor does not hold the lock of the lane"
   },
   {
-   "seed": 4,
+   "seed": 3,
    "invariant": "a_run_without_1_trial_has_failed",
    "found_with": "a trial saved before the time limit is lost"
   },
@@ -831,22 +856,22 @@
    "found_with": "a lost unit is in the totals"
   },
   {
-   "seed": 12,
+   "seed": 7,
    "invariant": "an_arm_total_has_the_complete_units_only",
    "found_with": "a running unit is in the totals"
   },
   {
-   "seed": 1,
+   "seed": 4,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a false told text is not seen"
   },
   {
-   "seed": 9,
+   "seed": 3,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a step lost in the log is not seen"
   },
   {
-   "seed": 1,
+   "seed": 3,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a run that is no measurement is used"
   },
@@ -871,12 +896,12 @@
    "found_with": "a pair counts gained bugs only"
   },
   {
-   "seed": 1,
+   "seed": 2,
    "invariant": "the_primary_pair_is_true",
    "found_with": "the primary pair is the wrong way round"
   },
   {
-   "seed": 102,
+   "seed": 2,
    "invariant": "the_wins_needed_are_exact",
    "found_with": "1 win too few is enough"
   },
@@ -891,7 +916,7 @@
    "found_with": "the cold price has all input"
   },
   {
-   "seed": 2,
+   "seed": 1,
    "invariant": "each_chain_step_is_compared_with_the_one_before",
    "found_with": "a chain step is compared with nothing"
   },
@@ -921,7 +946,7 @@
    "found_with": "the cold price leaves the output out"
   },
   {
-   "seed": 3,
+   "seed": 23,
    "invariant": "the_cold_price_is_true",
    "found_with": "a message without a call has a cold price"
   },
@@ -936,32 +961,42 @@
    "found_with": "a join counts gained bugs only"
   },
   {
-   "seed": 1,
+   "seed": 10,
    "invariant": "each_false_told_text_has_a_row",
    "found_with": "a false told text of a lost unit is left out"
   },
   {
-   "seed": 7,
+   "seed": 36,
    "invariant": "each_false_told_text_has_a_row",
    "found_with": "a later lost step hides a false told text"
   },
   {
-   "seed": 6,
+   "seed": 1,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a demand or a claim counts as told"
+  },
+  {
+   "seed": 4,
+   "invariant": "each_false_told_text_has_a_row",
+   "found_with": "a demand or a claim is a false told text"
+  },
+  {
+   "seed": 19,
    "invariant": "each_false_told_text_has_a_row",
    "found_with": "a neutral nudge counts as told"
   },
   {
-   "seed": 1,
+   "seed": 2,
    "invariant": "each_message_is_compared_with_the_state_before_it",
    "found_with": "a message is compared with the first complete"
   },
   {
-   "seed": 34,
+   "seed": 9,
    "invariant": "a_false_told_text_is_seen",
    "found_with": "a message after a false told text is in the sums"
   },
   {
-   "seed": 2,
+   "seed": 7,
    "invariant": "an_arm_of_a_running_unit_is_pending",
    "found_with": "a pending arm is not shown"
   },
@@ -986,17 +1021,17 @@
    "found_with": "an absent input can not be allowed"
   },
   {
-   "seed": 47,
+   "seed": 4,
    "invariant": "the_recount_sees_an_absent_part",
    "found_with": "the recount does not see an absent unit"
   },
   {
-   "seed": 3,
+   "seed": 4,
    "invariant": "the_recount_sees_an_absent_part",
    "found_with": "the recount does not see an absent first complete"
   },
   {
-   "seed": 5,
+   "seed": 1,
    "invariant": "the_recount_sees_an_absent_part",
    "found_with": "the recount does not see an absent branch"
   },

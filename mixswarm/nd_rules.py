@@ -37,6 +37,7 @@ DESIGN_6: dict[str, Any] = {**DESIGN_5, "nudge": 5}
 DESIGNS = {2: DESIGN, 3: DESIGN_3, 5: DESIGN_5, 6: DESIGN_6}
 DESIGNS_IN = {2: (2,), 3: (2, 3), 4: (2, 3), 5: (2, 3, 5), 6: (2, 3, 5, 6)}
 TOLD_DESIGNS = (3, 5, 6)
+OTHER_KINDS = ("demand", "claim")
 PUSH_MESSAGES = (1, 2, 3, 4, 5)
 PUSH_PATCHES = {"patch3", "patch4", "patch5"}
 RUNS_5 = (5, 6)

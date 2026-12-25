@@ -1,7 +1,7 @@
 from itertools import pairwise
 
 from mixswarm.nd_branches import add_cold, branch, cold_extra, span
-from mixswarm.nd_records import bug_set
+from mixswarm.nd_records import bug_set, other_message
 from mixswarm.nd_rules import PUSH_MESSAGES, STEPS_OF, TOLD_DESIGNS, Lost
 
 
@@ -118,7 +118,7 @@ def push_unit(
 
 def false_rows(row: dict, state: dict, jobs: dict, moments: list[dict]) -> list[dict]:
     design, bugs, seat = row["design"], row["bugs"], jobs["base"]["record"]["seats"][0]
-    if design not in TOLD_DESIGNS:
+    if design not in TOLD_DESIGNS or other_message(jobs["base"]):
         return []
     if design == 6:
         return [

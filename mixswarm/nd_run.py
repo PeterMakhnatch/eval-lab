@@ -10,7 +10,8 @@ from pathlib import Path
 from mixswarm import nd_net, nd_places
 from mixswarm.nd_places import Places
 
-BLOCKS_FROM, NUDGE_FROM, TAGS_FROM, TOLD_FROM = 6, 7, 8, 9
+BLOCKS_FROM, NUDGE_FROM, TAGS_FROM, TOLD_FROM, KIND_FROM = 6, 7, 8, 9, 11
+NUDGE_KINDS = ("told", "demand", "claim")
 MODELS = {
     "H": "claude-haiku-5-5",
     "S": "claude-sonnet-5-6",
@@ -66,6 +67,8 @@ def check_plugin(options: argparse.Namespace, places: Places) -> None:
     need(number >= TAGS_FROM or old, "this plugin has no strip_tags or teammates")
     untold = options.nudge_told == 0 and options.earlier == "hidden"
     need(number >= TOLD_FROM or untold, "this plugin has no nudge_told or earlier")
+    told = options.nudge_kind == NUDGE_KINDS[0]
+    need(number >= KIND_FROM or told, "this plugin has no nudge_kind")
 
 
 def check(options: argparse.Namespace, places: Places) -> None:
@@ -80,6 +83,8 @@ def check(options: argparse.Namespace, places: Places) -> None:
     alone = options.queue == "on" and options.teammates == "hidden"
     need(not alone, "the queue tells the seats about the team")
     need(0 <= options.nudge_told <= options.nudge, "nudge_told is at most nudge")
+    kind = options.nudge_kind
+    need(kind == NUDGE_KINDS[0] or options.nudge_told > 0, f"nudge_kind {kind} needs nudge_told")
     need(options.earlier == "hidden" or patch is not None, "earlier told needs --start-patch")
     if options.seats != "G":
         seen = options.quota_seen
@@ -105,6 +110,8 @@ def agent_options(options: argparse.Namespace, plugin: Path) -> dict[str, str]:
             found["teammates"] = options.teammates
     if options.nudge_told:
         found["nudge_told"] = str(options.nudge_told)
+    if options.nudge_kind != NUDGE_KINDS[0]:
+        found["nudge_kind"] = options.nudge_kind
     if options.earlier == "told":
         found["earlier"] = "told"
     return found
@@ -140,6 +147,7 @@ def shape_of(options: argparse.Namespace) -> str:
     shape += f"-e{options.extra_blocks[0]}-m{options.blocks}"
     if not is_plain(options):
         told = f"t{options.nudge_told}" if options.nudge_told else ""
+        told += "" if options.nudge_kind == NUDGE_KINDS[0] else options.nudge_kind[0]
         shape += f"-g{options.nudge}{told}-k{options.snapshots[1]}"
     if options.start_patch:
         mark = hashlib.sha256(options.start_patch.read_bytes()).hexdigest()
@@ -250,6 +258,7 @@ def parser_of() -> argparse.ArgumentParser:
     parser.add_argument("--blocks", type=int, default=5)
     parser.add_argument("--nudge", type=int, default=0)
     parser.add_argument("--nudge-told", type=int, default=0)
+    parser.add_argument("--nudge-kind", choices=NUDGE_KINDS, default=NUDGE_KINDS[0])
     parser.add_argument("--snapshots", choices=("on", "off"), default="off")
     parser.add_argument("--start-patch", type=Path)
     parser.add_argument("--earlier", choices=("told", "hidden"), default="hidden")

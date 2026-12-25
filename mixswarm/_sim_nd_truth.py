@@ -46,12 +46,15 @@ KINDS = {
     "later patch lost": 6,
     "all repaired": 9,
     "all repaired, later step lost": 6,
+    "other message": 5,
+    "other message, all repaired": 4,
 }
 NOTES = {
     "no complete": "the chat ended before a first complete",
     "first patch lost": "the first complete has no saved patch",
 }
-FALSE_KINDS = ("all repaired", "all repaired, later step lost")
+OTHER_MESSAGE = ("other message", "other message, all repaired")
+FALSE_KINDS = ("all repaired", "all repaired, later step lost", OTHER_MESSAGE[1])
 SECOND_NONE = "none: the chat has no second complete"
 SECOND_LOST = "lost: the second complete has no saved patch"
 Edit = Callable[[dict, dict], object]
@@ -113,6 +116,10 @@ class UnitTruth:
         return f"{self.letter}-{self.task}-{self.run}"
 
     @property
+    def has_other_message(self) -> bool:
+        return self.kind in OTHER_MESSAGE and self.design != 2
+
+    @property
     def folder(self) -> str:
         return "nd-push" if self.design == 6 else "nd"
 
@@ -157,6 +164,9 @@ def make_base(book: Book, unit: UnitTruth) -> Job:
     least = {"second patch lost": 2, "later patch lost": min(3, nudge)}.get(unit.kind, 1)
     said = 0 if unit.kind == "no complete" else rng.randrange(least, nudge + 2)
     base = base_job(rng, book.name(unit.letter, unit), unit.letter, unit.task, unit.design, said)
+    if unit.has_other_message:
+        kind = {"nudge_kind": rng.choice(("demand", "claim"))}
+        base = replace(base, options=base.options | kind)
     spots = {"first patch lost": 0, "second patch lost": 1}
     if unit.kind in FALSE_KINDS:
         spots[unit.kind] = rng.randrange(max(1, min(said, PATCHES)))
@@ -299,7 +309,7 @@ def true_push(unit: UnitTruth) -> list[Push]:
 
 
 def true_false_rows(unit: UnitTruth) -> list[Push]:
-    if unit.partner is None or unit.design == 2:
+    if unit.partner is None or unit.design == 2 or unit.has_other_message:
         return []
     if unit.design == 6:
         return [push for push in true_push(unit) if not push.in_sums]
@@ -340,6 +350,8 @@ def settle(book: Book, unit: UnitTruth) -> None:
     if unit.kind == "not pulled":
         gone = unit.jobs.pop(book.rng.choice(sorted(unit.jobs)))
         (book.runs / gone.name).rename(book.runs / f"{gone.name}.gone")
+    if unit.has_other_message:
+        unit.fate = "lost"
     if unit.fate == "lost" or not {"base", "grade"} <= set(unit.jobs):
         return
     if unit.design == 6 and stops_at_a_lost_patch(unit):

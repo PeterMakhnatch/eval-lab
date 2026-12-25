@@ -104,6 +104,8 @@ class Job:
         texts = ("neutral", "told")
         if self.options.get("nudge_told") == 1:
             texts = ("told",) * 5
+        kind = self.options.get("nudge_kind", "told")
+        texts = tuple(kind if text == "told" else text for text in texts)
         completes = [
             {
                 "call": moment.call,

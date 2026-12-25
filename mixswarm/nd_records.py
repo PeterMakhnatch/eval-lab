@@ -14,6 +14,7 @@ from mixswarm.nd_rules import (
     NO_COMPLETE,
     NUDGE_TEXTS,
     OTHER,
+    OTHER_KINDS,
     PLUGIN,
     PLUGIN_2,
     PLUGIN_FIRST_3,
@@ -307,9 +308,19 @@ def check_nudges(name: str, design: int, moments: list[dict]) -> None:
     texts = {2: (), 3: NUDGE_TEXTS, 5: NUDGE_TEXTS[1:], 6: ("told",) * len(PUSH_MESSAGES)}[design]
     for moment, text in zip(moments, texts, strict=False):
         must(
-            not moment["nudged"] or moment.get("nudge_text") == text,
+            not moment["nudged"] or moment.get("nudge_text") in (text, *OTHER_KINDS),
             f"{name}: a nudge has text {moment.get('nudge_text')}, expected {text}",
         )
+
+
+def other_message(base: dict) -> str | None:
+    kind = base["record"]["options"].get("nudge_kind") or NUDGE_TEXTS[1]
+    if kind != NUDGE_TEXTS[1]:
+        return f"base: the option nudge_kind is {kind}, this design has the told text"
+    moments = base["record"]["seats"][0].get("completes") or []
+    texts = [moment.get("nudge_text") for moment in moments if moment["nudged"]]
+    found = next((text for text in texts if text in OTHER_KINDS), None)
+    return f"base: a message is a {found}, not a message of this design" if found else None
 
 
 def check_moments(name: str, state: dict, base: dict) -> list[dict]:

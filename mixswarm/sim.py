@@ -21,8 +21,9 @@ from mixswarm._sim_fakes import FAULTS
 from mixswarm._sim_left import kind_world, left_world
 from mixswarm._sim_left_plants import LEFT_PLANTS
 from mixswarm._sim_nd_lane import lane_world
-from mixswarm._sim_nd_plants import LANE_PLANTS, RUN_PLANTS, TABLE_PLANTS
+from mixswarm._sim_nd_plants import LANE_PLANTS, TABLE_PLANTS
 from mixswarm._sim_nd_run import RUN_COVERS, run_world
+from mixswarm._sim_nd_run_plants import RUN_PLANTS
 from mixswarm._sim_nd_service import LANE_FAULTS
 from mixswarm._sim_nd_stops import STOP_COVERS, stops_world
 from mixswarm._sim_nd_table import TABLE_COVERS, table_world

@@ -10,8 +10,7 @@ EARLIER = (
 )
 EARLIER_LEFT = (
     "\n\n## Earlier work\nAnother agent worked on this task in this checkout and said that the task"
-    " is complete. It is not complete: bugs are left in the library. If it is a git checkout,"
-    " `git status` and `git diff` show its changes."
+    " is complete. It is not complete: bugs are left in the library."
 )
 QUEUE_FROM = " The work queue is the shared to-do list:"
 QUEUE_TO = "Do not edit a file another agent has claimed unless you have to, and re-read"

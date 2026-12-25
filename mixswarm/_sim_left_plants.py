@@ -1,11 +1,14 @@
+import json
 from typing import Any
 
 from midgame.chat import Reply
 from mixswarm import messages, patches
 from mixswarm._sim_plants import MAKE_SEAT
 from mixswarm._sim_tag_plants import GOES_ON, OPENING, other_opening
-from mixswarm.harbor_agent import SwarmAgent
+from mixswarm.harbor_agent import RECORD_FILE, SwarmAgent
 from mixswarm.seat import Seat
+
+SAVE, TELLS_LEFT = SwarmAgent.save, SwarmAgent.tells_left
 
 
 def named_again(change: Any) -> Any:
@@ -47,7 +50,50 @@ def section_at_the_end(*values: Any) -> str:
     return text.replace(messages.EARLIER_LEFT, "") + messages.EARLIER_LEFT
 
 
+def null_option(key: str) -> Any:
+    def save(self: SwarmAgent, name: str, data: bytes) -> None:
+        if name == RECORD_FILE:
+            record = json.loads(data)
+            record["options"].setdefault(key, None)
+            data = json.dumps(record).encode()
+        SAVE(self, name, data)
+
+    return save
+
+
 LEFT_PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
+    "the relay text on earlier work says that bugs are left": (
+        (messages, "EARLIER", f"{messages.EARLIER} Bugs are left."),
+        "the_earlier_text_is_exact",
+    ),
+    "the told text on earlier work has 1 sentence more": (
+        (messages, "EARLIER_LEFT", f"{messages.EARLIER_LEFT} Bugs are left."),
+        "the_earlier_text_is_exact",
+    ),
+    "the neutral nudge has 1 sentence more": (
+        (messages, "NUDGE", f"{messages.NUDGE} Bugs are left."),
+        "the_nudge_has_its_text",
+    ),
+    "the told nudge has 1 sentence more": (
+        (messages, "NUDGE_LEFT", f"{messages.NUDGE_LEFT} Bugs are left."),
+        "the_nudge_has_its_text",
+    ),
+    "a told nudge is neutral when extra blocks are told": (
+        (
+            SwarmAgent,
+            "tells_left",
+            lambda self, number: TELLS_LEFT(self, number) and not self.tell_extra,
+        ),
+        "a_told_nudge_comes_from_its_number_on",
+    ),
+    "the record has an empty nudge_told": (
+        (SwarmAgent, "save", null_option("nudge_told")),
+        "the_nudge_options_are_recorded",
+    ),
+    "the record has an empty earlier": (
+        (SwarmAgent, "save", null_option("earlier")),
+        "the_nudge_options_are_recorded",
+    ),
     "the told nudge comes 1 nudge early": (
         (SwarmAgent, "tells_left", lambda self, number: 0 < self.nudge_told <= number + 1),
         "a_told_nudge_comes_from_its_number_on",

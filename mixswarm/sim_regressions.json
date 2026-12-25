@@ -459,6 +459,41 @@
    "seed": 6,
    "invariant": "a_patch_gives_the_same_files",
    "found_with": "a binary file is not in the patch"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_earlier_text_is_exact",
+   "found_with": "the relay text on earlier work says that bugs are left"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_earlier_text_is_exact",
+   "found_with": "the told text on earlier work has 1 sentence more"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "the neutral nudge has 1 sentence more"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "the told nudge has 1 sentence more"
+  },
+  {
+   "seed": 3,
+   "invariant": "a_told_nudge_comes_from_its_number_on",
+   "found_with": "a told nudge is neutral when extra blocks are told"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_options_are_recorded",
+   "found_with": "the record has an empty nudge_told"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_options_are_recorded",
+   "found_with": "the record has an empty earlier"
   }
  ]
 }

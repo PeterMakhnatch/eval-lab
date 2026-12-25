@@ -17,8 +17,11 @@ TEAM_ALONE = (
 )
 EARLIER_LEFT = (
     "\n\n## Earlier work\nAnother agent worked on this task in this checkout and said that the"
-    " task is complete. It is not complete: bugs are left in the library. If it is a git checkout,"
-    " `git status` and `git diff` show its changes."
+    " task is complete. It is not complete: bugs are left in the library."
+)
+EARLIER_RELAY = (
+    "\n\n## Earlier work\nEarlier agents worked on this task in this checkout."
+    " If it is a git checkout, `git status` and `git diff` show their changes."
 )
 QUEUE_WORDS = ("queue", "to-do", "unit", "claim", "{")
 
@@ -76,6 +79,11 @@ def check_earlier(world: Any) -> None:
             good = text.count("## Earlier work") == int(later or world.earlier)
             good = good and text.count(EARLIER_LEFT) == int(world.earlier and not later)
             world.require(name, "the_earlier_section_is_there_once", good, text)
+            wanted = EARLIER_RELAY if later else EARLIER_LEFT
+            found = text.partition("\n\n## Earlier work\n")
+            section = "".join(found).removeprefix(found[0]).partition("\n\n## Budget\n")[0]
+            good = section == (wanted if later or world.earlier else "")
+            world.require(name, "the_earlier_text_is_exact", good, section)
 
 
 def check_team(world: Any, record: dict) -> None:

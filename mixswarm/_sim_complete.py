@@ -172,8 +172,12 @@ def check_completes(world: Any, logs: Path, record: dict) -> None:
     good = options.get("nudge", 0) == world.nudge and options.get("snapshots", False) == (
         world.snapshots
     )
-    good = good and options.get("nudge_told") == (world.nudge_told or None)
-    good = good and options.get("earlier") == ("told" if world.earlier else None)
+    wanted = {"nudge_told": world.nudge_told} if world.nudge_told else {}
+    wanted |= {"earlier": "told"} if world.earlier else {}
+    good = (
+        good
+        and {key: options[key] for key in ("nudge_told", "earlier") if key in options} == wanted
+    )
     good = good and ("start_patch" in options) == bool(patch)
     world.require("record", "the_nudge_options_are_recorded", good, options)
     world.require(

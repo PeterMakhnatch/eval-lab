@@ -260,6 +260,7 @@ def options_of(world: World, budget: str, slow: bool) -> dict[str, str]:
 
 def left_world(result: Result) -> None:
     rng = random.Random(f"mixswarm-left/{result.seed}")
+    chance = random.Random(f"mixswarm-left-extra/{result.seed}")
 
     def choices() -> dict[str, Any]:
         nudge = rng.choice((1, 2, 3, 5))
@@ -267,6 +268,8 @@ def left_world(result: Result) -> None:
             "nudge": nudge,
             "nudge_told": rng.randint(0, nudge),
             "snapshots": True,
+            "extra_told": chance.random() < 0.5,
+            "extra_rate": chance.choice((0.0, 0.0, 0.4)),
             "strip_tags": rng.random() < 0.5,
             "tag_rate": rng.choice((0.0, 0.4)),
             "teammates": rng.choice(("", "told")),

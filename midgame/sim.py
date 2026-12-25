@@ -25,6 +25,7 @@ from midgame._sim_screen_images import image_world
 from midgame._sim_screen_ledger import ledger_world
 from midgame._sim_screen_sign import sign_world
 from midgame._sim_spread import SPREAD_FAULTS, measure_spread, spread_world
+from midgame._sim_spread_cases import spread_cases
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_verdict import verdict_world
@@ -167,7 +168,7 @@ def run_spread(recorded: dict) -> Result:
 
 def run_case() -> Result:
     result = Result(CASE_SEED)
-    for case in (report_cases, driver_case, runner_cases):
+    for case in (report_cases, driver_case, runner_cases, spread_cases):
         try:
             case(result)
         except Exception as error:

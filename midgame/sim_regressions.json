@@ -364,6 +364,41 @@
    "seed": 1,
    "invariant": "each_shuffle_counts_once",
    "found_with": "planted bug: a shuffle ignores the ways of the third cell"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_second_calculation_agrees",
+   "found_with": "planted bug: the noise is divided by 16, not 15"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_completion_counts_once",
+   "found_with": "planted bug: no safe rule, only the lowest completion decides"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_export_is_refused",
+   "found_with": "planted bug: a row is not compared with the design"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_reward_is_read_exactly",
+   "found_with": "planted bug: a reward is rounded to a float before the check"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_export_is_refused",
+   "found_with": "planted bug: exchanged family labels are not compared with the design"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_family_mean_has_its_sign",
+   "found_with": "planted bug: the family mean has the other sign"
+  },
+  {
+   "seed": 1,
+   "invariant": "exactly_15_points_pass_the_image_check",
+   "found_with": "planted bug: exactly 15 points fail the image check"
   }
  ],
  "statistics": {

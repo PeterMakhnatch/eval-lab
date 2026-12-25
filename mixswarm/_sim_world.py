@@ -20,7 +20,8 @@ from midgame.chat import ChatError
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
 from mixswarm import chat, harbor_agent, units
-from mixswarm._sim_empty import check_empties, check_extras
+from mixswarm._sim_blocks import check_blocks
+from mixswarm._sim_empty import check_empties
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
     CHAT_FAULTS,
@@ -48,7 +49,7 @@ STALL_COVERS = {
     False: "stalls, budget and relay, queue off",
 }
 BUDGET_NAMES = {True: "told", False: "hidden"}
-STEP_KEYS = {"at", "command", "seconds", "code", "output_chars"}
+STEP_KEYS = {"at", "command", "seconds", "code", "output_chars", "call"}
 
 
 def new_world(result: Result, root: Path, seats: int, steps_max: int, plan: dict) -> World:
@@ -180,6 +181,20 @@ def extra_world(result: Result) -> None:
     play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), extras)
 
 
+def block_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-block/{result.seed}")
+    choices = {
+        "blocks": rng.choice((2, 3, 3, 5, 8)),
+        "extra_rate": rng.choice((0.2, 0.6, 0.9)),
+        "extra_told": rng.random() < 0.6,
+        "empty_rate": rng.choice((0.0, 0.1)),
+        "stall_rate": rng.choice((0.0, 0.0, 0.1)),
+        "again_rate": 0.3,
+        "cuts": rng.choice(((), (), (1,), (2, 3, 3))),
+    }
+    play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), choices)
+
+
 def play_swarm(
     result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
 ) -> None:
@@ -206,6 +221,7 @@ def play_swarm(
         options |= {"budget": budget, "relay": str(relay)}
         options |= {"reply_seconds": str(world.reply_seconds)} if stalls else {}
         options |= {"extra_blocks": "told"} if world.extra_told else {}
+        options |= {"blocks": str(world.blocks)} if world.blocks > 1 else {}
         planned = {chat.CUT_NAME: world.cuts, chat.EMPTY_NAME: world.blanks}
         values = {name: ",".join(map(str, calls)) for name, calls in planned.items()}
         with patched((os, "environ", values)):
@@ -219,13 +235,13 @@ def play_swarm(
         check_slots(world, record, models)
         check_stalls(world, logs, record)
         check_empties(world, logs, record)
-        check_extras(world, record)
+        check_blocks(world, logs, record)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
         result.scenarios += 1
         text = json.dumps([record["seats"], record["queue"]], sort_keys=True)
-        result.events.append(hashlib.sha256(text.encode()).hexdigest())
+        result.events.append(hashlib.sha256(text.replace(raw, "folder").encode()).hexdigest())
         result.faults["contested claims"] += world.contests
         if budget == "told" and any(len(names) > 1 for names in world.slots.values()):
             result.faults[COVERS[queue]] += 1
@@ -252,8 +268,6 @@ def check_record(
         ran = len(world.texts.get(name, []))
         good = row["ending"] in ENDINGS and row["ended_at"] >= row["started_at"] > 0
         world.require(name, "each_seat_has_an_ending", good, row["ending"])
-        good = row["ending"] != "cap" or chat.replies == world.steps_max
-        world.require(name, "a_chat_at_the_cap_used_each_reply", good, chat.replies)
         steps, tokens = row["steps"], row["tokens"]
         kept = len(steps) in (ran, ran + (row["ending"] in ("cancelled", "failed")))
         world.require(name, "a_row_for_each_command", kept, (len(steps), ran))
@@ -304,6 +318,7 @@ def check_seats(world: World, record: dict) -> None:
         head, text = first_message(TASK) + team, talk.asked[0]
         parts = re.findall(r"^## (.+)$", text.removeprefix(head), re.MULTILINE)
         wanted = ["Earlier work"] * ("r" in name) + ["Budget"] * world.told
+        wanted += ["Command blocks"] * (world.blocks > 1 and not world.told)
         good = text.startswith(head) and (parts == wanted if wanted else text == head)
         world.require(name, "the_first_message_is_right", good, text[len(head) :])
         if world.told:

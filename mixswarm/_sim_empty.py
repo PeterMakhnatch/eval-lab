@@ -54,18 +54,6 @@ def check_empties(world: World, logs: Path, record: dict) -> None:
         world.require(name, "3_empty_replies_fail_the_chat", good, (row["error"], wanted))
 
 
-def check_extras(world: World, record: dict) -> None:
-    told = record["options"]["extra_blocks"] == ("told" if world.extra_told else "silent")
-    world.require("record", "the_note_option_is_recorded", told, record["options"])
-    for row in record["seats"]:
-        sent = world.chats[row["seat"]].extras
-        wanted = {"replies": len(sent), "blocks": sum(sent) - len(sent)}
-        good = row["extra_blocks"] == wanted
-        world.require(
-            row["seat"], "each_extra_block_is_recorded", good, (row["extra_blocks"], sent)
-        )
-
-
 def events(kind: str) -> list[dict]:
     message: dict[str, Any] = {"model": MODEL, "id": "msg", "stop_reason": "end_turn"}
     message["content"] = [{"type": "text" if kind == "text" else "thinking"}]

@@ -12,6 +12,7 @@ from mixswarm.harbor_agent import QuotaStop, Seat, SwarmAgent
 
 ASK, RESUME, MAKE_SEAT = chat.SteadyChat.ask, chat.SteadyChat.resume, SwarmAgent.make_seat
 EARLY_TRY = chat.SteadyChat.early_try
+SEVERAL, ROOM, SETTLE = messages.several, SwarmAgent.room, SwarmAgent.settle
 WITH_NOTE, EXECUTE, COMPLETED = messages.with_note, SwarmAgent.execute, SwarmAgent.completed
 EMPTY_REPLY, MAKE_CHAT, REPORT = chat.SwarmChat.empty_reply, SwarmAgent.make_chat, SwarmAgent.report
 
@@ -171,6 +172,20 @@ def note_after_count(text: str, used: int, most: int) -> str:
     return f"{head}\n[command {used} of {most}]{mark}{note}"
 
 
+async def run_twice(self: SwarmAgent, seat: Seat, environment: Any, command: str) -> Any:
+    await EXECUTE(self, seat, environment, command)
+    return await EXECUTE(self, seat, environment, command)
+
+
+def forget_the_rest(self: SwarmAgent, seat: Seat) -> None:
+    del seat.batch[1:]
+    SETTLE(self, seat)
+
+
+def rest_of_the_reply(self: SwarmAgent, seat: Seat) -> int:
+    return self.blocks
+
+
 PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the queue takes no lock": (
         (units, "lock", lambda handle: None),
@@ -290,7 +305,7 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     ),
     "a later chat has 1 reply fewer": (
         (harbor_agent, "play", shorter_turns),
-        "a_chat_at_the_cap_used_each_reply",
+        "a_chat_at_the_cap_used_each_command",
     ),
     "each chat has the model of the first seat": (
         (SwarmAgent, "make_chat", first_model),
@@ -301,7 +316,11 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
         "harbor_gets_each_failed_chat",
     ),
     "the note has 1 block fewer": (
-        (messages, "with_note", lambda text, blocks: WITH_NOTE(text, max(2, blocks - 1))),
+        (
+            messages,
+            "with_note",
+            lambda text, blocks, ran: WITH_NOTE(text, max(ran + 1, blocks - 1), ran),
+        ),
         "the_note_is_there_for_extra_blocks_only",
     ),
     "the note is there in the silent mode": (
@@ -314,10 +333,39 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     ),
     "the second block also runs": (
         (SwarmAgent, "execute", second_block_too),
-        "only_the_first_block_runs",
+        "the_first_blocks_run_in_order",
     ),
     "extra blocks are not found": (
         (harbor_agent, "BLOCK", re.compile("(?!)")),
         "each_extra_block_is_recorded",
+    ),
+    "1 block more than allowed runs": (
+        (SwarmAgent, "room", lambda self, seat: ROOM(self, seat) + 1),
+        "the_first_blocks_run_in_order",
+    ),
+    "a command runs 2 times": ((SwarmAgent, "execute", run_twice), "the_first_blocks_run_in_order"),
+    "the count is the one of the replies": (
+        (SwarmAgent, "used", lambda self, seat: len(seat.record.calls)),
+        "each_result_has_its_count",
+    ),
+    "a reply goes past the cap": (
+        (SwarmAgent, "room", rest_of_the_reply),
+        "commands_within_steps_max",
+    ),
+    "a chat is asked again at the cap": (
+        (SwarmAgent, "check_cap", lambda self, seat: None),
+        "no_call_after_the_cap",
+    ),
+    "dropped blocks are not told": (
+        (messages, "with_note", lambda text, blocks, ran: text),
+        "the_note_is_there_for_extra_blocks_only",
+    ),
+    "the results are in the wrong order": (
+        (messages, "several", lambda rows, blocks: SEVERAL(rows[::-1], blocks)),
+        "the_message_has_each_result_once",
+    ),
+    "the saved steps have only the first command": (
+        (SwarmAgent, "settle", forget_the_rest),
+        "each_command_has_a_step",
     ),
 }

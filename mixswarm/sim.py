@@ -22,6 +22,7 @@ from mixswarm._sim_stall import process_world
 from mixswarm._sim_world import (
     COVERS,
     STALL_COVERS,
+    block_world,
     empty_world,
     extra_world,
     parity_world,
@@ -44,6 +45,7 @@ WORLDS = (
     empty_world,
     reply_world,
     extra_world,
+    block_world,
 )
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
@@ -109,6 +111,8 @@ def option_cases(result: Result) -> None:
     bad("steps_max needs", seats="a", steps_max="201")
     bad("budget needs told or hidden", seats="a", budget="maybe")
     bad("extra_blocks needs told or silent", seats="a", extra_blocks="maybe")
+    bad("blocks needs", seats="a", blocks="0")
+    bad("blocks needs", seats="a", blocks="9")
     bad("reply_seconds needs", seats="a", reply_seconds="9")
     bad("reply_seconds needs", seats="a", reply_seconds="301")
     for text in ("0", "1,", "a", "2,2,2", ",".join(map(str, range(1, 22)))):

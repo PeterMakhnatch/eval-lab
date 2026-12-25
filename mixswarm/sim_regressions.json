@@ -187,7 +187,7 @@
   },
   {
    "seed": 1,
-   "invariant": "a_chat_at_the_cap_used_each_reply",
+   "invariant": "a_chat_at_the_cap_used_each_command",
    "found_with": "a later chat has 1 reply fewer"
   },
   {
@@ -222,13 +222,53 @@
   },
   {
    "seed": 2,
-   "invariant": "only_the_first_block_runs",
+   "invariant": "the_first_blocks_run_in_order",
    "found_with": "the second block also runs"
   },
   {
    "seed": 2,
    "invariant": "each_extra_block_is_recorded",
    "found_with": "extra blocks are not found"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_blocks_run_in_order",
+   "found_with": "1 block more than allowed runs"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_blocks_run_in_order",
+   "found_with": "a command runs 2 times"
+  },
+  {
+   "seed": 3,
+   "invariant": "each_result_has_its_count",
+   "found_with": "the count is the one of the replies"
+  },
+  {
+   "seed": 2,
+   "invariant": "commands_within_steps_max",
+   "found_with": "a reply goes past the cap"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_call_after_the_cap",
+   "found_with": "a chat is asked again at the cap"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_note_is_there_for_extra_blocks_only",
+   "found_with": "dropped blocks are not told"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_message_has_each_result_once",
+   "found_with": "the results are in the wrong order"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_command_has_a_step",
+   "found_with": "the saved steps have only the first command"
   }
  ]
 }

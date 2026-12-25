@@ -16,18 +16,20 @@ from midgame.chat import QUOTA_STOP, ChatError, Reply
 from midgame.play import REMINDER
 from midgame.shell import BASELINE, MARK, SWEEP
 from mixswarm import box, units
+from mixswarm._sim_blocks import Sent
 
 CHAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "chat_does_not_close", "quota")
 SHELL_FAULTS = ("command_hangs", "container_lost", "cancelled")
 QUEUE_FAULTS = ("log_garbage", "log_torn", "log_emptied", "log_is_a_link", "log_is_a_folder")
 BOX_FAULTS = ("archive_too_big", "archive_changes", "archive_fails", "record_is_a_folder")
 STALL_FAULTS = ("chat_stalls", "chat_stalls_twice", "chat_is_slow")
-EMPTY_FAULTS = ("chat_says_nothing", "chat_falls_silent", "chat_sends_many_blocks")
-FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS, *STALL_FAULTS, *EMPTY_FAULTS)
-NOTE = (
-    "\nNote: your reply had {} command blocks. Only the first one ran; the others were dropped."
-    " Give exactly one command block in each reply."
+EMPTY_FAULTS = (
+    "chat_says_nothing",
+    "chat_falls_silent",
+    "chat_sends_many_blocks",
+    "cap_inside_a_reply",
 )
+FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS, *STALL_FAULTS, *EMPTY_FAULTS)
 ATTEMPTS_LIMIT, RESUMES_LIMIT, EMPTY_ROW_LIMIT = 3, 20, 3
 CLAIMS_LIMIT = 2
 TITLES = (
@@ -80,6 +82,7 @@ class World:
     models: list[str] = field(default_factory=list)
     extra_rate: float = 0.0
     extra_told: bool = False
+    blocks: int = 1
     context: Any = None
 
     def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
@@ -142,9 +145,7 @@ class FakeChat:
         self.empty_rng = random.Random(f"empty/{seed}")
         self.empties: list[int] = []
         self.replied_in = ""
-        self.extra_rng = random.Random(f"extra/{seed}")
-        self.first, self.blocks, self.commands = "", 0, 0
-        self.extras: list[int] = []
+        self.sent = Sent(world, seat, seed)
         self.tries: Counter = Counter()
         self.last_at: dict[int, float] = {}
         world.chats[seat] = self
@@ -168,7 +169,7 @@ class FakeChat:
         found = re.search(r"\n\[command (\d+) of (\d+)\]\Z", text)
         said = [int(number) for number in found.groups()] if found else None
         if self.world.told:
-            wanted = [self.replies, self.world.steps_max] if self.ran else None
+            wanted = [self.sent.used, self.world.steps_max] if self.ran else None
             self.world.require(self.seat, "each_result_has_its_count", said == wanted, said)
         else:
             good = "[command " not in text
@@ -183,25 +184,6 @@ class FakeChat:
     def fell_silent(self) -> bool:
         row = [*range(self.replies - EMPTY_ROW_LIMIT + 1, self.replies + 1)]
         return self.empties[-EMPTY_ROW_LIMIT:] == row
-
-    def check_note(self, text: str) -> None:
-        wanted = NOTE.format(self.blocks) if self.world.extra_told and self.blocks > 1 else ""
-        told = self.world.told and self.ran
-        end = f"\n[command {self.replies} of {self.world.steps_max}]" if told else ""
-        good = text.endswith(wanted + end) and text.count("Note: your reply had") == bool(wanted)
-        self.world.require(self.seat, "the_note_is_there_for_extra_blocks_only", good, text[-300:])
-
-    def more_blocks(self, said: str) -> str:
-        self.first = said.partition("```bash\n")[2].partition("\n```")[0]
-        self.blocks = 1
-        if self.extra_rng.random() < self.world.extra_rate:
-            self.blocks = self.extra_rng.randint(2, 6)
-            self.extras.append(self.blocks)
-            self.world.inject("chat_sends_many_blocks")
-            for part in range(2, self.blocks + 1):
-                said += f"\n\nDraining.\n\n```bash\necho block {part}\n```"
-        self.commands += 1
-        return said
 
     def check_empty(self, text: str) -> None:
         if self.replies in self.empties:
@@ -239,7 +221,7 @@ class FakeChat:
         self.alone()
         self.check_count(text)
         self.check_empty(text)
-        self.check_note(text)
+        self.sent.check_message(text)
         self.asked.append(text)
         good = self.opened and not self.closed and len(self.asked) <= world.steps_max
         world.require(self.seat, "asks_within_steps_max", good, len(self.asked))
@@ -261,9 +243,18 @@ class FakeChat:
             world.inject("chat_falls_silent" if self.fell_silent() else "chat_says_nothing")
         said = "" if blank else said
         self.ran = "```bash" in said and self.replies not in self.empties
-        self.blocks = 0
-        said = self.more_blocks(said) if self.ran else said
+        if self.ran:
+            said = self.sent.say(self.replies, said, self.command_from)
+        elif self.replies in self.empties or "COMPLETE" not in said:
+            self.sent.no_command(self.replies, not self.fell_silent())
         return Reply(said, f"m{self.replies}", 100 + len(text), 50, 20)
+
+    def command_from(self, rng: random.Random) -> str:
+        before, self.rng = self.rng, rng
+        try:
+            return self.command()
+        finally:
+            self.rng = before
 
     def say(self) -> str:
         if len(self.asked) >= self.length:
@@ -409,8 +400,7 @@ class FakeEnvironment:
         mine.append(text)
         world.require(seat, "commands_within_steps_max", len(mine) <= world.steps_max, len(mine))
         talk = world.chats[seat]
-        good = words[6] == talk.first and len(mine) == talk.commands
-        world.require(seat, "only_the_first_block_runs", good, (words[6], len(mine)))
+        talk.sent.run(words[6])
         world.require(seat, "no_command_of_an_ended_seat", seat not in world.ended)
         world.running[seat] = stop = asyncio.Event()
         fault = world.faults.get(seat, "")
@@ -428,6 +418,7 @@ class FakeEnvironment:
                 if name != seat:
                     other.set()
         stop.set()
+        talk.sent.answered(answer.stdout or "", answer.return_code)
         return answer
 
     async def shell(self, seat: str, command: str, limit: int, stop: asyncio.Event) -> ExecResult:

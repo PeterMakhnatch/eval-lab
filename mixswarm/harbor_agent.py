@@ -14,8 +14,8 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, ChatError, Reply
-from midgame.play import BLOCK, STEPS_MAX, SYSTEM, Record, play
-from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap
+from midgame.play import BLOCK, STEPS_MAX, SYSTEM, Record, Step, parse, play
+from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, render, unwrap
 from mixswarm import box, messages
 from mixswarm.chat import (
     CUT_NAME,
@@ -28,6 +28,7 @@ from mixswarm.chat import (
 
 SEATS_MAX = 8
 RELAY_MAX = 8
+BLOCKS_MAX = 8
 EMPTY_ROW_MAX = 3
 RECORD_FILE, QUEUE_FILE = "swarm-record.json", "swarm-queue.jsonl"
 CHECKOUT_FILES = {"tar": "swarm-checkout.tar.gz", "listing": "swarm-checkout.txt"}
@@ -42,6 +43,10 @@ class SwarmError(RuntimeError):
 
 
 class QuotaStop(ChatError):
+    pass
+
+
+class CommandCap(Exception):
     pass
 
 
@@ -65,11 +70,14 @@ class Seat:
     ended_at: float = 0.0
     empty_replies: list[int] = field(default_factory=list)
     blocks: list[int] = field(default_factory=list)
+    dropped: list[int] = field(default_factory=list)
+    plan: list[str] = field(default_factory=list)
+    batch: list[tuple[str, Outcome]] = field(default_factory=list)
     released: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        extra = [count - 1 for count in self.blocks if count > 1]
+        extra = [count for count in self.dropped if count]
         names = ("input_tokens", "cached_tokens", "output_tokens")
         return {
             "seat": self.name,
@@ -85,6 +93,7 @@ class Seat:
             "resumes": self.chat.resumes,
             "empty_replies": self.empty_replies,
             "extra_blocks": {"replies": len(extra), "blocks": sum(extra)},
+            "commands_run": len(self.steps),
             "models_seen": self.chat.models_seen,
             "asked_at": self.asked_at,
             "started_at": self.started_at,
@@ -107,6 +116,7 @@ class SwarmAgent(BaseAgent):
         relay: int | str = 1,
         reply_seconds: int | str = REPLY_SECONDS_MAX,
         extra_blocks: str = "silent",
+        blocks: int | str = 1,
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -126,6 +136,9 @@ class SwarmAgent(BaseAgent):
         if extra_blocks not in EXTRAS:
             raise ValueError("extra_blocks needs told or silent")
         self.extra_blocks = extra_blocks
+        self.blocks = int(str(blocks))
+        if not 1 <= self.blocks <= BLOCKS_MAX:
+            raise ValueError(f"blocks needs a number from 1 to {BLOCKS_MAX}")
         self.relay = int(str(relay))
         if not 1 <= self.relay <= RELAY_MAX:
             raise ValueError(f"relay needs a number from 1 to {RELAY_MAX}")
@@ -175,14 +188,55 @@ class SwarmAgent(BaseAgent):
         if used is not None and used >= QUOTA_STOP:
             raise QuotaStop(f"stopped at {used:.0%} of the weekly quota")
 
-    async def ask(self, seat: Seat, text: str) -> Reply:
+    def used(self, seat: Seat) -> int:
+        return len(seat.record.steps)
+
+    def room(self, seat: Seat) -> int:
+        return min(self.blocks, self.steps_max - self.used(seat))
+
+    def check_cap(self, seat: Seat) -> None:
+        if self.used(seat) >= self.steps_max:
+            raise CommandCap
+
+    async def ask(self, seat: Seat) -> Reply:
+        self.settle(seat)
+        self.check_cap(seat)
         self.guard(seat)
         seat.asked_at.append(self.now())
-        reply = await seat.chat.ask(self.completed(seat, text))
-        seat.blocks.append(len(BLOCK.findall(reply.text)))
+        reply = await seat.chat.ask(self.completed(seat, seat.record.history[-1]))
+        self.choose(seat, reply.text)
         if not reply.text.strip():
             seat.empty_replies.append(len(seat.record.calls) + 1)
         return reply
+
+    def choose(self, seat: Seat, text: str) -> None:
+        blocks, room = BLOCK.findall(text), self.room(seat)
+        if self.blocks > 1:
+            blocks = [block for block in blocks if block.strip()]
+            room = room if parse(text)[0] == "command" else 0
+        seat.plan = [block.strip("\n") for block in blocks[:room]]
+        seat.blocks.append(len(blocks))
+        seat.dropped.append(len(blocks) - len(seat.plan))
+
+    async def run_blocks(self, seat: Seat, environment: BaseEnvironment, first: str) -> Outcome:
+        assert seat.plan[:1] == [first] and not seat.batch
+        for command in seat.plan:
+            seat.batch.append((command, await self.execute(seat, environment, command)))
+        return seat.batch[0][1]
+
+    def settle(self, seat: Seat) -> None:
+        record, batch, seat.batch = seat.record, seat.batch, []
+        if not batch or self.blocks == 1 or seat.blocks[-1] == 1:
+            return
+        call = len(record.calls)
+        if record.steps and record.steps[-1].index == call:
+            record.steps.pop()
+            record.history[-1] = messages.several([row[1] for row in batch], seat.blocks[-1])
+        reply = record.history[2 * call - 1]
+        record.steps += [
+            Step(call, reply, command, outcome.code, outcome.stopped, render(outcome), "")
+            for command, outcome in batch
+        ]
 
     async def check_row(self, seat: Seat, step: int) -> str:
         assert step == len(seat.record.calls), "a call for each step"
@@ -195,19 +249,22 @@ class SwarmAgent(BaseAgent):
         record = seat.record
         if not record.steps or not record.steps[-1].command:
             return text
-        assert text == record.history[-1] == record.steps[-1].observation
-        if EXTRAS[self.extra_blocks] and seat.blocks[-1] > 1:
-            text = messages.with_note(text, seat.blocks[-1])
+        alone = self.blocks == 1 or seat.blocks[-1] == 1
+        assert text == record.history[-1]
+        assert not alone or text == record.steps[-1].observation
+        if EXTRAS[self.extra_blocks] and seat.dropped[-1]:
+            text = messages.with_note(text, seat.blocks[-1], len(seat.plan))
         if BUDGETS[self.budget]:
-            text = messages.with_count(text, len(record.calls), self.steps_max)
+            text = messages.with_count(text, self.used(seat), self.steps_max)
         record.history[-1] = text
-        record.steps[-1] = replace(record.steps[-1], observation=text)
+        if alone:
+            record.steps[-1] = replace(record.steps[-1], observation=text)
         return text
 
     async def execute(self, seat: Seat, environment: BaseEnvironment, command: str) -> Outcome:
         self.guard(seat)
         row = {"at": self.now(), "command": command, "seconds": None, "code": None}
-        seat.steps.append(row | {"output_chars": None})
+        seat.steps.append(row | {"output_chars": None, "call": len(seat.record.calls)})
         text = box.seat_wrap(command, self.baseline, len(self.models))
         limit, env = COMMAND_TIMEOUT_SEC + 60, {"AGENT_ID": seat.name}
         result = await environment.exec(text, timeout_sec=limit, env=env)
@@ -224,7 +281,7 @@ class SwarmAgent(BaseAgent):
         assert 0 <= slot < len(self.models) and turn >= 1
         budget = self.steps_max if BUDGETS[self.budget] else None
         others = len(self.models) - 1
-        text = messages.opening(instruction, others, self.queue, turn, budget)
+        text = messages.opening(instruction, others, self.queue, turn, budget, self.blocks)
         model, session = self.models[slot], str(uuid.uuid4())
         chat = self.make_chat(slot, model.split("/")[-1], session)
         name = f"a{slot}" if turn == 1 else f"a{slot}r{turn}"
@@ -250,7 +307,7 @@ class SwarmAgent(BaseAgent):
                 return
 
     async def run_seat(self, seat: Seat, environment: BaseEnvironment) -> None:
-        execute = partial(self.execute, seat, environment)
+        execute = partial(self.run_blocks, seat, environment)
         seat.started_at = self.now()
         try:
             await seat.chat.open()
@@ -258,6 +315,8 @@ class SwarmAgent(BaseAgent):
             check_row = partial(self.check_row, seat)
             await play(player, execute, check_row, seat.record, self.steps_max)
             seat.ending = seat.record.outcome
+        except CommandCap:
+            seat.ending = seat.record.outcome = "cap"
         except QuotaStop as error:
             seat.ending, seat.error = "quota", error
         except Exception as error:
@@ -266,6 +325,7 @@ class SwarmAgent(BaseAgent):
             seat.ending = "cancelled"
             raise
         finally:
+            self.settle(seat)
             seat.record.ending = seat.chat.ending()
             await self.end_seat(seat, environment)
 
@@ -302,6 +362,8 @@ class SwarmAgent(BaseAgent):
     def save_record(self, queue: dict | None, checkout: dict | None) -> None:
         for seat in self.seats:
             chat = {key: value for key, value in seat.record.as_dict().items() if key != "session"}
+            for step in chat["steps"]:
+                step["call"] = step["index"]
             text = json.dumps(chat | {"seat": seat.name, "model": seat.model}, ensure_ascii=False)
             self.save(f"swarm-seat-{seat.name}.json", text.encode())
         found = {
@@ -314,6 +376,7 @@ class SwarmAgent(BaseAgent):
                 "relay": self.relay,
                 "reply_seconds": self.reply_seconds,
                 "extra_blocks": self.extra_blocks,
+                "blocks": self.blocks,
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
                 **({"test_empty_calls": self.empties} if self.empties else {}),
             },
@@ -412,4 +475,5 @@ class SeatChat:
     seat: Seat
 
     async def ask(self, text: str) -> Reply:
-        return await self.swarm.ask(self.seat, text)
+        assert text == self.seat.record.history[-1]
+        return await self.swarm.ask(self.seat)

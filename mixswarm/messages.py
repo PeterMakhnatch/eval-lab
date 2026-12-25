@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from midgame.play import first_message
+from midgame.play import first_message, render
+from midgame.shell import Outcome
 
 TEAM_FILE = Path(__file__).with_name("team.txt")
 EARLIER = (
@@ -11,14 +12,20 @@ BUDGET = (
     "\n\n## Budget\nYou have at most {most} commands, and a reply without a command uses one of them."
     " Each command result ends with the count that you have used."
 )
-
+RULE = "A reply can hold up to {most} command blocks; they run in order"
 EXTRA = (
     "Note: your reply had {blocks} command blocks. Only the first one ran; the others were dropped."
     " Give exactly one command block in each reply."
 )
+DROPPED = (
+    "Note: your reply had {blocks} command blocks. The first {ran} ran; the others were dropped."
+)
 
 
-def opening(instruction: str, others: int, queue: bool, turn: int, budget: int | None) -> str:
+def opening(
+    instruction: str, others: int, queue: bool, turn: int, budget: int | None, blocks: int
+) -> str:
+    assert blocks >= 1
     assert others >= 0 and turn >= 1 and (budget is None or budget > 0)
     text = first_message(instruction)
     if queue:
@@ -28,12 +35,26 @@ def opening(instruction: str, others: int, queue: bool, turn: int, budget: int |
         text += EARLIER
     if budget is not None:
         text += BUDGET.format(most=budget)
+    if blocks > 1:
+        rule = RULE.format(most=blocks)
+        told = f" {rule} and each one uses a command."
+        text += told if budget is not None else f"\n\n## Command blocks\n{rule}."
     return text
 
 
-def with_note(text: str, blocks: int) -> str:
-    assert blocks > 1
-    return text.removesuffix("\n") + "\n" + EXTRA.format(blocks=blocks)
+def several(outcomes: list[Outcome], blocks: int) -> str:
+    assert 0 < len(outcomes) <= blocks
+    parts = [
+        f"Command {place} of {blocks} in your reply:\n" + render(outcome).removesuffix("\n")
+        for place, outcome in enumerate(outcomes, 1)
+    ]
+    return "\n\n".join(parts)
+
+
+def with_note(text: str, blocks: int, ran: int) -> str:
+    assert 0 < ran < blocks
+    note = EXTRA if ran == 1 else DROPPED
+    return text.removesuffix("\n") + "\n" + note.format(blocks=blocks, ran=ran)
 
 
 def with_count(text: str, used: int, most: int) -> str:

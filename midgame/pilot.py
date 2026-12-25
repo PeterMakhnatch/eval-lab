@@ -1,6 +1,7 @@
 import argparse
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from time import time as clock
 
@@ -170,7 +171,12 @@ def check_ready(pilot: Pilot, ledger: Ledger, mine: Attempt) -> list[Path]:
     return paths
 
 
+def new_desk(desk: Desk) -> Desk:
+    return Desk(desk.home, desk.experiment)
+
+
 def start_job(pilot: Pilot, block: int, attempt: int) -> str:
+    pilot = replace(pilot, desk=new_desk(pilot.desk))
     ledger = pilot.ledger
     mine = planned(ledger, block, attempt)
     refuse(not mine.launch, f"{mine.job} has a start in the ledger already, no second start")
@@ -181,8 +187,9 @@ def start_job(pilot: Pilot, block: int, attempt: int) -> str:
 
 
 def claim_launch(desk: Desk, design: Path, launch: str, starter: Callable[[Path], None]) -> Path:
-    pilot = read_design(desk, design)
     with locked(desk.work):
+        desk = new_desk(desk)
+        pilot = read_design(desk, design)
         ledger = pilot.ledger
         mine = next((one for one in ledger.attempts.values() if one.launch == launch), None)
         if not launch or mine is None:

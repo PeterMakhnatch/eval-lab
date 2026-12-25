@@ -1,6 +1,7 @@
 import json
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ from midgame._sim_fakes import Result, patched
 from midgame._sim_harbor import PLAN
 from midgame._sim_pilot import pilot_world
 from midgame._sim_pilot_world import PilotLab
+from midgame.desk import Desk
+from midgame.pilot_ledger import locked
 from midgame.play import CHAT_FILE, START_FILE
 from midgame.spread_design import SLOTS
 
@@ -65,6 +68,14 @@ def starts_again(real: Any) -> Any:
     return changed
 
 
+def first_found(world: Callable[[Result], None], seed: int) -> str:
+    try:
+        world(FirstFound(seed))
+    except Caught as caught:
+        return str(caught)
+    return "no invariant failed"
+
+
 def check_bugs(result: Result) -> None:
     row_of = pilot_rows.pilot_row
     second_start = (pilot_ledger, "changed", starts_again(pilot_ledger.changed))
@@ -83,13 +94,9 @@ def check_bugs(result: Result) -> None:
         (pilot, "check_quiet", lambda *_: None, "a Harbor run is alive"),
     )
     for target, name, bug, wanted in bugs:
-        told = "no invariant failed"
         more = (second_start,) if name == "start_job" else ()
         with patched((target, name, bug), *more):
-            try:
-                pilot_world(FirstFound(BUG_SEED))
-            except Caught as caught:
-                told = str(caught)
+            told = first_found(pilot_world, BUG_SEED)
         result.require("pilot.bugs", "a_planted_bug_is_caught", wanted in told, (name, told))
     result.scenarios += len(bugs)
 
@@ -171,22 +178,86 @@ def start_cases(result: Result) -> None:
     result.scenarios += 1
 
 
+def lose_last(lab: PilotLab) -> None:
+    lab.sure_step, lab.fault_rate = "late", 0.0
+    lab.expect("open")
+    lab.expect("plan", "1", "1")
+    told = lab.start(lab.expect("start", "1", "1"))
+    lab.sure("the_first_launch_starts", told == "", told)
+    lab.play_trials(lab.job(1, 1), 0.0, SLOTS - 1)
+    lab.expect("dead", "1", "1")
+    lab.expect("plan", "1", "2")
+    lab.sure("1_run_is_lost", lab.expect("next") == "start 1 2")
+
+
+def grade_last(lab: PilotLab) -> None:
+    job = json.loads(lab.job(1, 1).read_text())
+    state = Path(job["tasks"][-1]["path"])
+    lab.trial(lab.folder(1, 1), state, job["agents"][0], 0.0)
+
+
+def start_with(lab: PilotLab, desk: Desk) -> tuple[str, str]:
+    with locked(desk.work):
+        try:
+            return pilot.start_job(pilot.read_design(desk, lab.design_path), 1, 2), ""
+        except ValueError as error:
+            return "", str(error)
+
+
+def kept_desk(result: Result, late_claim: bool) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-pilot-") as raw:
+        lab = PilotLab(result, Path(raw).resolve())
+        lose_last(lab)
+        desk, words = Desk(lab.home, lab.experiment), "a lost run got its result after the plan"
+        kept = pilot.read_design(desk, lab.design_path)
+        lab.sure("the_desk_has_read_the_job", pilot.next_step(kept) == ("start", 1, 2))
+        launch, told = start_with(lab, desk)
+        lab.sure("a_repeat_starts", launch and not told, told)
+        told = lab.start(launch, crash=True, desk=desk)
+        lab.sure("a_launcher_can_stop", told == "the launcher stopped", told)
+        lab.expect("withdraw", "1", "2")
+        if late_claim:
+            launch, told = start_with(lab, desk)
+            lab.sure("a_repeat_starts_again", launch and not told, told)
+            grade_last(lab)
+            told = lab.start(launch, desk=desk)
+            lab.sure("a_kept_desk_claims_no_graded_run", words in told, told)
+            lab.expect("withdraw", "1", "2")
+        else:
+            grade_last(lab)
+        launch, told = start_with(lab, desk)
+        lab.sure("a_kept_desk_starts_no_graded_run", not launch and words in told, told)
+        lab.sure("no_run_is_bought_twice", not lab.launched["st-pilot-b1-a2"], lab.launched)
+        lab.sure("the_stale_plan_is_told", lab.expect("next") == "plan 1 2")
+
+
+def late_claim_case(result: Result) -> None:
+    kept_desk(result, True)
+    result.scenarios += 1
+
+
+def late_start_case(result: Result) -> None:
+    kept_desk(result, False)
+    result.scenarios += 1
+
+
+def check_case_bugs(result: Result) -> None:
+    bugs: tuple[tuple[str, Any, Callable[[Result], None], str], ...] = (
+        ("new_desk", lambda desk: desk, late_claim_case, "a_kept_desk_claims_no_graded_run"),
+        ("new_desk", lambda desk: desk, late_start_case, "a_kept_desk_starts_no_graded_run"),
+    )
+    for name, bug, case, wanted in bugs:
+        with patched((pilot, name, bug)):
+            told = first_found(case, result.seed)
+        result.require("pilot.bugs", "a_planted_bug_is_caught", wanted in told, (name, told))
+    result.scenarios += len(bugs)
+
+
 def late_case(result: Result) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-pilot-") as raw:
         lab = PilotLab(result, Path(raw).resolve())
-        lab.sure_step, lab.fault_rate = "late", 0.0
-        lab.expect("open")
-        lab.expect("plan", "1", "1")
-        told = lab.start(lab.expect("start", "1", "1"))
-        lab.sure("the_first_launch_starts", told == "", told)
-        path = lab.job(1, 1)
-        lab.play_trials(path, 0.0, SLOTS - 1)
-        lab.expect("dead", "1", "1")
-        lab.expect("plan", "1", "2")
-        lab.sure("1_run_is_lost", lab.expect("next") == "start 1 2")
-        job = json.loads(path.read_text())
-        state = Path(job["tasks"][-1]["path"])
-        lab.trial(lab.folder(1, 1), state, job["agents"][0], 0.0)
+        lose_last(lab)
+        grade_last(lab)
         lab.refuse("a lost run got its result after the plan", "start", "1", "2")
         code, _, err = lab.run("plan", "1", "2")
         lab.sure("a_graded_run_stays", code == 1 and "a graded run has no repeat" in err, err)
@@ -218,6 +289,9 @@ def process_case(result: Result) -> None:
 
 def pilot_cases(result: Result) -> None:
     late_case(result)
+    late_claim_case(result)
+    late_start_case(result)
+    check_case_bugs(result)
     process_case(result)
     state_cases(result)
     start_cases(result)

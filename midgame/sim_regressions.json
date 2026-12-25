@@ -744,6 +744,11 @@
    "seed": 1,
    "invariant": "the_steps_are_the_draw_of_the_seed",
    "found_with": "planted bug: the pool steps are drawn from 1 to 6 only"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_kept_desk_claims_no_graded_run",
+   "found_with": "planted bug: the claim of a repeat reads the results that the caller kept in its Desk"
   }
  ],
  "statistics": {

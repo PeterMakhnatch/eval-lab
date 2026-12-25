@@ -93,7 +93,7 @@ class PilotLab(Harbor):
         alive, now = (lambda _: self.alive), (lambda: self.now)
         return patched((pilot, "live_runs", alive), (pilot, "clock", now))
 
-    def start(self, launch: str, *, crash: bool = False) -> str:
+    def start(self, launch: str, *, crash: bool = False, desk: Desk | None = None) -> str:
         def starter(path: Path) -> None:
             job, _, number = launch.rpartition("-l")
             self.sure("a_launch_is_in_the_ledger", f'"claimed", "job": "{job}"' in self.text())
@@ -106,7 +106,8 @@ class PilotLab(Harbor):
         design, errors = self.design_path, io.StringIO()
         with self.outside(), contextlib.redirect_stderr(errors):
             try:
-                pilot.claim_launch(Desk(self.home, self.experiment), design, launch, starter)
+                mine = desk or Desk(self.home, self.experiment)
+                pilot.claim_launch(mine, design, launch, starter)
             except (OSError, ValueError) as error:
                 return str(error)
         return ""

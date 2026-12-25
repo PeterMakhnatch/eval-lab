@@ -45,7 +45,7 @@ def passes(rng: random.Random, runs: int, odds: float) -> int:
 
 def make_row(task: str, state: str, kind: str, serial: int, reward: float) -> dict:
     move, start = next(pair for pair, name in KINDS.items() if name == kind)
-    row = {"job": f"pilot-b{serial % 8 + 1}", "attempt": 1, "trial": f"{state}__{serial}"}
+    row: dict = {"job": f"pilot-b{serial % 8 + 1}", "attempt": 1, "trial": f"{state}__{serial}"}
     row |= {"task": task, "state": state, "move": move, "start": start, "reward": reward}
     row |= {"family": task.split("-")[0], "graded": True}
     return row | {"unmeasured_reason": None, "exception_type": None}

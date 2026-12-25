@@ -20,7 +20,7 @@ from midgame.chat import ChatError
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
 from mixswarm import chat, harbor_agent, units
-from mixswarm._sim_blocks import check_blocks
+from mixswarm._sim_blocks import check_blocks, check_system
 from mixswarm._sim_empty import check_empties
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
@@ -92,6 +92,7 @@ def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
         slot = next(slot for slot, names in world.slots.items() if made.seat in names)
         good = model == world.models[slot]
         world.require(made.seat, "each_chat_has_the_model_of_its_slot", good, (slot, model))
+        check_system(world, made.seat, system)
         return FakeInner(made, session, branch, talks)
 
     def talk(model: str, slot: int) -> FakeChat:
@@ -318,7 +319,6 @@ def check_seats(world: World, record: dict) -> None:
         head, text = first_message(TASK) + team, talk.asked[0]
         parts = re.findall(r"^## (.+)$", text.removeprefix(head), re.MULTILINE)
         wanted = ["Earlier work"] * ("r" in name) + ["Budget"] * world.told
-        wanted += ["Command blocks"] * (world.blocks > 1 and not world.told)
         good = text.startswith(head) and (parts == wanted if wanted else text == head)
         world.require(name, "the_first_message_is_right", good, text[len(head) :])
         if world.told:

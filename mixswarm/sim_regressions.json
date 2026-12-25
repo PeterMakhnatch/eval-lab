@@ -269,6 +269,16 @@
    "seed": 1,
    "invariant": "each_command_has_a_step",
    "found_with": "the saved steps have only the first command"
+  },
+  {
+   "seed": 2,
+   "invariant": "each_chat_has_the_system_text_of_its_run",
+   "found_with": "a resumed chat gets the system text for 1 block"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_usual_message_fits_the_blocks",
+   "found_with": "the reminder says exactly one with several blocks"
   }
  ]
 }

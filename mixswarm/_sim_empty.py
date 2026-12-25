@@ -9,9 +9,9 @@ from typing import Any
 from midgame import chat as midgame_chat
 from midgame._sim_fakes import MODEL, OTHER_MODEL, Result, VirtualLoop
 from midgame.chat import ChatError
-from midgame.play import REMINDER
 from midgame.stops import Signs
 from mixswarm import chat
+from mixswarm._sim_blocks import usual_reminder
 from mixswarm._sim_fakes import World
 
 ERROR = "empty reply 3 times in a row"
@@ -44,7 +44,11 @@ def check_empties(world: World, logs: Path, record: dict) -> None:
         for call in set(wanted) - last:
             step = steps.get(call, {})
             good = step.get("reply") == step.get("command") == ""
-            good = good and step["observation"] == REMINDER and step["code"] is None
+            good = (
+                good
+                and step["observation"] == usual_reminder(world.blocks)
+                and step["code"] is None
+            )
             world.require(name, "an_empty_reply_is_a_step", good, (call, step))
         if row["ending"] == "cancelled":
             continue

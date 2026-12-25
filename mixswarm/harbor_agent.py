@@ -14,7 +14,7 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, ChatError, Reply
-from midgame.play import BLOCK, STEPS_MAX, SYSTEM, Record, Step, parse, play
+from midgame.play import BLOCK, REMINDER, STEPS_MAX, Record, Step, parse, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, render, unwrap
 from mixswarm import box, messages
 from mixswarm.chat import (
@@ -139,6 +139,10 @@ class SwarmAgent(BaseAgent):
         self.blocks = int(str(blocks))
         if not 1 <= self.blocks <= BLOCKS_MAX:
             raise ValueError(f"blocks needs a number from 1 to {BLOCKS_MAX}")
+        self.system, self.reminder = (
+            messages.system_text(self.blocks),
+            messages.reminder(self.blocks),
+        )
         self.relay = int(str(relay))
         if not 1 <= self.relay <= RELAY_MAX:
             raise ValueError(f"relay needs a number from 1 to {RELAY_MAX}")
@@ -161,7 +165,7 @@ class SwarmAgent(BaseAgent):
     def make_chat(self, seat: int, model: str, session: str) -> Any:
         return SteadyChat(
             model,
-            SYSTEM,
+            self.system,
             session=session,
             reply_seconds=self.reply_seconds,
             cuts=self.cuts,
@@ -226,6 +230,9 @@ class SwarmAgent(BaseAgent):
 
     def settle(self, seat: Seat) -> None:
         record, batch, seat.batch = seat.record, seat.batch, []
+        if record.steps and not record.steps[-1].command and record.history[-1] == REMINDER:
+            record.history[-1] = self.reminder
+            record.steps[-1] = replace(record.steps[-1], observation=self.reminder)
         if not batch or self.blocks == 1 or seat.blocks[-1] == 1:
             return
         call = len(record.calls)

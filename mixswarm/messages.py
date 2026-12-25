@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from midgame.play import first_message, render
+from midgame.play import REMINDER, SYSTEM, first_message, render
 from midgame.shell import Outcome
 
 TEAM_FILE = Path(__file__).with_name("team.txt")
@@ -8,11 +8,18 @@ EARLIER = (
     "\n\n## Earlier work\nEarlier agents worked on this task in this checkout."
     " If it is a git checkout, `git status` and `git diff` show their changes."
 )
-BUDGET = (
-    "\n\n## Budget\nYou have at most {most} commands, and a reply without a command uses one of them."
-    " Each command result ends with the count that you have used."
+BUDGET = "\n\n## Budget\nYou have at most {most} commands, and a reply without a command uses one of them."
+COUNT_ALONE = " Each command result ends with the count that you have used."
+COUNT_SEVERAL = (
+    " Each block that runs uses a command."
+    " Each message with results ends with the count that you have used."
 )
-RULE = "A reply can hold up to {most} command blocks; they run in order"
+ONE_COMMAND = "Then give exactly one command in a block:"
+UP_TO = (
+    "Then give your command in a block. A reply can hold up to {most} such blocks;"
+    " they run in order, and you see all their results together:"
+)
+ONE_BLOCK, A_BLOCK = "give exactly one ```bash block", "give a ```bash block"
 EXTRA = (
     "Note: your reply had {blocks} command blocks. Only the first one ran; the others were dropped."
     " Give exactly one command block in each reply."
@@ -20,6 +27,21 @@ EXTRA = (
 DROPPED = (
     "Note: your reply had {blocks} command blocks. The first {ran} ran; the others were dropped."
 )
+
+
+def changed(text: str, old: str, new: str) -> str:
+    assert text.count(old) == 1, f"the text of midgame changed: {old!r} is not there 1 time"
+    return text.replace(old, new)
+
+
+def system_text(blocks: int) -> str:
+    assert blocks >= 1
+    return SYSTEM if blocks == 1 else changed(SYSTEM, ONE_COMMAND, UP_TO.format(most=blocks))
+
+
+def reminder(blocks: int) -> str:
+    assert blocks >= 1
+    return REMINDER if blocks == 1 else changed(REMINDER, ONE_BLOCK, A_BLOCK)
 
 
 def opening(
@@ -34,11 +56,7 @@ def opening(
     if turn > 1:
         text += EARLIER
     if budget is not None:
-        text += BUDGET.format(most=budget)
-    if blocks > 1:
-        rule = RULE.format(most=blocks)
-        told = f" {rule} and each one uses a command."
-        text += told if budget is not None else f"\n\n## Command blocks\n{rule}."
+        text += BUDGET.format(most=budget) + (COUNT_SEVERAL if blocks > 1 else COUNT_ALONE)
     return text
 
 

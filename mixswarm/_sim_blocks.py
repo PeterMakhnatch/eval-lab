@@ -4,7 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from midgame.play import REMINDER
+from midgame.play import REMINDER, SYSTEM
 from midgame.shell import render, unwrap
 
 NOTE = (
@@ -12,7 +12,30 @@ NOTE = (
     " Give exactly one command block in each reply."
 )
 NOTE_MANY = "\nNote: your reply had {} command blocks. The first {} ran; the others were dropped."
-RULE = "A reply can hold up to {} command blocks; they run in order"
+RULE = (
+    "what you do next. Then give your command in a block. A reply can hold up to {} such blocks;"
+    " they run in order, and you see all their results together:\n\n```bash\nyour command\n```\n"
+)
+BUDGET_ENDS = {
+    False: "uses one of them. Each command result ends with the count that you have used.",
+    True: "uses one of them. Each block that runs uses a command."
+    " Each message with results ends with the count that you have used.",
+}
+
+
+def usual_reminder(blocks: int) -> str:
+    return REMINDER if blocks == 1 else REMINDER.replace("give exactly one ```", "give a ```")
+
+
+def check_system(world: Any, seat: str, system: str) -> None:
+    good = system == SYSTEM
+    if world.blocks > 1:
+        head, rule, rest = system.partition(RULE.format(world.blocks))
+        good = bool(rule) and SYSTEM.startswith(head) and SYSTEM.endswith(rest)
+        good = good and len(rest) > 100 and "exactly one" not in system
+    world.require(seat, "each_chat_has_the_system_text_of_its_run", good, system[:300])
+
+
 BLOCKS_MOST = 10
 
 
@@ -48,7 +71,7 @@ class Sent:
         self.call, self.count, self.plan, self.results, self.ran = call, 0, [], [], 0
         self.used += 1
         if step:
-            self.story.append((call, "", REMINDER))
+            self.story.append((call, "", usual_reminder(self.world.blocks)))
 
     def run(self, command: str) -> None:
         good = self.ran < len(self.plan) and command == self.plan[self.ran]
@@ -72,6 +95,8 @@ class Sent:
         good = text.endswith(note + end) and text.count("Note: your reply had") == bool(note)
         world.require(self.seat, "the_note_is_there_for_extra_blocks_only", good, text[-300:])
         if not ran:
+            usual = not self.count and (not self.call or text == usual_reminder(world.blocks))
+            world.require(self.seat, "the_usual_message_fits_the_blocks", usual, text[:300])
             return
         body = "".join(self.results[:1])
         if world.blocks > 1 and count > 1:
@@ -115,7 +140,6 @@ def check_blocks(world: Any, logs: Path, record: dict) -> None:
             good = all(result.removesuffix("\n") in last for result in sent.results)
             world.require(name, "the_last_results_are_saved", good, last[:300])
         if talk.asked:
-            text, rule = talk.asked[0], RULE.format(world.blocks)
-            end = " and each one uses a command." if world.told else "."
-            good = text.endswith(rule + end) if world.blocks > 1 else "A reply can hold" not in text
-            world.require(name, "each_chat_knows_the_block_rule", good, text[-300:])
+            text, end = talk.asked[0], BUDGET_ENDS[world.blocks > 1]
+            good = text.endswith(end) if world.told else "block" not in text
+            world.require(name, "the_budget_has_the_block_rule", good, text[-300:])

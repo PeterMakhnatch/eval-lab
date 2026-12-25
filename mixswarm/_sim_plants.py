@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from midgame.chat import QUOTA_STOP, ChatError, ClaudeChat, Reply
-from midgame.play import BLOCK, REMINDER, play
+from midgame.play import BLOCK, REMINDER, SYSTEM, play
 from midgame.shell import wrap
 from mixswarm import box, chat, harbor_agent, messages, units
 from mixswarm._sim_stall import FakeInner
@@ -109,6 +109,11 @@ def unguarded_seat(self: SwarmAgent, instruction: str, slot: int, turn: int) -> 
 
 async def resume_the_lost_chat(self: chat.SteadyChat) -> None:
     self.replied_in = self.session
+    await RESUME(self)
+
+
+async def resume_with_the_usual_system(self: chat.SteadyChat) -> None:
+    self.system = SYSTEM
     await RESUME(self)
 
 
@@ -367,5 +372,13 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the saved steps have only the first command": (
         (SwarmAgent, "settle", forget_the_rest),
         "each_command_has_a_step",
+    ),
+    "a resumed chat gets the system text for 1 block": (
+        (chat.SteadyChat, "resume", resume_with_the_usual_system),
+        "each_chat_has_the_system_text_of_its_run",
+    ),
+    "the reminder says exactly one with several blocks": (
+        (messages, "A_BLOCK", messages.ONE_BLOCK),
+        "the_usual_message_fits_the_blocks",
     ),
 }

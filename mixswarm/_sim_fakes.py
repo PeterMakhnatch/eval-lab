@@ -13,10 +13,9 @@ from harbor.environments.base import ExecResult
 
 from midgame._sim_fakes import Result
 from midgame.chat import QUOTA_STOP, ChatError, Reply
-from midgame.play import REMINDER
 from midgame.shell import BASELINE, MARK, SWEEP
 from mixswarm import box, units
-from mixswarm._sim_blocks import Sent
+from mixswarm._sim_blocks import Sent, usual_reminder
 
 CHAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "chat_does_not_close", "quota")
 SHELL_FAULTS = ("command_hangs", "container_lost", "cancelled")
@@ -187,7 +186,7 @@ class FakeChat:
 
     def check_empty(self, text: str) -> None:
         if self.replies in self.empties:
-            usual = text == REMINDER
+            usual = text == usual_reminder(self.world.blocks)
             self.world.require(self.seat, "an_empty_reply_gets_the_usual_message", usual, text)
         going = not self.fell_silent()
         self.world.require(self.seat, "3_empty_replies_in_a_row_are_the_end", going, self.empties)

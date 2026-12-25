@@ -7,306 +7,276 @@ import math
 import random
 import tempfile
 from collections import Counter
-from collections.abc import Callable
 from fractions import Fraction
 from pathlib import Path
 
 from midgame import spread
 from midgame._sim_fakes import Result
-from midgame.spread import BOTH, FAMILIES, KINDS, PASSES_KEY, RUNS, TASKS, Cell, Moment, Task
+from midgame._sim_spread_rows import (
+    Rates,
+    Rows,
+    bad_design,
+    bad_rows,
+    draw_rates,
+    lose,
+    make_rows,
+    planned_tasks,
+    plant_losses,
+    text_of,
+)
+from midgame.spread import BOTH, FAMILIES, PASSES_KEY
+from midgame.spread_design import Cell, Moment, Task, build_design, read_lines
 
 PILOTS = 2
 SHUFFLES = 12
+FILLS = 6
 TESTS = 4000
-SPAN = 0.207
 BASES = {"both 56%": (0.5625, 0.5625), "75% and 58%": (0.75, 0.5833)}
 SCALES = {"both 56%": (0.0, 0.1018, 0.2152), "75% and 58%": (0.0, 0.1042, 0.2241)}
 TRUE_POINTS = (0, 10, 20)
 EXPECTED = {"both 56%": (0.871, 0.545, 0.038), "75% and 58%": (0.891, 0.547, 0.032)}
 TOLERANCES = (0.03, 0.04, 0.015)
-LOST_FAMILY_MAX = 16
-Rows = list[dict]
-Rates = dict[str, tuple[float, float, float]]
+BAD_ROWS = (
+    *("duplicate_row", "extra_run", "repeat_of_a_grade", "missing_run", "missing_key"),
+    *("missing_cell", "missing_task", "missing_family", "unknown_move", "unknown_family"),
+    *("other_family", "exchanged_families", "keep_from_original", "origin_as_snapshot"),
+    *("graded_without_reward", "lost_run_as_graded_fail", "other_state", "other_block"),
+    *("repeat_in_other_block", "repeat_in_other_slot", "skipped_attempt", "fourth_attempt"),
+    *("bad_flag", "reward_over_1", "reward_as_text", "lost_run_with_reward_2"),
+)
+BAD_DESIGNS = (
+    *("other_family", "missing_run", "same_slot", "other_block", "origin_restart", "late_step"),
+    *("five_tasks", "same_state", "extra_key", "slot_as_text"),
+)
+SPREAD_FAULTS = (*BAD_ROWS, "bad_design", "lost_run", "other_order", "family_stop", "image_fault")
+Counts = dict[str, int]
 
 
-def draw_rates(rng: random.Random, bases: tuple[float, float], scale: float) -> Rates:
-    rates = {}
-    for family, base in zip(FAMILIES, bases, strict=True):
-        for place in range(TASKS):
-            middle = min(0.95, max(0.05, rng.gauss(base, SPAN)))
-            keeps = [min(1.0, max(0.0, middle + scale * rng.gauss(0.0, 1.0))) for _ in range(2)]
-            rates[f"{family}-level{place}"] = (keeps[0], keeps[1], middle)
-    return rates
+def fill(rng: random.Random, rows: Rows, side: int | None) -> Counts:
+    last = {}
+    for row in sorted(rows, key=lambda row: row["attempt"]):
+        last[row["block"], row["slot"]] = row
+    passed: Counter = Counter()
+    for row in last.values():
+        guess = rng.randint(0, 1) if side is None else side
+        passed[row["state"]] += row["reward"] if row["graded"] else guess
+    return passed
 
 
-def passes(rng: random.Random, runs: int, odds: float) -> int:
-    return sum(rng.random() < odds for _ in range(runs))
+def noise(passed: int) -> Fraction:
+    rate = Fraction(passed, 16)
+    return rate * (1 - rate) / 15
 
 
-def make_row(task: str, state: str, kind: str, serial: int, reward: float) -> dict:
-    move, start = next(pair for pair, name in KINDS.items() if name == kind)
-    row: dict = {"job": f"pilot-b{serial % 8 + 1}", "attempt": 1, "trial": f"{state}__{serial}"}
-    row |= {"task": task, "state": state, "move": move, "start": start, "reward": reward}
-    row |= {"family": task.split("-")[0], "graded": True}
-    return row | {"unmeasured_reason": None, "exception_type": None}
+def places_of(rows: Rows, families: tuple[str, ...], unsolved: bool) -> list[tuple[str, str, str]]:
+    keeps = [row for row in rows if row["move"] == "keep" and row["family"] in families]
+    mine = {
+        (row["family"], row["task"], row["state"])
+        for row in keeps
+        if not (unsolved and row[PASSES_KEY])
+    }
+    return sorted(mine)
 
 
-def make_rows(rng: random.Random, rates: Rates, told: bool) -> Rows:
-    rows: Rows = []
-    for task, (first, second, base) in rates.items():
-        steps = rng.sample(range(1, 13), 2)
-        cells = [(f"{task}-run{n}-s{step}", "keep") for n, step in enumerate(steps)]
-        cells += [(f"{task}-run0-s0", "restart"), (task, "original")]
-        for (state, kind), odds in zip(cells, (first, second, base, base), strict=True):
-            solved = rng.random() < 0.25
-            for _ in range(RUNS[kind]):
-                row = make_row(task, state, kind, len(rows), float(rng.random() < odds))
-                rows.append(row | ({PASSES_KEY: solved} if told and kind == "keep" else {}))
-    return rows
+def second_spread(passed: Counts, places: list[tuple[str, str, str]]) -> Fraction | None:
+    sizes, total = Counter(family for family, _, _ in places), Fraction(0)
+    for (family, task, one), (group, other, two) in itertools.combinations(places, 2):
+        if family != group:
+            continue
+        gap = Fraction(passed[one] - passed[two], 16)
+        error = noise(passed[one]) + noise(passed[two])
+        if task != other:
+            starts = [passed[f"{name}-run0-s0"] for name in (task, other)]
+            gap -= Fraction(starts[0] - starts[1], 16)
+            error += noise(starts[0]) + noise(starts[1])
+        total += (gap * gap - error) / sizes[family]
+    freedom = len(places) - len(sizes)
+    return total / freedom if freedom > 0 else None
 
 
-def lose(rng: random.Random, row: dict) -> None:
-    row |= {"graded": False, "reward": rng.choice((0.0, 0.0, None))}
-    row |= rng.choice(
-        (
-            {"unmeasured_reason": "exception", "exception_type": "AgentTimeoutError"},
-            {"unmeasured_reason": "disk", "exception_type": None},
-            {"unmeasured_reason": "missing", "exception_type": None, "trial": None},
-        )
+def second_mean(passed: Counts, places: list[tuple[str, str, str]]) -> Fraction:
+    leads = [passed[state] - passed[f"{task}-run0-s0"] for _, task, state in places]
+    return Fraction(sum(leads), 16 * len(leads))
+
+
+def plan_formula(passed: Counts, places: list[tuple[str, str, str]]) -> Fraction:
+    keep = sum((noise(passed[state]) for _, _, state in places), Fraction(0))
+    tasks = sorted({task for _, task, _ in places})
+    restart = sum((noise(passed[f"{task}-run0-s0"]) for task in tasks), Fraction(0))
+    assert len(places) == 24 and len(tasks) == 12
+    return keep / 24 + Fraction(10, 11) * restart / 12
+
+
+def second_gap(passed: Counts, places: list[tuple[str, str, str]]) -> Fraction:
+    tasks = sorted({task for _, task, _ in places})
+    restart, original = (
+        sum(passed[f"{task}{end}"] for task in tasks) for end in ("-run0-s0", "-origin-s0")
     )
+    return Fraction(restart, 16 * len(tasks)) - Fraction(original, 8 * len(tasks))
 
 
-def plant_losses(rng: random.Random, rows: Rows) -> int:
-    chosen = rng.sample(rows, rng.randint(1, 12))
-    added = 0
-    for row in chosen:
-        again = copy.deepcopy(row)
-        lose(rng, row)
-        if rng.random() < 0.5:
-            added += 1
-            again |= {
-                "job": "pilot-again-1",
-                "attempt": 2,
-                "trial": f"{row['state']}__again{added}",
-            }
-            rows.append(again)
-    return len(chosen) - added
+def second_outcome(passed: Counts, places: list[tuple[str, str, str]]) -> str:
+    if abs(second_gap(passed, places)) > Fraction(3, 20):
+        return spread.OUTCOMES[2]
+    excess = second_spread(passed, places)
+    assert excess is not None
+    return "do not buy" if excess < Fraction(1, 100) else "go on"
 
 
-def cells_of(rows: Rows) -> dict[str, Cell]:
+def cells_of(rows: Rows) -> dict[str, tuple[int, int]]:
     graded = Counter(row["state"] for row in rows if row["graded"])
     good = Counter(row["state"] for row in rows if row["graded"] and row["reward"] == 1)
     return {state: (good[state], graded[state]) for state in sorted({row["state"] for row in rows})}
 
 
-def second_spread(rows: Rows, families: tuple[str, ...], unsolved: bool) -> Fraction | None:
-    cells, total, freedom = cells_of(rows), Fraction(0), 0
-    for family in families:
-        places = sorted(
-            {
-                (row["state"], row["task"])
-                for row in rows
-                if (row["family"], row["move"]) == (family, "keep")
-                and not (unsolved and row[PASSES_KEY])
-            }
-        )
-        starts = {task: cells[f"{task}-run0-s0"] for _, task in places}
-        for (one, task), (two, other) in itertools.combinations(places, 2):
-            gap = share(cells[one]) - share(cells[two])
-            error = wobble(cells[one]) + wobble(cells[two])
-            if task != other:
-                gap -= share(starts[task]) - share(starts[other])
-                error += wobble(starts[task]) + wobble(starts[other])
-            total += (gap * gap - error) / len(places)
-        freedom += max(len(places) - 1, 0)
-    return total / freedom if freedom else None
-
-
-def share(cell: Cell) -> Fraction:
-    return Fraction(*cell)
-
-
-def wobble(cell: Cell) -> Fraction:
-    value = share(cell)
-    return value * (1 - value) / (cell[1] - 1)
-
-
-def plan_formula(rows: Rows) -> Fraction:
-    cells = cells_of(rows)
-    keep = [wobble(cells[s]) for s in sorted({r["state"] for r in rows if r["move"] == "keep"})]
-    restart = [wobble(cell) for state, cell in cells.items() if state.endswith("-s0")]
-    assert len(keep) == 24 and len(restart) == 12
-    return sum(keep, Fraction(0)) / 24 + Fraction(10, 11) * sum(restart, Fraction(0)) / 12
-
-
-def second_score(rows: Rows, families: tuple[str, ...]) -> float:
+def second_score(rows: Rows, families: tuple[str, ...]) -> float | None:
     cells, over, width = cells_of(rows), Fraction(0), Fraction(0)
     for task in sorted({row["task"] for row in rows if row["family"] in families}):
-        mine = [cells[state] for state in cells if state.startswith(f"{task}-")]
+        mine = [
+            cells[state]
+            for state in cells
+            if state.startswith(f"{task}-") and not state.endswith("-origin-s0")
+        ]
         passed, runs = (sum(column) for column in zip(*mine, strict=True))
         odds, sizes = Fraction(passed, runs), [graded for _, graded in mine]
         assert len(mine) == 3
         over += sum((good - graded * odds) ** 2 for good, graded in mine)
         over -= sum(n * odds * (1 - odds) * (runs - n) / (runs - 1) for n in sizes)
         width += spread.shuffled((sizes[0], sizes[1], sizes[2]), passed)[1]
-    return float(over) / math.sqrt(width)
+    return float(over) / math.sqrt(width) if width else None
 
 
-def check_numbers(result: Result, rows: Rows, whole: bool, told: bool) -> None:
+def inside(span: tuple[Fraction, Fraction], value: Fraction) -> bool:
+    return span[0] <= value <= span[1]
+
+
+def check_group(result: Result, rng: random.Random, rows: Rows, name: str, found: dict) -> None:
     def require(invariant: str, good: bool, detail: object = "") -> None:
-        result.require("spread.numbers", invariant, good, detail)
+        result.require(f"spread.{name}", invariant, good, detail)
 
-    found = spread.report(rows)
-    cells = cells_of(rows)
-    for name, group in found["groups"].items():
-        families = FAMILIES if name == BOTH else (name,)
-        for key, unsolved in (("spread", False), ("spread_without_already_pass", True)):
-            if unsolved and not told:
-                require("an_untold_key_gives_no_number", group[key] is None)
-                continue
-            wanted, got = second_spread(rows, families, unsolved), group[key]
-            same = got is None if wanted is None else got is not None and got.excess == wanted
-            require("a_second_calculation_agrees", same, (name, key, wanted))
-            if got is not None:
-                zero = got.points == 0
-                require("the_spread_is_0_when_v_is_below_n", zero == (got.variance <= got.noise))
-        score, wanted = group["shuffle_score"], second_score(rows, families)
-        near = score is not None and abs(score - wanted) < 1e-9
-        require("a_second_shuffle_score_agrees", near, (score, wanted))
-        mine = [row for row in rows if row["family"] in families]
-        lost = sum(row["attempt"] == 1 for row in mine) - sum(row["graded"] for row in mine)
-        require("each_lost_run_is_counted", group["lost"]["all"][0] == lost, group["lost"])
-    if whole:
-        noise = found["groups"][BOTH]["spread"].noise
-        require("the_noise_is_the_formula_of_the_plan", noise == plan_formula(rows), noise)
+    group, families = found["groups"][name], FAMILIES if name == BOTH else (name,)
+    told = found["moments"][0][PASSES_KEY] is not None
+    whole = not any(gone for gone, _ in group["lost"].values())
+    every = places_of(rows, families, False)
+    for turn in range(1 if whole else FILLS):
+        passed = fill(rng, rows, turn if turn < 2 else None)
+        for key, places in (
+            ("spread", every),
+            ("spread_without_already_pass", places_of(rows, families, True) if told else []),
+        ):
+            wanted, got = second_spread(passed, places) if places else None, group[key]
+            same = got is None if wanted is None else got and inside((got.low, got.high), wanted)
+            require("a_second_calculation_agrees", bool(same), (key, wanted, got))
+            if whole and got:
+                require("whole_data_has_1_spread", got.low == got.high == wanted, (wanted, got))
+        mean, gap = second_mean(passed, every), second_gap(passed, every)
+        require("the_family_mean_has_its_sign", inside(group["mean_d"], mean), group["mean_d"])
+        require("the_image_difference", inside(group["image"]["difference"], gap), gap)
+        if whole:
+            require("whole_data_has_1_mean", group["mean_d"] == (mean, mean), (mean, group))
+            require("whole_data_has_1_image", group["image"]["difference"] == (gap, gap), gap)
+    if whole and name == BOTH:
+        same = group["spread"].noise == plan_formula(fill(rng, rows, 0), every)
+        require("the_noise_is_the_formula_of_the_plan", same, group["spread"])
+    score, wanted_score = group["shuffle_score"], second_score(rows, families)
+    near = score is wanted_score is None
+    if score is not None and wanted_score is not None:
+        near = abs(score - wanted_score) < 1e-9
+    require("a_second_shuffle_score_agrees", near, (score, wanted_score))
+    mine = [row for row in rows if row["family"] in families]
+    lost = sum(row["attempt"] == 1 for row in mine) - sum(row["graded"] for row in mine)
+    counted = sum(gone for gone, _ in group["lost"].values())
+    require("each_unresolved_run_is_counted", counted == lost, group["lost"])
+    if name != BOTH:
+        stops = any(text.startswith(f"{name} lost {lost} ") for text in found["family_stops"])
+        require("a_family_stops_over_5_percent", stops == (lost > 16), found["family_stops"])
+
+
+def check_numbers(result: Result, rng: random.Random, design: dict, rows: Rows) -> dict:
+    found = spread.report(design, rows)
+    cells, places = cells_of(rows), places_of(rows, FAMILIES, False)
+    for name in found["groups"]:
+        check_group(result, rng, rows, name, found)
     for row in found["moments"]:
-        same = row["keep"] == cells[row["moment"]]
-        require("an_unmeasured_run_is_no_failure", same, (row, cells[row["moment"]]))
-    check_line(result, rows, found)
+        same = tuple(row["keep"]) == cells[row["moment"]]
+        result.require("spread.cells", "an_unmeasured_run_is_no_failure", same, row)
+    seen = {second_outcome(fill(rng, rows, side), places) for side in (0, 1, *(None,) * FILLS)}
+    counts, outcome = found["completions"], found["result"]
+    detail = (sorted(seen), counts, outcome, found["reason"])
+    known = counts is None or all(counts[name] for name in seen)
+    result.require("spread.line", "each_completion_has_its_outcome", known, detail)
+    safe = outcome == "no result" or seen == {outcome}
+    result.require("spread.line", "a_word_holds_in_each_completion", safe, detail)
+    if not any(gone for gone, _ in found["groups"][BOTH]["lost"].values()):
+        wanted = next(iter(seen))
+        good = outcome == (wanted if wanted in ("go on", "do not buy") else "no result")
+        result.require("spread.line", "the_line_follows_the_rule", good, detail)
+    return found
 
 
-def check_line(result: Result, rows: Rows, found: dict) -> None:
-    excess = second_spread(rows, FAMILIES, False)
-    assert excess is not None
-    pooled = []
-    for kind in ("snapshot", "original"):
-        mine = [r for r in rows if r["graded"] and (r["move"], r["start"]) == ("restart", kind)]
-        pooled.append(Fraction(sum(row["reward"] == 1 for row in mine), len(mine)))
-    wanted = "do not buy" if excess < Fraction(1, 100) else "go on"
-    if abs(pooled[0] - pooled[1]) > Fraction(3, 20):
-        wanted = "no result"
-    seen = (wanted, found["result"], found["reason"])
-    result.require("spread.line", "the_line_follows_the_rule", found["result"] == wanted, seen)
+def check_every_completion(result: Result, design: dict, rows: Rows) -> None:
+    found, places = spread.report(design, rows), places_of(rows, FAMILIES, False)
+    last = {(r["block"], r["slot"]): r for r in sorted(rows, key=lambda r: r["attempt"])}
+    open_runs = Counter(row["state"] for row in last.values() if not row["graded"])
+    base = fill(random.Random(0), rows, 0)
+    outcomes, values = Counter(), []
+    states = sorted(open_runs)
+    for more in itertools.product(*(range(open_runs[state] + 1) for state in states)):
+        passed = Counter(base)
+        passed.update(dict(zip(states, more, strict=True)))
+        outcomes[second_outcome(passed, places)] += 1
+        values.append(second_spread(passed, places))
+    same = found["completions"] == {name: outcomes[name] for name in spread.OUTCOMES}
+    result.require("spread.safe", "each_completion_counts_once", same, (outcomes, found["reason"]))
+    got = found["groups"][BOTH]["spread"]
+    same = (got.low, got.high) == (min(values), max(values))
+    result.require("spread.safe", "the_ends_are_reached", same, got)
 
 
-def drop(rows: Rows, unwanted: Callable[[dict], bool]) -> None:
-    rows[:] = [row for row in rows if not unwanted(row)]
-
-
-def add_task(rows: Rows, task: str, name: str) -> None:
-    for row in [row for row in rows if row["task"] == task]:
-        state, trial = (row[key].replace(task, name, 1) for key in ("state", "trial"))
-        rows.append({**row, "task": name, "state": state, "trial": trial})
-
-
-def bad_rows(kind: str, rng: random.Random, rows: Rows) -> None:
-    row = rng.choice([row for row in rows if row["move"] == "keep"])
-    task, state = row["task"], row["state"]
-    changes: dict[str, dict] = {
-        "unknown_move": {"move": rng.choice(("clear", "pool", "as it is", "KEEP"))},
-        "unknown_family": {"family": "cobol"},
-        "keep_from_original": {"start": "original"},
-        "other_family": {"family": next(name for name in FAMILIES if name != row["family"])},
-        "graded_without_reward": {"reward": None},
-        "lost_run_as_graded_fail": {"reward": 0.0, "unmeasured_reason": "exception"},
-        "late_step": {"state": f"{task}-run0-s13"},
-        "repeat_without_loss": {"attempt": 2, "trial": f"{state}__extra"},
-        "bad_flag": {PASSES_KEY: "yes"},
-    }
-    if kind == "duplicate_row":
-        rows.insert(rng.randrange(len(rows)), dict(row))
-    elif kind == "seventeenth_run":
-        rows.append({**row, "trial": f"{state}__extra"})
-    elif kind == "repeat_without_loss":
-        rows.append({**row, **changes[kind]})
-    elif kind == "missing_run":
-        rows.remove(row)
-    elif kind == "missing_key":
-        del row[rng.choice(("start", "family", "graded", "attempt"))]
-    elif kind == "missing_cell":
-        place = (rng.choice(("snapshot", "original")), task)
-        drop(rows, lambda r: r["move"] == "restart" and (r["start"], r["task"]) == place)
-    elif kind == "one_moment":
-        drop(rows, lambda r: r["state"] == state)
-    elif kind == "five_tasks":
-        drop(rows, lambda r: r["task"] == task)
-    elif kind == "seven_tasks":
-        add_task(rows, task, f"{row['family']}-level7")
-    elif kind == "missing_family":
-        drop(rows, lambda r: r["family"] == row["family"])
-    else:
-        row |= changes[kind]
-
-
-SPREAD_FAULTS = (
-    *("duplicate_row", "seventeenth_run", "repeat_without_loss", "missing_run", "missing_key"),
-    *("missing_cell", "one_moment", "five_tasks", "seven_tasks", "missing_family", "unknown_move"),
-    *("unknown_family", "keep_from_original", "other_family", "graded_without_reward"),
-    *("lost_run_as_graded_fail", "late_step", "bad_flag"),
-    *("lost_run", "other_order", "too_many_lost", "small_cell", "image_fault"),
-)
-REFUSED = SPREAD_FAULTS[:18]
-
-
-def check_refusals(result: Result, rng: random.Random, rows: Rows) -> None:
-    for kind in REFUSED:
-        changed = copy.deepcopy(rows)
-        bad_rows(kind, rng, changed)
+def check_refusals(result: Result, rng: random.Random, design: dict, rows: Rows) -> None:
+    for kind in (*BAD_ROWS, *(f"design: {name}" for name in BAD_DESIGNS)):
+        changed, plan = copy.deepcopy(rows), copy.deepcopy(design)
+        if kind.startswith("design: "):
+            bad_design(kind.removeprefix("design: "), rng, plan)
+            result.faults["bad_design"] += 1
+        else:
+            bad_rows(kind, rng, changed)
+            result.faults[kind] += 1
         rng.shuffle(changed)
-        result.faults[kind] += 1
         try:
-            found = spread.report(changed)["result"]
+            found = spread.report(plan, changed)["result"]
         except ValueError as error:
             result.require("spread.refuse", "a_refusal_names_its_reason", bool(str(error)), kind)
             continue
         result.require("spread.refuse", "a_bad_export_is_refused", False, (kind, found))
 
 
-def check_no_result(result: Result, rng: random.Random, rows: Rows) -> None:
+def check_limits(result: Result, rng: random.Random, design: dict, rows: Rows) -> None:
+    changed = copy.deepcopy(rows)
+    for row in changed:
+        row["reward"] = int(row["state"].endswith("-run0-s0")) if row["move"] == "restart" else 1
+    result.faults["image_fault"] += 1
+    found = check_numbers(result, rng, design, changed)
+    good = found["result"] == "no result" and "image check differs by +100.0" in found["reason"]
+    result.require("spread.limits", "an_image_fault_has_no_result", good, found["reason"])
     family = rng.choice(FAMILIES)
-    for kind, lost, wanted in (
-        ("too_many_lost", LOST_FAMILY_MAX + 1, f"{family} lost 17 of 336 runs"),
-        ("lost_run", LOST_FAMILY_MAX, ""),
-        ("small_cell", 11, "fewer than 6 graded runs"),
-        ("image_fault", 0, "the image check differs"),
-    ):
+    for lost in (16, 17):
         changed = copy.deepcopy(rows)
-        mine = [row for row in changed if row["family"] == family and row["start"] == "snapshot"]
-        cells = [mine[at : at + 16] for at in range(0, len(mine), 16)]
-        chosen = cells[0][:lost] if kind == "small_cell" else [cell[0] for cell in cells]
-        if kind in ("too_many_lost", "lost_run"):
-            chosen = [row for cell in cells for row in cell[:2]][:lost]
-        for row in chosen if lost else ():
+        states = sorted({row["state"] for row in changed if row["family"] == family})
+        cells = {state: [row for row in changed if row["state"] == state] for state in states[:3]}
+        chosen = [row for mine in cells.values() for row in mine[:6]][:lost]
+        for row in chosen:
             lose(rng, row)
-        for row in changed if kind == "image_fault" else ():
-            row["reward"] = float(row["start"] == "snapshot") if row["move"] == "restart" else 1.0
-        found = spread.report(changed)
-        lost_text = "of 336 runs, more than 5%" in found["reason"]
-        good = wanted in found["reason"] and found["result"] == "no result" if wanted else True
-        result.faults[kind] += 1
-        result.require(
-            "spread.limits", "a_broken_pilot_has_no_result", good, (kind, found["reason"])
-        )
-        same = lost_text == (kind == "too_many_lost")
-        result.require(
-            "spread.limits", "exactly_5_percent_is_allowed", same, (kind, found["reason"])
-        )
+        result.faults["family_stop"] += lost == 17
+        found = check_numbers(result, rng, design, changed)
+        good = len(found["family_stops"]) == (lost == 17)
+        result.require("spread.limits", "17_of_336_stop_a_family", good, found["family_stops"])
 
 
-def check_order(result: Result, rng: random.Random, rows: Rows) -> None:
+def check_order(result: Result, rng: random.Random, design: dict, rows: Rows) -> None:
     texts = []
     for _ in range(3):
-        texts.append(json.dumps(spread.report(rows), default=spread.exact))
+        texts.append(json.dumps(spread.report(design, rows), default=spread.exact))
         rows = rng.sample(rows, len(rows))
         result.faults["other_order"] += 1
     result.require("spread.order", "the_order_of_rows_changes_nothing", len(set(texts)) == 1)
@@ -319,31 +289,42 @@ def run_tool(arguments: list[str]) -> tuple[int, list[str], str]:
     return code, printed.getvalue().splitlines(), errors.getvalue()
 
 
-def check_tool(result: Result, rows: Rows) -> None:
+def check_files(result: Result, design: dict, rows: Rows, home: Path) -> None:
     def require(invariant: str, good: bool, detail: object = "") -> None:
         result.require("spread.tool", invariant, good, detail)
 
-    with tempfile.TemporaryDirectory(prefix="midgame-spread-") as home:
-        path = Path(home) / "pilot.jsonl"
-        out = path.with_name("pilot.jsonl.spread.json")
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-        found = spread.report(rows)
-        for _ in range(2):
-            code, lines, errors = run_tool(["check", str(path), "--out"])
-            last = f"RESULT: {found['result']}: {found['reason']}"
-            require("a_good_export_ends_with_its_result", (code, lines[-1]) == (0, last), errors)
-        saved = json.loads(out.read_text(encoding="utf-8"))
-        excess = Fraction(saved["groups"][BOTH]["spread"]["V_minus_N"])
-        same = excess == found["groups"][BOTH]["spread"].excess
-        require("the_file_has_the_exact_numbers", same, excess)
-        code, _, errors = run_tool(["check", str(path), "--out", "--limit-points", "12.5"])
-        require("an_old_result_is_not_replaced", code == 1 and "exists" in errors, errors)
-        whole = path.read_text(encoding="utf-8")
-        for text in ("", "[" * 25_000, whole[:-40], whole.replace("0.0", "NaN", 1), "7\n" * 3000):
-            path.write_text(text, encoding="utf-8")
-            code, lines, errors = run_tool(["check", str(path)])
-            good = code == 1 and lines == ["RESULT: no result: the input is refused"]
-            require("a_broken_file_is_refused", good and "spread:" in errors, (code, errors))
+    tasks, plan, path = (home / name for name in ("tasks.json", "design.json", "pilot.jsonl"))
+    out = path.with_name("pilot.jsonl.spread.json")
+    tasks.write_text(json.dumps(design["tasks"]), encoding="utf-8")
+    seed = str(design["seed"])
+    for _ in range(2):
+        code, _, errors = run_tool(["design", str(tasks), str(plan), "--seed", seed])
+        same = json.loads(plan.read_text(encoding="utf-8")) == design
+        require("a_seed_gives_1_design", code == 0 and same, errors)
+    code, _, errors = run_tool(["design", str(tasks), str(plan), "--seed", str(int(seed) + 1)])
+    require("a_frozen_design_is_not_replaced", code == 1 and "exists" in errors, errors)
+    path.write_text(text_of(rows), encoding="utf-8")
+    found, use = spread.report(design, read_lines(path.read_bytes())), ["--design", str(plan)]
+    for _ in range(2):
+        code, lines, errors = run_tool(["check", str(path), *use, "--out"])
+        last = [f"RESULT: {found['result']}: {found['reason']}"]
+        last += [f"FAMILY STOP: {text}" for text in found["family_stops"]]
+        good = code == 0 and lines[-len(last) :] == last
+        require("a_good_export_ends_with_its_result", good, (errors, lines[-2:]))
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    got, wanted = saved["groups"][BOTH]["spread"], found["groups"][BOTH]["spread"]
+    same = [Fraction(end) for end in got["V_minus_N"]] == [wanted.low, wanted.high]
+    require("the_file_has_the_exact_numbers", same, got)
+    digest = spread.hashlib.sha256(plan.read_bytes()).hexdigest()
+    require("the_result_names_its_design", saved["design_sha256"] == digest, digest)
+    code, _, errors = run_tool(["check", str(path), *use, "--out", "--limit-points", "12.5"])
+    require("an_old_result_is_not_replaced", code == 1 and "exists" in errors, errors)
+    whole = path.read_text(encoding="utf-8")
+    for text in ("", "[" * 25_000, whole[:-40], whole.replace(": 0,", ": NaN,", 1), "7\n" * 3000):
+        path.write_text(text, encoding="utf-8")
+        code, lines, errors = run_tool(["check", str(path), *use])
+        good = code == 1 and lines == ["RESULT: no result: the input is refused"]
+        require("a_broken_file_is_refused", good and "spread:" in errors, (code, errors))
 
 
 def check_shuffle(result: Result, rng: random.Random) -> None:
@@ -362,41 +343,43 @@ def check_shuffle(result: Result, rng: random.Random) -> None:
     result.require("spread.shuffle", "each_shuffle_counts_once", good, (sizes, passed, found))
 
 
-def check_edges(result: Result) -> None:
-    for excess, wanted in ((Fraction(1, 100), "go on"), (Fraction(99, 10_000), "do not buy")):
-        got = spread.decide(spread.Spread(24, excess, Fraction(0)), Fraction(10), [])
-        result.require("spread.edges", "exactly_10_points_goes_on", got[0] == wanted, got)
-
-
 def spread_world(result: Result) -> None:
     rng = random.Random(f"midgame-spread/{result.seed}")
-    check_edges(result)
     for _ in range(PILOTS):
         told, scale = rng.random() < 0.7, rng.choice((0.0, 0.05, 0.1, 0.2, 0.4))
-        rows = make_rows(rng, draw_rates(rng, rng.choice(list(BASES.values())), scale), told)
-        check_numbers(result, rows, True, told)
-        check_refusals(result, rng, rows)
-        check_no_result(result, rng, rows)
+        rates = draw_rates(rng, rng.choice(list(BASES.values())), scale)
+        design = build_design(planned_tasks(rng, list(rates)), rng.getrandbits(32))
+        rows = make_rows(rng, design, rates, told)
+        first = check_numbers(result, rng, design, rows)
+        check_refusals(result, rng, design, rows)
+        check_limits(result, rng, design, rows)
         damaged = copy.deepcopy(rows)
         left = plant_losses(rng, damaged)
         result.faults["lost_run"] += 1
-        check_numbers(result, damaged, False, told)
-        check_order(result, rng, damaged)
+        found = check_numbers(result, rng, design, damaged)
+        check_every_completion(result, design, damaged)
+        check_order(result, rng, design, damaged)
         for _ in range(SHUFFLES):
             check_shuffle(result, rng)
-        lines = [spread.report(part)["result"] for part in (rows, damaged)]
-        result.events.append(["spread", told, scale, left, lines])
-    check_tool(result, damaged)
+        lines = [part["result"] for part in (first, found)]
+        result.events.append(["spread", told, scale, left, lines, found["reason"]])
+        with tempfile.TemporaryDirectory(prefix="midgame-spread-") as home:
+            check_files(result, design, damaged, Path(home))
     result.scenarios += PILOTS
+
+
+def passes(rng: random.Random, runs: int, odds: float) -> int:
+    return sum(rng.random() < odds for _ in range(runs))
 
 
 def planted_moments(rng: random.Random, rates: Rates) -> list[Moment]:
     moments = []
     for name, (first, second, base) in rates.items():
-        restart = (passes(rng, 16, base), 16)
-        task = Task(name, name.split("-")[0], restart, (0, 8))
+        passed = passes(rng, 16, base)
+        restart, original = Cell(passed, 16, 16), Cell(passed // 2, 8, 8)
+        task = Task(name, name.split("-")[0], restart, original)
         for place, odds in enumerate((first, second)):
-            keep = (passes(rng, 16, odds), 16)
+            keep = Cell(passes(rng, 16, odds), 16, 16)
             moments.append(Moment(f"{name}-run{place}-s1", task, keep, None))
     return moments
 
@@ -425,10 +408,13 @@ def measure_spread(seed: int, result: Result) -> dict:
             )
             true, stops, total = true_spread(rng, bases, scale), 0, 0.0
             for _ in range(TESTS):
-                found = spread.spread_of(planted_moments(rng, draw_rates(rng, bases, scale)))
-                assert found is not None
-                stops += spread.decide(found, spread.PLAN_LIMIT, [])[0] == "do not buy"
-                total += float(found.excess)
+                moments = planted_moments(rng, draw_rates(rng, bases, scale))
+                found = spread.spread_of(moments)
+                outcomes = spread.outcomes_of(moments, spread.PLAN_LIMIT)
+                assert found is not None and outcomes is not None
+                assert found.low == found.high and not outcomes[spread.OUTCOMES[2]]
+                stops += outcomes["do not buy"]
+                total += float(found.low)
             row = {"true_points": round(true, 2), "stops": stops, "tests": TESTS}
             row["mean_excess"] = round(10_000 * total / TESTS, 1)
             table[f"{label}, {points}"] = row

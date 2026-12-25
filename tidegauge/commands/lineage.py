@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections import Counter, defaultdict
 from functools import partial
@@ -37,6 +38,8 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         help="include timing and separate each sender's receipts at the same recipient")
     parser.add_argument("--task-links", action="store_true",
                         help="compare dependent claims with prerequisite completions, receipts and final pushes")
+    parser.add_argument("--by-session", action="store_true",
+                        help="inspect roots per explicit session in one consolidated file, with hashed IDs")
     parser.add_argument("--subagents", action="store_true",
                         help="flag interrupted or unresolved subagents and completions without their own agent steps")
     parser.add_argument("--strict", action="store_true", help="exit 1 on inspection flags or unknown requested timing")
@@ -180,6 +183,87 @@ def _flags(row: Row) -> list[str]:
     if row.get("duplicate_trace"):
         result.append("duplicate_trace")
     return result
+
+
+SESSION_LIMIT = ("Session fingerprints group explicit trajectory session IDs. They do not prove that work was independent. "
+                 "Counts exclude copied and delegated steps from root activity. This view does not attribute cost or reward.")
+
+
+def _partition(doc: v2.Document, copies: set[tuple[str, str]], subagents: bool) -> list[Row]:
+    by_session: dict[str | None, list[v2.Node]] = {sid: [] for sid in doc.sessions}
+    for node in doc.nodes.values():
+        by_session.setdefault(node.session, []).append(node)
+    extra: dict[str | None, set[str]] = defaultdict(set)
+    for dst, src in copies:
+        sid = doc.nodes[dst].session
+        if src not in doc.nodes:
+            extra[sid].add("unresolved_copy")
+        elif doc.nodes[src].session != sid:
+            extra[sid].add("cross_session_copy")
+    rows = []
+    for sid, nodes in by_session.items():
+        issues = extra[sid]
+        if sid is None:
+            issues.add("unscoped")
+        if not nodes:
+            issues.add("empty_session")
+        for node in nodes:
+            if node.parent:
+                if node.parent not in doc.nodes:
+                    issues.add("external_parent")
+                elif doc.nodes[node.parent].session != sid:
+                    issues.add("cross_session_parent")
+            elif node.status != "completed" and node.status not in v2.INTERRUPTED:
+                issues.add("unresolved_root")
+        part = v2.Document(doc.version, doc.converted_from, nodes={n.identity: n for n in nodes})
+        data = _details(part)
+        keys = ("roots", "trajectories", "steps", "root_agent_steps", "agent_steps", "delegated_steps", "copied_steps",
+                "cancelled_roots", "failed_roots", "limited_roots", "subagents", "candidates", "retries", "rewinds")
+        row = {k: data[k] for k in keys}
+        if subagents:
+            row.update(_subagent_details(part))
+        pin = hashlib.sha256(sid.encode()).hexdigest() if sid is not None else None
+        row.update(session_sha256=pin, declared=sid in doc.sessions, flags=sorted(issues | set(_flags(row))))
+        rows.append(row)
+    return sorted(rows, key=lambda row: row["session_sha256"] or "")
+
+
+def _sessions(path: Path, subagents: bool) -> Row:
+    if path.is_symlink() or ".." in path.parts or not path.is_file():
+        raise ValueError("use a regular consolidated ATIF v2 file for --by-session")
+    copies: set[tuple[str, str]] = set()
+
+    def observe(record: Row, messages: list[v2.Message]) -> None:
+        if record.get("type") == "step":
+            source = record["step"].get("original_trajectory_id")
+            if source is not None:
+                copies.add((record["trajectory_id"], source))
+                if len(copies) > MAX_LINKS:
+                    raise v2.Invalid("too many copy references")
+
+    data, doc = _document(path, observe=observe)
+    if doc is None:
+        raise ValueError("cannot read consolidated ATIF v2 sessions")
+    rows = _partition(doc, copies, subagents)
+    flags = ["unknown_records"] if doc.unknown else []
+    attention = sum(bool(row["flags"]) for row in rows)
+    assert sum(row["trajectories"] for row in rows) == len(doc.nodes)
+    assert sum(row["root_agent_steps"] for row in rows) == data["root_agent_steps"]
+    return dict(schema="tidegauge.lineage.sessions.v1", sha256=doc.sha256, groups=rows, flagged_groups=attention,
+                sessions=sum(row["session_sha256"] is not None for row in rows), flags=flags, limitation=SESSION_LIMIT,
+                trajectories=len(doc.nodes), root_agent_steps=data["root_agent_steps"], inspect=bool(attention or flags))
+
+
+def _session_text(report: Row) -> str:
+    lines = [f'{report["sessions"]} session IDs · {report["flagged_groups"]} groups need inspection',
+             "Session SHA256  Roots   Trajectories   Own root steps   Flags"]
+    for group in report["groups"]:
+        pin = group["session_sha256"] or "unscoped"
+        flags = ", ".join(group["flags"]) or "ok"
+        lines.append(f'{pin[:12]:14} {group["roots"]:6} {group["trajectories"]:14} {group["root_agent_steps"]:16}   {flags}')
+    if report["flags"]:
+        lines.append("Document flags · " + ", ".join(report["flags"]))
+    return "\n".join([*lines, SESSION_LIMIT])
 
 
 def _trial(trial: Trial, *, timing: bool = False, pairs: bool = False, tasks: bool = False,
@@ -402,6 +486,12 @@ def run(args: argparse.Namespace) -> int:
     pairs = args.pair_timing or args.task_links
     if bool(args.path) == args.demo:
         raise ValueError("choose a job, trial, trajectory file or --demo")
+    if args.by_session:
+        if args.demo or args.timing or pairs:
+            raise ValueError("--by-session is for a single ATIF v2 file without timing options")
+        report = _sessions(args.path, args.subagents)
+        print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _session_text(report))
+        return int(args.strict and report["inspect"])
     if args.demo:
         from tidegauge._lineage_demo import write
 

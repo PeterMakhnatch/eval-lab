@@ -479,6 +479,22 @@ The reader limits each trial to 16,384 trajectories and 100,000 message referenc
 A match does not prove that the reader used the message. This check does not validate every ATIF field.
 See the [ATIF v2 specification](https://github.com/harbor-framework/atif/blob/python-v2.0.0/spec/v2.0/SPEC.md).
 
+#### Does each repair session have its own root activity?
+
+A batch can hold independent model sessions in a single consolidated ATIF v2 file.
+The default file check expects one root across the document. For separate sessions, run the opt-in check.
+
+```sh
+python3 -m tidegauge lineage repairs.atif.jsonl --by-session --subagents --strict --json
+```
+
+This view expects exactly one active, completed root per session ID. It prints SHA-256 fingerprints of IDs.
+It flags missing IDs, empty declared sessions, cross-session parents or copied steps, unresolved references,
+and more than one root within a session. A trajectory can supply a session ID without a separate session header.
+Use `--subagents` to include the delegated worker checks. Unknown record types trigger document-level inspection.
+A recorded agent step does not establish that the code passed. Use separate test receipts for that question.
+The job and trial checks, context accounting and timing analysis keep their original scope.
+
 ### Did the reviewer finish its delegated work?
 
 Run `tidegauge lineage --demo --subagents`. Both teams earn 1. Both reviewers finish and each records 1 cancellation.

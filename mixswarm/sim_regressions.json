@@ -29,6 +29,51 @@
    "seed": 1,
    "invariant": "no_seat_stops_a_command_of_another",
    "found_with": "a seat stops the processes of all seats"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_slot_runs_at_most_relay_chats",
+   "found_with": "a slot runs 1 chat too many"
+  },
+  {
+   "seed": 1,
+   "invariant": "one_chat_of_a_slot_at_a_time",
+   "found_with": "the chats of a slot run at the same time"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_turn_starts_after_the_handover",
+   "found_with": "a chat is not swept before the next one"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_turn_starts_after_the_handover",
+   "found_with": "a chat keeps its claims for the next one"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_result_has_its_count",
+   "found_with": "the command count is 1 too high"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_message_has_the_budget",
+   "found_with": "the budget section is absent"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_new_text_without_the_options",
+   "found_with": "the count is there without the option"
+  },
+  {
+   "seed": 201,
+   "invariant": "both_options_run_together",
+   "found_with": "budget and relay, queue on"
+  },
+  {
+   "seed": 205,
+   "invariant": "both_options_run_together",
+   "found_with": "budget and relay, queue off"
   }
  ]
 }

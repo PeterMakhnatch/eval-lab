@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import random
+import re
 import tarfile
 import tempfile
 from collections.abc import Iterator
@@ -31,12 +32,15 @@ from mixswarm._sim_fakes import (
     fake_units,
 )
 from mixswarm.harbor_agent import SwarmAgent
+from mixswarm.messages import TEAM_FILE
 
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6")
 TASK = "Do the work."
 START = 1_800_000_000.0
 ENDINGS = ("done", "quit", "cap", "failed", "quota", "cancelled")
 SEAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "command_hangs")
+COVERS = {True: "budget and relay, queue on", False: "budget and relay, queue off"}
+BUDGET_NAMES = {True: "told", False: "hidden"}
 STEP_KEYS = {"at", "command", "seconds", "code", "output_chars"}
 
 
@@ -66,18 +70,27 @@ def pick_faults(rng: random.Random, seats: int, queue: bool) -> dict[str, str]:
 
 @contextlib.contextmanager
 def fake_chats(world: World, seeds: list[int]) -> Iterator[None]:
-    names = iter(range(len(seeds)))
+    slots, make_chat = iter(range(len(seeds))), SwarmAgent.make_chat
+    chosen: list[int] = []
 
     def make(model: str, system: str, *, session: str, branch: Any) -> FakeChat:
         assert system and session and branch is None
-        place = next(names)
-        return FakeChat(world, f"a{place}", model, seeds[place])
+        slot = chosen.pop() if chosen else next(slots)
+        name = world.next_name(slot)
+        turn = len(world.slots[slot])
+        seed = seeds[slot] if turn == 1 else random.Random(f"{seeds[slot]}/{turn}").getrandbits(48)
+        return FakeChat(world, name, model, seed)
+
+    def make_for(self: SwarmAgent, seat: int, model: str, session: str) -> Any:
+        chosen.append(seat)
+        return make_chat(self, seat, model, session)
 
     async def docker(*args: str) -> str:
         return "0123456789ab" + "0" * 52
 
     with patched(
         (harbor_agent, "ClaudeChat", make),
+        (SwarmAgent, "make_chat", make_for),
         (harbor_agent, "time", SimpleNamespace(time=lambda: START)),
         (midgame_agent, "ClaudeChat", make),
         (midgame_agent, "docker", docker),
@@ -106,27 +119,41 @@ def drive(world: World, agent: Any, seeds: list[int], limit: float | None) -> Ex
 
 
 def swarm_world(result: Result) -> None:
-    rng = random.Random(f"mixswarm/{result.seed}")
+    play_swarm(result, random.Random(f"mixswarm/{result.seed}"), "hidden", 1)
+
+
+def relay_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-relay/{result.seed}")
+    play_swarm(result, rng, rng.choice(("told", "told", "hidden")), rng.choice((1, 2, 2, 3, 8)))
+
+
+def play_swarm(result: Result, rng: random.Random, budget: str, relay: int) -> None:
     seats, steps_max = rng.choice((1, 2, 2, 3, 3, 3, 4, 8)), rng.randint(3, 20)
     queue = seats > 1 and rng.random() < 0.8
     models = [rng.choice(MODELS) for _ in range(seats)]
     seeds = [rng.getrandbits(48) for _ in range(seats)]
     plan = pick_faults(rng, seats, queue)
-    limit = rng.uniform(20, 300) if plan.get("run") else None
+    if relay > 1:
+        plan = {later(rng, name, relay): fault for name, fault in plan.items()}
+    limit = rng.uniform(20, 300 * relay) if plan.get("run") else None
     with tempfile.TemporaryDirectory(prefix="mixswarm-sim-") as raw:
         world = new_world(result, Path(raw), seats, steps_max, plan)
+        world.relay, world.told = relay, budget == "told"
         logs = world.root / "trial__abc" / "agent"
         if world.due("box", "record_is_a_folder"):
             world.inject("record_is_a_folder")
             (logs / harbor_agent.RECORD_FILE).mkdir()
         options = {"seats": ",".join(models), "steps_max": str(steps_max)}
-        agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
+        agent = SwarmAgent(
+            logs, **options, queue="on" if queue else "off", budget=budget, relay=str(relay)
+        )
         error = drive(world, agent, seeds, limit)
         if isinstance(error, TimeoutError):
             world.inject("cancelled")
         record = check_record(world, logs, models, queue, error)
         check_error(world, record, error)
         check_seats(world, record)
+        check_slots(world, record, models)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -134,13 +161,22 @@ def swarm_world(result: Result) -> None:
         text = json.dumps([record["seats"], record["queue"]], sort_keys=True)
         result.events.append(hashlib.sha256(text.encode()).hexdigest())
         result.faults["contested claims"] += world.contests
+        if budget == "told" and any(len(names) > 1 for names in world.slots.values()):
+            result.faults[COVERS[queue]] += 1
+
+
+def later(rng: random.Random, name: str, relay: int) -> str:
+    turn = rng.randint(1, min(relay, 3))
+    return f"{name}r{turn}" if turn > 1 and name not in ("box", "run") else name
 
 
 def check_record(
     world: World, logs: Path, models: list[str], queue: bool, error: Exception | None
 ) -> dict:
     record = json.loads((logs / harbor_agent.RECORD_FILE).read_text())
-    whole = [row["model"] for row in record["seats"]] == models and record["checkout"] is not None
+    firsts = [row["model"] for row in record["seats"] if row["turn"] == 1]
+    whole = firsts == models and record["checkout"] is not None
+    whole = whole and {row["seat"] for row in record["seats"]} == set(world.chats)
     world.require("record", "the_record_is_complete", whole, record["checkout"])
     world.require("record", "the_queue_is_reported", (record["queue"] is not None) == queue)
     for row in record["seats"]:
@@ -170,7 +206,7 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
     world.require("run", "failed_seats_are_named", record["failed_seats"] == failed, failed)
     if world.injected["cancelled"]:
         return
-    wanted = "quota" in endings or len(failed) == len(endings)
+    wanted = "quota" in endings or len(failed) == len(world.slots)
     detail = (endings, str(error))
     world.require("run", "the_run_is_an_error_when_stated", (error is not None) == wanted, detail)
     if "quota" in endings:
@@ -185,14 +221,42 @@ def check_error(world: World, record: dict, error: Exception | None) -> None:
 
 
 def check_seats(world: World, record: dict) -> None:
-    team = "## Team" if record["options"]["queue"] else ""
+    queue, others = record["options"]["queue"], len(world.slots) - 1
+    team = TEAM_FILE.read_text().rstrip("\n").format(others=others, units="units") if queue else ""
     for name, chat in world.chats.items():
-        if chat.asked:
-            good = chat.asked[0].startswith(first_message(TASK)) and team in chat.asked[0]
-            alone = team or chat.asked[0] == first_message(TASK)
-            world.require(name, "the_first_message_is_right", bool(good and alone))
-    if not team:
+        if not chat.asked:
+            continue
+        head, text = first_message(TASK) + team, chat.asked[0]
+        parts = re.findall(r"^## (.+)$", text.removeprefix(head), re.MULTILINE)
+        wanted = ["Earlier work"] * ("r" in name) + ["Budget"] * world.told
+        good = text.startswith(head) and (parts == wanted if wanted else text == head)
+        world.require(name, "the_first_message_is_right", good, text[len(head) :])
+        if world.told:
+            good = parts[-1:] == ["Budget"] and f"at most {world.steps_max} commands" in text
+            world.require(name, "the_first_message_has_the_budget", good, parts)
+        if not wanted:
+            world.require(name, "no_new_text_without_the_options", text == head, parts)
+    if not queue:
         world.require("queue", "no_queue_when_off", not world.installed)
+
+
+def check_slots(world: World, record: dict, models: list[str]) -> None:
+    options = record["options"]
+    good = options["relay"] == world.relay and options["budget"] == BUDGET_NAMES[world.told]
+    world.require("record", "the_options_are_recorded", good, options)
+    for slot, names in world.slots.items():
+        rows = [row for row in record["seats"] if row["slot"] == slot]
+        good = [row["seat"] for row in rows] == names
+        good = good and [row["turn"] for row in rows] == [*range(1, len(rows) + 1)]
+        good = good and all(row["model"] == models[slot] for row in rows)
+        world.require(f"slot {slot}", "a_row_for_each_chat_of_a_slot", good, names)
+        early = [row for row in rows[:-1] if row["error"] or row["problems"]]
+        world.require(f"slot {slot}", "a_failed_chat_ends_its_slot", not early, early)
+        ends = [row["ending"] for row in rows[:-1]]
+        good = all(ending in ("done", "quit", "cap") for ending in ends)
+        world.require(f"slot {slot}", "only_an_ended_chat_has_a_next_one", good, ends)
+        full = len(rows) == world.relay or bool(rows[-1]["error"]) or world.injected["cancelled"]
+        world.require(f"slot {slot}", "a_short_slot_is_named", bool(full), len(rows))
 
 
 def check_queue(world: World, logs: Path, record: dict) -> None:

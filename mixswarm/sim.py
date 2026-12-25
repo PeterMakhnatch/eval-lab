@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import hashlib
 import io
 import json
@@ -14,9 +15,9 @@ from typing import Any
 from midgame._sim_fakes import Result, patched
 from midgame.chat import QUOTA_STOP
 from midgame.shell import SWEEP, wrap
-from mixswarm import box, units
+from mixswarm import box, messages, units
 from mixswarm._sim_fakes import FAULTS
-from mixswarm._sim_world import parity_world, swarm_world
+from mixswarm._sim_world import COVERS, parity_world, relay_world, swarm_world
 from mixswarm.harbor_agent import QuotaStop, Seat, SwarmAgent
 
 REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
@@ -25,6 +26,7 @@ SEED_MAX = 2**64 - 1
 REGRESSIONS_MAX = 256
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
+COVER = "both_options_run_together"
 
 
 def own_quota_only(self: SwarmAgent, seat: Seat) -> None:
@@ -41,6 +43,30 @@ def sweep_everything(command: str, baseline: str, seats: int) -> str:
     return wrap(command, baseline)
 
 
+def one_turn_more(self: SwarmAgent) -> range:
+    return range(1, self.relay + 2)
+
+
+async def all_turns_at_once(
+    self: SwarmAgent, first: Seat, instruction: str, environment: Any
+) -> None:
+    seats = [first, *(self.make_seat(instruction, first.slot, turn) for turn in self.turns()[1:])]
+    self.seats += seats[1:]
+    await asyncio.gather(*(self.run_seat(seat, environment) for seat in seats))
+
+
+async def no_sweep(environment: Any, agent: str) -> None:
+    return None
+
+
+def one_too_many(text: str, used: int, most: int) -> str:
+    return f"{text}\n[command {used + 1} of {most}]"
+
+
+def always_counted(self: SwarmAgent, seat: Seat, text: str) -> str:
+    return messages.with_count(text, len(seat.record.calls), self.steps_max) if seat.steps else text
+
+
 PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the queue takes no lock": (
         (units, "lock", lambda handle: None),
@@ -55,6 +81,34 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "a seat stops the processes of all seats": (
         (box, "seat_wrap", sweep_everything),
         "no_seat_stops_a_command_of_another",
+    ),
+    "a slot runs 1 chat too many": (
+        (SwarmAgent, "turns", one_turn_more),
+        "a_slot_runs_at_most_relay_chats",
+    ),
+    "the chats of a slot run at the same time": (
+        (SwarmAgent, "run_slot", all_turns_at_once),
+        "one_chat_of_a_slot_at_a_time",
+    ),
+    "a chat is not swept before the next one": (
+        (box, "stop_seat", no_sweep),
+        "a_turn_starts_after_the_handover",
+    ),
+    "a chat keeps its claims for the next one": (
+        (SwarmAgent, "give_back", keep_claims),
+        "a_turn_starts_after_the_handover",
+    ),
+    "the command count is 1 too high": (
+        (messages, "with_count", one_too_many),
+        "each_result_has_its_count",
+    ),
+    "the budget section is absent": (
+        (messages, "BUDGET", ""),
+        "the_first_message_has_the_budget",
+    ),
+    "the count is there without the option": (
+        (SwarmAgent, "counted", always_counted),
+        "no_new_text_without_the_options",
     ),
 }
 
@@ -80,7 +134,7 @@ def add_regression(row: dict) -> None:
 def run_seed(seed: int) -> Result:
     assert 0 <= seed <= SEED_MAX
     result = Result(seed)
-    for world in (swarm_world, parity_world):
+    for world in (swarm_world, relay_world, parity_world):
         try:
             world(result)
         except Exception as error:
@@ -115,6 +169,9 @@ def option_cases(result: Result) -> None:
     bad("queue needs on or off", seats="a", queue="maybe")
     bad("steps_max needs", seats="a", steps_max="0")
     bad("steps_max needs", seats="a", steps_max="201")
+    bad("budget needs told or hidden", seats="a", budget="maybe")
+    bad("relay needs", seats="a", relay="0")
+    bad("relay needs", seats="a", relay="9")
     wanted: list[tuple[str, str | bool, bool]] = [("a", "", False), ("a,b", "", True)]
     wanted += [("a,b", "off", False), ("a", "on", True), ("a,b", False, False), ("a", True, True)]
     for seats, queue, answer in wanted:
@@ -195,13 +252,18 @@ def caught(name: str, seed: int) -> bool:
 
 
 def check_plants(saved: dict) -> Result:
-    result, rows = Result(0), {row["found_with"]: row for row in saved["seeds"]}
+    result = Result(0)
     for name, (_, invariant) in PLANTS.items():
-        row = rows.get(name)
-        good = row is not None and row["invariant"] == invariant and caught(name, row["seed"])
-        result.require("plants", "a_planted_fault_is_caught", good, name)
-        if good and row:
-            print(f"Planted fault caught: {name}. Seed {row['seed']}, invariant {invariant}.")
+        rows = [row for row in saved["seeds"] if row["found_with"] == name]
+        good = all(row["invariant"] == invariant and caught(name, row["seed"]) for row in rows)
+        result.require("plants", "a_planted_fault_is_caught", bool(rows) and good, name)
+        if rows and good:
+            seeds = ", ".join(str(row["seed"]) for row in rows)
+            print(f"Planted fault caught: {name}. Seed {seeds}, invariant {invariant}.")
+    for name in COVERS.values():
+        rows = [row for row in saved["seeds"] if row["found_with"] == name]
+        good = bool(rows) and all(run_seed(row["seed"]).faults[name] for row in rows)
+        result.require("plants", COVER, good, name)
     return result
 
 
@@ -213,6 +275,12 @@ def plants() -> int:
         print(f"{name}: {'NOT CAUGHT' if seed is None else f'caught with seed {seed}'}")
         if seed is not None:
             add_regression({"seed": seed, "invariant": invariant, "found_with": name})
+    for name in COVERS.values():
+        seed = next((seed for seed in range(201, 999) if run_seed(seed).faults[name]), None)
+        missed += seed is None
+        print(f"{name}: seed {seed}")
+        if seed is not None:
+            add_regression({"seed": seed, "invariant": COVER, "found_with": name})
     return int(bool(missed))
 
 
@@ -233,14 +301,15 @@ def check() -> int:
         result.require("runner", "a_seed_repeats_exactly", same)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, "contested claims"} - set(+faults))
+    missing = sorted({*FAULTS, *COVERS.values(), "contested claims"} - set(+faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results += [run_cases(), check_plants(saved)]
     contests = faults.pop("contested claims", 0)
+    relays = sum(faults.pop(name, 0) for name in COVERS.values())
     count = report(results)
     print(
         f"Seeds run: {len(seeds)} (+5 replays). Scenarios: {sum(r.scenarios for r in results)}."
-        f" Faults injected: {faults.total()}. Contested claims: {contests}."
+        f" Faults injected: {faults.total()}. Contested claims: {contests}. Runs with both options: {relays}."
         f" Invariants checked: {sum(r.checks for r in results)}. Unexpected violations: {count}."
         f" Time: {time.monotonic() - started:.2f} s."
     )

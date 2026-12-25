@@ -4,7 +4,7 @@ import os
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,14 +14,15 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, ChatError, ClaudeChat, Reply
-from midgame.play import STEPS_MAX, SYSTEM, Record, first_message, play
+from midgame.play import STEPS_MAX, SYSTEM, Record, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, unwrap
-from mixswarm import box
+from mixswarm import box, messages
 
 SEATS_MAX = 8
+RELAY_MAX = 8
 RECORD_FILE, QUEUE_FILE = "swarm-record.json", "swarm-queue.jsonl"
 CHECKOUT_FILES = {"tar": "swarm-checkout.tar.gz", "listing": "swarm-checkout.txt"}
-TEAM_FILE = Path(__file__).with_name("team.txt")
+BUDGETS = {"told": True, "hidden": False}
 SWITCH = {"on": True, "off": False, "true": True, "false": False}
 SETUP_TIMEOUT_SEC = 60
 
@@ -48,6 +49,8 @@ class Seat:
     model: str
     chat: Any
     record: Record
+    slot: int = 0
+    turn: int = 1
     ending: str = "open"
     error: Exception | None = None
     steps: list[dict] = field(default_factory=list)
@@ -61,6 +64,8 @@ class Seat:
         names = ("input_tokens", "cached_tokens", "output_tokens")
         return {
             "seat": self.name,
+            "slot": self.slot,
+            "turn": self.turn,
             "model": self.model,
             "ending": self.ending,
             "error": told(self.error) if self.error else None,
@@ -85,6 +90,8 @@ class SwarmAgent(BaseAgent):
         seats: str = "",
         steps_max: int | str = 24,
         queue: str | bool = "",
+        budget: str = "hidden",
+        relay: int | str = 1,
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -98,6 +105,12 @@ class SwarmAgent(BaseAgent):
         if choice not in SWITCH:
             raise ValueError("queue needs on or off")
         self.queue = SWITCH[choice]
+        if budget not in BUDGETS:
+            raise ValueError("budget needs told or hidden")
+        self.budget = budget
+        self.relay = int(str(relay))
+        if not 1 <= self.relay <= RELAY_MAX:
+            raise ValueError(f"relay needs a number from 1 to {RELAY_MAX}")
         self.baseline = self.checkout = ""
         self.seats: list[Seat] = []
         self.clock = (0.0, 0.0)
@@ -135,13 +148,23 @@ class SwarmAgent(BaseAgent):
     async def ask(self, seat: Seat, text: str) -> Reply:
         self.guard(seat)
         seat.asked_at.append(self.now())
-        return await seat.chat.ask(text)
+        return await seat.chat.ask(self.counted(seat, text))
+
+    def counted(self, seat: Seat, text: str) -> str:
+        record = seat.record
+        if not BUDGETS[self.budget] or not record.steps or not record.steps[-1].command:
+            return text
+        assert text == record.history[-1] == record.steps[-1].observation
+        text = messages.with_count(text, len(record.calls), self.steps_max)
+        record.history[-1] = text
+        record.steps[-1] = replace(record.steps[-1], observation=text)
+        return text
 
     async def execute(self, seat: Seat, environment: BaseEnvironment, command: str) -> Outcome:
         self.guard(seat)
         row = {"at": self.now(), "command": command, "seconds": None, "code": None}
         seat.steps.append(row | {"output_chars": None})
-        text = box.seat_wrap(command, self.baseline, len(self.seats))
+        text = box.seat_wrap(command, self.baseline, len(self.models))
         limit, env = COMMAND_TIMEOUT_SEC + 60, {"AGENT_ID": seat.name}
         result = await environment.exec(text, timeout_sec=limit, env=env)
         outcome = unwrap((result.stdout or "") + (result.stderr or ""), result.return_code)
@@ -153,17 +176,32 @@ class SwarmAgent(BaseAgent):
         }
         return outcome
 
-    def make_seats(self, instruction: str) -> list[Seat]:
-        text = first_message(instruction)
-        if self.queue:
-            team = TEAM_FILE.read_text(encoding="utf-8").rstrip("\n")
-            text += team.format(others=len(self.models) - 1, units="units")
-        rows = []
-        for place, model in enumerate(self.models):
-            session = str(uuid.uuid4())
-            chat = self.make_chat(place, model.split("/")[-1], session)
-            rows.append(Seat(f"a{place}", model, chat, Record(session, [text], 0)))
-        return rows
+    def make_seat(self, instruction: str, slot: int, turn: int) -> Seat:
+        assert 0 <= slot < len(self.models) and turn >= 1
+        budget = self.steps_max if BUDGETS[self.budget] else None
+        others = len(self.models) - 1
+        text = messages.opening(instruction, others, self.queue, turn, budget)
+        model, session = self.models[slot], str(uuid.uuid4())
+        chat = self.make_chat(slot, model.split("/")[-1], session)
+        name = f"a{slot}" if turn == 1 else f"a{slot}r{turn}"
+        return Seat(name, model, chat, Record(session, [text], 0), slot, turn)
+
+    def turns(self) -> range:
+        return range(1, self.relay + 1)
+
+    async def run_slot(self, first: Seat, instruction: str, environment: BaseEnvironment) -> None:
+        seat = first
+        for turn in self.turns():
+            if turn > 1:
+                if seat.problems:
+                    reason = "; ".join(seat.problems)
+                    seat.error = SwarmError(f"the next chat did not start: {reason}")
+                    return
+                seat = self.make_seat(instruction, first.slot, turn)
+                self.seats.append(seat)
+            await self.run_seat(seat, environment)
+            if seat.error:
+                return
 
     async def run_seat(self, seat: Seat, environment: BaseEnvironment) -> None:
         execute = partial(self.execute, seat, environment)
@@ -190,7 +228,7 @@ class SwarmAgent(BaseAgent):
         except Exception as error:
             seat.problems.append(f"the chat did not close: {told(error)}")
         try:
-            if seat.steps and seat.steps[-1]["code"] is None:
+            if seat.steps and (self.relay > 1 or seat.steps[-1]["code"] is None):
                 await box.stop_seat(environment, seat.name)
         except Exception as error:
             seat.problems.append(f"the last command may still run: {told(error)}")
@@ -221,7 +259,13 @@ class SwarmAgent(BaseAgent):
             self.save(f"swarm-seat-{seat.name}.json", text.encode())
         found = {
             "version": 1,
-            "options": {"seats": self.models, "steps_max": self.steps_max, "queue": self.queue},
+            "options": {
+                "seats": self.models,
+                "steps_max": self.steps_max,
+                "queue": self.queue,
+                "budget": self.budget,
+                "relay": self.relay,
+            },
             "started_at": self.clock[0],
             "ended_at": self.now(),
             "quota_used": self.quota_used(),
@@ -234,6 +278,7 @@ class SwarmAgent(BaseAgent):
 
     async def finish(self, environment: BaseEnvironment) -> None:
         queue, checkout = None, None
+        self.seats.sort(key=lambda seat: (seat.slot, seat.turn))
         for seat in self.seats:
             if not seat.ended_at:
                 seat.ending = "cancelled" if seat.ending == "open" else seat.ending
@@ -267,9 +312,9 @@ class SwarmAgent(BaseAgent):
         self, instruction: str, environment: BaseEnvironment, context: AgentContext
     ) -> None:
         self.clock = (time.time(), asyncio.get_running_loop().time())
-        self.seats = self.make_seats(instruction)
+        self.seats = [self.make_seat(instruction, slot, 1) for slot in range(len(self.models))]
         try:
-            jobs = [self.run_seat(seat, environment) for seat in self.seats]
+            jobs = [self.run_slot(seat, instruction, environment) for seat in self.seats]
             ends = await asyncio.gather(*jobs, return_exceptions=True)
         finally:
             await self.finish_whole(environment)
@@ -300,7 +345,8 @@ class SwarmAgent(BaseAgent):
         stopped = [seat.error for seat in failed if isinstance(seat.error, QuotaStop)]
         if stopped and stopped[0]:
             raise stopped[0]
-        if len(failed) == len(self.seats):
+        assert len({seat.slot for seat in failed}) == len(failed), "a slot fails once"
+        if len(failed) == len(self.models):
             first = failed[0].error
             assert first is not None
             if len(failed) == 1:

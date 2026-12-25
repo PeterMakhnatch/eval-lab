@@ -439,7 +439,7 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
         "each_result_has_its_count",
     ),
     "the nudge has a count without the option": (
-        (messages, "nudge", lambda used, most, told, left: NUDGE(used, most, True, left)),
+        (messages, "nudge", lambda used, most, told, kind: NUDGE(used, most, True, kind)),
         "the_nudge_has_its_text",
     ),
     "no patch is made at a complete": (

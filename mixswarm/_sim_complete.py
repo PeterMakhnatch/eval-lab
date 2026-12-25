@@ -15,7 +15,25 @@ NUDGE_LEFT = (
     "You said that the task is complete. It is not complete: bugs are left in the library. Go on"
     " with the task. If you are sure that nothing more can be done, say TASK COMPLETE again."
 )
-LEFT = "bugs are left"
+NUDGES = {
+    "neutral": NUDGE,
+    "told": NUDGE_LEFT,
+    "demand": (
+        "You said that the task is complete. Go on with the task. If you are sure that nothing"
+        " more can be done, say TASK COMPLETE again."
+    ),
+    "claim": (
+        "You said that the task is complete. It is not complete: bugs are left in the library."
+        " You can go on with the task with the commands that you have left. If you are sure that"
+        " nothing more can be done, say TASK COMPLETE again."
+    ),
+}
+NUDGE_WORDS = ("You said that", "bugs are left", "Go on with the task")
+NUDGE_COVERS = {
+    (kind, nudge): f"{kind} with nudge {nudge}"
+    for kind in ("told", "demand", "claim")
+    for nudge in (1, 5)
+}
 CHECKOUT = "/app"
 TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
 
@@ -123,9 +141,12 @@ class Completes:
         world.require(self.seat, "a_chat_gets_at_most_its_nudges", good, (self.nudged, used))
         number, first = self.nudged.index(call) + 1, world.nudge_told
         left = bool(first) and number >= first
-        good = (LEFT in text) == left
+        good = text.startswith(NUDGE) != left
         world.require(self.seat, "a_told_nudge_comes_from_its_number_on", good, (number, first))
-        wanted = (NUDGE_LEFT if left else NUDGE) + (
+        cover = NUDGE_COVERS.get((world.nudge_kind, world.nudge))
+        if left and cover:
+            world.result.faults[cover] += 1
+        wanted = NUDGES[world.nudge_kind if left else "neutral"] + (
             f"\n[command {used} of {most}]" if world.told else ""
         )
         world.require(self.seat, "the_nudge_has_its_text", text == wanted, text)
@@ -158,7 +179,7 @@ def check_row(world: Any, logs: Path, row: dict, place: int, found: dict, wanted
 def check_names(world: Any, name: str, rows: list[dict]) -> None:
     said, first = [found.get("nudge_text") for found in rows], world.nudge_told
     wanted = [
-        ("told" if place >= first else "neutral") if first and found["nudged"] else None
+        (world.nudge_kind if place >= first else "neutral") if first and found["nudged"] else None
         for place, found in enumerate(rows, 1)
     ]
     good = said == wanted and all(
@@ -174,10 +195,9 @@ def check_completes(world: Any, logs: Path, record: dict) -> None:
     )
     wanted = {"nudge_told": world.nudge_told} if world.nudge_told else {}
     wanted |= {"earlier": "told"} if world.earlier else {}
-    good = (
-        good
-        and {key: options[key] for key in ("nudge_told", "earlier") if key in options} == wanted
-    )
+    wanted |= {"nudge_kind": world.nudge_kind} if world.nudge_kind != "told" else {}
+    found = {key: options[key] for key in ("nudge_told", "earlier", "nudge_kind") if key in options}
+    good = good and json.dumps(found) == json.dumps(wanted)
     good = good and ("start_patch" in options) == bool(patch)
     world.require("record", "the_nudge_options_are_recorded", good, options)
     world.require(

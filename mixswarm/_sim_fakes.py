@@ -105,6 +105,7 @@ class World:
     tag_rate: float = 0.0
     teammates: str = ""
     nudge_told: int = 0
+    nudge_kind: str = "told"
     earlier: bool = False
     queue_rate: float = 0.8
     began: float = 0.0

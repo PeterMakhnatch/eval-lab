@@ -494,6 +494,51 @@
    "seed": 1,
    "invariant": "the_nudge_options_are_recorded",
    "found_with": "the record has an empty earlier"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "the demand nudge has 1 sentence more"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "the claim nudge has 1 sentence more"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "the kinds demand and claim have changed places"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "each kind sends the told text"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_nudge_names_its_text",
+   "found_with": "each kind is recorded as told"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_options_are_recorded",
+   "found_with": "the default kind is in the options"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_kind_needs_nudge_told",
+   "found_with": "a kind is accepted without nudge_told"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_text_comes_before_a_section",
+   "found_with": "the told text on earlier work has a sentence before it"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_nudge_options_are_recorded",
+   "found_with": "the record has true for a nudge_told of 1"
   }
  ]
 }

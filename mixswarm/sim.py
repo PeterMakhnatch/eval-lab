@@ -15,6 +15,7 @@ from typing import Any
 from midgame._sim_fakes import Result, patched
 from midgame.shell import SWEEP, wrap
 from mixswarm import box, chat, units
+from mixswarm._sim_complete import NUDGE_COVERS
 from mixswarm._sim_empty import reply_world
 from mixswarm._sim_fakes import FAULTS
 from mixswarm._sim_left_plants import LEFT_PLANTS
@@ -27,6 +28,7 @@ from mixswarm._sim_world import (
     block_world,
     empty_world,
     extra_world,
+    kind_world,
     left_world,
     nudge_world,
     parity_world,
@@ -54,6 +56,7 @@ WORLDS = (
     nudge_world,
     tag_world,
     left_world,
+    kind_world,
 )
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
@@ -127,6 +130,8 @@ def option_cases(result: Result) -> None:
     bad("nudge_told needs a number", seats="a", nudge_told="6")
     bad("is not below it", seats="a", nudge_told="1")
     bad("is not below it", seats="a", nudge="2", snapshots="on", nudge_told="3")
+    bad("nudge_kind needs told or demand or claim", seats="a", nudge_kind="neutral")
+    bad("nudge_kind=claim needs nudge_told above 0", seats="a", nudge_kind="claim")
     bad("earlier needs told or hidden", seats="a", earlier="maybe")
     bad("earlier=told needs start_patch", seats="a", earlier="told")
     bad("strip_tags needs on or off", seats="a", strip_tags="maybe")
@@ -273,15 +278,19 @@ def check() -> int:
         result.require("runner", "a_seed_repeats_exactly", same)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, *ALL_COVERS, "contested claims", "nudges"} - set(+faults))
+    missing = sorted(
+        {*FAULTS, *ALL_COVERS, *NUDGE_COVERS.values(), "contested claims", "nudges"} - set(+faults)
+    )
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results += [run_cases(), check_plants(saved)]
     contests = faults.pop("contested claims", 0)
+    kinds = [faults.pop(name, 0) for name in NUDGE_COVERS.values()]
     relays = sum(faults.pop(name, 0) for name in ALL_COVERS)
     count = report(results)
     print(
         f"Seeds run: {len(seeds)} (+5 replays). Scenarios: {sum(r.scenarios for r in results)}."
         f" Faults injected: {faults.total()}. Contested claims: {contests}. Runs with both options: {relays}."
+        f" Nudges of each kind with 1 and 5: {kinds}."
         f" Invariants checked: {sum(r.checks for r in results)}. Unexpected violations: {count}."
         f" Time: {time.monotonic() - started:.2f} s."
     )

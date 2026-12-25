@@ -65,6 +65,7 @@ class SwarmAgent(BaseAgent):
         teammates: str = "",
         nudge_told: int | str = 0,
         earlier: str = "hidden",
+        nudge_kind: str = "told",
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -85,6 +86,7 @@ class SwarmAgent(BaseAgent):
         self.strip_tags = options.switch("strip_tags", strip_tags)
         self.start_patch = patches.read_start_patch(start_patch)
         self.nudge_told = options.nudge_told_choice(nudge_told, self.nudge)
+        self.nudge_kind = options.nudge_kind_choice(nudge_kind, self.nudge_told)
         self.earlier = options.earlier_choice(earlier, self.start_patch is not None)
         self.system = messages.system_text(self.blocks)
         self.reminder = messages.reminder(self.blocks)
@@ -195,11 +197,11 @@ class SwarmAgent(BaseAgent):
             return False
         self.keep_reply(seat, reply)
         self.guard(seat)
-        left = self.tells_left(seat.nudges() + 1)
+        kind = self.nudge_kind if self.tells_left(seat.nudges() + 1) else "neutral"
         row["nudged"] = True
         if self.nudge_told:
-            row["nudge_text"] = "told" if left else "neutral"
-        text = messages.nudge(self.used(seat), self.steps_max, self.tell_budget, left)
+            row["nudge_text"] = kind
+        text = messages.nudge(self.used(seat), self.steps_max, self.tell_budget, kind)
         seat.record.history.append(text)
         return True
 
@@ -412,6 +414,7 @@ class SwarmAgent(BaseAgent):
                 **({"teammates": "told"} if self.teammates == "told" and not self.queue else {}),
                 **({"nudge_told": self.nudge_told} if self.nudge_told else {}),
                 **({"earlier": "told"} if self.earlier else {}),
+                **({"nudge_kind": self.nudge_kind} if self.nudge_kind != "told" else {}),
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
                 **({"test_empty_calls": self.empties} if self.empties else {}),
             },

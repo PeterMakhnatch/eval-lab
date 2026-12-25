@@ -11,6 +11,7 @@ WORDS = {
     "strip_tags": SWITCH,
     "earlier": {"told": True, "hidden": False},
 }
+NUDGE_KINDS = ("told", "demand", "claim")
 SPANS = {
     "steps_max": (1, STEPS_MAX),
     "blocks": (1, 8),
@@ -48,6 +49,14 @@ def nudge_told_choice(value: int | str, nudge: int) -> int:
     if first > nudge:
         raise ValueError("nudge_told needs a nudge option that is not below it")
     return first
+
+
+def nudge_kind_choice(value: str, nudge_told: int) -> str:
+    if value not in NUDGE_KINDS:
+        raise ValueError(f"nudge_kind needs {' or '.join(NUDGE_KINDS)}")
+    if value != NUDGE_KINDS[0] and not nudge_told:
+        raise ValueError(f"nudge_kind={value} needs nudge_told above 0")
+    return value
 
 
 def earlier_choice(value: str, start_patch: bool) -> bool:

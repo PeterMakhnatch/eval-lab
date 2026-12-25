@@ -22,14 +22,17 @@ COUNT_SEVERAL = (
     " Each message with results ends with the count that you have used."
 )
 COMPLETE = "TASK COMPLETE"
-NUDGE = (
-    "You said that the task is complete. You can go on with the task with the commands that you"
-    " have left. If you are sure that nothing more can be done, say TASK COMPLETE again."
-)
-NUDGE_LEFT = (
-    "You said that the task is complete. It is not complete: bugs are left in the library."
-    " Go on with the task. If you are sure that nothing more can be done, say TASK COMPLETE again."
-)
+SAID = "You said that the task is complete."
+CLAIM = " It is not complete: bugs are left in the library."
+DEMAND = " Go on with the task."
+OFFER = " You can go on with the task with the commands that you have left."
+AGAIN = " If you are sure that nothing more can be done, say TASK COMPLETE again."
+NUDGES = {
+    "neutral": SAID + OFFER + AGAIN,
+    "told": SAID + CLAIM + DEMAND + AGAIN,
+    "demand": SAID + DEMAND + AGAIN,
+    "claim": SAID + CLAIM + OFFER + AGAIN,
+}
 ONE_COMMAND = "Then give exactly one command in a block:"
 UP_TO = (
     "Then give your command in a block. A reply can hold up to {most} such blocks;"
@@ -95,8 +98,8 @@ def opening(
     return text
 
 
-def nudge(used: int, most: int, told: bool, left: bool) -> str:
-    text = NUDGE_LEFT if left else NUDGE
+def nudge(used: int, most: int, told: bool, kind: str) -> str:
+    text = NUDGES[kind]
     assert LAST_LINES[COMPLETE] == "done" and text.count(COMPLETE) == SYSTEM.count(COMPLETE) == 1
     return with_count(text, used, most) if told else text
 

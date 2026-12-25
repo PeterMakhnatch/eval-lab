@@ -302,6 +302,7 @@ class FakeClaude(FakeProcess):
     def result_event(self, text: str, tokens: int, *, failed: bool = False) -> None:
         usage = {"cache_read_input_tokens": tokens // 2, "input_tokens": tokens - tokens // 2}
         usage["output_tokens"] = len(text)
+        usage["iterations"] = [{"type": "message", **usage}]
         kind = "error_during_execution" if failed else "success"
         self.emit(
             {"type": "result", "subtype": kind, "is_error": failed, "result": text, "usage": usage}

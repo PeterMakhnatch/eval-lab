@@ -98,7 +98,7 @@ class Lane:
     tries_max: int = TRIES_MAX
 
     def __post_init__(self) -> None:
-        assert 0 <= self.quota <= 1
+        assert 0 <= self.quota <= 1 and self.tries_max == TRIES_MAX
 
     def log(self, text: str) -> None:
         stamp = time.strftime("%m-%d %H:%M:%SZ", time.gmtime(now()))

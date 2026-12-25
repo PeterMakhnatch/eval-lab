@@ -22,6 +22,7 @@ NO_TRIAL = ("crash", "silent", "timeout")
 LOST_KINDS = (
     *NO_TRIAL,
     "exception",
+    "exception without a message",
     "failed seat",
     "no reward",
     "grader failed",
@@ -37,6 +38,10 @@ LOST_KINDS = (
 UNREADABLE = "death, trial not readable"
 NO_RESULT = "death before the result of the trial"
 OLD_OUTPUT = "output of an older runner"
+EXCEPTIONS = {
+    "exception": {"exception_type": "MadeUp", "exception_message": "made up\nin 2 lines"},
+    "exception without a message": {"exception_type": "MadeUp", "exception_message": ""},
+}
 LIMITS = (90, 300)
 DEPTH_LIMIT = 300
 CHATS = ("base", "fresh", "freshtold", "swap")
@@ -362,7 +367,7 @@ class Service:
             reward: dict[str, object] = {"n_resolved": len(job.end.bugs), "n_subtasks": job.total}
             reward["grader_failed"] = int(kind == "grader failed")
             (trial / "verifier" / "reward.json").write_text(json.dumps(reward))
-        problem = {"exception_message": "made up\nin 2 lines"} if kind == "exception" else None
+        problem = EXCEPTIONS.get(kind)
         (trial / "result.json").write_text(json.dumps({"exception_info": problem}))
         job.write(self.home / "runs")
 

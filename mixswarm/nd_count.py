@@ -66,8 +66,8 @@ def printed_row(text: str) -> dict | None:
 
 
 def harbor_problem(row: dict) -> str | None:
-    if row.get("exception"):
-        shown = " ".join(str(row["exception"]).split())[:EXCEPTION_SHOWN]
+    if row.get("exception") is not None:
+        shown = " ".join(str(row["exception"]).split())[:EXCEPTION_SHOWN] or "no message"
         return f"the trial has an exception ({shown})"
     if not row.get("reward"):
         return "the trial has no reward"

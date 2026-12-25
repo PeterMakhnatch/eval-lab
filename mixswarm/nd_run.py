@@ -232,12 +232,18 @@ def evaluation_of(trial: Path) -> dict | None:
     return {key: verdict.get(key) for key in ("error", "agent_patch_applied")}
 
 
+def exception_of(result: dict) -> str | None:
+    found = result.get("exception_info")
+    if found is None:
+        return None
+    return found.get("exception_message") or found.get("exception_type") or "no message"
+
+
 def look(trial: Path) -> dict:
     result = json.loads((trial / "result.json").read_text())
-    problem = (result.get("exception_info") or {}).get("exception_message")
     reward_file, record_file = trial / "verifier" / "reward.json", trial / RECORD
     reward = json.loads(reward_file.read_text()) if is_there(reward_file) else None
-    row = {"trial": str(trial), "exception": problem, "reward": reward}
+    row = {"trial": str(trial), "exception": exception_of(result), "reward": reward}
     row |= {"chats": [], "failed_seats": None, "evaluation": evaluation_of(trial)}
     if not is_there(record_file):
         return row

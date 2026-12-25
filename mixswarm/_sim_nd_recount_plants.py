@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +8,7 @@ from mixswarm import nd_recount
 Plant = tuple[tuple[Any, str, Any], str]
 SONNET, OPUS = "claude-sonnet-5-6", "claude-opus-5-6"
 COMPARE_ARM, RECOUNT = nd_recount.compare_arm, nd_recount.recount
-GIVEN_UP_STEPS = nd_recount.given_up_steps
+GIVEN_UP_STEPS, GIVEN_UP = nd_recount.given_up_steps, nd_recount.given_up
 ABSENT_PART = "the_recount_sees_an_absent_part"
 
 
@@ -44,6 +44,11 @@ def every_step_given_up(count: nd_recount.Count, unit: str, state: dict) -> set[
     return count.given_up.get(unit, set()) - set(state)
 
 
+def given_up_by_the_last_line(tries: Iterable[tuple[str, str, int, bool]]) -> dict[str, list[str]]:
+    last = {one[:2]: one for one in tries}
+    return GIVEN_UP(last.values())
+
+
 def given_up_without_a_bound(state: Path) -> dict[str, set[str]]:
     with patched((nd_recount, "LOG_LINES_MAX", 10**9)):
         return GIVEN_UP_STEPS(state)
@@ -60,6 +65,10 @@ RECOUNT_PLANTS: dict[str, Plant] = {
     ),
     "a lost depth step makes the unit lost": (
         (nd_recount, "main_steps_given_up", every_step_given_up),
+        "the_recount_agrees",
+    ),
+    "a replay of try 1 hides a lost step in the recount": (
+        (nd_recount, "given_up", given_up_by_the_last_line),
         "the_recount_agrees",
     ),
     "the recount reads a log of any length": (

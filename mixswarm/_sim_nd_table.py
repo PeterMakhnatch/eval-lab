@@ -12,7 +12,7 @@ from midgame._sim_fakes import Result, patched
 from mixswarm import nd_recount, nd_rows, nd_show, nd_summary, nd_table
 from mixswarm._sim_nd_chain import check_version_6, note_rare
 from mixswarm._sim_nd_oracle import ARMS, FLIPS_MAX, check_table, slow_wins_needed
-from mixswarm._sim_nd_truth import KINDS, Book, make_book
+from mixswarm._sim_nd_truth import KINDS, REPLAY, Book, make_book
 
 UNITS_MAX = 14
 BIG_FLIPS_MAX = 60
@@ -24,6 +24,7 @@ RULES = (
     "a later told text is false",
     "a message without a call after it",
     "a pending arm",
+    "a killed restart replays try 1 of a lost step",
 )
 TABLE_COVERS = (
     *(f"table unit: {kind}" for kind in KINDS),
@@ -163,6 +164,10 @@ def table_world(result: Result) -> None:
         book = make_book(rng, folder, UNITS_MAX)
         for unit in book.units:
             result.faults[f"table unit: {unit.kind}"] += 1
+        for unit in book.units:
+            again = any(REPLAY in line and f"[{unit.name}-" in line for line in book.log)
+            if again and unit.kind == "lost in the log":
+                result.faults["table rule: a killed restart replays try 1 of a lost step"] += 1
         out = folder / "table.json"
         note_rare(lambda name: result.faults.update([name]), book.units)
         code, said, warned = run_tool(folder, out, 6)

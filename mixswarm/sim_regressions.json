@@ -706,24 +706,9 @@
    "found_with": "a run of another model counts"
   },
   {
-   "seed": 12,
-   "invariant": "a_lost_run_is_never_counted",
-   "found_with": "a run with a test option counts"
-  },
-  {
-   "seed": 13,
-   "invariant": "a_lost_run_is_never_counted",
-   "found_with": "a run without an evaluation counts"
-  },
-  {
    "seed": 5,
    "invariant": "each_step_has_its_treatment",
    "found_with": "a repeat has the reply limit of the base"
-  },
-  {
-   "seed": 10,
-   "invariant": "a_lost_run_is_never_counted",
-   "found_with": "a run counts without the measurement rule"
   },
   {
    "seed": 1,
@@ -1056,16 +1041,6 @@
    "found_with": "the recount has another price"
   },
   {
-   "seed": 15,
-   "invariant": "a_lost_run_is_never_counted",
-   "found_with": "a run with an absent token count counts"
-  },
-  {
-   "seed": 9,
-   "invariant": "a_lost_run_is_never_counted",
-   "found_with": "a run without a record counts"
-  },
-  {
    "seed": 10,
    "invariant": "each_step_has_its_treatment",
    "found_with": "a depth run has the reply limit of the first chat"
@@ -1114,6 +1089,46 @@
    "seed": 55,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a lost push patch has the base evaluation"
+  },
+  {
+   "seed": 26,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run without a record counts"
+  },
+  {
+   "seed": 8,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run with a test option counts"
+  },
+  {
+   "seed": 24,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run without an evaluation counts"
+  },
+  {
+   "seed": 3,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run counts without the measurement rule"
+  },
+  {
+   "seed": 42,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run with an absent token count counts"
+  },
+  {
+   "seed": 21,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "an exception without a message is not seen"
+  },
+  {
+   "seed": 3,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a replay of try 1 hides a lost step in the table"
+  },
+  {
+   "seed": 3,
+   "invariant": "the_recount_agrees",
+   "found_with": "a replay of try 1 hides a lost step in the recount"
   }
  ]
 }

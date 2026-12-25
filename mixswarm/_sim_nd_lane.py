@@ -31,6 +31,7 @@ PLUGINS = {2: "v8", 3: "v10", 5: "v10", 6: "v10"}
 SIDE_STEPS = {"nd-depth": ("fresh2", "fresh3"), "nd-repeat": ("fresh_b", "freshtold_b")}
 REASONS = {
     "exception": "the trial has an exception (made up in 2 lines)",
+    "exception without a message": "the trial has an exception (MadeUp)",
     "no reward": "the trial has no reward",
     "grader failed": "the grader failed",
 }
@@ -349,6 +350,8 @@ def refuse_other_tries(lane: Drive) -> None:
             nd_units.main(words)
         except SystemExit as stop:
             code = stop.code
+        except AssertionError:
+            code = "taken by the parser"
     good = code == 2 and "only 2 is possible" in said.getvalue()
     service.require("another_number_of_tries_is_refused", good, (code, said.getvalue()))
 

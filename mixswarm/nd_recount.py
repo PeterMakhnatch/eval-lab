@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mixswarm.nd_rules import LOG_LINES_MAX, TRIES_MAX
+from mixswarm.nd_rules import LOG_LINES_MAX, given_up
 
 PRICE = {"claude-sonnet-5-6": (2.0, 0.10, 10.0), "claude-opus-5-6": (4.0, 0.20, 20.0)}
 NEW_CHAT = ("fresh", "freshtold", "swap")
@@ -113,18 +113,12 @@ def raw_states(state: Path, version: int) -> dict[str, dict]:
 
 
 def given_up_steps(state: Path) -> dict[str, set[str]]:
-    path, last = state / LOG, {}
+    path = state / LOG
     lines = path.read_text(errors="replace").splitlines() if path.is_file() else []
     assert len(lines) <= LOG_LINES_MAX, f"{path} has too many lines"
-    for line in lines:
-        found = TRY.match(line)
-        if found:
-            last[found[1], found[2]] = found[4] != "counted" and int(found[3]) >= TRIES_MAX
-    steps: dict[str, set[str]] = {}
-    for (unit, step), lost in last.items():
-        if lost:
-            steps.setdefault(unit, set()).add(step)
-    return steps
+    found = [line for line in map(TRY.match, lines) if line]
+    lost = given_up((line[1], line[2], int(line[3]), line[4] == "counted") for line in found)
+    return {unit: set(steps) for unit, steps in lost.items()}
 
 
 def main_steps_given_up(count: Count, unit: str, state: dict) -> set[str]:

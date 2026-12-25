@@ -21,7 +21,7 @@ from mixswarm import (
     nd_table,
     nd_units,
 )
-from mixswarm._sim_nd_recount_plants import RECOUNT_PLANTS, prices
+from mixswarm._sim_nd_recount_plants import RECOUNT_PLANTS, given_up_by_the_last_line, prices
 from mixswarm.nd_lane import Lane, Unit
 from mixswarm.nd_units import Plan
 
@@ -175,6 +175,10 @@ def trusts(part: str) -> Callable[[dict | None, str], str | None]:
         return None if problem and part in problem else problem
 
     return problem_of
+
+
+def message_only(result: dict) -> str | None:
+    return (result.get("exception_info") or {}).get("exception_message") or None
 
 
 def problem_without_the_reason(row: dict) -> str | None:
@@ -385,6 +389,10 @@ LANE_PLANTS: dict[str, Plant] = {
         (nd_run, "paid_trials", lambda folder: []),
         "an_unreadable_trial_stops_the_lane",
     ),
+    "an exception without a message is not seen": (
+        (nd_run, "exception_of", message_only),
+        NEVER_COUNTED,
+    ),
     "a row of an older runner is judged": (
         (nd_count, "is_old", lambda row: False),
         NOT_BOUGHT_AGAIN,
@@ -532,6 +540,10 @@ TABLE_PLANTS: dict[str, Plant] = {
     "an absent input can not be allowed": (
         (nd_table, "table_of", table_of_checked_input),
         "an_absent_input_can_be_allowed",
+    ),
+    "a replay of try 1 hides a lost step in the table": (
+        (nd_rows, "given_up", given_up_by_the_last_line),
+        TRUE_STATE,
     ),
     "a lost push patch has the base evaluation": (
         (nd_rows, "fill_unit", unit_with_the_base_evaluation),

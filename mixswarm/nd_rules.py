@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -133,6 +134,18 @@ def must(fact: object, text: str) -> None:
 def usable(fact: object, text: str) -> None:
     if not fact:
         raise Lost(text)
+
+
+def given_up(tries: Iterable[tuple[str, str, int, bool]]) -> dict[str, list[str]]:
+    highest: dict[tuple[str, str], tuple[int, bool]] = {}
+    for unit, step, number, counted in tries:
+        if number >= highest.get((unit, step), (0, False))[0]:
+            highest[unit, step] = (number, counted)
+    lost: dict[str, list[str]] = {}
+    for (unit, step), (number, counted) in highest.items():
+        if number >= TRIES_MAX and not counted:
+            lost.setdefault(unit, []).append(step)
+    return lost
 
 
 def matched(pattern: re.Pattern[str], text: str, reason: str) -> re.Match[str]:

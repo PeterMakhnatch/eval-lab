@@ -34,6 +34,7 @@ RUNS = {1: 2, 2: 2, 3: 3, 4: 3, 5: 5, 6: 5, 7: 6, 8: 6}
 PLUGIN_TOLD = "v10 2a69d0aebc16"
 PLUGINS = {2: "v8 90bf468843c0", 3: PLUGIN_TOLD, 5: PLUGIN_TOLD, 6: PLUGIN_TOLD}
 PATCHES = 5
+REPLAY = "read again: "
 KINDS = {
     "whole": 50,
     "partial": 12,
@@ -242,6 +243,8 @@ def run_steps(book: Book, unit: UnitTruth) -> None:
 def log_lost(book: Book, unit: UnitTruth, step: str) -> None:
     start = f"01-01 00:00:00Z [{unit.name}-{step}] try"
     book.log += [f"{start} {number} exit 0 quota 0.10 NOT A MEASUREMENT: x" for number in (1, 2)]
+    if book.count % 2:
+        book.log.append(f"{start} 1 exit 0 quota 0.10 NOT A MEASUREMENT: x; {REPLAY}x")
 
 
 def add_log(book: Book, unit: UnitTruth, step: str) -> None:

@@ -40,6 +40,7 @@ from mixswarm.nd_rules import (
     UNIT_NAME,
     UNITS_MAX,
     Lost,
+    given_up,
     matched,
     must,
     read_json,
@@ -222,16 +223,8 @@ def lost_from_log(path: Path) -> dict[str, list[str]]:
         return {}
     lines = path.read_text(errors="replace").splitlines()
     must(len(lines) <= LOG_LINES_MAX, f"{path} has too many lines")
-    last = {}
-    for line in lines:
-        found = LOG_LINE.match(line)
-        if found:
-            last[found[1], found[2]] = int(found[3]) >= TRIES_MAX and found[4] != "counted"
-    lost = {}
-    for (unit, step), gone in last.items():
-        if gone:
-            lost.setdefault(unit, []).append(step)
-    return lost
+    found = [line for line in map(LOG_LINE.match, lines) if line]
+    return given_up((line[1], line[2], int(line[3]), line[4] == "counted") for line in found)
 
 
 def jobs_named(state: Path, folders: tuple[str, ...]) -> set[str]:

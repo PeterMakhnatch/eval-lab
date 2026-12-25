@@ -4,7 +4,7 @@ from pathlib import Path
 
 from mixswarm import nd_lane
 from mixswarm.nd_lane import Lane, LaneError, Unit
-from mixswarm.nd_units import plan_of_base, words_of
+from mixswarm.nd_units import plan_of_job, words_of
 
 STEPS = {"fresh_b": "fresh", "freshtold_b": "freshtold"}
 NEEDED = ("grade", "fresh", "freshtold", "patch", "plugin")
@@ -25,13 +25,14 @@ def run_unit(lane: Lane, unit: Unit) -> bool:
     plugin = first["plugin"].split()[0]
     if first["plugin"] != places.plugin_mark(plugin):
         raise LaneError(f"{name} ran with another commit of {plugin}")
-    place, plan = places.home / "nd-repeat" / f"{name}.json", plan_of_base(lane, first, plugin, 3)
+    place = places.home / "nd-repeat" / f"{name}.json"
     state = nd_lane.read_state(place) or {"plugin": first["plugin"]}
     if state["plugin"] != first["plugin"]:
         raise LaneError(f"{place.name} ran with another plugin")
     for step, arm in STEPS.items():
         if state.get(step):
             continue
+        plan = plan_of_job(lane, first[arm], plugin, 3)
         row = lane.run_step(unit, step, words_of(arm, unit, first, plan))
         if row is None:
             return True

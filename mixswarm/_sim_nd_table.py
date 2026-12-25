@@ -11,11 +11,13 @@ from random import Random
 from midgame._sim_fakes import Result
 from mixswarm import nd_recount, nd_show, nd_summary, nd_table
 from mixswarm._sim_nd_chain import check_version_6, note_rare
-from mixswarm._sim_nd_oracle import FLIPS_MAX, check_table, slow_wins_needed
+from mixswarm._sim_nd_oracle import ARMS, FLIPS_MAX, check_table, slow_wins_needed
 from mixswarm._sim_nd_truth import KINDS, Book, make_book
 
 UNITS_MAX = 14
 BIG_FLIPS_MAX = 60
+SUM_ROWS = 40
+SUM_ROW = {"gained": [1], "lost": []}
 RULES = (
     "a lost unit is a join partner",
     "a false told text in a unit lost at a later step",
@@ -59,19 +61,42 @@ def recount_cases(result: Result, rng: Random, table: dict, book: Book) -> None:
     if not book.units:
         return
     ready = [place for place, row in enumerate(table["units"]) if row["branches"]]
+    whole = [place for place in ready if table["units"][place]["state"] == "complete"]
     parts = ["unit"] if not ready else ["unit", "first complete", "branch"]
+    parts += ["state"] if whole else []
     for part in parts:
         changed = copy.deepcopy(table)
-        place = rng.choice(ready) if ready else 0
+        place = rng.choice(whole if part == "state" else ready) if ready else 0
         row = changed["units"][place]
         if part == "unit":
             del changed["units"][place]
         elif part == "first complete":
             row.update(first_complete=None, state="running")
+        elif part == "state":
+            row.update(first_complete=None, state="lost", branches={})
+            row.pop("push", None)
         else:
             row["branches"].pop(rng.choice(sorted(row["branches"])))
         differs, _ = recount_differs(changed, book)
         require(result, "the_recount_sees_an_absent_part", differs > 0, (part, place))
+
+
+def sums_case(result: Result, rng: Random) -> None:
+    costs = [rng.randrange(1, 90) / 1000 + 0.00004 for _ in range(SUM_ROWS)]
+    rows = [{"branches": {"fresh": SUM_ROW | {"extra_usd": round(cost, 4)}}} for cost in costs]
+    lines: list[str] = []
+    count = nd_recount.Count({}, Path(), lines.append)
+    total = count.sums.setdefault("fresh", [0, 0, 0, 0.0])
+    for cost in costs:
+        count.add(total, (1, 1, 0), cost)
+    empty = {"units": 0, "gained": 0, "lost": 0, "extra_usd": 0.0}
+    arms = {arm: empty for arm in ARMS}
+    nd_recount.compare_totals(count, arms | {"fresh": nd_summary.arm_summary(rows, "fresh")})
+    require(result, "many_rows_do_not_drift", count.differs == 0, lines)
+    arms.pop("swap")
+    before = count.differs
+    nd_recount.compare_totals(count, arms | {"fresh": nd_summary.arm_summary(rows, "fresh")})
+    require(result, "an_absent_total_of_0_units_is_seen", count.differs == before + 1, lines)
 
 
 def exact_chance(more: int, less: int) -> Fraction:
@@ -134,6 +159,7 @@ def table_world(result: Result) -> None:
         check_table(partial(require, result), table, book.units)
         check_version_6(partial(require, result), table, book.units)
         recount_cases(result, rng, table, book)
+        sums_case(result, rng)
         chance_case(result, rng)
         wins_case(result, rng)
         good = all(unit.name in said for unit in book.units)

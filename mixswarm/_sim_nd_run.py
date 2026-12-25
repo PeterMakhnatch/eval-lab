@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime, tzinfo
 from pathlib import Path
 from random import Random
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from mixswarm import nd_launch, nd_net, nd_run
 from mixswarm._sim_nd_jobs import hashed
 from mixswarm.harbor_agent import SwarmAgent
 from mixswarm.nd_grade import GradeSwarm
+from mixswarm.nd_rules import JOB_NAME
 
 LIVE, DEAD = 4_000_001, 4_000_002
 COUNTED_KINDS = ("good", "exit 1", "too long, trial saved")
@@ -218,6 +220,26 @@ def start(host: Host, words: list[str]) -> tuple[object, bool, str]:
     return code, len(host.configs) > before, said.getvalue()
 
 
+class OneSecond(datetime):
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> "OneSecond":
+        return cls(2027, 1, 15, 8, 0, 0, tzinfo=tz)
+
+
+def same_second_case(host: Host, folder: Path) -> None:
+    words = ["S", "--home", str(host.home), "--python", "/made/up/python", "--plugin", "v11"]
+    words += ["--plugins", str(folder), "--tasks", "/made/up/tasks", "--quota-seen", "0.10"]
+    words += ["--queue", "off", "--task", "click"]
+    before = len(host.configs)
+    with patched((nd_run, "datetime", OneSecond)):
+        codes = [start(host, words)[0] for _ in range(2)]
+    names = {config["job_name"] for config in host.configs[before:]}
+    good = codes == [0, 0] and len(names) == 2
+    host.require("2_purchases_in_1_second_have_2_jobs", good, (codes, sorted(names)))
+    good = all(JOB_NAME.fullmatch(name) for name in names)
+    host.require("the_table_can_read_each_job_name", good, sorted(names))
+
+
 def one_run(host: Host, patch: Path, folder: Path) -> None:
     rng = host.rng
     options, seats = options_of(rng, patch), rng.choice(("S", "O", "SO", "H", "G"))
@@ -281,6 +303,7 @@ def run_world(result: Result) -> None:
             one_run(host, patch, folder)
         with clean.boundary():
             message_case(clean, folder)
+            same_second_case(clean, folder)
         result.scenarios += 1
     launch_case(result, rng)
 

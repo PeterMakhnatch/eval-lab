@@ -29,8 +29,16 @@ LOST_KINDS = (
     "other model",
     "no record",
     "no evaluation",
+    "patch not applied",
+    "cancelled chat",
+    "no token count",
+    "no token count at a complete",
 )
-LATE_KINDS = ("torn", "death after the trial", "timeout after the trial")
+UNREADABLE = "death, trial not readable"
+LIMITS = (90, 300)
+DEPTH_LIMIT = 300
+CHATS = ("base", "fresh", "freshtold", "swap")
+LATE_KINDS = ("torn", "death after the trial", "timeout after the trial", UNREADABLE)
 BASE_KINDS = ("no complete", "first patch lost", "second patch lost")
 LANE_FAULTS = (
     *(f"lane run: {kind}" for kind in (*LOST_KINDS, *LATE_KINDS, *BASE_KINDS)),
@@ -57,6 +65,17 @@ STEP_OPTIONS = {
     "freshtold_b": {"earlier": "told"},
     "swap": {"earlier": "hidden"},
 }
+
+
+def spoil_record(kind: str, record: dict) -> None:
+    seat = record["seats"][0]
+    if kind == "cancelled chat":
+        seat["ending"] = "cancelled"
+    if kind.startswith("no token count"):
+        moments = seat.get("completes") or []
+        at_moment = kind.endswith("complete") and record["options"].get("nudge") and moments
+        spoiled = moments[0] if at_moment else seat
+        spoiled["tokens"]["output_tokens"] = None
 
 
 class Killed(BaseException):
@@ -110,11 +129,15 @@ class Service:
     bought: list[Purchase] = field(default_factory=list)
     counted: dict[str, str] = field(default_factory=dict)
     orphan: tuple[int, bytes] | None = None
+    broken: tuple[Path, str] | None = None
+    bought_when_broken: int = 0
 
     def kind_of(self, label: str, number: int) -> str:
         rng = Random(hashed(self.seed, label, number))
         if rng.random() < self.lost_rate:
-            return rng.choice(LOST_KINDS)
+            kind = rng.choice(LOST_KINDS)
+            grades = label.rsplit("-", 1)[1].startswith("grade")
+            return "patch not applied" if grades and kind.startswith("no token") else kind
         if label.endswith("-base") and rng.random() < 0.3:
             later = ("later patch lost",) * 3 if self.design == 6 else ()
             return rng.choice((*BASE_KINDS, *later))
@@ -202,18 +225,37 @@ class Service:
         good = good and options.queue == "off" and options.steps_max == (5 if seat == "G" else 200)
         nudges = NUDGES[self.design] if step == "base" else (0, 0)
         good = good and (options.nudge, options.nudge_told) == nudges
-        good = good and (seat == "G" or options.reply_seconds == self.reply_seconds)
+        good = good and (seat == "G" or options.reply_seconds == self.limit_of(unit, step))
         good = good and all(
             getattr(options, key) == word for key, word in STEP_OPTIONS[step].items()
         )
         self.require("each_step_has_its_treatment", good, (label, vars(options)))
         self.check_patch(unit, step, options.start_patch)
 
+    def recorded_limit(self, unit: str, step: str) -> int:
+        assert step in CHATS
+        return Random(hashed(self.seed, unit, step, "limit")).choice(LIMITS)
+
+    def limit_of(self, unit: str, step: str) -> int:
+        if step in ("fresh2", "fresh3"):
+            return DEPTH_LIMIT
+        if step.endswith("_b"):
+            return self.recorded_limit(unit, step.removesuffix("_b"))
+        return self.reply_seconds
+
+    def mend(self) -> None:
+        assert self.broken is not None
+        path, text = self.broken
+        path.write_text(text)
+        self.broken = None
+
     def check_patch(self, unit: str, step: str, patch: Path | None) -> None:
         if step == "base":
             self.require("each_arm_starts_from_the_saved_patch", patch is None, step)
             return
         before = {"fresh2": "fresh", "fresh3": "fresh2"}.get(step, "base")
+        counted = f"{unit}-{before}" in self.counted
+        self.require("a_lost_run_is_never_counted", counted, (unit, step, before))
         source = self.jobs[self.counted[f"{unit}-{before}"]]
         self.require("a_unit_without_a_first_complete_has_no_arm", bool(source.said), unit)
         number = int(step[5:] or 1) if step.startswith("grade") else 1
@@ -225,7 +267,8 @@ class Service:
     def job(self, purchase: Purchase, kind: str, options: Any) -> Job:
         rng = Random(hashed(self.seed, purchase.label, purchase.number, "job"))
         stamp = datetime.fromtimestamp(self.now, UTC)
-        name = nd_run.job_name(nd_run.shape_of(options), options, stamp)
+        mark = f"u{hashed(purchase.label, purchase.number)[:8]}"
+        name = nd_run.job_name(nd_run.shape_of(options), options, stamp, mark)
         unit, step = purchase.label.rsplit("-", 1)
         letter, task = options.seats, options.task
         if step == "base":
@@ -238,14 +281,18 @@ class Service:
                 moments = list(made.said)
                 moments[spot] = replace(moments[spot], saved=False)
                 made = replace(made, said=tuple(moments))
-            limit = {"reply_seconds": options.reply_seconds}
+            limit = {"reply_seconds": self.recorded_limit(unit, step)}
             return replace(made, options=made.options | limit)
         base = self.jobs[self.counted[f"{unit}-base"]]
         if step.startswith("grade"):
             return grade_job(rng, name, base, int(step[5:] or 1))
         before = {"fresh2": "fresh", "fresh3": "fresh2"}.get(step)
         source = self.jobs[self.counted[f"{unit}-{before}"]] if before else base
-        return new_chat(rng, name, letter, source, options.earlier == "told", rng.random() < 0.7)
+        made = new_chat(rng, name, letter, source, options.earlier == "told", rng.random() < 0.7)
+        if step not in CHATS:
+            return made
+        limit = {"reply_seconds": self.recorded_limit(unit, step)}
+        return replace(made, options=made.options | limit)
 
     def work(
         self, purchase: Purchase, kind: str, options: Any, places: Any, stdout: IO[bytes]
@@ -271,6 +318,12 @@ class Service:
             self.counted[purchase.label] = job.name
         if kind.endswith("after the trial"):
             return 137, b""
+        if kind == UNREADABLE:
+            record = trial / "agent" / "swarm-record.json"
+            text = record.read_text()
+            self.broken, self.bought_when_broken = (record, text), len(self.bought)
+            record.write_text(text[: len(text) // 2])
+            return 137, b""
         row = nd_run.look(trial)
         text = f"{json.dumps(row, indent=1)}\n"
         if kind == "torn":
@@ -285,15 +338,16 @@ class Service:
             if moment.saved:
                 patch = trial / "agent" / f"swarm-complete-a0-{number}.patch"
                 patch.write_text(job.patch_text(number))
-        record = job.record()
+        record, applied = job.record(), {"agent_patch_applied": kind != "patch not applied"}
         if kind == "test option":
             record["options"]["test_empty_calls"] = [1]
         if kind == "other model":
             record["seats"][0]["models_seen"] = record["seats"][0]["model"] = "other"
+        spoil_record(kind, record)
         if kind != "no record":
             (trial / "agent" / "swarm-record.json").write_text(json.dumps(record))
         if kind != "no evaluation":
-            (trial / "verifier" / "eval.json").write_text(json.dumps(job.verdict()))
+            (trial / "verifier" / "eval.json").write_text(json.dumps(job.verdict() | applied))
         if kind != "no reward":
             reward: dict[str, object] = {"n_resolved": len(job.end.bugs), "n_subtasks": job.total}
             reward["grader_failed"] = int(kind == "grader failed")

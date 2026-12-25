@@ -1,10 +1,10 @@
 from itertools import pairwise
 from pathlib import Path
 
+from mixswarm.nd_measure import run_problem, tokens_fit, tokens_problem
 from mixswarm.nd_rules import (
     BUGS,
     DESIGNS,
-    ENDINGS,
     FIRST_LOST,
     JOB_NAME,
     JOBS_MAX,
@@ -205,33 +205,16 @@ def replies_of(jobs: dict) -> dict:
 
 
 def check_tokens(step: str, tokens: dict) -> None:
-    usable(
-        all(isinstance(tokens.get(key), int) for key in TOKENS), f"{step}: a token count is absent"
-    )
-    must(
-        0 <= tokens["cached_tokens"] <= tokens["input_tokens"] and tokens["output_tokens"] >= 0,
-        f"{step}: token counts do not fit",
-    )
+    problem = tokens_problem(tokens)
+    usable(problem is None, f"{step}: {problem}")
+    must(tokens_fit(tokens), f"{step}: token counts do not fit")
 
 
 def check_measured(step: str, found: dict) -> None:
-    record, seat, verdict = found["record"], found["record"]["seats"][0], found["eval"]
-    usable(verdict is not None, f"{step}: no eval.json")
-    usable(verdict.get("error") is None, f"{step}: the grader has an error")
-    usable(not record["failed_seats"], f"{step}: the seat failed")
-    usable(
-        not any(key.startswith("test_") for key in record["options"]),
-        f"{step}: a test option is on",
-    )
-    usable(seat["ending"] in ENDINGS, f"{step}: the chat ended as {seat['ending']}")
-    usable(
-        (seat.get("models_seen") or [seat["model"]]) == [seat["model"]],
-        f"{step}: the service answered with another model",
-    )
-    usable(
-        verdict.get("agent_patch_applied") is True, f"{step}: the grader could not apply the patch"
-    )
-    if step in MODEL_STEPS:
+    record, seat, asks = found["record"], found["record"]["seats"][0], step in MODEL_STEPS
+    problem = run_problem(record["options"], record["failed_seats"], seat, found["eval"], asks)
+    usable(problem is None, f"{step}: {problem}")
+    if asks:
         check_tokens(step, seat["tokens"])
 
 

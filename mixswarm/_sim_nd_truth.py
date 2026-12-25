@@ -273,16 +273,11 @@ def true_arms(unit: UnitTruth) -> dict[str, Arm]:
     return found
 
 
-def last_is_the_end(base: Job, number: int) -> bool:
-    return number == len(base.said) and not base.said[-1].nudged
-
-
 def push_states(unit: UnitTruth) -> tuple[list[Moment], bool]:
     base = unit.jobs["base"]
     states = [base.said[0]]
     for number, moment in enumerate(base.said[1:], 2):
-        lost = not moment.saved and last_is_the_end(base, number)
-        if number <= PATCHES and f"grade{number}" not in unit.jobs and not lost:
+        if number <= PATCHES and f"grade{number}" not in unit.jobs:
             return states, False
         if unit.spoiled == f"grade{number}":
             return states, False
@@ -292,10 +287,8 @@ def push_states(unit: UnitTruth) -> tuple[list[Moment], bool]:
     return states, True
 
 
-def stops_at_a_lost_patch(unit: UnitTruth) -> bool:
-    states, whole = push_states(unit)
-    said = unit.jobs["base"].said
-    return not whole and not said[len(states)].saved
+def has_a_lost_patch(unit: UnitTruth) -> bool:
+    return not all(moment.saved for moment in unit.jobs["base"].said[:PATCHES])
 
 
 def true_push(unit: UnitTruth) -> list[Push]:
@@ -349,13 +342,14 @@ def settle(book: Book, unit: UnitTruth) -> None:
         return
     if unit.kind == "not pulled":
         gone = unit.jobs.pop(book.rng.choice(sorted(unit.jobs)))
-        (book.runs / gone.name).rename(book.runs / f"{gone.name}.gone")
-    if unit.has_other_message:
+        if book.rng.random() < 0.5:
+            (book.runs / gone.name / "swarm-record.json").unlink()
+        else:
+            (book.runs / gone.name).rename(book.runs / f"{gone.name}.gone")
+    lost = unit.design == 6 and "base" in unit.jobs and has_a_lost_patch(unit)
+    if unit.has_other_message or lost:
         unit.fate = "lost"
     if unit.fate == "lost" or not {"base", "grade"} <= set(unit.jobs):
-        return
-    if unit.design == 6 and stops_at_a_lost_patch(unit):
-        unit.fate = "lost"
         return
     unit.first, unit.arms = unit.jobs["base"].said[0], true_arms(unit)
     unit.push = true_push(unit) if unit.design == 6 else []

@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from random import Random
 from types import SimpleNamespace
@@ -23,6 +23,7 @@ KILLS_MAX = 5
 KILL_SPAN = 90
 EVERY_WRITE_SEEDS = 100
 WRITES_MAX = 400
+SWEEP_SEEDS_MAX = 20
 FOLDERS = ("nd", "nd-push", "nd-depth", "nd-repeat")
 UNIT_FOLDERS = {2: "nd", 3: "nd", 5: "nd", 6: "nd-push"}
 RUNS = {2: (1, 2), 3: (3, 4), 5: (5, 6), 6: (7, 8)}
@@ -211,6 +212,17 @@ class Drive:
             if service.orphan is not None:
                 service.end_orphan()
             return False
+        if service.broken is not None:
+            good = code == 3 and "can not be read" in said.getvalue()
+            service.require("an_unreadable_trial_stops_the_lane", good, said.getvalue())
+            killer.paused = True
+            with contextlib.redirect_stdout(said):
+                code = program(words)
+            killer.paused = False
+            good = code == 3 and len(service.bought) == service.bought_when_broken
+            service.require("an_unreadable_trial_is_not_bought_again", good, code)
+            service.mend()
+            return False
         if self.is_done():
             return True
         asked = service.stop_asked or service.known_quota >= 0.70
@@ -393,15 +405,28 @@ def lane_world(result: Result) -> None:
 
 
 def kill_at_every_write(result: Result, rng: Random, folder: Path) -> None:
-    setup = make_setup(rng, f"every/{result.seed}", 1)
-    calm = drive(setup, folder, "every", result, Trouble())
-    ended = False
-    for place in range(1, WRITES_MAX + 1):
-        trouble = Trouble((place,))
-        rough = drive(setup, folder, f"every-{place}", result, trouble)
-        same_end(result, calm, rough, trouble)
-        result.scenarios += 1
-        ended = rough.starts == calm.starts
-        if ended:
+    design = 3 if result.seed != 1 else rng.choice((2, 5, 6))
+    setup = replace(make_setup(rng, f"every/{result.seed}", 1), design=design, lost_rate=0.0)
+    unit = (*setup.units[0][:2], RUNS[design][0])
+    setup = replace(setup, units=(unit,))
+    for attempt in range(SWEEP_SEEDS_MAX):
+        setup = replace(setup, seed=f"every/{result.seed}/{attempt}")
+        calm = drive(setup, folder, f"every-calm-{attempt}", result, Trouble())
+        folders = {name.split("/")[0] for name in calm.states()}
+        if design != 3 or folders >= {*SIDE_STEPS}:
             break
-    result.require("lane", "a_kill_at_every_write_was_tried", ended, setup)
+    else:
+        result.require("lane", "the_sweep_has_depth_and_repeat", False, setup)
+        return
+    result.require("lane", "a_sweep_has_a_bounded_number_of_starts", calm.starts < 9, calm.starts)
+    for start in range(calm.starts):
+        ended = False
+        for place in range(1, WRITES_MAX + 1):
+            trouble = Trouble((*(0,) * start, place))
+            rough = drive(setup, folder, f"every-{start}-{place}", result, trouble)
+            same_end(result, calm, rough, trouble)
+            result.scenarios += 1
+            ended = rough.starts == calm.starts
+            if ended:
+                break
+        result.require("lane", "a_kill_at_every_write_was_tried", ended, (setup, start))

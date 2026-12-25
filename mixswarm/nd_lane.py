@@ -191,7 +191,7 @@ class Lane:
             except LaneStop:
                 self.log(f"{name} stops: stop file or quota {self.quota:.2f}")
                 return 0
-            except LaneError as error:
+            except (LaneError, nd_count.CountError) as error:
                 self.log(f"{name} stops: {error}")
                 return 3
             lost_in_row = lost_in_row + 1 if lost else 0

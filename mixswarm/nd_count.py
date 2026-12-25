@@ -2,8 +2,13 @@ import json
 from pathlib import Path
 
 from mixswarm import nd_run
+from mixswarm.nd_measure import run_problem, tokens_fit, tokens_problem
 
-TEST_OPTION = "test_"
+UNREADABLE = (ValueError, KeyError, TypeError, AttributeError, OSError)
+
+
+class CountError(Exception):
+    pass
 
 
 def last_json(text: str) -> dict | None:
@@ -28,26 +33,35 @@ def job_started(text: str) -> str | None:
 
 def saved_row(jobs: Path, text: str) -> dict | None:
     job = job_started(text)
-    trials = nd_run.finished_trials(jobs / job) if job else []
-    if len(trials) != 1:
+    if job is None:
         return None
     try:
+        trials = nd_run.finished_trials(jobs / job)
+        if not trials:
+            return None
+        nd_run.need(len(trials) == 1, f"{len(trials)} finished trials")
         return nd_run.look(trials[0])
-    except (ValueError, KeyError, OSError):
-        return None
+    except (*UNREADABLE, nd_run.RunError) as error:
+        text = f"{type(error).__name__}: {error}"
+        raise CountError(f"the saved trial of {job} can not be read: {text}") from None
 
 
-def record_problem(row: dict, letter: str) -> str | None:
+def model_problem(row: dict, letter: str) -> str | None:
     options, chats, model = row.get("options"), row["chats"], nd_run.MODELS[letter]
     if not options or len(chats) != 1:
         return "no record of 1 seat"
     if options.get("seats") != [model] or chats[0]["model"] != model:
         return f"the model is {chats[0]['model']}, not {model}"
-    if letter != "G" and (chats[0].get("models_seen") or [model]) != [model]:
-        return "the service answered with another model"
-    if any(key.startswith(TEST_OPTION) for key in options):
-        return "a test option is on"
     return None
+
+
+def token_problem(chat: dict, is_base: bool) -> str | None:
+    completes = chat.get("completes") or [] if is_base else []
+    parts = [chat["tokens"], *(moment["tokens"] for moment in completes)]
+    absent = next((problem for part in parts if (problem := tokens_problem(part))), None)
+    if absent is not None:
+        return absent
+    return None if all(map(tokens_fit, parts)) else "token counts do not fit"
 
 
 def problem_of(row: dict | None, letter: str) -> str | None:
@@ -56,14 +70,14 @@ def problem_of(row: dict | None, letter: str) -> str | None:
         return "no finished trial"
     if row.get("exception"):
         return "the trial has an exception"
-    if row.get("failed_seats"):
-        return "the seat failed"
-    verdict, reward = row.get("evaluation"), row.get("reward")
-    if reward is None or reward.get("grader_failed"):
+    if (row.get("reward") or {"grader_failed": True}).get("grader_failed"):
         return "no reward of the grader"
-    if verdict is None or verdict["error"] is not None:
-        return "no evaluation"
-    return record_problem(row, letter)
+    problem = model_problem(row, letter)
+    if problem is not None:
+        return problem
+    chat, asks = row["chats"][0], letter != "G"
+    problem = run_problem(row["options"], row["failed_seats"], chat, row["evaluation"], asks)
+    return problem or (token_problem(chat, bool(row["options"].get("nudge"))) if asks else None)
 
 
 def quota_of(row: dict | None) -> float:

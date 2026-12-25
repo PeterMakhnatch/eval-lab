@@ -1,13 +1,15 @@
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from mixswarm import nd_lane
 from mixswarm.nd_lane import Lane, LaneError, Unit
-from mixswarm.nd_units import plan_of_base, words_of
+from mixswarm.nd_units import plan_of_job, words_of
 
 STEPS = ("fresh2", "fresh3")
 FIRST_PLUGIN = "v8"
+REPLY_SECONDS = 300
 
 
 def patch_of_job(jobs: Path, job: str) -> str | None:
@@ -26,7 +28,8 @@ def run_unit(lane: Lane, unit: Unit) -> bool:
     state = nd_lane.read_state(place) or {"plugin": mark}
     if state["plugin"] != mark:
         raise LaneError(f"{place.name} ran with another plugin")
-    before, plan = first["fresh"], plan_of_base(lane, first, plugin, 2)
+    before = first["fresh"]
+    plan = replace(plan_of_job(lane, before, plugin, 2), reply_seconds=REPLY_SECONDS)
     for step in STEPS:
         if state.get("note"):
             break

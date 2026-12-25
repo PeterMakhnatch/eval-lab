@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,10 +14,25 @@ PUSH_GRADES_MAX = 5
 ENDINGS = ("done", "cap", "quit")
 TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
 STEP_KEYS = ("repaired", "gained", "lost")
+STEPS = {
+    2: ("base", "grade", "grade2", "fresh", "swap"),
+    3: ("base", "grade", "grade2", "fresh", "freshtold", "swap"),
+    5: ("base", "grade"),
+    6: ("base", "grade", "grade2", "grade3", "grade4", "grade5"),
+}
+ARMS = ("keep", "keep2", "keeptold", "toldfirst", "fresh", "freshtold", "swap")
+CHATS = ("base", *NEW_CHAT)
+NO_COMPLETE = "the chat ended before a first complete"
+LOG = "nextdollar.log"
+TRY = re.compile(
+    r"\S+ \S+ \[(\S+)-([a-z]+\d?)\] try (\d+) exit \S+ quota \S+ (counted|NOT A MEASUREMENT):"
+)
+TRIES = 2
 JOINS = (("same_model", "fresh"), ("other_model", "swap"))
 UNITS_MAX = 200
 UNIT_USD_GAP = 0.00011
 TOTAL_GAP = 0.0006
+RECORD, EVALUATION = "swarm-record.json", "eval.json"
 
 Arms = dict[str, tuple[list[int], list[int], float]]
 First = tuple[str, str, set[int]]
@@ -31,8 +47,11 @@ class Count:
     differs: int = 0
     sums: dict[str, list] = field(default_factory=dict)
     starts: dict[str, First] = field(default_factory=dict)
+    gains: dict[str, dict[str, int]] = field(default_factory=dict)
     bugs_left: int = 0
     chain: list = field(default_factory=lambda: [0, 0, 0, 0.0])
+    given_up: dict[str, set[str]] = field(default_factory=dict)
+    fates: dict[str, str] = field(default_factory=dict)
 
     def note(self, same: bool) -> None:
         assert 0 <= self.differs <= self.compared
@@ -43,16 +62,27 @@ class Count:
         self.note(same)
         self.say(f"{'equal  ' if same else 'DIFFERS'} {text}")
 
-    def is_job(self, value: object) -> bool:
+    def add(self, total: list, values: tuple[int, int, int], cost: float) -> None:
+        assert len(total) == len(values) + 1
+        for place, value in enumerate((*values, round(cost, 4))):
+            total[place] += value
+
+    def has(self, value: object, kind: str) -> bool:
         named = isinstance(value, str) and ":" not in value
-        return named and (self.runs / str(value) / "eval.json").is_file()
+        return named and (self.runs / str(value) / kind).is_file()
+
+    def is_pulled(self, value: object) -> bool:
+        return self.has(value, RECORD)
+
+    def is_job(self, value: object) -> bool:
+        return self.has(value, RECORD) and self.has(value, EVALUATION)
 
     def repaired(self, job: str) -> set[int]:
-        verdict = json.loads((self.runs / job / "eval.json").read_text())
+        verdict = json.loads((self.runs / job / EVALUATION).read_text())
         return {place + 1 for place, row in enumerate(verdict["subtasks"]) if row["resolved"]}
 
     def record(self, job: str) -> dict:
-        return json.loads((self.runs / job / "swarm-record.json").read_text())
+        return json.loads((self.runs / job / RECORD).read_text())
 
     def seat(self, job: str) -> dict:
         return self.record(job)["seats"][0]
@@ -61,7 +91,7 @@ class Count:
         return self.is_job(state.get("grade")) and self.is_job(state.get("base"))
 
     def is_valid(self, job: str) -> bool:
-        verdict = json.loads((self.runs / job / "eval.json").read_text())
+        verdict = json.loads((self.runs / job / EVALUATION).read_text())
         record = self.record(job)
         seat = record["seats"][0]
         whole = verdict["error"] is None and verdict["agent_patch_applied"] is True
@@ -81,8 +111,88 @@ def raw_states(state: Path, version: int) -> dict[str, dict]:
     return found
 
 
+def given_up_steps(state: Path) -> dict[str, set[str]]:
+    path, last = state / LOG, {}
+    lines = path.read_text(errors="replace").splitlines() if path.is_file() else []
+    for line in lines:
+        found = TRY.match(line)
+        if found:
+            last[found[1], found[2]] = found[4] != "counted" and int(found[3]) >= TRIES
+    steps: dict[str, set[str]] = {}
+    for (unit, step), lost in last.items():
+        if lost:
+            steps.setdefault(unit, set()).add(step)
+    return steps
+
+
+def note_half_jobs(count: Count) -> None:
+    for unit, state in count.states.items():
+        for value in state.values():
+            halves = [count.has(value, kind) for kind in (RECORD, EVALUATION)]
+            if any(halves) and not all(halves):
+                absent = EVALUATION if halves[0] else RECORD
+                count.say(f"note    {unit}: the job {value} has no {absent}, so it is not counted")
+
+
+def told_was_false(count: Count, state: dict, completes: list[dict]) -> bool:
+    design, first = state.get("design", 2), state["grade"]
+    bugs = len(json.loads((count.runs / first / EVALUATION).read_text())["subtasks"])
+    if design == 2:
+        return False
+    if len(count.repaired(first)) == bugs:
+        return True
+    second = design == 3 and len(completes) > 1 and completes[1]["nudged"]
+    second = second and count.is_job(state.get("grade2"))
+    return second and len(count.repaired(state["grade2"])) == bugs
+
+
+def has_lost_patch(state: dict) -> bool:
+    design = state.get("design", 2)
+    lost = [step for step, text in state.items() if str(text).startswith("lost:")]
+    return design != 5 and any(step in STEPS[design] for step in lost)
+
+
+def is_bad(count: Count, unit: str, state: dict) -> bool:
+    pulled = {step: state[step] for step in STEPS[state.get("design", 2)] if step in state}
+    pulled = {step: job for step, job in pulled.items() if count.is_pulled(job)}
+    bad = any(not count.is_job(job) or not count.is_valid(job) for job in pulled.values())
+    chats = [count.seat(job) for step, job in pulled.items() if step in CHATS]
+    bad = bad or not all(map(has_counts, chats))
+    return bad or bool(count.given_up.get(unit, set()) - set(state))
+
+
+def other_message(count: Count, state: dict) -> bool:
+    if not count.is_pulled(state.get("base")):
+        return False
+    record = count.record(state["base"])
+    texts = [moment.get("nudge_text") for moment in record["seats"][0]["completes"]]
+    kind = record["options"].get("nudge_kind", "told")
+    return kind != "told" or any(text in ("demand", "claim") for text in texts)
+
+
+def raw_fate(count: Count, unit: str, state: dict) -> str:
+    if is_bad(count, unit, state) or other_message(count, state):
+        return "lost"
+    if not count.is_pulled(state.get("base")):
+        return "running"
+    if state.get("note"):
+        return "no first complete" if state["note"] == NO_COMPLETE else "lost"
+    completes, design = count.seat(state["base"])["completes"], state.get("design", 2)
+    if has_lost_patch(state):
+        return "lost"
+    if not count.is_ready(state):
+        return "running"
+    if told_was_false(count, state, completes):
+        return "lost"
+    needed = [step for step in STEPS[design] if not str(state.get(step)).startswith("none:")]
+    if design == 6:
+        needed = needed[: len(completes) + 1]
+    whole = all(count.is_job(state.get(step)) for step in needed)
+    return "complete" if whole else "running"
+
+
 def has_counts(seat: dict) -> bool:
-    parts = [seat["tokens"], *(moment["tokens"] for moment in seat["completes"])]
+    parts = [seat["tokens"], *(moment["tokens"] for moment in seat.get("completes") or [])]
     return all(type(part.get(key)) is int for part in parts for key in TOKENS)
 
 
@@ -117,10 +227,9 @@ def push_steps(count: Count, state: dict) -> list[dict]:
     ends += [base["tokens"]] if completes[-1]["nudged"] else []
     for number in range(2, len(ends) + 1):
         grade = state.get(f"grade{number}")
-        is_lost = isinstance(grade, str) and grade.startswith("lost:")
         if number <= len(completes) and count.is_job(grade):
             after = count.repaired(str(grade))
-        elif number == len(ends) and (is_lost or number > min(len(completes), PUSH_GRADES_MAX)):
+        elif number == len(ends) and number > min(len(completes), PUSH_GRADES_MAX):
             after = count.repaired(state["base"])
         else:
             break
@@ -177,10 +286,9 @@ def compare_arm(
     count.note(same)
     if not same:
         count.say(f"DIFFERS {row['unit']} {arm}: mine +{gained} -{lost} {cost:.4f}, table {shown}")
-    if row["state"] == "complete":
+    if count.fates[row["unit"]] == "complete":
         total = count.sums.setdefault(arm, [0, 0, 0, 0.0])
-        for place, value in enumerate((1, len(gained), len(lost), cost)):
-            total[place] += value
+        count.add(total, (1, len(gained), len(lost)), cost)
 
 
 def compare_push(count: Count, row: dict, state: dict, start: set[int]) -> None:
@@ -195,37 +303,42 @@ def compare_push(count: Count, row: dict, state: dict, start: set[int]) -> None:
             count.say(
                 f"DIFFERS {row['unit']} push message {step['message']}: mine {step}, table {shown}"
             )
-    if row["state"] == "complete":
+    if count.fates[row["unit"]] == "complete":
         told = [start, *(set(step["repaired"]) for step in mine)]
         true = [len(bugs) < row["bugs"] for bugs in told]
         counted = mine[: true.index(False)] if False in true else mine
         end = counted[-1]["repaired"] if counted else start
-        cost = sum(step["usd"] for step in counted)
-        for place, value in enumerate((1, len(start), len(end), cost)):
-            count.chain[place] += value
+        cost = sum(round(step["usd"], 4) for step in counted)
+        count.add(count.chain, (1, len(start), len(end)), cost)
 
 
 def compare_unit(count: Count, row: dict) -> None:
-    state, first = count.states[row["unit"]], row["first_complete"]
-    if first is None or not count.is_ready(state) or state.get("note"):
+    unit, state, first = row["unit"], count.states[row["unit"]], row["first_complete"]
+    fate = count.fates[unit]
+    count.note(row["state"] == fate)
+    if row["state"] != fate:
+        count.say(f"DIFFERS {unit}: the raw files say {fate}, the table says {row['state']}")
+    if not count.is_ready(state) or state.get("note") or (first is None and fate == "lost"):
         return
     start, at_first, arms = unit_arms(count, state)
     count.starts[row["unit"]] = (row["task"], row["base_model"], start)
     if state.get("design") == 6:
         compare_push(count, row, state, start)
-    same = sorted(start) == first["repaired"] and abs(at_first - first["usd"]) < UNIT_USD_GAP
+    same = first is not None and sorted(start) == first["repaired"]
+    same = same and abs(at_first - first["usd"]) < UNIT_USD_GAP
     count.note(same)
     if not same:
         count.say(
-            f"DIFFERS {row['unit']} first complete: mine {sorted(start)} {at_first:.4f},"
-            f" table {first['repaired']} {first['usd']}"
+            f"DIFFERS {unit} first complete: mine {sorted(start)} {at_first:.4f}, table {first}"
         )
+    count.gains[unit] = {arm: len(gained) for arm, (gained, _, _) in arms.items()}
     for arm, mine in arms.items():
         compare_arm(count, row, arm, mine)
 
 
 def compare_totals(count: Count, arms: dict) -> None:
-    for arm, (units, gained, lost, cost) in sorted(count.sums.items()):
+    for arm in ARMS:
+        units, gained, lost, cost = count.sums.get(arm, [0, 0, 0, 0.0])
         shown = arms.get(arm) or {}
         same = (units, gained, lost) == tuple(shown.get(key) for key in ("units", "gained", "lost"))
         same = same and abs(cost - (shown.get("extra_usd") or 0)) < TOTAL_GAP
@@ -237,11 +350,10 @@ def compare_totals(count: Count, arms: dict) -> None:
         )
 
 
-def compare_join(count: Count, table: dict, kind: str, arm: str, partners: dict) -> None:
+def compare_join(count: Count, summary: dict, kind: str, arm: str, partners: dict) -> None:
     units, arm_gain, join_gain = 0, 0, 0.0
-    for row in table["units"]:
-        name = row["unit"]
-        if row["state"] != "complete" or arm not in row["branches"] or name not in count.starts:
+    for name, gains in count.gains.items():
+        if count.fates[name] != "complete" or arm not in gains:
             continue
         task, model, start = count.starts[name]
         others = [
@@ -252,9 +364,9 @@ def compare_join(count: Count, table: dict, kind: str, arm: str, partners: dict)
             and (their_model == model) == (kind == "same_model")
         ]
         if others:
-            units, arm_gain = units + 1, arm_gain + len(row["branches"][arm]["gained"])
+            units, arm_gain = units + 1, arm_gain + gains[arm]
             join_gain += sum(others) / len(others)
-    shown = table["summary"].get("join", {}).get(kind) or {}
+    shown = summary.get("join", {}).get(kind) or {}
     same = (units, arm_gain) == (shown.get("units"), shown.get("arm_gained"))
     same = same and abs(join_gain - (shown.get("join_gained") or 0)) < TOTAL_GAP
     count.compare(
@@ -273,23 +385,6 @@ def compare_units(count: Count, rows: list[dict]) -> None:
         f"units: {len(raw)} state files, {len(rows)} table rows, only in the files"
         f" {sorted(raw - shown)}, only in the table {sorted(shown - raw)}",
     )
-
-
-def lacks_first_complete(count: Count, row: dict, partners: dict[str, First]) -> bool:
-    unit = row["unit"]
-    if row["state"] == "lost" or unit not in count.states:
-        return False
-    state = count.states[unit]
-    ready = count.is_ready(state) and not state.get("note")
-    absent = ready and row["first_complete"] is None
-    return absent or (unit in partners and count.starts.get(unit) != partners[unit])
-
-
-def compare_partners(count: Count, rows: list[dict], partners: dict[str, First]) -> None:
-    for row in rows:
-        if lacks_first_complete(count, row, partners):
-            text = "a first complete by the files, the table row does not show it"
-            count.compare(False, f"{row['unit']}: {text}")
 
 
 def unit_has_bugs_left(row: dict, partners: dict[str, First]) -> bool:
@@ -320,7 +415,9 @@ def compare_version_6(count: Count, summary: dict, partners: dict[str, First]) -
 def recount(table: dict, state: Path, runs: Path, say: Callable[[str], None]) -> Count:
     rows, version = table["units"], table["version"]
     assert len(rows) <= UNITS_MAX and version in FOLDERS
-    count = Count(raw_states(state, version), runs, say)
+    count = Count(raw_states(state, version), runs, say, given_up=given_up_steps(state))
+    count.fates = {unit: raw_fate(count, unit, found) for unit, found in count.states.items()}
+    note_half_jobs(count)
     partners = partners_of(count)
     compare_units(count, rows)
     for row in rows:
@@ -328,8 +425,7 @@ def recount(table: dict, state: Path, runs: Path, say: Callable[[str], None]) ->
             compare_unit(count, row)
     compare_totals(count, table["summary"]["arms"])
     for kind, arm in JOINS:
-        compare_join(count, table, kind, arm, partners)
-    compare_partners(count, rows, partners)
+        compare_join(count, table["summary"], kind, arm, partners)
     count.bugs_left = sum(unit_has_bugs_left(row, partners) for row in rows)
     if version == 6:
         compare_version_6(count, table["summary"], partners)

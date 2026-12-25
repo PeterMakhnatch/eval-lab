@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -178,14 +179,23 @@ def harbor(command: list[str], log: Path, values: dict[str, str]) -> int:
     return done.returncode
 
 
+def is_there(path: Path) -> bool:
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
 def finished_trials(folder: Path) -> list[Path]:
-    return sorted(place.parent for place in folder.glob("*/result.json"))
+    if not is_there(folder):
+        return []
+    trials = [folder / name for name in sorted(os.listdir(folder))]
+    return [trial for trial in trials if is_there(trial / "result.json")]
 
 
-def run_job(job: str, config: dict, plugin: Path, places: Places) -> Path:
-    assert NETWORK.is_file() and LAUNCHER.is_file()
-    path = places.tmp / f"{job}.json"
-    path.write_text(json.dumps(config, indent=1))
+def run_job(job: str, path: Path, plugin: Path, places: Places) -> Path:
+    assert NETWORK.is_file() and LAUNCHER.is_file() and path.is_file()
     values = {**os.environ, "TMPDIR": str(places.tmp), "PYTHONPATH": str(plugin)}
     values["PYTHONDONTWRITEBYTECODE"] = "1"
     if places.path_first:
@@ -207,19 +217,20 @@ def chat_of(seat: dict) -> dict:
 
 def evaluation_of(trial: Path) -> dict | None:
     path = trial / EVALUATION
-    if not path.exists():
+    if not is_there(path):
         return None
-    return {"error": json.loads(path.read_text()).get("error")}
+    verdict = json.loads(path.read_text())
+    return {key: verdict.get(key) for key in ("error", "agent_patch_applied")}
 
 
 def look(trial: Path) -> dict:
     result = json.loads((trial / "result.json").read_text())
     problem = (result.get("exception_info") or {}).get("exception_message")
     reward_file, record_file = trial / "verifier" / "reward.json", trial / RECORD
-    reward = json.loads(reward_file.read_text()) if reward_file.exists() else None
+    reward = json.loads(reward_file.read_text()) if is_there(reward_file) else None
     row = {"trial": str(trial), "exception": problem, "reward": reward}
     row |= {"chats": [], "failed_seats": None, "evaluation": evaluation_of(trial)}
-    if not record_file.exists():
+    if not is_there(record_file):
         return row
     record = json.loads(record_file.read_text())
     row |= {key: record[key] for key in ("failed_seats", "queue", "options")}
@@ -238,8 +249,21 @@ def ended_line(shape: str, options: argparse.Namespace, row: dict) -> str:
     ).replace("\n", " ")
 
 
-def job_name(shape: str, options: argparse.Namespace, now: datetime) -> str:
-    return f"{shape}-{options.task}-s{options.steps_max}-n{options.run}-{now:%m%dT%H%M%S}"
+def purchase_mark() -> str:
+    return f"u{secrets.token_hex(4)}"
+
+
+def job_name(shape: str, options: argparse.Namespace, now: datetime, mark: str) -> str:
+    end = f"s{options.steps_max}-n{options.run}-{now:%m%dT%H%M%S}"
+    return f"{shape}-{mark}-{options.task}-{end}"
+
+
+def claim_job(job: str, config: dict, places: Places) -> Path:
+    need(not is_there(places.jobs / job), f"the job {job} is there already")
+    path = places.tmp / f"{job}.json"
+    with open(path, "x") as out:
+        json.dump(config, out, indent=1)
+    return path
 
 
 def parser_of() -> argparse.ArgumentParser:
@@ -276,10 +300,10 @@ def main(argv: list[str]) -> int:
         for folder in (places.jobs, places.tmp):
             folder.mkdir(exist_ok=True)
         shape = shape_of(options)
-        job = job_name(shape, options, datetime.now(UTC))
+        job = job_name(shape, options, datetime.now(UTC), purchase_mark())
+        path = claim_job(job, job_config(job, options, places), places)
         print(f"{JOB}{job}{STARTS}", flush=True)
-        config = job_config(job, options, places)
-        row = look(run_job(job, config, places.plugin(options.plugin), places))
+        row = look(run_job(job, path, places.plugin(options.plugin), places))
     except (
         RunError,
         RuntimeError,

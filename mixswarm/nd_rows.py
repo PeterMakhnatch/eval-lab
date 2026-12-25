@@ -3,7 +3,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from mixswarm.nd_branches import branches_of, false_told, first_part, warnings_of
-from mixswarm.nd_push import false_rows, push_unit
+from mixswarm.nd_push import false_rows, lost_patch, push_unit
 from mixswarm.nd_records import (
     bug_set,
     check_bug_order,
@@ -59,7 +59,7 @@ def early_facts(row: dict, state: dict, jobs: dict) -> tuple[dict | None, list[d
         return None, []
     if not moments:
         return None, []
-    return first_part(good["base"], good["grade"], moments), false_rows(row, state, good, moments)
+    return first_part(good["base"], good["grade"], moments), false_rows(row, good, moments)
 
 
 def load_unit(place: Path, runs: Path) -> tuple[tuple[str, str, int], dict, dict, dict]:
@@ -148,6 +148,9 @@ def fill_unit(
         row["state"] = "no first complete"
         row["note"] = "; ".join([state["note"], *warnings_of(row["design"], jobs, moments, [])])
         return
+    lost = lost_patch(state, moments) if row["design"] == 6 else None
+    if lost is not None:
+        raise Lost(lost)
     if jobs.get("grade") is None:
         if state.get("grade2") == SECOND_LOST and row["design"] in (2, 3):
             row["state"], row["note"] = "lost", f"keep: {SECOND_LOST.split(': ')[1]}"
@@ -155,7 +158,7 @@ def fill_unit(
     start = bug_set(jobs["grade"])
     whole, push_texts = True, []
     if row["design"] == 6:
-        branches, whole, push_texts = push_unit(row, state, jobs, moments)
+        branches, whole, push_texts = push_unit(row, jobs, moments)
     else:
         branches = branches_of(row["design"], jobs, moments, start)
     row["first_complete"] = first_part(base, jobs["grade"], moments)

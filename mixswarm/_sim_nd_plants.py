@@ -1,7 +1,6 @@
 import contextlib
 import math
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +29,7 @@ LANE_OF, WORDS_OF, AFTER_BASE = nd_lane.lane_of, nd_units.words_of, nd_units.aft
 SAVE_WHOLE, PATCH_OF_JOB = nd_files.save_whole, nd_depth.patch_of_job
 BRANCH, BRANCHES_OF, SUMMARY_OF = nd_branches.branch, nd_rows.branches_of, nd_table.summary_of
 ADD_JOINS, WINS_NEEDED, DEPTH_ROW = nd_table.add_joins, nd_summary.wins_needed, nd_side.depth_row
-PLAN_OF_BASE = nd_units.plan_of_base
+PLAN_OF_JOB, SAVED_ROW = nd_units.plan_of_job, nd_count.saved_row
 COLD_EXTRA, PROBLEM_OF, START_LINE = nd_branches.cold_extra, nd_count.problem_of, Lane.start_line
 ADD_VERSION_6, EARLY_FACTS = nd_table.add_version_6, nd_rows.early_facts
 JOIN_SUMMARY, PUSH_ROWS, SIGN_TEST = nd_table.join_summary, nd_push.push_rows, nd_summary.sign_test
@@ -145,8 +144,18 @@ def cold_without_a_call(seat: dict, first: dict, second: dict | None) -> float |
     return COLD_EXTRA(seat, first, second) or (0.0 if first["nudged"] else None)
 
 
-def option_of_the_command(lane: Lane, state: dict, plugin: str, design: int) -> Plan:
-    return replace(PLAN_OF_BASE(lane, state, plugin, design), reply_seconds=300)
+def options_of_the_base(lane: Lane, job: str, plugin: str, design: int) -> Plan:
+    places = lane.places.units.glob("*.json")
+    states = [nd_lane.read_state(place) for place in places]
+    base = next(state["base"] for state in states if job in state.values())
+    return PLAN_OF_JOB(lane, base, plugin, design)
+
+
+def saved_row_or_nothing(jobs: Path, text: str) -> dict | None:
+    try:
+        return SAVED_ROW(jobs, text)
+    except nd_count.CountError:
+        return None
 
 
 def no_hold(self: Lane, folder: str, unit: Unit) -> contextlib.AbstractContextManager[None]:
@@ -243,6 +252,11 @@ def table_of_checked_input(state: Path, runs: Path, version: int = 6) -> dict:
     return TABLE_OF(state, runs, version)
 
 
+def add_exact(self: nd_recount.Count, total: list, values: tuple, cost: float) -> None:
+    for place, value in enumerate((*values, cost)):
+        total[place] += value
+
+
 def nothing_pending(rows: list[dict]) -> dict:
     return PENDING([row for row in rows if row["state"] == "complete"])
 
@@ -329,20 +343,32 @@ LANE_PLANTS: dict[str, Plant] = {
     "a run without a record counts": ((nd_count, "problem_of", trusts("record")), NEVER_COUNTED),
     "a run of another model counts": ((nd_count, "problem_of", trusts("model")), NEVER_COUNTED),
     "a run with a test option counts": (
-        (nd_count, "problem_of", trusts("test option")),
+        (nd_count, "problem_of", trusts("a test option")),
         NEVER_COUNTED,
     ),
     "a run without an evaluation counts": (
-        (nd_count, "problem_of", trusts("evaluation")),
+        (nd_count, "problem_of", trusts("eval.json")),
         NEVER_COUNTED,
     ),
-    "a repeat has the reply limit of a constant": (
-        (nd_repeat, "plan_of_base", option_of_the_command),
+    "a repeat has the reply limit of the base": (
+        (nd_repeat, "plan_of_job", options_of_the_base),
         TREATMENT,
     ),
-    "a depth run has the reply limit of a constant": (
-        (nd_depth, "plan_of_base", option_of_the_command),
+    "a depth run has the reply limit of the first chat": (
+        (nd_depth, "replace", lambda plan, **values: plan),
         TREATMENT,
+    ),
+    "a trial that can not be read is taken as absent": (
+        (nd_count, "saved_row", saved_row_or_nothing),
+        "an_unreadable_trial_stops_the_lane",
+    ),
+    "a run counts without the measurement rule": (
+        (nd_count, "run_problem", nothing),
+        NEVER_COUNTED,
+    ),
+    "a run with an absent token count counts": (
+        (nd_count, "token_problem", nothing),
+        NEVER_COUNTED,
     ),
     "the saved quota wins over the operator": (
         (Lane, "start_line", quota_of_the_log),
@@ -488,10 +514,24 @@ TABLE_PLANTS: dict[str, Plant] = {
         (nd_recount, "compare_units", nothing),
         ABSENT_PART,
     ),
-    "the recount does not see an absent first complete": (
-        (nd_recount, "compare_partners", nothing),
-        ABSENT_PART,
+    "the recount takes the state of the table": (
+        (nd_recount, "raw_fate", lambda count, unit, state: "lost"),
+        "the_recount_agrees",
     ),
+    "the recount does not compare a unit": ((nd_recount, "compare_unit", nothing), ABSENT_PART),
+    "the recount sums exact prices": (
+        (nd_recount.Count, "add", add_exact),
+        "many_rows_do_not_drift",
+    ),
+    "the recount leaves out an arm of 0 units": (
+        (nd_recount, "ARMS", ("fresh",)),
+        "an_absent_total_of_0_units_is_seen",
+    ),
+    "the recount needs the evaluation only": (
+        (nd_recount.Count, "is_pulled", lambda self, job: self.has(job, nd_recount.EVALUATION)),
+        "the_world_ends",
+    ),
+    "a lost push patch has the base evaluation": ((nd_rows, "lost_patch", nothing), TRUE_STATE),
     "the recount does not see an absent branch": (
         (nd_recount, "compare_arm", branch_may_be_absent),
         ABSENT_PART,

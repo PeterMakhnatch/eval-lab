@@ -2,32 +2,29 @@ from itertools import pairwise
 
 from mixswarm.nd_branches import add_cold, branch, cold_extra, span
 from mixswarm.nd_records import bug_set, other_message
-from mixswarm.nd_rules import PUSH_MESSAGES, STEPS_OF, TOLD_DESIGNS, Lost
+from mixswarm.nd_rules import PUSH_MESSAGES, STEPS_OF, TOLD_DESIGNS
+
+
+def lost_patch(state: dict, moments: list[dict]) -> str | None:
+    for number in PUSH_MESSAGES[1 : len(moments)]:
+        if str(state.get(f"grade{number}") or "").startswith("lost:"):
+            return f"push: complete {number} has no saved patch"
+    return None
 
 
 def push_states(
-    state: dict, jobs: dict, moments: list[dict]
-) -> tuple[list[tuple[str, dict, dict | None]], bool, str | None]:
+    jobs: dict, moments: list[dict]
+) -> tuple[list[tuple[str, dict, dict | None]], bool]:
     base = jobs["base"]
     found = [("complete 1", jobs["grade"], moments[0])]
     for number, moment in enumerate(moments[1:], 2):
-        last = number == len(moments) and not moment["nudged"]
-        text = state.get(f"grade{number}") or ""
-        graded = (
-            base
-            if number > len(PUSH_MESSAGES) or (last and text.startswith("lost:"))
-            else jobs.get(f"grade{number}")
-        )
+        graded = base if number > len(PUSH_MESSAGES) else jobs.get(f"grade{number}")
         if graded is None:
-            return (
-                found,
-                False,
-                f"push: complete {number} has no saved patch" if text.startswith("lost:") else None,
-            )
+            return found, False
         found.append((f"complete {number}", graded, moment))
     if moments[-1]["nudged"]:
         found.append(("end", base, None))
-    return found, True, None
+    return found, True
 
 
 def push_rows(
@@ -82,12 +79,8 @@ def patch_noise(jobs: dict, moments: list[dict]) -> list[str]:
     )
 
 
-def push_unit(
-    row: dict, state: dict, jobs: dict, moments: list[dict]
-) -> tuple[dict, bool, list[str]]:
-    states, whole, problem = push_states(state, jobs, moments)
-    if problem is not None:
-        raise Lost(problem)
+def push_unit(row: dict, jobs: dict, moments: list[dict]) -> tuple[dict, bool, list[str]]:
+    states, whole = push_states(jobs, moments)
     row["push"] = push_rows(jobs, moments, states, row["bugs"])
     first_wrong = next((part["message"] for part in row["push"] if part["told_false"]), None)
     seat, branches = jobs["base"]["record"]["seats"][0], {}
@@ -116,7 +109,7 @@ def push_unit(
     )
 
 
-def false_rows(row: dict, state: dict, jobs: dict, moments: list[dict]) -> list[dict]:
+def false_rows(row: dict, jobs: dict, moments: list[dict]) -> list[dict]:
     design, bugs, seat = row["design"], row["bugs"], jobs["base"]["record"]["seats"][0]
     if design not in TOLD_DESIGNS or other_message(jobs["base"]):
         return []
@@ -135,7 +128,7 @@ def false_rows(row: dict, state: dict, jobs: dict, moments: list[dict]) -> list[
                 "commands": part["commands"],
                 "seconds": part["seconds"],
             }
-            for part in push_rows(jobs, moments, push_states(state, jobs, moments)[0], bugs)
+            for part in push_rows(jobs, moments, push_states(jobs, moments)[0], bugs)
             if part["told_false"]
         ]
     place = 1 if design == 3 else 0

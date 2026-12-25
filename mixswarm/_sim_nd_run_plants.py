@@ -88,6 +88,10 @@ RUN_PLANTS: dict[str, Plant] = {
         (nd_run, "GRADER", nd_run.AGENT),
         "only_a_grade_run_has_the_grader",
     ),
+    "2 purchases in 1 second have 1 job": (
+        (nd_run, "purchase_mark", lambda: "u00000000"),
+        "2_purchases_in_1_second_have_2_jobs",
+    ),
     "S and O have the models exchanged": (
         (nd_run, "MODELS", nd_run.MODELS | {"S": OPUS, "O": SONNET}),
         "harbor_gets_the_models",

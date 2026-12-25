@@ -17,7 +17,7 @@ STEPS = {
 RUNS = {2: (1, 2), 3: (3, 4), 5: (5, 6), 6: (7, 8)}
 FOLDERS = {2: "nd", 3: "nd", 5: "nd", 6: "nd-push"}
 PLUGIN_TOLD = 10
-BASE_OPTIONS = ("steps_max", "budget", "reply_seconds", "blocks", "extra_blocks")
+CHAT_OPTIONS = ("steps_max", "budget", "reply_seconds", "blocks", "extra_blocks")
 GRADES = {
     "grade": "patch",
     "grade2": "patch2",
@@ -98,14 +98,13 @@ def absent(step: str) -> str:
     return SECOND_NONE if step == "grade2" else f"none: the chat has no complete number {step[5:]}"
 
 
-def plan_of_base(lane: Lane, state: dict, plugin: str, design: int) -> Plan:
-    job = state.get("base")
-    found = sorted((lane.places.jobs / str(job)).glob(f"*/{RECORD}"))
+def plan_of_job(lane: Lane, job: str, plugin: str, design: int) -> Plan:
+    found = sorted((lane.places.jobs / job).glob(f"*/{RECORD}"))
     if len(found) != 1:
-        raise LaneError(f"no record of the base job {job}: its chat options are not known")
+        raise LaneError(f"no record of the job {job}: its chat options are not known")
     try:
         options = json.loads(found[0].read_text())["options"]
-        values = {name: options[name] for name in BASE_OPTIONS}
+        values = {name: options[name] for name in CHAT_OPTIONS}
         assert options["strip_tags"] is True and options["snapshots"] is True
         return Plan(plugin, design, **values)
     except (ValueError, KeyError, AssertionError) as error:

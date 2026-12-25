@@ -676,7 +676,7 @@
    "found_with": "a unit without a complete gets its arms"
   },
   {
-   "seed": 1,
+   "seed": 6,
    "invariant": "a_unit_without_a_first_complete_has_a_note",
    "found_with": "a lost first patch has the other note"
   },
@@ -706,7 +706,7 @@
    "found_with": "a run without a record counts"
   },
   {
-   "seed": 7,
+   "seed": 39,
    "invariant": "a_lost_run_is_never_counted",
    "found_with": "a run of another model counts"
   },
@@ -723,12 +723,22 @@
   {
    "seed": 5,
    "invariant": "each_step_has_its_treatment",
-   "found_with": "a repeat has the reply limit of a constant"
+   "found_with": "a repeat has the reply limit of the base"
   },
   {
-   "seed": 5,
+   "seed": 8,
    "invariant": "each_step_has_its_treatment",
-   "found_with": "a depth run has the reply limit of a constant"
+   "found_with": "a depth run has the reply limit of the first chat"
+  },
+  {
+   "seed": 4,
+   "invariant": "an_unreadable_trial_stops_the_lane",
+   "found_with": "a trial that can not be read is taken as absent"
+  },
+  {
+   "seed": 10,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run counts without the measurement rule"
   },
   {
    "seed": 1,
@@ -741,7 +751,7 @@
    "found_with": "the start line does not show the saved quota"
   },
   {
-   "seed": 2,
+   "seed": 1,
    "invariant": "a_runner_has_its_time_limit",
    "found_with": "the runner has no usable time limit"
   },
@@ -811,6 +821,11 @@
    "found_with": "a grade run asks a model"
   },
   {
+   "seed": 1,
+   "invariant": "2_purchases_in_1_second_have_2_jobs",
+   "found_with": "2 purchases in 1 second have 1 job"
+  },
+  {
    "seed": 3,
    "invariant": "harbor_gets_the_models",
    "found_with": "S and O have the models exchanged"
@@ -851,7 +866,7 @@
    "found_with": "gained is from the second complete"
   },
   {
-   "seed": 1,
+   "seed": 4,
    "invariant": "an_arm_total_has_the_complete_units_only",
    "found_with": "a lost unit is in the totals"
   },
@@ -871,7 +886,7 @@
    "found_with": "a step lost in the log is not seen"
   },
   {
-   "seed": 3,
+   "seed": 1,
    "invariant": "each_unit_has_its_true_state",
    "found_with": "a run that is no measurement is used"
   },
@@ -901,7 +916,7 @@
    "found_with": "the primary pair is the wrong way round"
   },
   {
-   "seed": 2,
+   "seed": 1,
    "invariant": "the_wins_needed_are_exact",
    "found_with": "1 win too few is enough"
   },
@@ -946,7 +961,7 @@
    "found_with": "the cold price leaves the output out"
   },
   {
-   "seed": 23,
+   "seed": 29,
    "invariant": "the_cold_price_is_true",
    "found_with": "a message without a call has a cold price"
   },
@@ -981,7 +996,7 @@
    "found_with": "a demand or a claim is a false told text"
   },
   {
-   "seed": 19,
+   "seed": 1,
    "invariant": "each_false_told_text_has_a_row",
    "found_with": "a neutral nudge counts as told"
   },
@@ -1026,12 +1041,37 @@
    "found_with": "the recount does not see an absent unit"
   },
   {
+   "seed": 1,
+   "invariant": "the_recount_agrees",
+   "found_with": "the recount takes the state of the table"
+  },
+  {
    "seed": 4,
    "invariant": "the_recount_sees_an_absent_part",
-   "found_with": "the recount does not see an absent first complete"
+   "found_with": "the recount does not compare a unit"
   },
   {
    "seed": 1,
+   "invariant": "many_rows_do_not_drift",
+   "found_with": "the recount sums exact prices"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_absent_total_of_0_units_is_seen",
+   "found_with": "the recount leaves out an arm of 0 units"
+  },
+  {
+   "seed": 6,
+   "invariant": "the_world_ends",
+   "found_with": "the recount needs the evaluation only"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a lost push patch has the base evaluation"
+  },
+  {
+   "seed": 4,
    "invariant": "the_recount_sees_an_absent_part",
    "found_with": "the recount does not see an absent branch"
   },
@@ -1039,6 +1079,11 @@
    "seed": 1,
    "invariant": "the_recount_agrees",
    "found_with": "the recount has another price"
+  },
+  {
+   "seed": 15,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run with an absent token count counts"
   }
  ]
 }

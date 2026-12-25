@@ -26,7 +26,7 @@ class Caught(Exception):
 class FirstFound(Result):
     def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
         if not good:
-            raise Caught(f"{invariant}: {str(detail)[:200]}")
+            raise Caught(f"{invariant}: {str(detail)[:4000]}")
 
 
 def always_2(real: Any) -> Any:

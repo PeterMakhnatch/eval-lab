@@ -394,10 +394,14 @@ def show(found: dict) -> None:
         print(f"WARNING: the limit of the plan is {float(PLAN_LIMIT):g} points, not this limit")
 
 
+def no_constant(name: str) -> None:
+    raise ValueError(f"the export has the value {name}")
+
+
 def read_lines(data: bytes) -> list:
     lines = data.decode("utf-8").removesuffix("\n").split("\n")
     refuse(len(lines) <= ROWS_MAX, f"the export has {len(lines)} rows, more than {ROWS_MAX}")
-    return [json.loads(line) for line in lines]
+    return [json.loads(line, parse_constant=no_constant) for line in lines]
 
 
 def write_new(path: Path, text: str) -> None:

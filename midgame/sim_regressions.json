@@ -344,6 +344,26 @@
    "seed": 1,
    "invariant": "rows_without_a_state_are_refused",
    "found_with": "review 4: the planted bug for a lost state was caught only by its message, the new one accepts the ledger"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_broken_file_is_refused",
+   "found_with": "new world: a lost run with the reward NaN was accepted"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_second_calculation_agrees",
+   "found_with": "planted bug: the shared RESTART rate counts as 2 rates"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_unmeasured_run_is_no_failure",
+   "found_with": "planted bug: a lost run counts as a fail"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_shuffle_counts_once",
+   "found_with": "planted bug: a shuffle ignores the ways of the third cell"
   }
  ],
  "statistics": {
@@ -459,5 +479,43 @@
   "old_state_with_wrong_cleaned": "197b7aafb63227aeb5aee5ef97aecd12bbfada98a664767372273a57aafbba81",
   "rounds_with_a_map": "b23d24a2b51f073bcc0c9801031be36b1661582c31b75cb0a38dcbe7088c9696",
   "dry_runs_without_notes": "cb5b6aa686f21fc6c421d22f2ac6c1d0c75c80913f67d35a2a6a471aa4b9c1cf"
+ },
+ "spread": {
+  "both 56%, 0": {
+   "true_points": 0.0,
+   "stops": 3476,
+   "tests": 4000,
+   "mean_excess": 1.6
+  },
+  "both 56%, 10": {
+   "true_points": 9.98,
+   "stops": 2162,
+   "tests": 4000,
+   "mean_excess": 100.5
+  },
+  "both 56%, 20": {
+   "true_points": 19.68,
+   "stops": 132,
+   "tests": 4000,
+   "mean_excess": 396.6
+  },
+  "75% and 58%, 0": {
+   "true_points": 0.0,
+   "stops": 3538,
+   "tests": 4000,
+   "mean_excess": -0.3
+  },
+  "75% and 58%, 10": {
+   "true_points": 10.03,
+   "stops": 2230,
+   "tests": 4000,
+   "mean_excess": 96.5
+  },
+  "75% and 58%, 20": {
+   "true_points": 20.1,
+   "stops": 133,
+   "tests": 4000,
+   "mean_excess": 396.5
+  }
  }
 }

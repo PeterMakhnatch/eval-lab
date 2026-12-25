@@ -24,6 +24,7 @@ from midgame._sim_screen_ids import id_world
 from midgame._sim_screen_images import image_world
 from midgame._sim_screen_ledger import ledger_world
 from midgame._sim_screen_sign import sign_world
+from midgame._sim_spread import SPREAD_FAULTS, measure_spread, spread_world
 from midgame._sim_stats import measure
 from midgame._sim_supervise import JUDGE_FAULTS, supervise_world
 from midgame._sim_verdict import verdict_world
@@ -50,6 +51,7 @@ WORLDS = (
     sign_world,
     dry_world,
     early_world,
+    spread_world,
 )
 SLOW_WORLDS = (rules_world, driver_world)
 SLOW_SEEDS = 3
@@ -57,7 +59,7 @@ SLOW_SEEDS = 3
 
 def read_regressions() -> dict:
     saved = json.loads(REGRESSIONS.read_text(encoding="utf-8"))
-    assert set(saved) == {"seeds", "statistics", "draws", "early", "screen"}
+    assert set(saved) == {"seeds", "statistics", "draws", "early", "screen", "spread"}
     assert len(saved["seeds"]) <= REGRESSIONS_MAX
     for row in saved["seeds"]:
         assert set(row) == {"seed", "invariant", "found_with"}
@@ -149,6 +151,20 @@ def run_early(recorded: dict) -> Result:
     return result
 
 
+def run_spread(recorded: dict) -> Result:
+    result = Result(STATS_SEED)
+    try:
+        table = measure_spread(STATS_SEED, result)
+    except Exception as error:
+        result.require("spread", "the_world_ends", False, f"{type(error).__name__}: {error}")
+        return result
+    good, text = table == recorded, json.dumps(table)
+    result.require("spread", "measured_rates_are_the_recorded_rates", good, text)
+    rates = [f"{name} points: {row['stops'] / row['tests']:.1%}" for name, row in table.items()]
+    print(f"Spread pilot, base rates and true spread, rate of 'do not buy': {'; '.join(rates)}.")
+    return result
+
+
 def run_case() -> Result:
     result = Result(CASE_SEED)
     for case in (report_cases, driver_case, runner_cases):
@@ -190,13 +206,14 @@ def check() -> int:
         digests[seed] = digest(result)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS} - set(+faults))
+    missing = sorted({*FAULTS, *JUDGE_FAULTS, *SCREEN_FAULTS, *SPREAD_FAULTS} - set(+faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results.append(run_pilot(None))
     results.append(run_case())
     results.append(run_draws(saved["draws"]))
     results.append(run_screen(saved["screen"]))
     results.append(run_early(saved["early"]))
+    results.append(run_spread(saved["spread"]))
     results.append(run_statistics(saved["statistics"]))
     violations = [violation for result in results for violation in result.violations]
     for violation in violations:

@@ -80,6 +80,35 @@ The four records contain hashes of the tested files. A shared context hash cover
 other seed files, hidden files, check commands, grader source and Docker image ID. Use a distinct case ID per replay.
 Keep the full report if you need individual failed tests, prompt comparisons or a solo control.
 
+### Where does the combined repair first break?
+
+Try a bounded counterexample search with the same cached Docker image.
+The ID probe issues 4,096 IDs per service at millisecond zero. It finds the shortest equal-length prefixes
+with a shared ID. It also counts all IDs shared across the two complete bursts.
+
+```sh
+python3 -m repo_suites.repair_witness service-id-partition --demo
+python3 -m repo_suites.repair_witness shared-log-lock --demo
+```
+
+In the scripted ID example, order 2,049 and refund 2 both use ID 4,097.
+The lock probe tries every sequence of one or two lock operations in a fresh log directory.
+It starts a separate Python process for each operation. Either service can release the shared lock in this task.
+The report includes the expected and observed return behavior and whether the lock directory is empty.
+
+To inspect the exact combined pair from your replay, copy `cells.both.patch` from the report into `PATCH_SHA`.
+
+```sh
+python3 -m repo_suites.repair_witness service-id-partition --candidate base.json \
+  --left left.json --right right.json --expect-patch "$PATCH_SHA"
+```
+
+Omit one or both replacements to investigate the other snapshots. Use the digest for that snapshot.
+The probe repeats the measurement. A candidate exits 1 on a reproducible witness, 0 if none was seen in scope
+and 2 on invalid or inconclusive input. A demo expects a witness and exits 0 on success.
+Longer traces, concurrent calls, other clock ticks and the correctness of ownership predicates require separate checks.
+Keep the original suite grade.
+
 ### Try a handoff intervention
 
 Use `python3 -m repo_suites.rescue --help` to choose one of 6 two-seat coding tasks.

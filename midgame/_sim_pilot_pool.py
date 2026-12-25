@@ -12,6 +12,7 @@ from midgame._sim_fakes import Result, patched
 from midgame.spread_design import FAMILIES, read_strict
 
 POOLS = 6
+DRAWS = 13_200
 WAVES_MAX = 200
 BAD_POOLS = ("other_step", "unasked_run", "unknown_task", "same_name", "early_reserve", "text_flag")
 BAD_POOLS += ("fifth_run", "other_seed", "list_as_task")
@@ -169,6 +170,19 @@ def check_files(result: Result, plan: dict, rows: list[dict], home: Path) -> Non
         result.require("pool.tool", "the_table_is_the_pool", same)
 
 
+def redraw(seed: int, task: str) -> list[int]:
+    return random.Random(f"midgame-pilot-pool/{seed}/{task}").sample(list(range(1, 13)), 2)
+
+
+def check_spread(result: Result) -> None:
+    pairs: Counter[tuple[int, ...]] = Counter()
+    for seed in range(DRAWS):
+        pairs[tuple(pilot_pool.steps_of(seed, "task-00"))] += 1
+    mean = DRAWS / 132
+    good = len(pairs) == 132 and all(abs(n - mean) < 6 * mean**0.5 for n in pairs.values())
+    result.require("pool", "each_pair_of_steps_is_equally_likely", good, sorted(pairs.items())[:9])
+
+
 def pool_world(result: Result) -> None:
     rng = random.Random(f"midgame-pool-world/{result.seed}")
     for _ in range(POOLS):
@@ -176,6 +190,8 @@ def pool_world(result: Result) -> None:
         plan = pilot_pool.build_pool(lists, rng.getrandbits(32))
         good = all(len(set(s)) == 2 and set(s) <= set(range(1, 13)) for s in plan["steps"].values())
         result.require("pool", "2_steps_from_1_to_12", good and len(plan["steps"]) == 16)
+        drawn = {name: redraw(plan["seed"], name) for name in plan["steps"]}
+        result.require("pool", "the_steps_are_the_draw_of_the_seed", drawn == plan["steps"], plan)
         hits = {task: [rng.random() < odds for _ in range(6)] for task in plan["steps"]}
         rows = play_pool(result, rng, plan, hits)
         check_pool(result, plan, hits, rows)
@@ -194,11 +210,17 @@ def last_run_name(real: Any) -> Any:
     return row_of
 
 
+def early_steps(seed: int, task: str) -> list[int]:
+    return random.Random(f"midgame-pilot-pool/{seed}/{task}").sample(range(1, 7), 2)
+
+
 def pool_cases(result: Result) -> None:
+    check_spread(result)
     bugs: tuple[tuple[Any, str, Any, str], ...] = (
         (pilot_pool, "RUNS_MAX", 5, "a_task_has_at_most_4_pool_runs"),
         (pilot_pool.Progress, "leaves", False, "the_world_ends"),
         (pilot_pool, "table_row", last_run_name(pilot_pool.table_row), "the_first_run_gives"),
+        (pilot_pool, "steps_of", early_steps, "the_steps_are_the_draw_of_the_seed"),
         (pilot_pool, "check_pool", lambda plan: plan, "a_wrong_pool_is_refused"),
     )
     for target, name, bug, wanted in bugs:

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from midgame._sim_fakes import patched
 from mixswarm import (
     nd_branches,
     nd_count,
@@ -12,19 +13,19 @@ from mixswarm import (
     nd_lane,
     nd_push,
     nd_records,
-    nd_recount,
     nd_repeat,
     nd_rows,
+    nd_run,
     nd_side,
     nd_summary,
     nd_table,
     nd_units,
 )
+from mixswarm._sim_nd_recount_plants import RECOUNT_PLANTS, prices
 from mixswarm.nd_lane import Lane, Unit
 from mixswarm.nd_units import Plan
 
 Plant = tuple[tuple[Any, str, Any], str]
-SONNET, OPUS = "claude-sonnet-5-6", "claude-opus-5-6"
 LANE_OF, WORDS_OF, AFTER_BASE = nd_lane.lane_of, nd_units.words_of, nd_units.after_base
 SAVE_WHOLE, PATCH_OF_JOB = nd_files.save_whole, nd_depth.patch_of_job
 BRANCH, BRANCHES_OF, SUMMARY_OF = nd_branches.branch, nd_rows.branches_of, nd_table.summary_of
@@ -33,7 +34,9 @@ PLAN_OF_JOB, SAVED_ROW = nd_units.plan_of_job, nd_count.saved_row
 COLD_EXTRA, PROBLEM_OF, START_LINE = nd_branches.cold_extra, nd_count.problem_of, Lane.start_line
 ADD_VERSION_6, EARLY_FACTS = nd_table.add_version_6, nd_rows.early_facts
 JOIN_SUMMARY, PUSH_ROWS, SIGN_TEST = nd_table.join_summary, nd_push.push_rows, nd_summary.sign_test
-PENDING, COMPARE_ARM = nd_summary.pending_summary, nd_recount.compare_arm
+PENDING, FILL_UNIT = nd_summary.pending_summary, nd_rows.fill_unit
+PUSH_STATES, LOST_PATCH = nd_push.push_states, nd_push.lost_patch
+HARBOR_PROBLEM = nd_count.harbor_problem
 CHECK_INPUT, TABLE_OF = nd_table.check_input, nd_table.table_of
 
 
@@ -174,6 +177,10 @@ def trusts(part: str) -> Callable[[dict | None, str], str | None]:
     return problem_of
 
 
+def problem_without_the_reason(row: dict) -> str | None:
+    return "it is not usable" if HARBOR_PROBLEM(row) else None
+
+
 def quota_of_the_log(self: Lane, text: str) -> None:
     saved = nd_lane.last_quota(self.places.home / nd_lane.LOG)
     self.quota = max(self.quota, saved or 0.0)
@@ -252,18 +259,8 @@ def table_of_checked_input(state: Path, runs: Path, version: int = 6) -> dict:
     return TABLE_OF(state, runs, version)
 
 
-def add_exact(self: nd_recount.Count, total: list, values: tuple, cost: float) -> None:
-    for place, value in enumerate((*values, cost)):
-        total[place] += value
-
-
 def nothing_pending(rows: list[dict]) -> dict:
     return PENDING([row for row in rows if row["state"] == "complete"])
-
-
-def branch_may_be_absent(count: nd_recount.Count, row: dict, arm: str, mine: Any) -> None:
-    if arm in row["branches"]:
-        COMPARE_ARM(count, row, arm, mine)
 
 
 def chain_against_nothing(step: str, job: str, repaired: list, before: list, *more: Any) -> dict:
@@ -274,13 +271,27 @@ def gained_only(row: dict, arm: str) -> int:
     return len(row["branches"][arm]["gained"])
 
 
+def ends_in_a_lost_patch(moments: list) -> bool:
+    return 1 < len(moments) <= 5 and not moments[-1]["patch"] and not moments[-1]["nudged"]
+
+
+def states_with_the_base_evaluation(jobs: dict, moments: list) -> tuple[list, bool]:
+    last = {f"grade{len(moments)}": jobs["base"]} if ends_in_a_lost_patch(moments) else {}
+    return PUSH_STATES(jobs | last, moments)
+
+
+def lost_patch_before_the_end(state: dict, moments: list) -> str | None:
+    return None if ends_in_a_lost_patch(moments) else LOST_PATCH(state, moments)
+
+
+def unit_with_the_base_evaluation(*values: Any) -> None:
+    states = (nd_push, "push_states", states_with_the_base_evaluation)
+    with patched((nd_rows, "lost_patch", lost_patch_before_the_end), states):
+        FILL_UNIT(*values)
+
+
 def nothing(*values: Any) -> None:
     return None
-
-
-def prices(**change: tuple[float, float, float]) -> dict:
-    found = {SONNET: (2.00, 0.10, 10.00), OPUS: (4.00, 0.20, 20.00)}
-    return found | {{"sonnet": SONNET, "opus": OPUS}[name]: row for name, row in change.items()}
 
 
 SWAP_IS_FRESH = tuple(
@@ -370,6 +381,19 @@ LANE_PLANTS: dict[str, Plant] = {
         (nd_count, "token_problem", nothing),
         NEVER_COUNTED,
     ),
+    "a paid trial without a result is taken as absent": (
+        (nd_run, "paid_trials", lambda folder: []),
+        "an_unreadable_trial_stops_the_lane",
+    ),
+    "a row of an older runner is judged": (
+        (nd_count, "is_old", lambda row: False),
+        NOT_BOUGHT_AGAIN,
+    ),
+    "the log does not have the reason of a lost run": (
+        (nd_count, "harbor_problem", problem_without_the_reason),
+        "the_log_has_the_reason_of_a_lost_run",
+    ),
+    "a lane takes 3 tries": ((nd_lane, "tries_of", int), "another_number_of_tries_is_refused"),
     "the saved quota wins over the operator": (
         (Lane, "start_line", quota_of_the_log),
         "a_stop_is_never_inside_a_state_write",
@@ -395,7 +419,6 @@ TRUE_STATE, TOTAL = "each_unit_has_its_true_state", "an_arm_total_has_the_comple
 PRICED, UNSOUND = "usd_uses_the_list_prices", "an_unsound_unit_is_a_hard_stop"
 EXACT, COLD = "the_sign_test_is_exact", "the_cold_price_is_true"
 FALSE_ROWS = "each_false_told_text_has_a_row"
-ABSENT_PART = "the_recount_sees_an_absent_part"
 TABLE_PLANTS: dict[str, Plant] = {
     "Sonnet has another price": (
         (nd_branches, "PRICES", prices(sonnet=(3.00, 0.30, 15.00))),
@@ -510,34 +533,8 @@ TABLE_PLANTS: dict[str, Plant] = {
         (nd_table, "table_of", table_of_checked_input),
         "an_absent_input_can_be_allowed",
     ),
-    "the recount does not see an absent unit": (
-        (nd_recount, "compare_units", nothing),
-        ABSENT_PART,
+    "a lost push patch has the base evaluation": (
+        (nd_rows, "fill_unit", unit_with_the_base_evaluation),
+        TRUE_STATE,
     ),
-    "the recount takes the state of the table": (
-        (nd_recount, "raw_fate", lambda count, unit, state: "lost"),
-        "the_recount_agrees",
-    ),
-    "the recount does not compare a unit": ((nd_recount, "compare_unit", nothing), ABSENT_PART),
-    "the recount sums exact prices": (
-        (nd_recount.Count, "add", add_exact),
-        "many_rows_do_not_drift",
-    ),
-    "the recount leaves out an arm of 0 units": (
-        (nd_recount, "ARMS", ("fresh",)),
-        "an_absent_total_of_0_units_is_seen",
-    ),
-    "the recount needs the evaluation only": (
-        (nd_recount.Count, "is_pulled", lambda self, job: self.has(job, nd_recount.EVALUATION)),
-        "the_world_ends",
-    ),
-    "a lost push patch has the base evaluation": ((nd_rows, "lost_patch", nothing), TRUE_STATE),
-    "the recount does not see an absent branch": (
-        (nd_recount, "compare_arm", branch_may_be_absent),
-        ABSENT_PART,
-    ),
-    "the recount has another price": (
-        (nd_recount, "PRICE", prices(opus=(5.00, 0.50, 25.00))),
-        "the_recount_agrees",
-    ),
-}
+} | RECOUNT_PLANTS

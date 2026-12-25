@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mixswarm.nd_rules import LOG_LINES_MAX, TRIES_MAX
+
 PRICE = {"claude-sonnet-5-6": (2.0, 0.10, 10.0), "claude-opus-5-6": (4.0, 0.20, 20.0)}
 NEW_CHAT = ("fresh", "freshtold", "swap")
 END_ARM = {2: "keep2", 3: "keeptold", 5: "toldfirst"}
@@ -27,7 +29,6 @@ LOG = "nextdollar.log"
 TRY = re.compile(
     r"\S+ \S+ \[(\S+)-([a-z]+\d?)\] try (\d+) exit \S+ quota \S+ (counted|NOT A MEASUREMENT):"
 )
-TRIES = 2
 JOINS = (("same_model", "fresh"), ("other_model", "swap"))
 UNITS_MAX = 200
 UNIT_USD_GAP = 0.00011
@@ -114,15 +115,21 @@ def raw_states(state: Path, version: int) -> dict[str, dict]:
 def given_up_steps(state: Path) -> dict[str, set[str]]:
     path, last = state / LOG, {}
     lines = path.read_text(errors="replace").splitlines() if path.is_file() else []
+    assert len(lines) <= LOG_LINES_MAX, f"{path} has too many lines"
     for line in lines:
         found = TRY.match(line)
         if found:
-            last[found[1], found[2]] = found[4] != "counted" and int(found[3]) >= TRIES
+            last[found[1], found[2]] = found[4] != "counted" and int(found[3]) >= TRIES_MAX
     steps: dict[str, set[str]] = {}
     for (unit, step), lost in last.items():
         if lost:
             steps.setdefault(unit, set()).add(step)
     return steps
+
+
+def main_steps_given_up(count: Count, unit: str, state: dict) -> set[str]:
+    steps = count.given_up.get(unit, set()) & set(STEPS[state.get("design", 2)])
+    return steps - set(state)
 
 
 def note_half_jobs(count: Count) -> None:
@@ -158,7 +165,7 @@ def is_bad(count: Count, unit: str, state: dict) -> bool:
     bad = any(not count.is_job(job) or not count.is_valid(job) for job in pulled.values())
     chats = [count.seat(job) for step, job in pulled.items() if step in CHATS]
     bad = bad or not all(map(has_counts, chats))
-    return bad or bool(count.given_up.get(unit, set()) - set(state))
+    return bad or bool(main_steps_given_up(count, unit, state))
 
 
 def other_message(count: Count, state: dict) -> bool:

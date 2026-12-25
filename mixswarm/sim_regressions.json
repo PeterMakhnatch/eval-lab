@@ -701,11 +701,6 @@
    "found_with": "2 lanes write 1 draft"
   },
   {
-   "seed": 7,
-   "invariant": "a_lost_run_is_never_counted",
-   "found_with": "a run without a record counts"
-  },
-  {
    "seed": 39,
    "invariant": "a_lost_run_is_never_counted",
    "found_with": "a run of another model counts"
@@ -724,16 +719,6 @@
    "seed": 5,
    "invariant": "each_step_has_its_treatment",
    "found_with": "a repeat has the reply limit of the base"
-  },
-  {
-   "seed": 8,
-   "invariant": "each_step_has_its_treatment",
-   "found_with": "a depth run has the reply limit of the first chat"
-  },
-  {
-   "seed": 4,
-   "invariant": "an_unreadable_trial_stops_the_lane",
-   "found_with": "a trial that can not be read is taken as absent"
   },
   {
    "seed": 10,
@@ -1041,11 +1026,6 @@
    "found_with": "the recount does not see an absent unit"
   },
   {
-   "seed": 1,
-   "invariant": "the_recount_agrees",
-   "found_with": "the recount takes the state of the table"
-  },
-  {
    "seed": 4,
    "invariant": "the_recount_sees_an_absent_part",
    "found_with": "the recount does not compare a unit"
@@ -1066,11 +1046,6 @@
    "found_with": "the recount needs the evaluation only"
   },
   {
-   "seed": 1,
-   "invariant": "each_unit_has_its_true_state",
-   "found_with": "a lost push patch has the base evaluation"
-  },
-  {
    "seed": 4,
    "invariant": "the_recount_sees_an_absent_part",
    "found_with": "the recount does not see an absent branch"
@@ -1084,6 +1059,61 @@
    "seed": 15,
    "invariant": "a_lost_run_is_never_counted",
    "found_with": "a run with an absent token count counts"
+  },
+  {
+   "seed": 9,
+   "invariant": "a_lost_run_is_never_counted",
+   "found_with": "a run without a record counts"
+  },
+  {
+   "seed": 10,
+   "invariant": "each_step_has_its_treatment",
+   "found_with": "a depth run has the reply limit of the first chat"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_unreadable_trial_stops_the_lane",
+   "found_with": "a trial that can not be read is taken as absent"
+  },
+  {
+   "seed": 1,
+   "invariant": "an_unreadable_trial_stops_the_lane",
+   "found_with": "a paid trial without a result is taken as absent"
+  },
+  {
+   "seed": 4,
+   "invariant": "a_counted_step_is_never_bought_again",
+   "found_with": "a row of an older runner is judged"
+  },
+  {
+   "seed": 9,
+   "invariant": "the_log_has_the_reason_of_a_lost_run",
+   "found_with": "the log does not have the reason of a lost run"
+  },
+  {
+   "seed": 1,
+   "invariant": "another_number_of_tries_is_refused",
+   "found_with": "a lane takes 3 tries"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_recount_sees_a_false_state",
+   "found_with": "the recount takes the state of the table"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_recount_agrees",
+   "found_with": "a lost depth step makes the unit lost"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_too_long_log_stops_the_recount",
+   "found_with": "the recount reads a log of any length"
+  },
+  {
+   "seed": 55,
+   "invariant": "each_unit_has_its_true_state",
+   "found_with": "a lost push patch has the base evaluation"
   }
  ]
 }

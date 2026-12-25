@@ -8,8 +8,8 @@ from functools import partial
 from pathlib import Path
 from random import Random
 
-from midgame._sim_fakes import Result
-from mixswarm import nd_recount, nd_show, nd_summary, nd_table
+from midgame._sim_fakes import Result, patched
+from mixswarm import nd_recount, nd_rows, nd_show, nd_summary, nd_table
 from mixswarm._sim_nd_chain import check_version_6, note_rare
 from mixswarm._sim_nd_oracle import ARMS, FLIPS_MAX, check_table, slow_wins_needed
 from mixswarm._sim_nd_truth import KINDS, Book, make_book
@@ -63,22 +63,36 @@ def recount_cases(result: Result, rng: Random, table: dict, book: Book) -> None:
     ready = [place for place, row in enumerate(table["units"]) if row["branches"]]
     whole = [place for place in ready if table["units"][place]["state"] == "complete"]
     parts = ["unit"] if not ready else ["unit", "first complete", "branch"]
-    parts += ["state"] if whole else []
     for part in parts:
         changed = copy.deepcopy(table)
-        place = rng.choice(whole if part == "state" else ready) if ready else 0
+        place = rng.choice(ready) if ready else 0
         row = changed["units"][place]
         if part == "unit":
             del changed["units"][place]
         elif part == "first complete":
             row.update(first_complete=None, state="running")
-        elif part == "state":
-            row.update(first_complete=None, state="lost", branches={})
-            row.pop("push", None)
         else:
             row["branches"].pop(rng.choice(sorted(row["branches"])))
         differs, _ = recount_differs(changed, book)
         require(result, "the_recount_sees_an_absent_part", differs > 0, (part, place))
+    if whole:
+        name = table["units"][rng.choice(whole)]["unit"]
+        with patched((nd_rows, "lost_from_log", lambda path: {name: ["made up"]})):
+            changed = nd_table.table_of(book.state, book.runs)
+        differs, _ = recount_differs(changed, book)
+        require(result, "the_recount_sees_a_false_state", differs > 0, name)
+
+
+def long_log_case(result: Result, folder: Path) -> None:
+    (folder / nd_recount.LOG).write_text("a line\n" * 3)
+    for most in (2, 3):
+        with patched((nd_recount, "LOG_LINES_MAX", most)):
+            try:
+                nd_recount.given_up_steps(folder)
+                taken = True
+            except AssertionError:
+                taken = False
+        require(result, "a_too_long_log_stops_the_recount", taken == (most == 3), most)
 
 
 def sums_case(result: Result, rng: Random) -> None:
@@ -160,6 +174,7 @@ def table_world(result: Result) -> None:
         check_version_6(partial(require, result), table, book.units)
         recount_cases(result, rng, table, book)
         sums_case(result, rng)
+        long_log_case(result, folder)
         chance_case(result, rng)
         wins_case(result, rng)
         good = all(unit.name in said for unit in book.units)

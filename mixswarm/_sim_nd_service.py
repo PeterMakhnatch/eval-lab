@@ -35,10 +35,13 @@ LOST_KINDS = (
     "no token count at a complete",
 )
 UNREADABLE = "death, trial not readable"
+NO_RESULT = "death before the result of the trial"
+OLD_OUTPUT = "output of an older runner"
 LIMITS = (90, 300)
 DEPTH_LIMIT = 300
 CHATS = ("base", "fresh", "freshtold", "swap")
-LATE_KINDS = ("torn", "death after the trial", "timeout after the trial", UNREADABLE)
+LATE_KINDS = ("torn", "death after the trial", "timeout after the trial")
+LATE_KINDS += (UNREADABLE, NO_RESULT, OLD_OUTPUT)
 BASE_KINDS = ("no complete", "first patch lost", "second patch lost")
 LANE_FAULTS = (
     *(f"lane run: {kind}" for kind in (*LOST_KINDS, *LATE_KINDS, *BASE_KINDS)),
@@ -324,7 +327,14 @@ class Service:
             self.broken, self.bought_when_broken = (record, text), len(self.bought)
             record.write_text(text[: len(text) // 2])
             return 137, b""
+        if kind == NO_RESULT:
+            result = trial / "result.json"
+            self.broken, self.bought_when_broken = (result, result.read_text()), len(self.bought)
+            result.unlink()
+            return 137, b""
         row = nd_run.look(trial)
+        if kind == OLD_OUTPUT:
+            del row["evaluation"]["agent_patch_applied"]
         text = f"{json.dumps(row, indent=1)}\n"
         if kind == "torn":
             return 137, text[: len(text) // 2].encode()

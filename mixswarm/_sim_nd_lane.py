@@ -18,7 +18,7 @@ from mixswarm._sim_nd_jobs import KNOWN_BUGS
 from mixswarm._sim_nd_service import Killed, Killer, Service
 from mixswarm._sim_nd_truth import NOTES, STEPS
 
-STARTS_MAX = 40
+STARTS_MAX, TRIES = 40, 2
 KILLS_MAX = 5
 KILL_SPAN = 90
 EVERY_WRITE_SEEDS = 100
@@ -29,6 +29,11 @@ UNIT_FOLDERS = {2: "nd", 3: "nd", 5: "nd", 6: "nd-push"}
 RUNS = {2: (1, 2), 3: (3, 4), 5: (5, 6), 6: (7, 8)}
 PLUGINS = {2: "v8", 3: "v10", 5: "v10", 6: "v10"}
 SIDE_STEPS = {"nd-depth": ("fresh2", "fresh3"), "nd-repeat": ("fresh_b", "freshtold_b")}
+REASONS = {
+    "exception": "the trial has an exception (made up in 2 lines)",
+    "no reward": "the trial has no reward",
+    "grader failed": "the grader failed",
+}
 STATE_KEYS = {"patch", "patch2", "patch3", "patch4", "patch5", "plugin", "design", "note"}
 STEP_KEYS = {*STEPS[3], *STEPS[6]}
 ARM_KEYS = STEP_KEYS - {"base"}
@@ -41,7 +46,7 @@ class Setup:
     design: int
     units: tuple[tuple[str, str, int], ...]
     lost_rate: float
-    tries_max: int
+    names_the_tries: bool
     reply_seconds: int
 
 
@@ -64,7 +69,7 @@ def make_setup(rng: Random, seed: str, units_max: int) -> Setup:
         design,
         units,
         rng.choice((0.0, 0.2, 0.5)),
-        rng.choice((2, 2, 3)),
+        rng.choice((True, True, False)),
         rng.choice((90, 300)),
     )
 
@@ -170,7 +175,7 @@ class Drive:
         path.write_text("# lane\n" + "".join(f"{' '.join(map(str, unit))}\n" for unit in units))
         words = [str(path), "--home", str(self.home), "--python", "/made/up/python"]
         words += ["--plugins", str(self.folder / "plugins"), "--tasks", "/made/up/tasks"]
-        return [*words, "--tries-max", str(self.setup.tries_max)]
+        return [*words, *(("--tries-max", "2") if self.setup.names_the_tries else ())]
 
     def is_done(self) -> bool:
         log = self.home / "nextdollar.log"
@@ -296,6 +301,7 @@ def drive(setup: Setup, folder: Path, name: str, result: Result, trouble: Troubl
     try:
         with boundary(service):
             refuse_other_runs(lane)
+            refuse_other_tries(lane)
             lane.run(
                 nd_units.main, name, setup.units, *plan, "--reply-seconds", str(setup.reply_seconds)
             )
@@ -331,11 +337,39 @@ def refuse_other_runs(lane: Drive) -> None:
     service.require("a_run_number_of_another_design_is_refused", good, (design, unit, code))
 
 
+def refuse_other_tries(lane: Drive) -> None:
+    service, design = lane.service, lane.setup.design
+    words = [*lane.words("other-tries", lane.setup.units), "--quota-seen", "0.1"]
+    words += ["--plugin", PLUGINS[design], "--design", str(design), "--tries-max", "3"]
+    said, code = io.StringIO(), None
+    never = (nd_lane.Lane, "run_units", lambda *_: 0)
+    quiet = contextlib.redirect_stdout(io.StringIO())
+    with contextlib.redirect_stderr(said), quiet, patched(never):
+        try:
+            nd_units.main(words)
+        except SystemExit as stop:
+            code = stop.code
+    good = code == 2 and "only 2 is possible" in said.getvalue()
+    service.require("another_number_of_tries_is_refused", good, (code, said.getvalue()))
+
+
+def check_reasons(lane: Drive) -> None:
+    service, log = lane.service, lane.home / "nextdollar.log"
+    lines = log.read_text().splitlines()
+    for one in service.bought:
+        reason = REASONS.get(service.kind_of(one.label, one.number))
+        start = f" [{one.label}] try {one.number} "
+        good = reason is None or any(
+            start in line and f"NOT A MEASUREMENT: {reason};" in line for line in lines
+        )
+        service.require("the_log_has_the_reason_of_a_lost_run", good, (one.label, one.number))
+
+
 def check_lane(lane: Drive) -> None:
     service, setup = lane.service, lane.setup
     tries = Counter(purchase.label for purchase in service.bought)
     for label, count in tries.items():
-        good = count <= setup.tries_max + lane.kills[label]
+        good = count <= TRIES + lane.kills[label]
         service.require("a_step_has_a_bounded_number_of_tries", good, (label, count))
     lost = Counter(one.label for one in service.bought if one.lost)
     for name, state in lane.states().items():
@@ -348,6 +382,7 @@ def check_lane(lane: Drive) -> None:
             service.require("a_lost_run_is_never_counted", good, (unit, step, lost))
         if folder not in SIDE_STEPS:
             check_note(service, unit, state)
+    check_reasons(lane)
     check_loads(lane)
 
 

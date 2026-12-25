@@ -239,9 +239,13 @@ def run_steps(book: Book, unit: UnitTruth) -> None:
             after_base(unit, job)
 
 
-def add_log(book: Book, unit: UnitTruth, step: str) -> None:
+def log_lost(book: Book, unit: UnitTruth, step: str) -> None:
     start = f"01-01 00:00:00Z [{unit.name}-{step}] try"
     book.log += [f"{start} {number} exit 0 quota 0.10 NOT A MEASUREMENT: x" for number in (1, 2)]
+
+
+def add_log(book: Book, unit: UnitTruth, step: str) -> None:
+    log_lost(book, unit, step)
     unit.fate = "lost"
 
 
@@ -401,6 +405,8 @@ def add_unit(book: Book, letter: str, task: str, run: int, kind: str) -> UnitTru
         book.units.append(unit)
     if "fresh" in unit.arms and book.rng.random() < 0.5:
         add_chain(book, unit)
+    elif "fresh" in unit.arms:
+        log_lost(book, unit, "fresh2")
     if {"fresh", "freshtold"} <= set(unit.arms) and book.rng.random() < 0.6:
         add_repeats(book, unit)
     return unit

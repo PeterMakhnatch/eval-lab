@@ -12,9 +12,9 @@ from typing import IO
 
 from mixswarm import nd_count, nd_files, nd_places
 from mixswarm.nd_places import TOOLS, Places
+from mixswarm.nd_rules import TRIES_MAX
 
 QUOTA_STOP = 0.70
-TRIES_MAX, TRIES_MOST = 2, 10
 UNITS_MAX = 200
 LOST_IN_ROW_MAX = 3
 RUNNER_SECONDS = 7 * 3600
@@ -98,7 +98,7 @@ class Lane:
     tries_max: int = TRIES_MAX
 
     def __post_init__(self) -> None:
-        assert 0 <= self.quota <= 1 and TRIES_MAX <= self.tries_max <= TRIES_MOST
+        assert 0 <= self.quota <= 1
 
     def log(self, text: str) -> None:
         stamp = time.strftime("%m-%d %H:%M:%SZ", time.gmtime(now()))
@@ -121,7 +121,7 @@ class Lane:
         with open(out, "rb") as source:
             lock_file(source, f"the runner of {out.name}")
             text = source.read().decode(errors="replace")
-        end, row = out.with_suffix(".end"), nd_count.last_json(text)
+        end, row = out.with_suffix(".end"), nd_count.printed_row(text)
         row = row or nd_count.saved_row(self.places.jobs, text)
         if not end.exists() and row is None:
             return None
@@ -223,15 +223,22 @@ def save_state(place: Path, state: dict) -> None:
     nd_files.save_whole(place, json.dumps(state, indent=1))
 
 
+def tries_of(text: str) -> int:
+    if text != str(TRIES_MAX):
+        reason = "the table and the recount read a step as lost after this number of tries"
+        raise argparse.ArgumentTypeError(f"only {TRIES_MAX} is possible: {reason}")
+    return TRIES_MAX
+
+
 def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("units_file", type=Path, help="1 unit a line: LETTER TASK RUN")
     nd_places.add_options(parser)
     parser.add_argument("--quota-seen", type=float, required=True)
     parser.add_argument(
         "--tries-max",
-        type=int,
+        type=tries_of,
         default=TRIES_MAX,
-        help="tries of 1 step over all starts of the lane; a higher number gives a lost step more",
+        help=f"tries of 1 step over all starts of the lane; only {TRIES_MAX} is possible",
     )
 
 

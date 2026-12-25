@@ -4,6 +4,7 @@ from pathlib import Path
 from mixswarm import nd_run
 from mixswarm.nd_measure import run_problem, tokens_fit, tokens_problem
 
+EXCEPTION_SHOWN = 120
 UNREADABLE = (ValueError, KeyError, TypeError, AttributeError, OSError)
 
 
@@ -38,12 +39,39 @@ def saved_row(jobs: Path, text: str) -> dict | None:
     try:
         trials = nd_run.finished_trials(jobs / job)
         if not trials:
+            unended = nd_run.paid_trials(jobs / job)
+            nd_run.need(not unended, "it has a record or an evaluation but no result.json")
             return None
         nd_run.need(len(trials) == 1, f"{len(trials)} finished trials")
         return nd_run.look(trials[0])
     except (*UNREADABLE, nd_run.RunError) as error:
         text = f"{type(error).__name__}: {error}"
         raise CountError(f"the saved trial of {job} can not be read: {text}") from None
+
+
+def is_old(row: dict) -> bool:
+    verdict = row.get("evaluation", {})
+    return verdict is not None and "agent_patch_applied" not in verdict
+
+
+def printed_row(text: str) -> dict | None:
+    row = last_json(text)
+    if row is None or not is_old(row):
+        return row
+    try:
+        return nd_run.look(Path(row["trial"]))
+    except UNREADABLE as error:
+        reason = f"{type(error).__name__}: {error}"
+        raise CountError(f"the trial of an old output can not be read: {reason}") from None
+
+
+def harbor_problem(row: dict) -> str | None:
+    if row.get("exception"):
+        shown = " ".join(str(row["exception"]).split())[:EXCEPTION_SHOWN]
+        return f"the trial has an exception ({shown})"
+    if not row.get("reward"):
+        return "the trial has no reward"
+    return "the grader failed" if row["reward"].get("grader_failed") else None
 
 
 def model_problem(row: dict, letter: str) -> str | None:
@@ -68,11 +96,7 @@ def problem_of(row: dict | None, letter: str) -> str | None:
     assert letter in nd_run.MODELS
     if row is None:
         return "no finished trial"
-    if row.get("exception"):
-        return "the trial has an exception"
-    if (row.get("reward") or {"grader_failed": True}).get("grader_failed"):
-        return "no reward of the grader"
-    problem = model_problem(row, letter)
+    problem = harbor_problem(row) or model_problem(row, letter)
     if problem is not None:
         return problem
     chat, asks = row["chats"][0], letter != "G"

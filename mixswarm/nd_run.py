@@ -194,6 +194,15 @@ def finished_trials(folder: Path) -> list[Path]:
     return [trial for trial in trials if is_there(trial / "result.json")]
 
 
+def is_paid(trial: Path) -> bool:
+    return is_there(trial / RECORD) or is_there(trial / EVALUATION)
+
+
+def paid_trials(folder: Path) -> list[Path]:
+    names = sorted(os.listdir(folder)) if is_there(folder) else []
+    return [folder / name for name in names if is_paid(folder / name)]
+
+
 def run_job(job: str, path: Path, plugin: Path, places: Places) -> Path:
     assert NETWORK.is_file() and LAUNCHER.is_file() and path.is_file()
     values = {**os.environ, "TMPDIR": str(places.tmp), "PYTHONPATH": str(plugin)}

@@ -33,6 +33,8 @@ NUDGES = {
     "demand": SAID + DEMAND + AGAIN,
     "claim": SAID + CLAIM + OFFER + AGAIN,
 }
+VERDICT = " It is not complete."
+FIRST_ONLY = {"verdict": SAID + VERDICT + OFFER + AGAIN}
 EXACT, COUNT_MAX = "exact", 999
 CLAIM_EXACT = " It is not complete: at least {left} left in the library."
 ONE_COMMAND = "Then give exactly one command in a block:"
@@ -108,7 +110,7 @@ def exact_text(count: int) -> str:
 
 def nudge(used: int, most: int, told: bool, kind: str, count: int = 0) -> str:
     assert kind == EXACT or not count
-    text = exact_text(count) if kind == EXACT else NUDGES[kind]
+    text = exact_text(count) if kind == EXACT else (NUDGES | FIRST_ONLY)[kind]
     assert LAST_LINES[COMPLETE] == "done" and text.count(COMPLETE) == SYSTEM.count(COMPLETE) == 1
     return with_count(text, used, most) if told else text
 

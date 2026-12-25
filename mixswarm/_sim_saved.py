@@ -12,7 +12,7 @@ from mixswarm._sim_complete import NUDGE, NUDGES, TOKENS
 SECRET = "account-detail-of-the-saved-chat"
 SAVED_FAULTS = ("no file", "no reply", "a user row", "another model", "a torn row")
 TOO_BIG, BYTES_LIMIT = "too big", 64 << 20
-KIND_COVERS = tuple(f"saved start, {kind}" for kind in (*NUDGES, "exact"))
+KIND_COVERS = tuple(f"saved start, {kind}" for kind in (*NUDGES, "exact", "verdict"))
 LATER_COVERS = ("saved start, then complete", "saved start, then a stall")
 SAVED_COVERS = (
     *KIND_COVERS,
@@ -24,7 +24,19 @@ LEFT = {
     1: "It is not complete: at least 1 bug is left in the library.",
     2: "It is not complete: at least 2 bugs are left in the library.",
     7: "It is not complete: at least 7 bugs are left in the library.",
+    10: "It is not complete: at least 10 bugs are left in the library.",
+    11: "It is not complete: at least 11 bugs are left in the library.",
+    21: "It is not complete: at least 21 bugs are left in the library.",
+    100: "It is not complete: at least 100 bugs are left in the library.",
+    101: "It is not complete: at least 101 bugs are left in the library.",
     999: "It is not complete: at least 999 bugs are left in the library.",
+}
+FIRST_TEXTS = NUDGES | {
+    "verdict": (
+        "You said that the task is complete. It is not complete. You can go on with the task with"
+        " the commands that you have left. If you are sure that nothing more can be done, say TASK"
+        " COMPLETE again."
+    ),
 }
 
 
@@ -45,6 +57,10 @@ class Saved:
     def options(self) -> dict[str, str | int]:
         found = dict(zip(KEYS[:3], (self.session, self.message, self.kind), strict=True))
         return {**found, **({KEYS[3]: self.count} if self.count else {})}
+
+    def given(self) -> dict[str, str | int]:
+        as_text = random.Random(f"form/{self.session}").random() < 0.5
+        return {name: str(value) if as_text else value for name, value in self.options().items()}
 
     def write(self, rng: random.Random) -> None:
         if self.fault == "no file":
@@ -67,7 +83,7 @@ class Saved:
             os.truncate(file, BYTES_LIMIT + 1)
 
     def check_first(self, world: Any, seat: str, text: str) -> None:
-        text_of = exact_text(self.count) if self.count else NUDGES[self.kind]
+        text_of = exact_text(self.count) if self.count else FIRST_TEXTS[self.kind]
         wanted = text_of + (f"\n[command 0 of {world.steps_max}]" if world.told else "")
         world.require(seat, "a_saved_start_sends_its_first_message", text == wanted, text)
         world.require(seat, "the_task_text_is_not_sent_again", "Do the work." not in text, text)

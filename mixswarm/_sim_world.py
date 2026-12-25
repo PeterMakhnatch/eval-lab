@@ -257,7 +257,7 @@ def options_of(world: World, budget: str, slow: bool) -> dict[str, str]:
     options |= {"nudge_told": str(world.nudge_told)} if world.nudge_told else {}
     options |= {"nudge_kind": world.nudge_kind} if world.nudge_kind != "told" else {}
     options |= {"earlier": "told"} if world.earlier else {}
-    options |= world.saved.options() if world.saved else {}
+    options |= world.saved.given() if world.saved else {}
     options |= {"outside_files": "on"} if world.outside_files else {}
     options |= write_start_files(world)
     return options

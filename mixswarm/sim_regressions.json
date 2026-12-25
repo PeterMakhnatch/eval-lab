@@ -1409,6 +1409,51 @@
    "seed": 1,
    "invariant": "a_saved_start_is_no_arm",
    "found_with": "a saved start counts as an arm in the recount"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_start_sends_its_first_message",
+   "found_with": "the verdict has the reason of the claim"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_saved_start_sends_its_first_message",
+   "found_with": "the verdict has no verdict"
+  },
+  {
+   "seed": 1,
+   "invariant": "each_kind_has_its_text",
+   "found_with": "the verdict and the claim change places"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "the verdict is taken with a count"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "the verdict is a kind of the later messages"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_exact_text_is_right",
+   "found_with": "the exact text of 11 and 21 is a singular"
+  },
+  {
+   "seed": 8,
+   "invariant": "the_first_call_names_its_message",
+   "found_with": "the record has the first count as it was given"
+  },
+  {
+   "seed": 1,
+   "invariant": "the_first_count_is_a_number",
+   "found_with": "the options have the first count as it was given"
+  },
+  {
+   "seed": 1,
+   "invariant": "a_bad_first_count_is_refused",
+   "found_with": "a digit of another script is taken"
   }
  ]
 }

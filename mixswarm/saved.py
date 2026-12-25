@@ -3,11 +3,11 @@ import re
 from dataclasses import dataclass
 
 from midgame.chat import Branch, session_file
-from mixswarm.messages import COUNT_MAX, EXACT, NUDGES
+from mixswarm.messages import COUNT_MAX, EXACT, FIRST_ONLY, NUDGES
 
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SESSION_BYTES_MAX = 64 << 20
-FIRST_KINDS = (*NUDGES, EXACT)
+FIRST_KINDS = (*NUDGES, *FIRST_ONLY, EXACT)
 COUNT = re.compile(r"[1-9][0-9]{0,2}")
 
 

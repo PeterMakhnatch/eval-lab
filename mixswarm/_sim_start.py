@@ -25,13 +25,13 @@ def check_command(result: Result, saved: Saved) -> None:
 
 
 def saved_world(result: Result) -> None:
-    play_saved(result, random.Random(f"mixswarm-saved/{result.seed}"), 0)
+    play_saved(result, random.Random(f"mixswarm-saved/{result.seed}"))
 
 
-def play_saved(result: Result, rng: random.Random, count: int) -> None:
+def play_saved(result: Result, rng: random.Random, kind: str = "", count: int = 0) -> None:
     saved = new_saved(rng, rng.choice(MODELS))
-    if count:
-        saved.kind, saved.count = "exact", count
+    if kind:
+        saved.kind, saved.count = kind, count
     nudge = rng.choice((0, 0, 1, 3, 3, 4, 4))
     nudge_told = rng.choice((0, 1, 1, 1, nudge)) if nudge else 0
     choices: dict[str, Any] = {

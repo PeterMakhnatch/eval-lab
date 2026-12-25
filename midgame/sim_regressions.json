@@ -734,6 +734,11 @@
    "seed": 2,
    "invariant": "the_command_refuses",
    "found_with": "planted bug: a second start is allowed while the job folder is absent"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_command_refuses",
+   "found_with": "planted bug: a repeat starts after the original run got its grade"
   }
  ],
  "statistics": {

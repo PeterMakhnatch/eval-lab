@@ -2,6 +2,7 @@ import argparse
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from time import time as clock
 
 from midgame import freeze
 from midgame.desk import AT_ONCE, Desk, new_job
@@ -27,6 +28,7 @@ from midgame.spread_design import ATTEMPTS_MAX, BLOCKS, SLOTS, read_strict, refu
 
 OWN_IMAGE = "midgame/"
 PROCESSES = Path("/proc")
+SETTLED_SEC, FILES_MAX = 600, 100_000
 
 
 def image_of(folder: Path) -> str:
@@ -85,6 +87,12 @@ def lost_before(pilot: Pilot, ledger: Ledger, block: int, attempt: int) -> tuple
     return lost_slots(block_rows(pilot, ledger, block, attempt)[-1])
 
 
+def is_stale(pilot: Pilot, ledger: Ledger, mine: Attempt) -> bool:
+    if mine.attempt == 1:
+        return False
+    return lost_before(pilot, ledger, mine.block, mine.attempt) != mine.slots
+
+
 def slots_of(pilot: Pilot, ledger: Ledger, block: int, attempt: int) -> tuple[int, ...]:
     known, name = ledger.of(block), job_name(block, attempt)
     refuse(attempt <= ATTEMPTS_MAX, f"{name}: a run has at most {ATTEMPTS_MAX} attempts")
@@ -121,8 +129,18 @@ def job_digest(pilot: Pilot, name: str, paths: list[Path]) -> str:
     return digest(text.encode())
 
 
+def drop_stale(pilot: Pilot, block: int, attempt: int) -> None:
+    ledger = pilot.ledger
+    mine = ledger.attempts.get((block, attempt))
+    if mine is None or mine.launch or not is_stale(pilot, ledger, mine):
+        return
+    print(f"{mine.job}: its lost runs changed, the old plan is dropped", file=sys.stderr)
+    add_entry(pilot.path, {"event": "dropped", "job": mine.job})
+
+
 def plan_job(pilot: Pilot, block: int, attempt: int) -> Attempt:
     assert 1 <= block <= BLOCKS and attempt >= 1
+    drop_stale(pilot, block, attempt)
     ledger, name = pilot.ledger, job_name(block, attempt)
     wanted = slots_of(pilot, ledger, block, attempt)
     check_states(pilot)
@@ -139,7 +157,10 @@ def planned(ledger: Ledger, block: int, attempt: int) -> Attempt:
     return mine
 
 
-def check_ready(pilot: Pilot, mine: Attempt) -> list[Path]:
+def check_ready(pilot: Pilot, ledger: Ledger, mine: Attempt) -> list[Path]:
+    way = "withdraw it, then plan it again" if mine.launch else "plan it again"
+    stale = is_stale(pilot, ledger, mine)
+    refuse(not stale, f"{mine.job}: a lost run got its result after the plan: {way}")
     problems = freeze.check(pilot.desk.experiment)
     refuse(not problems, f"the freeze check fails: {'; '.join(problems)}")
     check_states(pilot)
@@ -153,7 +174,7 @@ def start_job(pilot: Pilot, block: int, attempt: int) -> str:
     ledger = pilot.ledger
     mine = planned(ledger, block, attempt)
     refuse(not mine.launch, f"{mine.job} has a start in the ledger already, no second start")
-    check_ready(pilot, mine)
+    check_ready(pilot, ledger, mine)
     launch = ledger.next_launch(mine.job)
     add_entry(pilot.path, {"event": "started", "job": mine.job, "launch": launch})
     return launch
@@ -168,7 +189,7 @@ def claim_launch(desk: Desk, design: Path, launch: str, starter: Callable[[Path]
             raise ValueError(f"the launch {launch} is void, nothing starts")
         refuse(not mine.claimed, f"the launch {launch} is claimed already, nothing starts")
         refuse(not job_folder(pilot, mine).exists(), f"{mine.job} has a job folder already")
-        paths = check_ready(pilot, mine)
+        paths = check_ready(pilot, ledger, mine)
         add_entry(pilot.path, {"event": "claimed", "job": mine.job, "launch": launch})
         agents = desk.agents("keep")
         path = new_job(desk, mine.job.removeprefix("st-"), paths, agents, 1)
@@ -188,6 +209,14 @@ def live_runs(home: Path) -> list[str]:
         return Server(Places(str(home), ""), str(PROCESSES)).harbor_runs()
     except ServerError as error:
         raise ValueError(str(error)) from error
+
+
+def last_change(folder: Path) -> float:
+    newest = folder.stat().st_mtime
+    for number, path in enumerate(folder.rglob("*"), 1):
+        refuse(number <= FILES_MAX, f"{folder.name} has more than {FILES_MAX} files")
+        newest = max(newest, path.lstat().st_mtime)
+    return newest
 
 
 def check_quiet(pilot: Pilot, mine: Attempt) -> None:
@@ -211,6 +240,10 @@ def declare_dead(pilot: Pilot, block: int, attempt: int) -> None:
     folder = job_folder(pilot, mine)
     refuse(folder.is_dir(), f"{mine.job} has no job folder: it never ran, withdraw it")
     refuse(not ended(pilot.desk, mine), f"{mine.job} has ended, it is not dead")
+    check_quiet(pilot, mine)
+    quiet = clock() - last_change(folder)
+    text = f"{mine.job} is not settled: a file changed less than {SETTLED_SEC // 60} minutes ago"
+    refuse(quiet >= SETTLED_SEC, text)
     add_entry(pilot.path, {"event": "ended", "job": mine.job})
 
 
@@ -222,7 +255,8 @@ def next_step(pilot: Pilot) -> tuple[str, int, int]:
             return "plan", block, 1
         last = known[-1]
         if not last.launch:
-            return "start", block, last.attempt
+            word = "plan" if is_stale(pilot, ledger, last) else "start"
+            return word, block, last.attempt
         if not ended(pilot.desk, last):
             return "wait", block, last.attempt
         if block < BLOCKS and ledger.of(block + 1):
@@ -266,7 +300,7 @@ def parser() -> argparse.ArgumentParser:
     for name, text in (
         (
             "plan",
-            "write the ledger line of 1 attempt of 1 block",
+            "write the ledger line of 1 attempt of 1 block, or replace a repeat that is stale",
         ),
         (
             "start",

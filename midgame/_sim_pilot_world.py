@@ -17,6 +17,7 @@ from midgame.points import write_origin
 from midgame.spread_design import ATTEMPTS_MAX, BLOCKS, FAMILIES, SLOTS, TASKS
 
 SLOT = re.compile(r"/b([1-8])-a([1-3])/s([0-9]{2})/[^/]+$")
+QUIET = 5_000_000_000.0
 Truth = dict[tuple[int, int, int], dict]
 
 
@@ -32,6 +33,7 @@ class PilotLab(Harbor):
         self.design_path = root / "design.json"
         self.make_design()
         self.alive: list[str] = []
+        self.now = QUIET
         self.launched: Counter[str] = Counter()
 
     def sure(self, invariant: str, good: object, detail: object = "") -> None:
@@ -88,7 +90,8 @@ class PilotLab(Harbor):
             return self.tool(pilot.main, *places, "--design", str(self.design_path), *words)
 
     def outside(self) -> contextlib.AbstractContextManager[None]:
-        return patched((pilot, "live_runs", lambda _: self.alive))
+        alive, now = (lambda _: self.alive), (lambda: self.now)
+        return patched((pilot, "live_runs", alive), (pilot, "clock", now))
 
     def start(self, launch: str, *, crash: bool = False) -> str:
         def starter(path: Path) -> None:

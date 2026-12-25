@@ -7,7 +7,7 @@ from pathlib import Path
 
 from midgame import spread
 from midgame._sim_fakes import Result
-from midgame._sim_pilot_world import PilotLab
+from midgame._sim_pilot_world import QUIET, PilotLab
 from midgame._sim_spread import fill, places_of, second_outcome, second_spread
 from midgame.export_mark import mark_of, write_mark
 from midgame.pilot_ledger import job_name, locked
@@ -20,7 +20,7 @@ EARLY += ("2_commands",)
 LATE = ("double_start", "dead_job", "quota_stop", "ledger_cut", "extra_trial", "reward_over_1")
 ENDS = ("cut_repeat", "cut_row", "cut_bytes", "other_block", "late_grade", "open_block")
 PILOT_FAULTS = tuple(
-    f"pilot: {name}" for name in (*EARLY, *LATE, *ENDS, "lost_repeat", "job_change")
+    f"pilot: {name}" for name in (*EARLY, *LATE, *ENDS, "lost_repeat", "job_change", "late_result")
 )
 
 
@@ -128,6 +128,29 @@ def launch_job(lab: PilotLab, block: int, attempt: int) -> None:
         note(lab, "job_change")
 
 
+def late_result(lab: PilotLab, block: int, attempt: int) -> bool:
+    place, words = (str(block), str(attempt)), "a lost run got its result after the plan"
+    launch = lab.expect("start", *place) if lab.rng.random() < 0.5 else ""
+    if not lab.grade_one(block, attempt - 1):
+        if launch:
+            lab.expect("withdraw", *place)
+        return True
+    note(lab, "late_result")
+    if launch:
+        lab.refuse_launch(words, launch)
+        lab.expect("withdraw", *place)
+    lab.refuse(words, "start", *place)
+    lab.sure("a_stale_plan_is_told", lab.expect("next") == f"plan {block} {attempt}")
+    if lab.true_lost(block, attempt - 1):
+        lab.expect("plan", *place)
+        return True
+    code, _, err = lab.run("plan", *place)
+    dropped = code == 1 and "a graded run has no repeat" in err
+    lab.sure("a_stale_plan_without_a_lost_run_goes", dropped, err)
+    lab.refuse("is not planned", "start", *place)
+    return False
+
+
 def play(lab: PilotLab, fault: str, block: int, attempt: int) -> None:
     path, runs, rate = lab.job(block, attempt), lab.runs, lab.fault_rate
     size = len(json.loads(path.read_text())["tasks"])
@@ -153,6 +176,13 @@ def hurt_late(lab: PilotLab, fault: str, block: int, attempt: int) -> None:
         if attempt < ATTEMPTS_MAX:
             lab.refuse(f"not finished: {job}", "plan", str(block), str(attempt + 1))
         lab.sure("a_dead_job_is_waited_for", lab.expect("next") == f"wait {block} {attempt}")
+        lab.alive = [job]
+        lab.refuse("a Harbor run is alive", "dead", *place)
+        lab.alive = []
+        folder = lab.folder(block, attempt)
+        lab.now = 599 + max(path.lstat().st_mtime for path in (folder, *folder.rglob("*")))
+        lab.refuse("a file changed less than 10 minutes ago", "dead", *place)
+        lab.now = QUIET
         lab.expect("dead", *place)
         lab.refuse("has ended", "dead", *place)
     elif fault == "ledger_cut":
@@ -193,6 +223,8 @@ def play_block(lab: PilotLab, block: int, early: str, late: str) -> None:
         if mine:
             note(lab, early)
             hurt_early(lab, early, block, attempt)
+        if attempt > 1 and lab.rng.random() < 0.6 and not late_result(lab, block, attempt):
+            break
         lab.sure("a_planned_job_waits", lab.expect("next") == f"start {block} {attempt}")
         launch_job(lab, block, attempt)
         if mine:

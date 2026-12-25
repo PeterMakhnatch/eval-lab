@@ -11,6 +11,7 @@ from midgame._sim_harbor import PLAN
 from midgame._sim_pilot import pilot_world
 from midgame._sim_pilot_world import PilotLab
 from midgame.play import CHAT_FILE, START_FILE
+from midgame.spread_design import SLOTS
 
 BUG_SEED = 2
 
@@ -78,6 +79,7 @@ def check_bugs(result: Result) -> None:
         (pilot, "is_closed", lambda *_: True, "the_command_refuses"),
         (pilot_rows, "check_job", lambda d, m: pilot.job_file(d, m.job), "the_command_refuses"),
         (pilot, "start_job", forgets_start(pilot.start_job), "no second start"),
+        (pilot, "is_stale", lambda *_: False, "a lost run got its result after the plan"),
         (pilot, "check_quiet", lambda *_: None, "a Harbor run is alive"),
     )
     for target, name, bug, wanted in bugs:
@@ -169,6 +171,30 @@ def start_cases(result: Result) -> None:
     result.scenarios += 1
 
 
+def late_case(result: Result) -> None:
+    with tempfile.TemporaryDirectory(prefix="midgame-pilot-") as raw:
+        lab = PilotLab(result, Path(raw).resolve())
+        lab.sure_step, lab.fault_rate = "late", 0.0
+        lab.expect("open")
+        lab.expect("plan", "1", "1")
+        told = lab.start(lab.expect("start", "1", "1"))
+        lab.sure("the_first_launch_starts", told == "", told)
+        path = lab.job(1, 1)
+        lab.play_trials(path, 0.0, SLOTS - 1)
+        lab.expect("dead", "1", "1")
+        lab.expect("plan", "1", "2")
+        lab.sure("1_run_is_lost", lab.expect("next") == "start 1 2")
+        job = json.loads(path.read_text())
+        state = Path(job["tasks"][-1]["path"])
+        lab.trial(lab.folder(1, 1), state, job["agents"][0], 0.0)
+        lab.refuse("a lost run got its result after the plan", "start", "1", "2")
+        code, _, err = lab.run("plan", "1", "2")
+        lab.sure("a_graded_run_stays", code == 1 and "a graded run has no repeat" in err, err)
+        lab.sure("the_next_block_follows", lab.expect("next") == "plan 2 1")
+        lab.sure("84_trials_are_paid", len(lab.trials(1, 1)) == SLOTS)
+    result.scenarios += 1
+
+
 def process_case(result: Result) -> None:
     with tempfile.TemporaryDirectory(prefix="midgame-pilot-") as raw:
         home, proc = Path(raw).resolve() / "home", Path(raw).resolve() / "proc"
@@ -191,6 +217,7 @@ def process_case(result: Result) -> None:
 
 
 def pilot_cases(result: Result) -> None:
+    late_case(result)
     process_case(result)
     state_cases(result)
     start_cases(result)

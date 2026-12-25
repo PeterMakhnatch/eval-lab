@@ -15,6 +15,7 @@ SEAL = "seal"
 KEYS = {
     "open": {"design_sha256"},
     "planned": {"job", "block", "attempt", "slots", "job_sha256"},
+    "dropped": {"job"},
     "started": {"job", "launch"},
     "claimed": {"job", "launch"},
     "withdrawn": {"job", "launch"},
@@ -110,11 +111,17 @@ def apply(ledger: Ledger, entry: dict) -> None:
     if mine is None:
         raise ValueError(f"{entry['job']} is not planned in the ledger")
     ledger.attempts[mine.block, mine.attempt] = changed(ledger, mine, entry)
+    if event == "dropped":
+        del ledger.attempts[mine.block, mine.attempt]
 
 
 def changed(ledger: Ledger, mine: Attempt, entry: dict) -> Attempt:
     event, launch = entry["event"], entry.get("launch", "")
     refuse(not mine.dead, f"{mine.job} is declared dead already")
+    if event == "dropped":
+        last = mine.attempt > 1 and mine == ledger.of(mine.block)[-1]
+        refuse(last and not mine.launch, f"{mine.job} is no repeat that waits for its start")
+        return mine
     if event == "started":
         refuse(not mine.launch, f"{mine.job} has a start in the ledger already")
         refuse(launch == ledger.next_launch(mine.job), f"{launch} is not the next launch")

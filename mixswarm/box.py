@@ -102,10 +102,10 @@ def archive_command(checkout: str) -> str:
     )
 
 
-async def fetch(environment: BaseEnvironment, size: int) -> bytes:
+async def fetch(environment: BaseEnvironment, size: int, path: str = ARCHIVE) -> bytes:
     with tempfile.TemporaryDirectory(prefix="mixswarm-") as folder:
         target = Path(folder) / "checkout.tar.gz"
-        await environment.download_file(ARCHIVE, target)
+        await environment.download_file(path, target)
         data = target.read_bytes()
     if len(data) != size:
         raise BoxError(f"the archive has {len(data)} bytes here and {size} in the container")

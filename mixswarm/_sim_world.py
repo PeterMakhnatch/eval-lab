@@ -19,14 +19,16 @@ from midgame._sim_fakes import Result, VirtualLoop, patched
 from midgame.chat import ChatError
 from midgame.harbor_agent import MidgameAgent
 from midgame.play import first_message
-from mixswarm import chat, harbor_agent, units
+from mixswarm import box, chat, harbor_agent, units
 from mixswarm._sim_blocks import check_blocks, check_system
+from mixswarm._sim_complete import check_completes
 from mixswarm._sim_empty import check_empties
 from mixswarm._sim_fakes import (
     BOX_FAULTS,
     CHAT_FAULTS,
     CHECKOUT,
     CLAIMS_LIMIT,
+    PATCH_FAULTS,
     QUEUE_FAULTS,
     SHELL_FAULTS,
     FakeChat,
@@ -196,9 +198,34 @@ def block_world(result: Result) -> None:
     play_swarm(result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), choices)
 
 
+def nudge_world(result: Result) -> None:
+    rng = random.Random(f"mixswarm-nudge/{result.seed}")
+    choices = {
+        "nudge": rng.choice((0, 1, 1, 2, 5)),
+        "snapshots": True,
+        "blocks": rng.choice((1, 1, 3)),
+        "extra_rate": rng.choice((0.0, 0.4)),
+        "empty_rate": rng.choice((0.0, 0.1)),
+        "stall_rate": rng.choice((0.0, 0.0, 0.1)),
+        "again_rate": 0.3,
+        "cuts": rng.choice(((), (), (1,), (2, 3, 3))),
+    }
+    world = play_swarm(
+        result, rng, rng.choice(("told", "hidden")), rng.choice((1, 1, 2, 3)), choices
+    )
+    if not world.git.saved:
+        return
+    name = rng.choice(sorted(world.git.saved))
+    again = {"start_patch": world.git.saved[name], "snapshots": rng.random() < 0.7}
+    after = play_swarm(result, rng, "hidden", 1, again)
+    if not after.injected["start_patch_fails"]:
+        good = after.first_state in (None, world.git.states[name])
+        result.require("setup", "a_patch_gives_the_same_files", good, after.first_state)
+
+
 def play_swarm(
     result: Result, rng: random.Random, budget: str, relay: int, stalls: dict | None = None
-) -> None:
+) -> World:
     seats, steps_max = rng.choice((1, 2, 2, 3, 3, 3, 4, 8)), rng.randint(3, 20)
     queue = seats > 1 and rng.random() < 0.8
     if stalls:
@@ -223,11 +250,23 @@ def play_swarm(
         options |= {"reply_seconds": str(world.reply_seconds)} if stalls else {}
         options |= {"extra_blocks": "told"} if world.extra_told else {}
         options |= {"blocks": str(world.blocks)} if world.blocks > 1 else {}
+        options |= {"nudge": str(world.nudge)} if world.nudge else {}
+        options |= {"snapshots": "on"} if world.snapshots else {}
+        if world.start_patch:
+            (world.root / "given.patch").write_bytes(world.start_patch)
+            options["start_patch"] = str(world.root / "given.patch")
+        if world.snapshots and "box" not in plan and rng.random() < 0.4:
+            plan["box"] = rng.choice(PATCH_FAULTS)
         planned = {chat.CUT_NAME: world.cuts, chat.EMPTY_NAME: world.blanks}
         values = {name: ",".join(map(str, calls)) for name, calls in planned.items()}
         with patched((os, "environ", values)):
             agent = SwarmAgent(logs, **options, queue="on" if queue else "off")
         error = drive(world, agent, seeds, limit)
+        if world.injected["start_patch_fails"]:
+            good = isinstance(error, box.BoxError) and not world.chats
+            world.require("setup", "a_bad_start_patch_means_no_ask", good, error)
+            result.scenarios += 1
+            return world
         if isinstance(error, TimeoutError):
             world.inject("cancelled")
         record = check_record(world, logs, models, queue, error)
@@ -237,6 +276,7 @@ def play_swarm(
         check_stalls(world, logs, record)
         check_empties(world, logs, record)
         check_blocks(world, logs, record)
+        check_completes(world, logs, record)
         if queue:
             check_queue(world, logs, record)
         check_checkout(world, logs, record)
@@ -248,6 +288,7 @@ def play_swarm(
             result.faults[COVERS[queue]] += 1
             if any(len(talk.inners) > 1 for talk in world.chats.values()):
                 result.faults[STALL_COVERS[queue]] += 1
+    return world
 
 
 def later(rng: random.Random, name: str, relay: int) -> str:
@@ -340,7 +381,11 @@ def check_slots(world: World, record: dict, models: list[str]) -> None:
         good = good and [row["turn"] for row in rows] == [*range(1, len(rows) + 1)]
         good = good and all(row["model"] == models[slot] for row in rows)
         world.require(f"slot {slot}", "a_row_for_each_chat_of_a_slot", good, names)
-        early = [row for row in rows[:-1] if row["error"] or row["problems"]]
+        early = [
+            row
+            for row in rows[:-1]
+            if row["error"] or any("swarm-complete-" not in text for text in row["problems"])
+        ]
         world.require(f"slot {slot}", "a_failed_chat_ends_its_slot", not early, early)
         ends = [row["ending"] for row in rows[:-1]]
         good = all(ending in ("done", "quit", "cap") for ending in ends)

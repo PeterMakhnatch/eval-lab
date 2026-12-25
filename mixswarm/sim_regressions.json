@@ -279,6 +279,56 @@
    "seed": 1,
    "invariant": "the_usual_message_fits_the_blocks",
    "found_with": "the reminder says exactly one with several blocks"
+  },
+  {
+   "seed": 6,
+   "invariant": "each_nudge_is_recorded",
+   "found_with": "a chat gets 1 nudge too many"
+  },
+  {
+   "seed": 6,
+   "invariant": "a_chat_ends_after_its_nudges_only",
+   "found_with": "the nudges are counted for the run"
+  },
+  {
+   "seed": 1,
+   "invariant": "no_nudge_after_quit",
+   "found_with": "a chat that quits gets a nudge"
+  },
+  {
+   "seed": 3,
+   "invariant": "each_result_has_its_count",
+   "found_with": "a nudge uses a command"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_nudge_has_its_text",
+   "found_with": "the nudge has a count without the option"
+  },
+  {
+   "seed": 2,
+   "invariant": "the_patch_comes_before_the_nudge",
+   "found_with": "no patch is made at a complete"
+  },
+  {
+   "seed": 6,
+   "invariant": "a_failed_seat_ends_no_other",
+   "found_with": "a lost patch ends the chat"
+  },
+  {
+   "seed": 2,
+   "invariant": "a_complete_is_recorded_as_it_was",
+   "found_with": "the tokens of a complete are too low"
+  },
+  {
+   "seed": 3,
+   "invariant": "the_start_patch_is_applied_once_and_first",
+   "found_with": "the start patch is applied 2 times"
+  },
+  {
+   "seed": 3,
+   "invariant": "the_start_state_is_kept_first",
+   "found_with": "the start state is kept after the start patch"
   }
  ]
 }

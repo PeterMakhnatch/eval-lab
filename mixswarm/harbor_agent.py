@@ -4,7 +4,7 @@ import os
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -14,9 +14,9 @@ from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
 
 from midgame.chat import QUOTA_STOP, ChatError, Reply
-from midgame.play import BLOCK, REMINDER, STEPS_MAX, Record, Step, parse, play
+from midgame.play import BLOCK, REMINDER, STEPS_MAX, Call, Record, Step, parse, play
 from midgame.shell import BASELINE, COMMAND_TIMEOUT_SEC, Outcome, render, unwrap
-from mixswarm import box, messages
+from mixswarm import box, messages, patches
 from mixswarm.chat import (
     CUT_NAME,
     EMPTY_NAME,
@@ -29,11 +29,14 @@ from mixswarm.chat import (
 SEATS_MAX = 8
 RELAY_MAX = 8
 BLOCKS_MAX = 8
+NUDGE_MAX = 5
+TOKENS = ("input_tokens", "cached_tokens", "output_tokens")
 EMPTY_ROW_MAX = 3
 RECORD_FILE, QUEUE_FILE = "swarm-record.json", "swarm-queue.jsonl"
 CHECKOUT_FILES = {"tar": "swarm-checkout.tar.gz", "listing": "swarm-checkout.txt"}
 BUDGETS = {"told": True, "hidden": False}
 EXTRAS = {"told": True, "silent": False}
+SNAPSHOTS = {"on": True, "off": False}
 SWITCH = {"on": True, "off": False, "true": True, "false": False}
 SETUP_TIMEOUT_SEC = 60
 
@@ -73,12 +76,17 @@ class Seat:
     dropped: list[int] = field(default_factory=list)
     plan: list[str] = field(default_factory=list)
     batch: list[tuple[str, Outcome]] = field(default_factory=list)
+    completes: list[dict] | None = None
+    lost_patches: list[str] = field(default_factory=list)
+    fixed: int = 0
     released: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
+    def nudges(self) -> int:
+        return sum(row["nudged"] for row in self.completes or ())
+
     def as_dict(self) -> dict:
         extra = [count for count in self.dropped if count]
-        names = ("input_tokens", "cached_tokens", "output_tokens")
         return {
             "seat": self.name,
             "slot": self.slot,
@@ -89,17 +97,18 @@ class Seat:
             "service_ending": self.record.ending,
             "asks": len(self.asked_at),
             "calls": len(self.record.calls),
-            "tokens": {name: self.record.tokens(name) for name in names},
+            "tokens": {name: self.record.tokens(name) for name in TOKENS},
             "resumes": self.chat.resumes,
             "empty_replies": self.empty_replies,
             "extra_blocks": {"replies": len(extra), "blocks": sum(extra)},
             "commands_run": len(self.steps),
             "models_seen": self.chat.models_seen,
+            **({} if self.completes is None else {"completes": self.completes}),
             "asked_at": self.asked_at,
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "claims_given_back": self.released,
-            "problems": self.problems,
+            "problems": [*self.problems, *self.lost_patches],
             "steps": self.steps,
         }
 
@@ -117,6 +126,9 @@ class SwarmAgent(BaseAgent):
         reply_seconds: int | str = REPLY_SECONDS_MAX,
         extra_blocks: str = "silent",
         blocks: int | str = 1,
+        nudge: int | str = 0,
+        snapshots: str = "off",
+        start_patch: str = "",
         **kwargs,
     ):
         super().__init__(logs_dir, *args, **kwargs)
@@ -139,6 +151,13 @@ class SwarmAgent(BaseAgent):
         self.blocks = int(str(blocks))
         if not 1 <= self.blocks <= BLOCKS_MAX:
             raise ValueError(f"blocks needs a number from 1 to {BLOCKS_MAX}")
+        self.nudge = int(str(nudge))
+        if not 0 <= self.nudge <= NUDGE_MAX:
+            raise ValueError(f"nudge needs a number from 0 to {NUDGE_MAX}")
+        if snapshots not in SNAPSHOTS or (self.nudge and not SNAPSHOTS[snapshots]):
+            raise ValueError("snapshots needs on or off, and nudge above 0 needs on")
+        self.snapshots = SNAPSHOTS[snapshots]
+        self.start_patch = patches.read_start_patch(start_patch)
         self.system, self.reminder = (
             messages.system_text(self.blocks),
             messages.reminder(self.blocks),
@@ -180,6 +199,10 @@ class SwarmAgent(BaseAgent):
         self.baseline = await box.ask(environment, BASELINE, SETUP_TIMEOUT_SEC)
         assert self.baseline.startswith("1"), f"unexpected process list: {self.baseline!r}"
         self.checkout = await box.ask_line(environment, "pwd", SETUP_TIMEOUT_SEC)
+        if self.snapshots:
+            await patches.keep_start(environment, self.checkout)
+        if self.start_patch:
+            await patches.apply(environment, self.checkout, self.start_patch)
         if self.queue:
             await box.install(environment)
 
@@ -202,16 +225,68 @@ class SwarmAgent(BaseAgent):
         if self.used(seat) >= self.steps_max:
             raise CommandCap
 
-    async def ask(self, seat: Seat) -> Reply:
+    async def ask(self, seat: Seat, environment: BaseEnvironment) -> Reply:
         self.settle(seat)
         self.check_cap(seat)
         self.guard(seat)
-        seat.asked_at.append(self.now())
-        reply = await seat.chat.ask(self.completed(seat, seat.record.history[-1]))
-        self.choose(seat, reply.text)
-        if not reply.text.strip():
-            seat.empty_replies.append(len(seat.record.calls) + 1)
-        return reply
+        text = self.completed(seat, seat.record.history[-1])
+        for _ in range(self.nudge + 1):
+            seat.asked_at.append(self.now())
+            reply = await seat.chat.ask(text)
+            self.choose(seat, reply.text)
+            if not reply.text.strip():
+                seat.empty_replies.append(len(seat.record.calls) + 1)
+            if parse(reply.text)[0] != "done" or not self.snapshots:
+                return reply
+            if not await self.goes_on(seat, environment, reply):
+                return reply
+            text = seat.record.history[-1]
+        raise AssertionError("a chat got more nudges than the option allows")
+
+    def may_nudge(self, seat: Seat) -> bool:
+        return seat.nudges() < self.nudge and self.used(seat) < self.steps_max
+
+    def keep_reply(self, seat: Seat, reply: Reply) -> None:
+        fresh, cached, spent = (getattr(reply, name) for name in TOKENS)
+        call = Call(reply.message, fresh, cached, spent, asdict(reply.signs))
+        seat.record.calls.append(call)
+        seat.record.history.append(reply.text)
+
+    async def goes_on(self, seat: Seat, environment: BaseEnvironment, reply: Reply) -> bool:
+        assert seat.completes is not None
+        tokens = {}
+        for name in TOKENS:
+            before, now = seat.record.tokens(name), getattr(reply, name)
+            tokens[name] = None if before is None or now is None else before + now
+        row: dict[str, Any] = {"call": len(seat.record.calls) + 1, "commands_run": len(seat.steps)}
+        row |= {"at": self.now(), "tokens": tokens, "patch": None, "nudged": False}
+        seat.completes.append(row)
+        try:
+            row["patch"] = await self.save_patch(seat, environment, len(seat.completes))
+        except asyncio.CancelledError:
+            self.keep_reply(seat, reply)
+            raise
+        if not self.may_nudge(seat):
+            return False
+        self.keep_reply(seat, reply)
+        self.guard(seat)
+        row["nudged"] = True
+        text = messages.nudge(self.used(seat), self.steps_max, BUDGETS[self.budget])
+        seat.record.history.append(text)
+        return True
+
+    async def save_patch(self, seat: Seat, environment: BaseEnvironment, place: int) -> str | None:
+        name = f"swarm-complete-{seat.name}-{place}.patch"
+        try:
+            made = await patches.make_patch(environment, self.checkout, f"{seat.name}-{place}")
+            data, problem = made
+            self.save(name, data)
+        except Exception as error:
+            seat.lost_patches.append(f"{name} was not saved: {told(error)}")
+            return None
+        if problem:
+            seat.lost_patches.append(f"{name} may not be whole: {problem}")
+        return name
 
     def choose(self, seat: Seat, text: str) -> None:
         blocks, room = BLOCK.findall(text), self.room(seat)
@@ -230,13 +305,17 @@ class SwarmAgent(BaseAgent):
 
     def settle(self, seat: Seat) -> None:
         record, batch, seat.batch = seat.record, seat.batch, []
+        call = len(record.calls)
+        fresh = len(record.steps) > seat.fixed
+        if fresh:
+            record.steps[-1] = replace(record.steps[-1], index=call)
+        seat.fixed = len(record.steps)
         if record.steps and not record.steps[-1].command and record.history[-1] == REMINDER:
             record.history[-1] = self.reminder
             record.steps[-1] = replace(record.steps[-1], observation=self.reminder)
         if not batch or self.blocks == 1 or seat.blocks[-1] == 1:
             return
-        call = len(record.calls)
-        if record.steps and record.steps[-1].index == call:
+        if fresh:
             record.steps.pop()
             record.history[-1] = messages.several([row[1] for row in batch], seat.blocks[-1])
         reply = record.history[2 * call - 1]
@@ -244,10 +323,12 @@ class SwarmAgent(BaseAgent):
             Step(call, reply, command, outcome.code, outcome.stopped, render(outcome), "")
             for command, outcome in batch
         ]
+        seat.fixed = len(record.steps)
 
     async def check_row(self, seat: Seat, step: int) -> str:
-        assert step == len(seat.record.calls), "a call for each step"
-        row = [*range(step - EMPTY_ROW_MAX + 1, step + 1)]
+        calls = len(seat.record.calls)
+        assert step + seat.nudges() == calls, "a call for each step and each nudge"
+        row = [*range(calls - EMPTY_ROW_MAX + 1, calls + 1)]
         if seat.empty_replies[-EMPTY_ROW_MAX:] == row:
             raise ChatError(f"empty reply {EMPTY_ROW_MAX} times in a row")
         return ""
@@ -293,6 +374,7 @@ class SwarmAgent(BaseAgent):
         chat = self.make_chat(slot, model.split("/")[-1], session)
         name = f"a{slot}" if turn == 1 else f"a{slot}r{turn}"
         seat = Seat(name, model, chat, Record(session, [text], 0), slot, turn)
+        seat.completes = [] if self.snapshots else None
         chat.before_resume = partial(self.guard, seat)
         return seat
 
@@ -318,7 +400,7 @@ class SwarmAgent(BaseAgent):
         seat.started_at = self.now()
         try:
             await seat.chat.open()
-            player = SeatChat(self, seat)
+            player = SeatChat(self, seat, environment)
             check_row = partial(self.check_row, seat)
             await play(player, execute, check_row, seat.record, self.steps_max)
             seat.ending = seat.record.outcome
@@ -384,6 +466,9 @@ class SwarmAgent(BaseAgent):
                 "reply_seconds": self.reply_seconds,
                 "extra_blocks": self.extra_blocks,
                 "blocks": self.blocks,
+                **({"nudge": self.nudge} if self.nudge else {}),
+                **({"snapshots": True} if self.snapshots else {}),
+                **({"start_patch": self.start_patch.as_dict()} if self.start_patch else {}),
                 **({"test_cut_calls": self.cuts} if self.cuts else {}),
                 **({"test_empty_calls": self.empties} if self.empties else {}),
             },
@@ -480,7 +565,8 @@ class SwarmAgent(BaseAgent):
 class SeatChat:
     swarm: SwarmAgent
     seat: Seat
+    environment: BaseEnvironment
 
     async def ask(self, text: str) -> Reply:
         assert text == self.seat.record.history[-1]
-        return await self.swarm.ask(self.seat)
+        return await self.swarm.ask(self.seat, self.environment)

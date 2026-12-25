@@ -4,15 +4,17 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from midgame.chat import QUOTA_STOP, ChatError, ClaudeChat, Reply
-from midgame.play import BLOCK, REMINDER, SYSTEM, play
+from midgame.play import BLOCK, REMINDER, SYSTEM, parse, play
 from midgame.shell import wrap
-from mixswarm import box, chat, harbor_agent, messages, units
+from mixswarm import box, chat, harbor_agent, messages, patches, units
 from mixswarm._sim_stall import FakeInner
 from mixswarm.harbor_agent import QuotaStop, Seat, SwarmAgent
 
 ASK, RESUME, MAKE_SEAT = chat.SteadyChat.ask, chat.SteadyChat.resume, SwarmAgent.make_seat
 EARLY_TRY = chat.SteadyChat.early_try
 SEVERAL, ROOM, SETTLE = messages.several, SwarmAgent.room, SwarmAgent.settle
+GOES_ON, KEEP_START, APPLY = SwarmAgent.goes_on, patches.keep_start, patches.apply
+USED, NUDGE = SwarmAgent.used, messages.nudge
 WITH_NOTE, EXECUTE, COMPLETED = messages.with_note, SwarmAgent.execute, SwarmAgent.completed
 EMPTY_REPLY, MAKE_CHAT, REPORT = chat.SwarmChat.empty_reply, SwarmAgent.make_chat, SwarmAgent.report
 
@@ -189,6 +191,45 @@ def forget_the_rest(self: SwarmAgent, seat: Seat) -> None:
 
 def rest_of_the_reply(self: SwarmAgent, seat: Seat) -> int:
     return self.blocks
+
+
+def one_nudge_more(self: SwarmAgent, seat: Seat) -> bool:
+    return seat.nudges() <= self.nudge and self.used(seat) < self.steps_max
+
+
+def nudges_of_the_run(self: SwarmAgent, seat: Seat) -> bool:
+    return sum(other.nudges() for other in self.seats) < self.nudge
+
+
+def quit_is_done(text: str) -> tuple[str, str]:
+    kind, command = parse(text)
+    return ("done" if kind == "quit" else kind), command
+
+
+async def patch_without_care(self: SwarmAgent, seat: Seat, environment: Any, place: int) -> str:
+    name = f"swarm-complete-{seat.name}-{place}.patch"
+    data, _ = await patches.make_patch(environment, self.checkout, f"{seat.name}-{place}")
+    self.save(name, data)
+    return name
+
+
+async def tokens_before_the_reply(
+    self: SwarmAgent, seat: Seat, environment: Any, reply: Reply
+) -> bool:
+    answer = await GOES_ON(self, seat, environment, reply)
+    assert seat.completes and reply.output_tokens
+    seat.completes[-1]["tokens"]["output_tokens"] -= reply.output_tokens
+    return answer
+
+
+async def apply_twice(environment: Any, checkout: str, patch: Any) -> None:
+    await APPLY(environment, checkout, patch)
+    await APPLY(environment, checkout, patch)
+
+
+async def start_after_the_patch(environment: Any, checkout: str, patch: Any) -> None:
+    await APPLY(environment, checkout, patch)
+    await KEEP_START(environment, checkout)
 
 
 PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
@@ -380,5 +421,45 @@ PLANTS: dict[str, tuple[tuple[Any, str, Any], str]] = {
     "the reminder says exactly one with several blocks": (
         (messages, "A_BLOCK", messages.ONE_BLOCK),
         "the_usual_message_fits_the_blocks",
+    ),
+    "a chat gets 1 nudge too many": (
+        (SwarmAgent, "may_nudge", one_nudge_more),
+        "each_nudge_is_recorded",
+    ),
+    "the nudges are counted for the run": (
+        (SwarmAgent, "may_nudge", nudges_of_the_run),
+        "a_chat_ends_after_its_nudges_only",
+    ),
+    "a chat that quits gets a nudge": (
+        (harbor_agent, "parse", quit_is_done),
+        "no_nudge_after_quit",
+    ),
+    "a nudge uses a command": (
+        (SwarmAgent, "used", lambda self, seat: USED(self, seat) + seat.nudges()),
+        "each_result_has_its_count",
+    ),
+    "the nudge has a count without the option": (
+        (messages, "nudge", lambda used, most, told: NUDGE(used, most, True)),
+        "the_nudge_has_its_text",
+    ),
+    "no patch is made at a complete": (
+        (SwarmAgent, "save_patch", nothing),
+        "the_patch_comes_before_the_nudge",
+    ),
+    "a lost patch ends the chat": (
+        (SwarmAgent, "save_patch", patch_without_care),
+        "a_failed_seat_ends_no_other",
+    ),
+    "the tokens of a complete are too low": (
+        (SwarmAgent, "goes_on", tokens_before_the_reply),
+        "a_complete_is_recorded_as_it_was",
+    ),
+    "the start patch is applied 2 times": (
+        (patches, "apply", apply_twice),
+        "the_start_patch_is_applied_once_and_first",
+    ),
+    "the start state is kept after the start patch": (
+        (patches, "apply", start_after_the_patch),
+        "the_start_state_is_kept_first",
     ),
 }

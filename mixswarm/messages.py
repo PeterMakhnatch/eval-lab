@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from midgame.play import REMINDER, SYSTEM, first_message, render
+from midgame.play import LAST_LINES, REMINDER, SYSTEM, first_message, render
 from midgame.shell import Outcome
 
 TEAM_FILE = Path(__file__).with_name("team.txt")
@@ -13,6 +13,11 @@ COUNT_ALONE = " Each command result ends with the count that you have used."
 COUNT_SEVERAL = (
     " Each block that runs uses a command."
     " Each message with results ends with the count that you have used."
+)
+COMPLETE = "TASK COMPLETE"
+NUDGE = (
+    "You said that the task is complete. You can go on with the task with the commands that you"
+    " have left. If you are sure that nothing more can be done, say TASK COMPLETE again."
 )
 ONE_COMMAND = "Then give exactly one command in a block:"
 UP_TO = (
@@ -60,6 +65,11 @@ def opening(
     return text
 
 
+def nudge(used: int, most: int, told: bool) -> str:
+    assert LAST_LINES[COMPLETE] == "done" and NUDGE.count(COMPLETE) == SYSTEM.count(COMPLETE) == 1
+    return with_count(NUDGE, used, most) if told else NUDGE
+
+
 def several(outcomes: list[Outcome], blocks: int) -> str:
     assert 0 < len(outcomes) <= blocks
     parts = [
@@ -76,5 +86,5 @@ def with_note(text: str, blocks: int, ran: int) -> str:
 
 
 def with_count(text: str, used: int, most: int) -> str:
-    assert 0 < used <= most
+    assert 0 <= used <= most
     return text.removesuffix("\n") + f"\n[command {used} of {most}]"

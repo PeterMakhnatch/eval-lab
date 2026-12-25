@@ -16,6 +16,7 @@ from midgame.chat import QUOTA_STOP, ChatError, Reply
 from midgame.shell import BASELINE, MARK, SWEEP
 from mixswarm import box, units
 from mixswarm._sim_blocks import Sent, usual_reminder
+from mixswarm._sim_complete import TOKENS, Completes, FakeGit, files_of
 
 CHAT_FAULTS = ("chat_dies", "chat_silent", "chat_does_not_open", "chat_does_not_close", "quota")
 SHELL_FAULTS = ("command_hangs", "container_lost", "cancelled")
@@ -28,7 +29,16 @@ EMPTY_FAULTS = (
     "chat_sends_many_blocks",
     "cap_inside_a_reply",
 )
-FAULTS = (*CHAT_FAULTS, *SHELL_FAULTS, *QUEUE_FAULTS, *BOX_FAULTS, *STALL_FAULTS, *EMPTY_FAULTS)
+PATCH_FAULTS = ("patch_fails", "patch_is_partial", "patch_too_big", "start_patch_fails")
+FAULTS = (
+    *PATCH_FAULTS,
+    *CHAT_FAULTS,
+    *SHELL_FAULTS,
+    *QUEUE_FAULTS,
+    *BOX_FAULTS,
+    *STALL_FAULTS,
+    *EMPTY_FAULTS,
+)
 ATTEMPTS_LIMIT, RESUMES_LIMIT, EMPTY_ROW_LIMIT = 3, 20, 3
 CLAIMS_LIMIT = 2
 TITLES = (
@@ -82,7 +92,14 @@ class World:
     extra_rate: float = 0.0
     extra_told: bool = False
     blocks: int = 1
+    nudge: int = 0
+    snapshots: bool = False
+    start_patch: bytes = b""
+    first_state: dict[str, str] | None = None
     context: Any = None
+
+    def __post_init__(self) -> None:
+        self.git = FakeGit(self)
 
     def require(self, step: str, invariant: str, good: bool, detail: object = "") -> None:
         self.result.require(step, invariant, good, detail)
@@ -145,6 +162,8 @@ class FakeChat:
         self.empties: list[int] = []
         self.replied_in = ""
         self.sent = Sent(world, seat, seed)
+        self.completes = Completes(world, seat, seed)
+        self.inputs = 0
         self.tries: Counter = Counter()
         self.last_at: dict[int, float] = {}
         world.chats[seat] = self
@@ -218,11 +237,21 @@ class FakeChat:
         if self.tries[self.replies + 1] <= 1:
             self.check_quota()
         self.alone()
-        self.check_count(text)
-        self.check_empty(text)
-        self.sent.check_message(text)
+        if world.first_state is None:
+            world.first_state = files_of(world.checkout)
+        final = self.completes.last
+        world.require(self.seat, "no_nudge_after_quit", final != "CANNOT", final)
+        if self.completes.is_nudge(self.replies):
+            self.completes.check_nudge(text, self.replies, self.sent.used)
+            if self.tries[self.replies + 1] <= 1:
+                self.length = len(self.asked) + self.completes.rng.randint(1, 6)
+        else:
+            self.check_count(text)
+            self.check_empty(text)
+            self.sent.check_message(text)
         self.asked.append(text)
-        good = self.opened and not self.closed and len(self.asked) <= world.steps_max
+        most = world.steps_max + len(self.completes.nudged)
+        good = self.opened and not self.closed and len(self.asked) <= most
         world.require(self.seat, "asks_within_steps_max", good, len(self.asked))
 
     async def answer(self, text: str) -> Reply:
@@ -246,6 +275,14 @@ class FakeChat:
             said = self.sent.say(self.replies, said, self.command_from)
         elif self.replies in self.empties or "COMPLETE" not in said:
             self.sent.no_command(self.replies, not self.fell_silent())
+        self.inputs += 100 + len(text)
+        self.completes.last = ""
+        if not self.ran and self.replies not in self.empties and "COMPLETE" in said:
+            self.completes.last = "CANNOT" if "CANNOT" in said else "COMPLETE"
+        if self.completes.last == "COMPLETE":
+            counts = (self.inputs, 50 * self.replies, 20 * self.replies)
+            tokens = dict(zip(TOKENS, counts, strict=True))
+            self.completes.add(self.replies, len(self.sent.rows), tokens)
         return Reply(said, f"m{self.replies}", 100 + len(text), 50, 20)
 
     def command_from(self, rng: random.Random) -> str:
@@ -336,6 +373,8 @@ class FakeEnvironment:
             return answer
         if command == box.STOP_SEAT:
             return self.stop_seat((env or {})["SEAT"])
+        if world.git.knows(command):
+            return world.git.run(command, user)
         assert user == "root", command[:80]
         return self.root_command(command)
 
@@ -373,8 +412,15 @@ class FakeEnvironment:
 
     async def download_file(self, source_path: str, target_path: Path | str) -> None:
         await asyncio.sleep(1)
-        assert source_path == box.ARCHIVE and self.archive
-        Path(target_path).write_bytes(self.archive)
+        if source_path == box.ARCHIVE:
+            assert self.archive
+            Path(target_path).write_bytes(self.archive)
+        else:
+            Path(target_path).write_bytes(self.world.git.data[source_path])
+
+    async def upload_file(self, source_path: Path | str, target_path: str) -> None:
+        await asyncio.sleep(1)
+        self.world.git.data[target_path] = Path(source_path).read_bytes()
 
     def seat_ended(self, seat: str, code: int) -> None:
         world = self.world
@@ -429,6 +475,9 @@ class FakeEnvironment:
             self.damage(words[1])
         if words[0] == "write":
             (self.world.checkout / words[1]).write_text(seat)
+            if self.world.snapshots:
+                (self.world.checkout / "run.py").unlink(missing_ok=True)
+                (self.world.checkout / words[1]).write_text(f"{seat} {len(self.world.texts[seat])}")
         if words[0] == "sleep":
             try:
                 await asyncio.wait_for(stop.wait(), min(limit, int(words[1])))

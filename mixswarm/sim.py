@@ -25,6 +25,7 @@ from mixswarm._sim_world import (
     block_world,
     empty_world,
     extra_world,
+    nudge_world,
     parity_world,
     relay_world,
     stall_world,
@@ -46,6 +47,7 @@ WORLDS = (
     reply_world,
     extra_world,
     block_world,
+    nudge_world,
 )
 HUNT_SEEDS_MAX = 100_000
 PLANT_SEEDS_MAX = 200
@@ -111,6 +113,10 @@ def option_cases(result: Result) -> None:
     bad("steps_max needs", seats="a", steps_max="201")
     bad("budget needs told or hidden", seats="a", budget="maybe")
     bad("extra_blocks needs told or silent", seats="a", extra_blocks="maybe")
+    bad("nudge needs", seats="a", nudge="6", snapshots="on")
+    bad("nudge above 0 needs on", seats="a", nudge="1")
+    bad("snapshots needs on or off", seats="a", snapshots="maybe")
+    bad("start_patch needs a file", seats="a", start_patch="/nonexistent/one.patch")
     bad("blocks needs", seats="a", blocks="0")
     bad("blocks needs", seats="a", blocks="9")
     bad("reply_seconds needs", seats="a", reply_seconds="9")
@@ -250,7 +256,7 @@ def check() -> int:
         result.require("runner", "a_seed_repeats_exactly", same)
         faults.update(result.faults)
         results.append(result)
-    missing = sorted({*FAULTS, *ALL_COVERS, "contested claims"} - set(+faults))
+    missing = sorted({*FAULTS, *ALL_COVERS, "contested claims", "nudges"} - set(+faults))
     results[-1].require("runner", "each_fault_is_injected", not missing, missing)
     results += [run_cases(), check_plants(saved)]
     contests = faults.pop("contested claims", 0)

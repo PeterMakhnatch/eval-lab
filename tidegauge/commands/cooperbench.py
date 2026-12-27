@@ -44,8 +44,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--changes", action="store_true", help="list shared passes with different known patch methods")
     parser.add_argument("--base-repos", type=Path, metavar="DIR",
                         help="rebuild clean merges offline from agent patches and Git objects in DIR/REPO_task")
+    parser.add_argument("--handoffs", action="store_true",
+                        help="check saved passing traces for shared reads of the exact member patch")
     parser.add_argument("--strict", action="store_true",
-                        help="with --base-repos, exit 2 if any run has unknown trees or no eligible passes")
+                        help="exit 2 on unknown or empty tree or handoff evidence")
     parser.add_argument("--json", action="store_true", help="include case IDs, SHA-256 fingerprints and transitions")
 
 
@@ -391,8 +393,9 @@ def _differences(report: Row) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
-    _need(not args.strict or args.base_repos is not None, "--strict needs --base-repos")
-    _need(not args.demo or args.base_repos is None, "use --demo alone or with --json")
+    checks = args.handoffs or args.base_repos is not None
+    _need(not args.strict or checks, "--strict needs --base-repos or --handoffs")
+    _need(not args.demo or not checks, "use --demo alone or with --json")
     if args.demo:
         _need(not args.changes and args.path is None and args.other is None, "use --demo alone or with --json")
         from tidegauge.cooper_example import example
@@ -404,12 +407,21 @@ def run(args: argparse.Namespace) -> int:
         report = build(args.path, args.other)
     if args.demo or args.changes:
         changes(report)
-    tree_summary = ""
+    tree_summary = handoff_summary = ""
     incomplete = False
+    paths = [args.path] if args.other is None else [args.path, args.other]
+    if args.handoffs:
+        from tidegauge import _cooper_handoffs
+
+        for path, run_data in zip(paths, report["runs"], strict=True):
+            audit = _cooper_handoffs.audit(path, run_data)
+            run_data["handoffs"] = audit
+            incomplete |= not audit["eligible"] or bool(audit["counts"]["unknown"])
+        report["handoff_limit"] = _cooper_handoffs.LIMIT
+        handoff_summary = _cooper_handoffs.describe(report["runs"])
     if args.base_repos is not None:
         from tidegauge import _cooper_trees
 
-        paths = [args.path] if args.other is None else [args.path, args.other]
         for path, run_data in zip(paths, report["runs"], strict=True):
             result = _cooper_trees.compare(path, args.base_repos, run_data)
             run_data["trees"] = result
@@ -426,5 +438,7 @@ def run(args: argparse.Namespace) -> int:
             sections.append(_differences(report))
         if tree_summary:
             sections.append(tree_summary)
+        if handoff_summary:
+            sections.append(handoff_summary)
         print("\n\n".join(sections))
     return 2 if args.strict and incomplete else 0

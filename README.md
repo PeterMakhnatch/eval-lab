@@ -822,6 +822,27 @@ Missing feature verdicts stay unmeasured. Contradictory evidence is reported sep
 With two runs, read the transitions on common ordered feature pairs with measured outcomes in both runs.
 Use `--json` for the case IDs, input hashes and changes in merge strategy.
 
+### Did the lead see the member patch?
+
+```sh
+python3 -m tidegauge cooperbench cmp-full-team --handoffs --json
+```
+
+Keep both patch files, `metadata.json`, `agent1_traj.json` and `agent2_traj.json` beside each saved evaluation.
+The reader checks the feature pair and maps the original participants to the lead and member roles.
+For each passing case, it looks for the complete member patch inside a command record in the lead transcript.
+
+A `sequence` requires a recorded member write and a lead read of the same shared patch path.
+The lead transcript must then show an apply command for that path and the final lead diff.
+The four indices are zero-based. The first belongs to the member log. The next three belong to the lead log.
+A `read` matches the shared write and read only. A `bytes` result locates the patch without that path evidence.
+
+The logs can combine commands and output. They cannot establish successful execution or the order of events across agents.
+A `no_match` result can miss edited patches, alternate command forms and other channels.
+Identical patches, incomplete inputs and unsupported traces stay unknown.
+With `--strict`, any unknown or empty result exits 2. Inputs are limited to 2 MiB per file and 512 MiB of handoff files per run.
+Output contains indices and hashes. The reader does not copy transcript text or run commands from it.
+
 ### Could a missing vote change the result?
 
 Download the [PluribusBench game logs](https://huggingface.co/datasets/aczhu/pluribus_bench/tree/5bd1f23df938d1ab59fb22582a34056f7366b98f).

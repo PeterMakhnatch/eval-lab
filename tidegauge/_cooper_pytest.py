@@ -19,6 +19,12 @@ _PROGRESS = re.compile(r" *+([0-9]{1,3})%\] *+")
 _NAME = re.compile(r"[\w.\-/]++")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _RESULT = re.compile(r"\b(?:PASSED|SKIPPED|FAILED|ERROR|XFAIL|XPASS)\b")
+_OTHER = re.compile(
+    r"^(?:PASS\b|FAIL(?:ED)?\b|ERRORS?\b|exit (?:status|code)\b|fatal:|panic:|interrupted:|"
+    r"test (?:suites?:|result:)|tests:|snapshots:|running (?:go tests|src/tests\.rs)|"
+    r"ok[ \t]+\S+[ \t]+[0-9]|--- (?:pass|fail):|[✓✕✖×○]|"
+    r"[0-9]+[ \t]+(?:passed|skipped|failed|errors?|xfailed|xpassed|deselected)\b)", re.I,
+)
 Identity = tuple[str, str, str]
 Node = tuple[str, str]
 
@@ -65,6 +71,13 @@ def _event(line: str, percent: int) -> tuple[str, bool]:
     return node, state == "PASSED"
 
 
+def _ancillary(line: str) -> None:
+    row = line.strip(" \t=")
+    _require(not _OTHER.match(row))
+    _require(not ("::" in line and _RESULT.search(line)) and "%]" not in line)
+    _require(not (line.lstrip().startswith("==") and re.search(r"\b(?:passed|failed|errors?|skipped)\b", row)))
+
+
 def _session(lines: list[str], seen: set[Node], passed: set[Node]) -> tuple[Identity, int]:
     collections = [i for i, line in enumerate(lines) if line.startswith(("collecting ", "collected "))]
     endings = [i for i, line in enumerate(lines) if _END.fullmatch(line)]
@@ -89,8 +102,7 @@ def _session(lines: list[str], seen: set[Node], passed: set[Node]) -> tuple[Iden
             passed.add(key)
     _require(len(passed) == initial + expected)
     for line in lines[:begin] + lines[begin + total + 1:end] + lines[end + 1:]:
-        _require(not ("::" in line and _RESULT.search(line)) and "%]" not in line)
-        _require(not (line.startswith("==") and re.search(r"\b(?:passed|failed|errors?|skipped)\b", line)))
+        _ancillary(line)
     return identity, expected
 
 
@@ -104,7 +116,7 @@ def pytest_log(text: str) -> tuple[list[int], int, set[Node]]:
     _require(text.count("Reset to base:") == 1 and _BASE.fullmatch(base) and base in lines[:starts[0]])
     for line in lines[:starts[0]]:
         _require(not line.startswith(("platform ", "rootdir:", "collecting ", "collected ")))
-        _require(not _END.fullmatch(line) and "%]" not in line and not ("::" in line and _RESULT.search(line)))
+        _ancillary(line)
     seen: set[Node] = set()
     passed: set[Node] = set()
     counts = []

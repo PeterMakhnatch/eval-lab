@@ -157,6 +157,9 @@ def _faults(rng: Random, root: Path, task: int) -> None:
         clean.replace("test_alpha", "test_\x00alpha"), clean + _session(["beta"], root="/workspace/other"),
         clean.replace("[100%]", "[ 50%]"), clean.replace(ROOT, "/workspace/../repo"),
     ]
+    for extra in (JEST, GO, TYPST, "1 failed in 0.03s\n", "ERROR collecting tests/sample.py\n",
+                  "  === 1 error in 0.01s ===\n", "Test Suites: 1 failed, 1 total\n", "FAIL\tmodule\n"):
+        bad.extend((clean + extra, BASE + extra + session, clean + extra + _session(["next"])))
     for i, sample in enumerate(rng.sample(bad, len(bad))):
         _case(root, task + i, clean, sample, (1, 1))
     extras = [

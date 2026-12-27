@@ -15,7 +15,7 @@ from typing import Any
 
 from tidegauge import render
 
-HELP = "show which CooperBench patches earned credit and compare saved runs"
+HELP = "show which patches CooperBench tested and compare saved runs"
 DESCRIPTION = (
     "Read a run folder or its coop directory offline. Each case uses coop/REPO_task/ID/fA_fB/eval.json.\n"
     "Pair runs by repository, task and ordered feature IDs. Only pairs with two usable verdicts enter pass/fail counts.\n"
@@ -38,8 +38,10 @@ Row = dict[str, Any]
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("path", metavar="PATH", type=Path, help="one CooperBench run folder or its coop directory")
+    parser.add_argument("path", metavar="PATH", nargs="?", type=Path, help="one CooperBench run folder or its coop directory")
     parser.add_argument("other", metavar="OTHER", nargs="?", type=Path, help="optional second saved run")
+    parser.add_argument("--demo", action="store_true", help="compare two reduced public receipts offline")
+    parser.add_argument("--changes", action="store_true", help="list shared passes with different known patch methods")
     parser.add_argument("--json", action="store_true", help="include case IDs, SHA-256 fingerprints and transitions")
 
 
@@ -330,7 +332,78 @@ def text(report: Row) -> str:
     return "\n".join([*lines, "", LIMIT])
 
 
+def changes(report: Row) -> None:
+    first, second = report["runs"]
+    left = {r["case_id"]: r for r in first["records"] if r["outcome"] == "pass"}
+    right = {r["case_id"]: r for r in second["records"] if r["outcome"] == "pass"}
+    shared = sorted(left.keys() & right.keys())
+    assert len(shared) == report["comparison"]["pass_to_pass"] <= MAX_CASES
+    rows = []
+    unresolved = 0
+    for case in shared:
+        a, b = left[case], right[case]
+        if "unknown" in (a["method"], b["method"]):
+            unresolved += 1
+        elif a["method"] != b["method"]:
+            rows.append({"case_id": case, "first": a, "second": b})
+    assert len(rows) + unresolved <= len(shared)
+    report.update(changes=rows, unresolved=unresolved)
+
+
+def _explain(report: Row) -> str:
+    example = report["example"]
+    first, second = example["sources"]
+    assert first["tests_passed"] == second["tests_passed"]
+    a, b = first["tests_passed"]
+    change, = report["changes"]
+    lines = [
+        "Both runs passed. Which patches did the evaluator test?",
+        change["case_id"], "",
+        f"Each run reports {a} and {b} passing tests for the two features.",
+        "Both patches applied individually in each run.",
+    ]
+    for index, key in enumerate(("first", "second"), 1):
+        case = change[key]
+        tested = {"lead_only": "lead patch only", "two_applied": "both patches"}[case["method"]]
+        lines.append(f"Run {index}   {case['merge_status']}   {case['strategy']}   tested {tested}")
+    lines += ["", "The lead patch could include work from both agents. The receipts cannot assign individual credit.",
+              "", example["note"]]
+    for source in example["sources"]:
+        lines.append(source["url"])
+    return "\n".join(lines)
+
+
+def _differences(report: Row) -> str:
+    rows = report["changes"]
+    total = report["comparison"]["pass_to_pass"]
+    lines = [f"{total} cases passed in both runs. The tested patch method changed in {len(rows)}.",
+             f"In {report['unresolved']} cases at least one method is unknown."]
+    for row in rows[:20]:
+        a, b = row["first"], row["second"]
+        lines.append(f"{row['case_id']}   {a['method']} ({a['merge_status']}) -> {b['method']} ({b['merge_status']})")
+    if len(rows) > 20:
+        lines.append(f"Showing 20 of {len(rows)} changes. Use --json for all matched records.")
+    return "\n".join(lines)
+
+
 def run(args: argparse.Namespace) -> int:
-    report = build(args.path, args.other)
-    print(render.to_json(report) if args.json else text(report))
+    if args.demo:
+        _need(not args.changes and args.path is None and args.other is None, "use --demo alone or with --json")
+        from tidegauge.cooper_example import example
+
+        report = example()
+    else:
+        _need(args.path is not None, "provide a run directory or use --demo")
+        _need(not args.changes or args.other is not None, "--changes needs two run directories")
+        report = build(args.path, args.other)
+    if args.demo or args.changes:
+        changes(report)
+    if args.json:
+        print(render.to_json(report))
+    elif args.demo:
+        print(_explain(report))
+    elif args.changes:
+        print(text(report) + "\n\n" + _differences(report))
+    else:
+        print(text(report))
     return 0

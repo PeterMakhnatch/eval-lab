@@ -46,8 +46,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         help="rebuild clean merges offline from agent patches and Git objects in DIR/REPO_task")
     parser.add_argument("--handoffs", action="store_true",
                         help="check saved passing traces for shared reads of the exact member patch")
+    parser.add_argument("--checks", action="store_true",
+                        help="compare reported counts and logged passing tests, including pytest ID overlap")
     parser.add_argument("--strict", action="store_true",
-                        help="exit 2 on unknown or empty tree or handoff evidence")
+                        help="exit 2 on unknown or empty evidence, 1 on measured test count differences")
     parser.add_argument("--json", action="store_true", help="include case IDs, SHA-256 fingerprints and transitions")
 
 
@@ -393,8 +395,8 @@ def _differences(report: Row) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
-    checks = args.handoffs or args.base_repos is not None
-    _need(not args.strict or checks, "--strict needs --base-repos or --handoffs")
+    checks = args.handoffs or args.checks or args.base_repos is not None
+    _need(not args.strict or checks, "--strict needs --base-repos, --handoffs or --checks")
     _need(not args.demo or not checks, "use --demo alone or with --json")
     if args.demo:
         _need(not args.changes and args.path is None and args.other is None, "use --demo alone or with --json")
@@ -407,9 +409,20 @@ def run(args: argparse.Namespace) -> int:
         report = build(args.path, args.other)
     if args.demo or args.changes:
         changes(report)
-    tree_summary = handoff_summary = ""
+    tree_summary = handoff_summary = check_summary = ""
+    counts_differ = False
     incomplete = False
     paths = [args.path] if args.other is None else [args.path, args.other]
+    if args.checks:
+        from tidegauge import _cooper_checks
+
+        for path, run_data in zip(paths, report["runs"], strict=True):
+            evidence = _cooper_checks.audit(path, run_data)
+            run_data["checks"] = evidence
+            incomplete |= not evidence["eligible"] or bool(evidence["unknown"])
+            counts_differ |= bool(evidence["count_mismatches"])
+        report["checks_limit"] = _cooper_checks.LIMIT
+        check_summary = _cooper_checks.describe(report["runs"])
     if args.handoffs:
         from tidegauge import _cooper_handoffs
 
@@ -440,5 +453,9 @@ def run(args: argparse.Namespace) -> int:
             sections.append(tree_summary)
         if handoff_summary:
             sections.append(handoff_summary)
+        if check_summary:
+            sections.append(check_summary)
         print("\n\n".join(sections))
-    return 2 if args.strict and incomplete else 0
+    if args.strict and incomplete:
+        return 2
+    return int(args.strict and counts_differ)

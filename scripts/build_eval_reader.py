@@ -50,7 +50,8 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   tidegauge credit --demo | FILE        match explicit credit to recorded tool effects in one run at a time
   tidegauge repairs --demo | FILE      check the base, individual and combined repairs
   tidegauge stale FILE                 compare consumer results before and after a helper change
-  tidegauge cooperbench RUN [OTHER]     show the patches the verifier tested in saved runs
+  tidegauge cooperbench --demo         compare two passing runs with different tested patches
+  tidegauge cooperbench RUN [OTHER]     inspect merge methods, trees, handoffs and test counts
   tidegauge pluribus DATASET            recount PluribusBench votes and test omissions
   tidegauge delm RUN [RUN ...]          check peer file writes in DeLM contexts
   tidegauge handoff-debt RUNS.jsonl      compare views on the same takeover attempts
@@ -69,7 +70,8 @@ GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
   credit --demo | FILE     check which actor performed a claimed operation
   repairs --demo | FILE    verify four repair snapshots
   stale FILE               compare STALE consumer results
-  cooperbench RUN [OTHER]  compare merge strategies and matched feature pairs
+  cooperbench --demo       compare two public records offline
+  cooperbench RUN [OTHER]  compare patches and recorded tests with --checks
   pluribus DATASET          recount votes for each negotiation round
   delm RUN [RUN ...]        distinguish peer file writes from empty applies
   handoff-debt RUNS.jsonl   compare takeover views with repository only

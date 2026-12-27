@@ -4,6 +4,15 @@ Eval Lab is a flight recorder and referee for AI coding agents, single or multi-
 
 A team can earn full credit even when a seat times out or a verifier ignores a handoff. Start with the saved evidence. Then test which events the verifier actually requires.
 
+Try a [CooperBench replay](#which-patch-passed-the-cooperbench-verifier) with Python 3.12 or newer on Linux or macOS.
+Two recorded runs passed both feature suites. Find out which patches the evaluator tested.
+
+```sh
+python3 -m tidegauge cooperbench --demo
+```
+
+The example uses two reduced public records. It needs no model, network or Docker daemon.
+
 ## Harbor Rescue Lab
 
 Can 2 agents pass every check and still disagree about the file format? Try this offline replay with Python 3.12 or newer.
@@ -821,6 +830,31 @@ An identical pair of patches and a clean merge with two applied patches have sep
 Missing feature verdicts stay unmeasured. Contradictory evidence is reported separately.
 With two runs, read the transitions on common ordered feature pairs with measured outcomes in both runs.
 Use `--json` for the case IDs, input hashes and changes in merge strategy.
+
+### Which checks ran for each feature?
+
+Read the two stored test logs inside each passing evaluation. No test runs again.
+
+```sh
+python3 -m tidegauge cooperbench cmp-full-team --checks
+python3 -m tidegauge cooperbench cmp-full-team --checks --strict --json
+```
+
+The report compares each stored pass count with the sum of the completed test sessions in its log.
+A runner can print more than one summary. A difference calls for review and leaves the saved grade intact.
+The reader handles verbose pytest output and selected Jest, Typst and Go summaries.
+Go counts successful package results. The report also counts packages that printed “no tests to run”.
+
+With pytest, the reader matches exact passing node IDs under the same recorded root directory.
+It counts shared and feature-specific IDs within each case. A shared ID can refer to different assertions.
+Skip counts stay separate. Output omits individual test names, log text and filesystem paths.
+
+Use `--json` for per-case results. Under `runs[].checks`, each measured record contains two suites in feature order.
+Each suite includes the reported count, a list of session counts and their sum.
+Unsupported or incomplete evidence stays unknown.
+With `--strict`, an unknown result or a run with no eligible records exits 2.
+Otherwise a measured count disagreement exits 1. A complete match exits 0.
+These statuses concern the selected audit. They do not change the benchmark score.
 
 ### Did the lead see the member patch?
 

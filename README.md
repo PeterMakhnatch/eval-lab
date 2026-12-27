@@ -776,9 +776,39 @@ For example, choosing event 13 in the scripted run returns `before_missing_seat_
 
 ### Which patch passed the CooperBench verifier?
 
+Start with a pair of public records. Both runs passed the same feature checks. One run tested only the lead patch after a conflict.
+
+```sh
+python3 -m tidegauge cooperbench --demo
+```
+
+The demo reads reduced copies of two public evaluation records. Use `--json` for source links and hashes.
+For your own runs, `--changes` lists cases that passed in both runs but used different known patch methods.
+
+A clean merge can produce exactly the same source tree as one submitted patch.
+To check this offline, put `agent1.patch` and `agent2.patch` beside each `eval.json`.
+Put a trusted Git repository with the recorded base commit under `bases/REPO_task` for each repository.
+For example, use `bases/pallets_jinja_task` for the Jinja cases.
+A bare repository or a checkout with its own `.git` directory works.
+
+```sh
+python3 -m tidegauge cooperbench cmp-full-team cmp-full-team-noproto --base-repos bases --strict --json
+```
+
+The reader uses Git with `merge-tree --write-tree` to reconstruct clean, passing two-patch merges in temporary object stores.
+It checks the base in both test logs and compares the reconstructed diff with the saved text.
+Some records retain only the first 5,000 characters. The report separates prefix matches from full matches.
+The comparison uses the complete reconstructed trees, including unchanged files.
+A lead match cannot tell you who wrote the code. An agent can incorporate its teammate’s work before submitting.
+
+The reader accepts regular text edits to existing files. It filters test files using the benchmark conventions.
+Missing objects, unsupported patches and contradictory diffs stay unknown.
+With `--base-repos bases --strict`, any unknown result or run with no eligible passes exits 2.
+No submitted code or tests run. Without `--base-repos`, the reader needs only the saved evaluation records.
+
 Use a run directory containing `coop/REPO/TASK_ID/fA_fB/eval.json` or pass its `coop` directory directly.
 For example, from the [Team to Coop release](https://huggingface.co/datasets/CooperBench/team-coop/tree/7348f4baa12d53c2c2d537943e7846ff8587e411), download the two run directories with the evaluation files.
-The reader needs no conversations, patches, trajectories or repository checkout.
+The basic report needs no conversations, patches, trajectories or repository checkout.
 
 ```sh
 python3 -I "$out/eval-reader.pyz" tidegauge cooperbench cmp-full-team cmp-full-team-noproto

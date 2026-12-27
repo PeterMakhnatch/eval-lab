@@ -42,6 +42,10 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("other", metavar="OTHER", nargs="?", type=Path, help="optional second saved run")
     parser.add_argument("--demo", action="store_true", help="compare two reduced public receipts offline")
     parser.add_argument("--changes", action="store_true", help="list shared passes with different known patch methods")
+    parser.add_argument("--base-repos", type=Path, metavar="DIR",
+                        help="rebuild clean merges offline from agent patches and Git objects in DIR/REPO_task")
+    parser.add_argument("--strict", action="store_true",
+                        help="with --base-repos, exit 2 if any run has unknown trees or no eligible passes")
     parser.add_argument("--json", action="store_true", help="include case IDs, SHA-256 fingerprints and transitions")
 
 
@@ -387,6 +391,8 @@ def _differences(report: Row) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
+    _need(not args.strict or args.base_repos is not None, "--strict needs --base-repos")
+    _need(not args.demo or args.base_repos is None, "use --demo alone or with --json")
     if args.demo:
         _need(not args.changes and args.path is None and args.other is None, "use --demo alone or with --json")
         from tidegauge.cooper_example import example
@@ -398,12 +404,27 @@ def run(args: argparse.Namespace) -> int:
         report = build(args.path, args.other)
     if args.demo or args.changes:
         changes(report)
+    tree_summary = ""
+    incomplete = False
+    if args.base_repos is not None:
+        from tidegauge import _cooper_trees
+
+        paths = [args.path] if args.other is None else [args.path, args.other]
+        for path, run_data in zip(paths, report["runs"], strict=True):
+            result = _cooper_trees.compare(path, args.base_repos, run_data)
+            run_data["trees"] = result
+            incomplete |= not result["eligible"] or bool(result["counts"]["unknown"])
+        report["tree_limit"] = _cooper_trees.LIMIT
+        tree_summary = _cooper_trees.describe(report["runs"])
     if args.json:
         print(render.to_json(report))
     elif args.demo:
         print(_explain(report))
-    elif args.changes:
-        print(text(report) + "\n\n" + _differences(report))
     else:
-        print(text(report))
-    return 0
+        sections = [text(report)]
+        if args.changes:
+            sections.append(_differences(report))
+        if tree_summary:
+            sections.append(tree_summary)
+        print("\n\n".join(sections))
+    return 2 if args.strict and incomplete else 0

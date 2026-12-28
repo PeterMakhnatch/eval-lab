@@ -33,7 +33,7 @@ from pathlib import Path
 MEMBER = re.compile(r"(?:repo_suites|tidegauge)(?:/[a-z0-9_]+)+\.py")
 LEGAL = ("LICENSE", "NOTICE")
 SHARED = ("partner-report", "batch-status", "handoff-audit", "message-report", "review-report", "trace-report", "regrade-diff")
-GAUGE = ("audit", "credit", "repairs", "stale", "context", "cooperbench", "delm", "pluribus", "handoff-debt", "lineage", "score", "compare", "rank")
+GAUGE = ("audit", "attrition", "credit", "repairs", "stale", "context", "cooperbench", "delm", "pluribus", "handoff-debt", "lineage", "score", "compare", "rank")
 PROGRAM = "python3 -I " + shlex.quote(sys.argv[0])
 USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
 
@@ -48,6 +48,7 @@ USAGE = """usage: %s COMMAND [ARGS]   (Python 3.12+ and git, offline)
   regrade-diff BEFORE AFTER              compare two files of regrade receipts
   tidegauge audit --demo                 compare a synthetic team with a cancelled reviewer to a clean control
   tidegauge credit --demo | FILE        match explicit credit to recorded tool effects in one run at a time
+  tidegauge attrition --demo | PLAN LOG  check which planned conditions reached grading
   tidegauge repairs --demo | FILE      check the base, individual and combined repairs
   tidegauge stale FILE                 compare consumer results before and after a helper change
   tidegauge cooperbench --demo         compare two passing runs with different tested patches
@@ -68,6 +69,7 @@ GAUGE_USAGE = """usage: %s tidegauge COMMAND [ARGS]
 
   audit --demo             audit 2 synthetic jobs with equal rewards (--strict exits 1)
   credit --demo | FILE     check which actor performed a claimed operation
+  attrition --demo | PLAN LOG  compare missing trials with the plan
   repairs --demo | FILE    verify four repair snapshots
   stale FILE               compare STALE consumer results
   cooperbench --demo       compare two public records offline

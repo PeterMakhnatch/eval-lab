@@ -355,6 +355,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 |---|---|---|
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
+| A frozen plan and attempt records | `tidegauge attrition PLAN LOG --pair BASE CANDIDATE` | Missing grades, retry recovery and bounds over all planned pairs. |
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
 | PluribusBench votes | `tidegauge pluribus DATASET` | Do the reported agreements follow from the recorded ballots and the voting rules? |
 | DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
@@ -373,6 +374,48 @@ Use `python3 -I "$out/eval-reader.pyz" --help` to see all offline commands.
 Trust the reader and its inputs. It can run Git as your user. It does not execute recorded agents or rerun a verifier.
 The three HTML views work offline. They can contain private task names and evidence hashes. Use a new output path each time.
 Harbor jobs and Repo Suites recordings have different formats. A Harbor job alone cannot supply a missing Repo Suites event log or Git bundle.
+
+### Did a condition disappear before grading?
+
+A results folder can omit a whole condition when the worker stops early.
+Compare the plan saved before dispatch with the final status of each attempt.
+
+```sh
+python3 -m tidegauge attrition --demo
+python3 -m tidegauge attrition plans.jsonl attempts.jsonl --pair without_note with_note --json
+```
+
+Put one case per line in `plans.jsonl`. List the same conditions for every case in their planned order.
+
+```jsonl
+{"case":"sample-a","order":["without_note","with_note"]}
+{"case":"sample-b","order":["with_note","without_note"]}
+```
+
+Put one final record per numbered attempt in `attempts.jsonl`. The file may be empty.
+Use a positive sequence starting at 1 for each case and condition.
+
+```jsonl
+{"case":"sample-a","arm":"without_note","attempt":1,"status":"timeout"}
+{"case":"sample-a","arm":"without_note","attempt":2,"status":"fail"}
+{"case":"sample-a","arm":"with_note","attempt":1,"status":"pass"}
+{"case":"sample-b","arm":"without_note","attempt":1,"status":"pass"}
+```
+
+The first case contributes one win for the note. The timeout does not count as a grade or an extra trial.
+The second case has no record for the note. Its outcome could be a tie or a loss.
+The measured difference is 100 percentage points on one pair. Across both plans the possible difference is 0 to 50 points.
+
+Only `pass` and `fail` are measured. Use `started` for a launch without final evidence,
+`invalid` for a rejected answer, `answered` for a reply awaiting grading and `unmeasured` for an inconclusive grade.
+Only `timeout`, `incomplete` and `transport_error` allow another numbered attempt.
+Use attempt 0 with `held` or `not_started` only if the source explicitly confirms no attempt started.
+An absent receipt stays missing. The reader cannot detect a missing plan or authenticate a status.
+
+Use `--strict` to exit 2 if any planned result is unmeasured. Invalid inputs exit 3.
+Use short opaque case IDs. Output includes condition names and aggregate counts.
+Limits are 4,096 cases, 2 to 32 conditions, 65,536 planned slots and 32 attempts per slot.
+Each file must fit in 32 MiB and each line in 8,192 bytes. The attempt file accepts up to 131,072 rows.
 
 ### Do two working repairs break when combined?
 

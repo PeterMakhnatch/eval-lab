@@ -1,4 +1,5 @@
 from tidegauge.commands import (
+    attrition,
     audit,
     compare,
     context,
@@ -22,6 +23,7 @@ from tidegauge.commands import (
 
 COMMANDS = {
     "audit": audit,
+    "attrition": attrition,
     "score": score,
     "stale": stale,
     "compare": compare,

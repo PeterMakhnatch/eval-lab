@@ -6,12 +6,13 @@ from html import escape
 from typing import Any
 
 from tidegauge._cooper_trees import exclusion
+from tidegauge.commands.overlap import paired_summary
 
 Row = dict[str, Any]
 METHOD = {"lead_only": "Lead patch only", "two_applied": "Both patches applied",
           "identical": "Identical patches", "unknown": "Unknown method"}
-MATCH = {"lead": "Matches the lead", "member": "Matches the member",
-         "either": "Matches both inputs", "neither": "Matches neither input"}
+MATCH = {"lead": "Merge equals the lead tree", "member": "Merge equals the member tree",
+         "either": "Merge equals both trees", "neither": "Merge differs from both trees"}
 STYLE = """
 *{box-sizing:border-box}body{margin:0;background:#f6f5ef;color:#192c34;font:16px/1.5 system-ui,sans-serif}
 main{max-width:1024px;padding:30px 5vw 60px;margin:auto;overflow-wrap:anywhere}
@@ -190,6 +191,7 @@ def render(report: Row, status: int, handoffs: str, checks: str) -> str:
         lines.append(_demo(report["example"], example))
     else:
         pair = report["comparison"]
+        lines.append(f'<p class="note">{escape(paired_summary(pair))}</p>')
         lines.append(f'<p>{pair["pass_to_pass"]} cases passed both runs. '
                      'Compare how the evaluator combined the submissions.</p><nav>')
         if "tree_changes" in report:

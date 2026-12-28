@@ -5,6 +5,7 @@ import json
 import os
 from contextlib import redirect_stdout
 from io import StringIO
+from itertools import product
 from pathlib import Path
 from random import Random
 from typing import Any
@@ -138,6 +139,21 @@ def _changes(left: Path, right: Path, copy: Path, result: Row, step: int) -> Non
         assert changed["unresolved"] == 2
 
 
+def _uncertainty(rng: Random) -> None:
+    choices = {"fail": [0], "pass": [1], "error": [0, 1], "unmeasured": [0, 1], "inconsistent": [0, 1]}
+    keys = list(choices)
+    rng.shuffle(keys)
+    for a, b in product(keys, repeat=2):
+        first: Row = dict(cases=1, records=[dict(case_id="x", method="unknown", outcome=a)])
+        second: Row = dict(cases=1, records=[dict(case_id="x", method="unknown", outcome=b)])
+        deltas = [y - x for x, y in product(choices[a], choices[b])]
+        result = cb._comparison(first, second)
+        assert result["all_shared_net_bounds"] == [min(deltas), max(deltas)]
+        assert result["paired"] == int(len(deltas) == 1)
+        second["records"][0]["case_id"] = "y"
+        assert cb._comparison(first, second)["all_shared_net_bounds"] is None
+
+
 def _portable(rng: Random, root: Path, a: Path, b: Path, report: Row) -> None:
     demo = _cli("--demo", "--html", as_json=False)
     assert demo.count("https://huggingface.co/") == demo.count("Reduced evaluation SHA-256") == 2
@@ -150,6 +166,7 @@ def _portable(rng: Random, root: Path, a: Path, b: Path, report: Row) -> None:
         if first != second:
             assert "5 cases that passed twice, 3 changed method, 0 kept the same method and 2 had an unknown method" in html
             assert "8 had 2 usable verdicts and 4 were excluded" in html
+            assert "2 total · 1 gain · 1 regression" in html and "allow 0 to 4 changes" in html
             assert all(row[side]["sha256"] in html for row in report["changes"] for side in ("first", "second"))
         else:
             assert "0 changed method" in html
@@ -276,6 +293,7 @@ def run_checks(seed: int, root: Path) -> None:
     assert json.loads(_cli(left / "coop", as_json=True))["comparison"] is None
     _faults(rng, folder / "faults", step)
     _contradictions(rng, folder / "faults", step)
+    _uncertainty(rng)
     witness = json.loads(_cli("--changes", left, right, as_json=True))
     _portable(rng, folder, left, right, witness)
     _changes(left, right, copy, result, step)

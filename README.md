@@ -356,6 +356,7 @@ Check the file hash against a trusted build before running a downloaded reader.
 | A Harbor job directory | `tidegauge audit JOB --strict` | Cancelled workers, seat lists that disagree, logs from unlisted seats. Warnings leave the saved reward intact. |
 | A Harbor trial, job or v2 file | `tidegauge lineage PATH --json` | Root activity, copied history, retries and cross-seat message references. |
 | A frozen plan and attempt records | `tidegauge attrition PLAN LOG --pair BASE CANDIDATE` | Missing grades, retry recovery and bounds over all planned pairs. |
+| Two pass totals on the same cases | `tidegauge overlap N A B` | How many individual verdicts could differ and whether a regression limit holds. |
 | CooperBench results | `tidegauge cooperbench RUN [OTHER]` | Which patches the verifier tested, with matched changes across runs. |
 | PluribusBench votes | `tidegauge pluribus DATASET` | Do the reported agreements follow from the recorded ballots and the voting rules? |
 | DeLM shared context | `tidegauge delm RUN [RUN ...]` | Which peer transfers wrote files and which succeeded without a write. |
@@ -825,6 +826,30 @@ uv run python -m repo_suites regrade-at "$TRIAL" --through-event "$SEQ" --image 
 
 `review-impact` exits 0 for a measured comparison, even if a grade falls. Exit 2 means the comparison is unavailable or the arguments are invalid.
 For example, choosing event 13 in the scripted run returns `before_missing_seat_push` because only 1 worker has submitted.
+
+### How many outcomes changed behind the pass totals?
+
+Use only cases with two binary verdicts. If either verdict is missing, remove that case from all three counts.
+Give the number of pairs, then the first and second pass totals for those pairs.
+The reader assumes the case sets match. It cannot check identities from counts alone.
+
+```sh
+python3 -m tidegauge overlap 100 59 41
+python3 -m tidegauge overlap 100 59 41 --max-regressions 20
+python3 -m tidegauge overlap 100 59 41 --max-regressions 20 --both 40
+```
+
+A net loss of 18 passes allows 18 to 100 changed verdicts in steps of 2.
+The first run may have lost 18 to 59 of its passes. The second command exits 2 because either side of the limit is possible.
+The third adds a hypothetical 40 cases that passed twice. That fixes the counts at 19 regressions and 1 gain.
+
+The shared pass count ranges from `max(0, A + B - N)` to `min(A, B)`. Decrease it by 1 to add 1 regression and 1 gain.
+Each endpoint describes an attainable pairing. These bounds say nothing about the next run.
+Use `--json` for both tables. With a regression limit, exit 0 means within the limit, 1 means over and 2 means unresolved.
+Impossible counts exit 3. With CooperBench records, `--changes` compares the bounds with the actual paired verdicts.
+It also shows how missing verdicts affect the net change across all shared cases.
+In JSON, `comparison.all_shared_net_bounds` gives the minimum and maximum change in pass count, or null if no cases match.
+A missing, erroneous or inconsistent verdict can count either way. Cases unique to one run stay outside this range.
 
 ### Which patch passed the CooperBench verifier?
 

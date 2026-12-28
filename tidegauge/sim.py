@@ -21,6 +21,7 @@ from tidegauge import (
     _sim_adversarial,
     _sim_attrition,
     _sim_credit,
+    _sim_overlap,
     _sim_reliability,
     _sim_repairs,
     _sim_sequential,
@@ -568,6 +569,7 @@ def _run_seed(seed: int) -> Run:
         run.exercise("sessions", lambda: _sim_sessions.run_checks(seed, root, run.require, _capture))
         run.exercise("stale", lambda: _sim_stale.run_checks(seed, root, run.require, _capture))
         run.exercise("attrition", lambda: _sim_attrition.run_checks(seed, root))
+        run.exercise("overlap", lambda: _sim_overlap.run_checks(seed, run.require, _capture))
         run.exercise("repairs", lambda: _sim_repairs.run_checks(seed, root, run.require, _capture))
         run.exercise("credit", lambda: _sim_credit.run_checks(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require, _capture))
         run.exercise("adversarial", lambda: _sim_adversarial.run_checks(seed, root, lambda *a, **kw: _report(run, *a, **kw), run.require))

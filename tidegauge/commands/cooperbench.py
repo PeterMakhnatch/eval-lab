@@ -294,7 +294,10 @@ def _comparison(first: Row, second: Row) -> Row:
     measured = {f"{a}_to_{b}": verdicts[a, b] for a in OUTCOMES[:2] for b in OUTCOMES[:2]}
     paired = sum(measured.values())
     assert paired <= len(shared) == moves.total()
-    return {"matched": len(shared), "first_only": len(left) - len(shared), "second_only": len(right) - len(shared),
+    low = sum(n * (int(b == "pass") - int(a != "fail")) for (a, b), n in verdicts.items())
+    high = sum(n * (int(b != "fail") - int(a == "pass")) for (a, b), n in verdicts.items())
+    assert len(shared) - paired <= high - low <= 2 * (len(shared) - paired)
+    return {"all_shared_net_bounds": [low, high] if shared else None, "matched": len(shared), "first_only": len(left) - len(shared), "second_only": len(right) - len(shared),
             "paired": paired, "excluded": len(shared) - paired, **measured,
             "transitions": [{"first": a, "second": b, "count": n} for (a, b), n in sorted(moves.items())]}
 
@@ -384,9 +387,12 @@ def _explain(report: Row) -> str:
 
 
 def _differences(report: Row) -> str:
+    from tidegauge.commands.overlap import paired_summary
+
     rows = report["changes"]
     total = report["comparison"]["pass_to_pass"]
-    lines = [f"{total} cases passed in both runs. The tested patch method changed in {len(rows)}.",
+    lines = [paired_summary(report["comparison"]),
+             f"{total} cases passed in both runs. The tested patch method changed in {len(rows)}.",
              f"In {report['unresolved']} cases at least one method is unknown."]
     for row in rows[:20]:
         a, b = row["first"], row["second"]

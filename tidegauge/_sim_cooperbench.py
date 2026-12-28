@@ -138,9 +138,41 @@ def _changes(left: Path, right: Path, copy: Path, result: Row, step: int) -> Non
         assert changed["unresolved"] == 2
 
 
+def _portable(rng: Random, root: Path, a: Path, b: Path, report: Row) -> None:
+    demo = _cli("--demo", "--html", as_json=False)
+    assert demo.count("https://huggingface.co/") == demo.count("Reduced evaluation SHA-256") == 2
+    assert "Lead patch only" in demo and "Both patches applied" in demo
+    assert "default-src 'none'" in demo and "<script" not in demo
+    for first, second in ((a, b), (b, a), (a, a)):
+        html = _cli("--html", "--changes", first, second, as_json=False)
+        assert html == _cli(first, second, "--changes", "--html", as_json=False)
+        assert html.startswith("<!doctype html>") and "://" not in html
+        if first != second:
+            assert "5 cases that passed twice, 3 changed method, 0 kept the same method and 2 had an unknown method" in html
+            assert "8 had 2 usable verdicts and 4 were excluded" in html
+            assert all(row[side]["sha256"] in html for row in report["changes"] for side in ("first", "second"))
+        else:
+            assert "0 changed method" in html
+    left, right = root / "many1", root / "many2"
+    for task in rng.sample(range(21), 21):
+        for arm, kind in ((left, "lead"), (right, "merged")):
+            folder = arm / "coop" / "sample_task" / str(task) / "f1_f3"
+            folder.mkdir(parents=True)
+            _write(folder / "eval.json", _record(task, kind, [1, 3]))
+    html = _cli(left, right, "--changes", "--html", as_json=False)
+    assert html.count("Lead patch only → Both patches applied") == 21
+    assert "21 cases that passed twice, 21 changed method" in html
+
+
 def _invalid_options(rng: Random, left: Path, right: Path) -> None:
     invalid = [(), ("--changes",), ("--changes", left), ("--demo", left),
                (left, right, "--demo"), ("--demo", "--changes")]
+    for pair in ((left,), (left, right)):
+        try:
+            _cli("--html", *pair, as_json=False)
+        except cb.Invalid:
+            continue
+        raise AssertionError("expected explicit comparison")
     for args in rng.sample(invalid, len(invalid)):
         try:
             _cli(*args, as_json=rng.choice((False, True)))
@@ -244,6 +276,8 @@ def run_checks(seed: int, root: Path) -> None:
     assert json.loads(_cli(left / "coop", as_json=True))["comparison"] is None
     _faults(rng, folder / "faults", step)
     _contradictions(rng, folder / "faults", step)
+    witness = json.loads(_cli("--changes", left, right, as_json=True))
+    _portable(rng, folder, left, right, witness)
     _changes(left, right, copy, result, step)
     _invalid_options(rng, left, right)
     _demo()

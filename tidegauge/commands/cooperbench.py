@@ -50,7 +50,9 @@ def configure(parser: argparse.ArgumentParser) -> None:
                         help="compare reported counts and logged passing tests, including pytest ID overlap")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 on unknown or empty evidence, 1 on measured test count differences")
-    parser.add_argument("--json", action="store_true", help="include case IDs, SHA-256 fingerprints and transitions")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--html", action="store_true", help="render --changes or --demo as an offline HTML report on standard output")
+    output.add_argument("--json", action="store_true", help="include case IDs, SHA-256 fingerprints and transitions")
 
 
 class Invalid(ValueError):
@@ -395,11 +397,12 @@ def _differences(report: Row) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
+    _need(not args.html or args.changes or args.demo, "--html needs --changes or --demo")
     checks = args.handoffs or args.checks or args.base_repos is not None
     _need(not args.strict or checks, "--strict needs --base-repos, --handoffs or --checks")
-    _need(not args.demo or not checks, "use --demo alone or with --json")
+    _need(not args.demo or not checks, "use --demo alone or with --json or --html")
     if args.demo:
-        _need(not args.changes and args.path is None and args.other is None, "use --demo alone or with --json")
+        _need(not args.changes and args.path is None and args.other is None, "use --demo alone or with --json or --html")
         from tidegauge.cooper_example import example
 
         report = example()
@@ -447,7 +450,18 @@ def run(args: argparse.Namespace) -> int:
             report["tree_changes"] = diff
             incomplete |= not diff["comparable"] or bool(diff["different_bases"] or diff["unknown"])
             tree_summary += "\n\n" + _cooper_trees.describe_changes(diff)
-    if args.json:
+    status = 2 if args.strict and incomplete else int(args.strict and counts_differ)
+    _output(args, report, status, tree_summary, handoff_summary, check_summary)
+    return status
+
+
+def _output(args: argparse.Namespace, report: Row, status: int, tree_summary: str,
+            handoff_summary: str, check_summary: str) -> None:
+    if args.html:
+        from tidegauge.commands import _cooper_html
+
+        print(_cooper_html.render(report, status, handoff_summary, check_summary))
+    elif args.json:
         print(render.to_json(report))
     elif args.demo:
         print(_explain(report))
@@ -462,6 +476,3 @@ def run(args: argparse.Namespace) -> int:
         if check_summary:
             sections.append(check_summary)
         print("\n\n".join(sections))
-    if args.strict and incomplete:
-        return 2
-    return int(args.strict and counts_differ)

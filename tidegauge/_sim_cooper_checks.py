@@ -136,6 +136,8 @@ def _partial(rng: Random, root: Path, task: int) -> None:
     log = BASE + _session([first]) + _session([second, "extra"], True)
     other = BASE + _session(["extra", "elsewhere"])
     key = _case(root, task, log, other, (1, 2), "lead")
+    page = _call(root, root, "--checks", "--strict", "--changes", "--html", code=1, human=True)
+    assert "Test counts differ" in page and "Exit 1" in page and "Saved test counts" in page
     initial = _call(root, "--checks", code=0)
     assert _call(root, "--checks", "--strict", code=1) == initial
     result = _records(json.loads(initial)["runs"][0], 1, 0, 1)[key]

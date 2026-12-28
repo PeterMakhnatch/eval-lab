@@ -94,6 +94,18 @@ def _report(*args: str | Path, code: int = 0) -> dict[str, Any]:
     return json.loads(raw)
 
 
+def _portable(*args: str | Path, code: int) -> str:
+    parser = argparse.ArgumentParser()
+    cb.configure(parser)
+    output = StringIO()
+    with redirect_stdout(output):
+        assert cb.run(parser.parse_args([*(str(a) for a in args), "--html"])) == code
+    raw = output.getvalue()
+    assert PRIVATE not in raw and all(str(p) not in raw for p in args if isinstance(p, Path))
+    assert ("Exit 2" in raw) == (code == 2)
+    return raw
+
+
 def _run(*args: str | Path, code: int = 0) -> list[dict[str, Any]]:
     return _report(*args, code=code)["runs"]
 
@@ -151,11 +163,17 @@ def _comparison(root: Path, bases: Path, base: str, patches: dict[str, str], rng
     _case(first, 25, "missing", base, patches)
     _case(second, 25, "lead", base, patches)
     assert _report(*args, code=2)["tree_changes"] == compared | dict(matched=6, unknown=1, different_bases=1)
+    page = _portable(*args, code=2)
+    assert page.index("Same member source patch") < page.index("Different member source patch")
+    assert "Different base commits" in page and "missing_patch" in page and "Unknown reconstruction" in page
+    assert "We could compare 4" in page and "changed in 3" in page
     ordered, reversed_pair = root / "ordered", root / "reversed"
     _case(ordered, 31, "lead", base, patches)
     _case(reversed_pair, 31, "neither", base, swapped, reverse=True)
     assert "tree_changes" not in _report("--base-repos", bases, ordered, reversed_pair, "--strict")
     none = _report("--base-repos", bases, ordered, reversed_pair, "--changes", "--strict", code=2)
+    page = _portable("--base-repos", bases, ordered, reversed_pair, "--changes", "--strict", code=2)
+    assert "We could compare 0" in page and "Excluded pairs" not in page
     assert none["tree_changes"] == dict(matched=0, comparable=0, comparable_same_member=0, unknown=0,
                                         different_bases=0, changed=0, same_member_patch=0, records=[])
 

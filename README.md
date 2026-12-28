@@ -837,6 +837,18 @@ python3 -m tidegauge cooperbench --demo
 The demo reads reduced copies of two public evaluation records. Use `--json` for source links and hashes.
 For your own runs, `--changes` lists cases that passed in both runs but used different known patch methods.
 
+For a standalone report, redirect `--html` to a new file. Open it in a browser. It works offline without JavaScript.
+
+```sh
+python3 -m tidegauge cooperbench --demo --html > example.html
+python3 -m tidegauge cooperbench RUN_A RUN_B --changes --html > comparison.html
+```
+
+Add `--base-repos bases` to the comparison to see when a different input matches the merged tree.
+The report shows pairs with identical filtered member patches first. Expand a case to compare fingerprints.
+It includes case IDs and hashes. Check them before sharing. It omits local paths, patch contents and raw logs.
+With `--strict`, the reader still prints the report if evidence is incomplete or test counts differ.
+
 A clean merge can produce exactly the same source tree as one submitted patch.
 To check this offline, put `agent1.patch` and `agent2.patch` beside each `eval.json`.
 Put a trusted Git repository with the recorded base commit under `bases/REPO_task` for each repository.

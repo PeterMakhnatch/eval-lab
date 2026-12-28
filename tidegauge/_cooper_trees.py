@@ -13,6 +13,7 @@ from tidegauge._cooper_patch import inputs
 
 Row = dict[str, Any]
 TreeEnv = dict[str, str]
+DIFFERENT_BASES = "Different base commits"
 LABELS = ("lead", "member", "either", "neither", "unknown")
 REASONS = {"invalid_receipt", "missing_base", "invalid_diff", "missing_patch", "invalid_patch",
            "unsupported_patch", "missing_objects", "apply_failed", "merge_failed", "diff_mismatch",
@@ -161,6 +162,18 @@ def describe(runs: list[Row]) -> str:
     return "\n".join([*lines, "", LIMIT])
 
 
+def exclusion(x: Row, y: Row) -> str:
+    if "unknown" in (x["label"], y["label"]):
+        return "Unknown reconstruction"
+    if x["base_commit"] != y["base_commit"]:
+        return DIFFERENT_BASES
+    if x["trees"]["base"] != y["trees"]["base"]:
+        return "Conflicting base trees"
+    if x["source_patch_sha256"]["member"] == y["source_patch_sha256"]["member"] and x["trees"]["member"] != y["trees"]["member"]:
+        return "Conflicting member trees"
+    return ""
+
+
 def label_changes(first: Row, second: Row) -> Row:
     a, b = ({r["case_id"]: r for r in section["records"]} for section in (first, second))
     shared = sorted(a.keys() & b.keys())
@@ -170,20 +183,12 @@ def label_changes(first: Row, second: Row) -> Row:
     changes = []
     for key in shared:
         x, y = a[key], b[key]
-        if "unknown" in (x["label"], y["label"]):
-            unknown += 1
-            continue
-        if x["base_commit"] != y["base_commit"]:
-            different += 1
-            continue
-        if x["trees"]["base"] != y["trees"]["base"]:
-            unknown += 1
+        if reason := exclusion(x, y):
+            different += int(reason == DIFFERENT_BASES)
+            unknown += int(reason != DIFFERENT_BASES)
             continue
         same_patch = x["source_patch_sha256"]["member"] == y["source_patch_sha256"]["member"]
         same_tree = x["trees"]["member"] == y["trees"]["member"]
-        if same_patch and not same_tree:
-            unknown += 1
-            continue
         comparable_same_member += int(same_patch)
         if x["label"] != y["label"]:
             changes.append(dict(case_id=key, first=x["label"], second=y["label"],

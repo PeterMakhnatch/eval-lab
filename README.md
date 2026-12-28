@@ -4,6 +4,79 @@ Eval Lab is a flight recorder and referee for AI coding agents, single or multi-
 
 A team can earn full credit even when a seat times out or a verifier ignores a handoff. Start with the saved evidence. Then test which events the verifier actually requires.
 
+## Parley · Can a team recover from a late update?
+
+**Run the benchmark with Python 3.12 or later.** The default runs two scripted controls. It uses no model, network, Docker or API key.
+
+```sh
+python3 -m muster.parley
+```
+
+Ten inventory problems have 36 items each. A team must update 30 of them with exactly 30 available writes.
+Agents see private tickets and can exchange messages. Each agent submits absolute quantities for a limited number of items.
+A later writer can overwrite a teammate. The work commits only when everyone is ready.
+
+Each problem runs with 1, 3 and 9 agents. In each group the last update is either present at the start or arrives
+when its recipient first tries to finish. The late update invalidates that request. The agent must decide what to read again.
+The first complete run covers 10 problems × 3 team sizes × 2 delivery times = 60 tasks.
+
+| Scripted control | Early exact books | Late exact books | What it checks |
+| --- | --- | --- | --- |
+| `oracle` | 30/30 | 30/30 | Clerks read the revised tickets and share the new totals. |
+| `blindready` | 30/30 | 0/30 | Clerks retry the ready signal without rereading their tickets. |
+
+Each stale book still scores 35/36 on individual items. The primary measure here is an exact, committed book.
+`--json` also shows wrong item IDs, messages, requests, late updates and work fingerprints.
+The controls check the scorer. They do not measure the difficulty for a model.
+
+### Try your own agents
+
+For a Python policy, implement a generator like [the reference policies](muster/tasks/parley/zoo.py).
+It takes a seat name, yields `(method, path, body)` and receives `(status, reply)` on each turn.
+See the [team instructions](muster/tasks/parley/template/instructions/team.md) for the API.
+Always read the size limit from `GET /rules`. Run trusted Python only. Policies share an interpreter.
+
+```sh
+python3 -m muster.parley --case i01 --policy own
+python3 -m muster.parley --policy my_policy.py:play --seed 17 --json
+```
+
+For separate processes, export a six-task slice to a new directory.
+The export uses the Harbor multi-agent seat format. The commands below use the local Muster HTTP runner.
+
+```sh
+python3 -m muster.parley --case i01 --export parley-slice
+printf '%s\n' '{"argv":["/bin/bash","{task}/solution/solve.sh"]}' > reference-agent.json
+python3 -m muster host parley-slice --agent reference-agent.json --out parley-runs
+python3 -m muster.parley --case i01 --score parley-runs
+```
+
+Run from a fresh directory in the extracted kit or use unused names in your checkout.
+Omit `--case i01` on export and scoring for all 60 tasks. Use one attempt per task in a new output directory.
+For your own command, use a separate agent JSON file with `{"argv":["/absolute/path/to/agent","{instruction}"]}`.
+Each process receives `WORLD`, `SEAT` and `SEAT_TOKEN`. The coordinator serves the API on loopback.
+Use a disposable host with trusted commands. The local runner provides separate working directories, not a sandbox.
+Model commands may use your credentials and incur charges.
+
+The scorer checks the task and instruction fingerprints, participant exits and the reward reconstructed from events.
+Missing or inconsistent trials stop scoring. The scorer cannot authenticate a model or detect all edits to an untrusted log.
+Agent labels, environment names and saved verdicts alone do not prove that an experiment was controlled.
+
+### What stays fixed
+
+The original [Parley](muster/tasks/parley/family.toml) used larger books for larger teams.
+This version starts with the ten nine-clerk storm problems. Each group of three neighboring queues forms one queue for three agents.
+The solo agent receives every ticket. Each new owner gets the sum of the original write limits.
+The two timings preserve the book, the full ticket multiset, the last update and the limit of 30 writes.
+They change when the last update becomes visible. Agent count also changes information access, message capacity and potential model cost.
+The 60 tasks share ten underlying problems. Compare outcomes on the same problems.
+
+A [November pilot of the original nine-clerk condition](research/experiments/muster-team-state/RESULTS-2026-11-28.md#L94-L109)
+finished 5 of 10 storm books perfectly. That pilot predates the new matched comparison.
+The other conditions need fresh runs before drawing conclusions about team size.
+
+## Audit another benchmark
+
 Try a [CooperBench replay](#which-patch-passed-the-cooperbench-verifier) with Python 3.12 or newer on Linux or macOS.
 Two recorded runs passed both feature suites. Find out which patches the evaluator tested.
 

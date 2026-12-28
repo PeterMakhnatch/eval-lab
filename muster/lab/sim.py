@@ -24,6 +24,7 @@ from muster.lab.sim_adversarial import check as adversarial_check
 from muster.lab.sim_holdout import check as holdout_check
 from muster.lab.sim_host import run as run_host
 from muster.lab.sim_interleave import check as interleave_check
+from muster.lab.sim_parley import check as parley_check
 from muster.lab.sim_timeline import check as timeline_check
 from muster.sim_fixture import Run, Violation, write_json
 
@@ -426,6 +427,8 @@ def _run_seed(seed: int) -> Simulation:
             sim_tools.parity_checks(simulation)
     holdout_check(simulation)
     timeline_check(simulation)
+    with simulation.measure("parley-matched"):
+        parley_check(seed)
     run_host(simulation, seed)
     adversarial_check(simulation, seed)
     with simulation.measure("interleave"):

@@ -41,7 +41,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", metavar="PATH", nargs="?", type=Path, help="one CooperBench run folder or its coop directory")
     parser.add_argument("other", metavar="OTHER", nargs="?", type=Path, help="optional second saved run")
     parser.add_argument("--demo", action="store_true", help="compare two reduced public receipts offline")
-    parser.add_argument("--changes", action="store_true", help="list shared passes with different known patch methods")
+    parser.add_argument("--changes", action="store_true", help="list changes in patch method and, with --base-repos, which input matches the merge")
     parser.add_argument("--base-repos", type=Path, metavar="DIR",
                         help="rebuild clean merges offline from agent patches and Git objects in DIR/REPO_task")
     parser.add_argument("--handoffs", action="store_true",
@@ -441,6 +441,12 @@ def run(args: argparse.Namespace) -> int:
             incomplete |= not result["eligible"] or bool(result["counts"]["unknown"])
         report["tree_limit"] = _cooper_trees.LIMIT
         tree_summary = _cooper_trees.describe(report["runs"])
+        if args.changes:
+            first, second = report["runs"]
+            diff = _cooper_trees.label_changes(first["trees"], second["trees"])
+            report["tree_changes"] = diff
+            incomplete |= not diff["comparable"] or bool(diff["different_bases"] or diff["unknown"])
+            tree_summary += "\n\n" + _cooper_trees.describe_changes(diff)
     if args.json:
         print(render.to_json(report))
     elif args.demo:

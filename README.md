@@ -831,6 +831,22 @@ Missing feature verdicts stay unmeasured. Contradictory evidence is reported sep
 With two runs, read the transitions on common ordered feature pairs with measured outcomes in both runs.
 Use `--json` for the case IDs, input hashes and changes in merge strategy.
 
+A passing score and a clean merge in both runs can still hide a change.
+Check whether the same submitted patch matches the merged files in each run.
+
+```sh
+python3 -m tidegauge cooperbench cmp-full-team cmp-full-team-noproto --changes --base-repos bases
+```
+
+Look for transitions such as `lead -> neither` with the same member source patch.
+The first merge matches the lead's files. The second differs from both submissions.
+This identifies a case to retest with the lead patch alone. The file comparison does not run tests.
+
+The JSON field `tree_changes` is separate from changes in grading method.
+It compares shared clean passes on the same base commit and tree.
+The reader compares source patch bytes after filtering test edits. It also reports whether the member trees match.
+With both flags, strict mode exits 2 for an unresolved pair, a base mismatch or no comparable clean passes.
+
 ### Which checks ran for each feature?
 
 Read the two stored test logs inside each passing evaluation. No test runs again.

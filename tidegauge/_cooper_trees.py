@@ -159,3 +159,57 @@ def describe(runs: list[Row]) -> str:
         if result["reasons"]:
             lines.append("  " + "   ".join(f"{k} {v}" for k, v in result["reasons"].items()))
     return "\n".join([*lines, "", LIMIT])
+
+
+def label_changes(first: Row, second: Row) -> Row:
+    a, b = ({r["case_id"]: r for r in section["records"]} for section in (first, second))
+    shared = sorted(a.keys() & b.keys())
+    assert len(a) == first["eligible"] and len(b) == second["eligible"]
+    assert len(shared) <= 4096
+    unknown = different = comparable_same_member = 0
+    changes = []
+    for key in shared:
+        x, y = a[key], b[key]
+        if "unknown" in (x["label"], y["label"]):
+            unknown += 1
+            continue
+        if x["base_commit"] != y["base_commit"]:
+            different += 1
+            continue
+        if x["trees"]["base"] != y["trees"]["base"]:
+            unknown += 1
+            continue
+        same_patch = x["source_patch_sha256"]["member"] == y["source_patch_sha256"]["member"]
+        same_tree = x["trees"]["member"] == y["trees"]["member"]
+        if same_patch and not same_tree:
+            unknown += 1
+            continue
+        comparable_same_member += int(same_patch)
+        if x["label"] != y["label"]:
+            changes.append(dict(case_id=key, first=x["label"], second=y["label"],
+                                same_member_patch=same_patch, same_member_tree=same_tree))
+    comparable = len(shared) - unknown - different
+    same_member = sum(r["same_member_patch"] for r in changes)
+    assert same_member <= comparable_same_member <= comparable
+    assert same_member <= len(changes) <= comparable
+    return dict(matched=len(shared), comparable=comparable, unknown=unknown, different_bases=different,
+                comparable_same_member=comparable_same_member, same_member_patch=same_member,
+                changed=len(changes), records=changes)
+
+
+def describe_changes(result: Row) -> str:
+    lines = [
+        "Which input still matches the merged tree in the second run?",
+        f"{result['matched']} shared clean passes   {result['comparable']} comparable   "
+        f"{result['different_bases']} different bases   {result['unknown']} unknown",
+        f"The matching side changed in {result['changed']} comparable cases.",
+        f"Of {result['comparable_same_member']} cases with the same member source patch, "
+        f"{result['same_member_patch']} changed which side matched.",
+    ]
+    for row in result["records"][:20]:
+        flag = "same member source patch" if row["same_member_patch"] else "different member source patch"
+        lines.append(f"{row['case_id']}   {row['first']} -> {row['second']}   {flag}")
+    if result["changed"] > 20:
+        lines.append("Showing the first 20 changes. Use --json for the complete list.")
+    lines.append("Patch equality uses the filtered source edits. This comparison does not assign credit.")
+    return "\n".join(lines)

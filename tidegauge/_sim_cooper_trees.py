@@ -53,8 +53,9 @@ def _history(root: Path, rng: Random) -> tuple[str, dict[str, str]]:
     return base, patches
 
 
-def _case(run: Path, task: int, kind: str, base: str, patches: dict[str, str]) -> str:
-    key = f"sample_task/{task}/f1_f2"
+def _case(run: Path, task: int, kind: str, base: str, patches: dict[str, str], *, reverse: bool = False) -> str:
+    ids = [2, 1] if reverse else [1, 2]
+    key = f"sample_task/{task}/f{ids[0]}_f{ids[1]}"
     folder = run / "coop" / key
     folder.mkdir(parents=True)
     a, b, merged = patches["Ab"], patches["aB"], patches["AB"]
@@ -71,18 +72,18 @@ def _case(run: Path, task: int, kind: str, base: str, patches: dict[str, str]) -
     strategy = "solo-agent1" if kind == "fallback" else "naive"
     diff = a if kind in ("either", "mismatch") else merged
     passed = kind != "fail"
-    row: dict[str, Any] = {"repo": "sample_task", "task_id": task, "features": [1, 2], "setting": "coop",
+    row: dict[str, Any] = {"repo": "sample_task", "task_id": task, "features": ids, "setting": "coop",
                            "both_passed": passed, "merge": {"status": status, "strategy": strategy, "diff": diff[:5000]},
                            "apply_status": {"agent1": "applied", "agent2": "applied"}, "error": None}
-    for i in (1, 2):
+    for i, feature in enumerate(ids, 1):
         revision = "a" * 40 if kind == "wrong_base" or (kind == "disagree" and i == 2) else base
-        row[f"feature{i}"] = dict(feature_id=i, passed=passed, exit_code=int(not passed), tests_passed=int(passed),
+        row[f"feature{i}"] = dict(feature_id=feature, passed=passed, exit_code=int(not passed), tests_passed=int(passed),
                                   tests_failed=int(not passed), test_output=f"Reset to base: {revision}\n")
     (folder / "eval.json").write_text(json.dumps(row, sort_keys=True), encoding="utf-8")
     return key
 
 
-def _run(*args: str | Path, code: int = 0) -> list[dict[str, Any]]:
+def _report(*args: str | Path, code: int = 0) -> dict[str, Any]:
     parser = argparse.ArgumentParser()
     cb.configure(parser)
     output = StringIO()
@@ -90,7 +91,11 @@ def _run(*args: str | Path, code: int = 0) -> list[dict[str, Any]]:
         assert cb.run(parser.parse_args([*(str(a) for a in args), "--json"])) == code
     raw = output.getvalue()
     assert PRIVATE not in raw and all(str(p) not in raw for p in args if isinstance(p, Path))
-    return json.loads(raw)["runs"]
+    return json.loads(raw)
+
+
+def _run(*args: str | Path, code: int = 0) -> list[dict[str, Any]]:
+    return _report(*args, code=code)["runs"]
 
 
 def _check(report: dict[str, Any], expected: dict[str, str]) -> None:
@@ -108,6 +113,51 @@ def _check(report: dict[str, Any], expected: dict[str, str]) -> None:
             actual = record["trees"]
             hits = {side for side in ("lead", "member") if actual[side] == actual["both"]}
             assert hits == {"lead": {"lead"}, "member": {"member"}, "either": {"lead", "member"}, "neither": set()}[record["label"]]
+
+
+def _comparison(root: Path, bases: Path, base: str, patches: dict[str, str], rng: Random) -> None:
+    first, second = root / "first", root / "second"
+    swapped = {"Ab": patches["aB"], "aB": patches["Ab"], "AB": patches["AB"]}
+    old, new = patches["Ab"].splitlines()[1].split()[1].split("..")
+    short = patches["Ab"].replace(f"index {old}..{new}", f"index {old[:-1]}..{new[:-1]}", 1)
+    variations = (
+        (10, "lead", "neither", swapped, True, True),
+        (2, "member", "neither", patches, False, False),
+        (7, "either", "lead", patches | {"Ab": short}, False, True),
+        (19, "lead", "lead", patches, True, True),
+    )
+    rows = []
+    for task, left, right, source, same_patch, same_tree in rng.sample(variations, len(variations)):
+        key = _case(first, task, left, base, patches)
+        assert key == _case(second, task, right, base, source)
+        if left != right:
+            rows.append(dict(case_id=key, first=left, second=right,
+                             same_member_patch=same_patch, same_member_tree=same_tree))
+    _case(first, 22, "lead", base, patches)
+    _case(second, 22, "fallback", base, patches)
+    args = ("--changes", "--base-repos", bases, first, second / "coop", "--strict")
+    compared = _report(*args)["tree_changes"]
+    rows.sort(key=lambda r: r["case_id"])
+    assert compared == dict(matched=4, comparable=4, comparable_same_member=2, unknown=0, different_bases=0,
+                            changed=3, same_member_patch=1, records=rows)
+    assert "tree_changes" not in _report("--changes", first, second)
+    repo = bases / "sample_task"
+    tree = _git(repo, "rev-parse", base + "^{tree}").strip()
+    other = _git(repo, "commit-tree", tree, "-m", "different base").strip()
+    assert other != base
+    _case(first, 24, "member", base, patches)
+    _case(second, 24, "neither", other, patches)
+    assert _report(*args, code=2)["tree_changes"] == compared | dict(matched=5, different_bases=1)
+    _case(first, 25, "missing", base, patches)
+    _case(second, 25, "lead", base, patches)
+    assert _report(*args, code=2)["tree_changes"] == compared | dict(matched=6, unknown=1, different_bases=1)
+    ordered, reversed_pair = root / "ordered", root / "reversed"
+    _case(ordered, 31, "lead", base, patches)
+    _case(reversed_pair, 31, "neither", base, swapped, reverse=True)
+    assert "tree_changes" not in _report("--base-repos", bases, ordered, reversed_pair, "--strict")
+    none = _report("--base-repos", bases, ordered, reversed_pair, "--changes", "--strict", code=2)
+    assert none["tree_changes"] == dict(matched=0, comparable=0, comparable_same_member=0, unknown=0,
+                                        different_bases=0, changed=0, same_member_patch=0, records=[])
 
 
 def run_checks(seed: int, root: Path) -> None:
@@ -140,4 +190,5 @@ def run_checks(seed: int, root: Path) -> None:
     first, second = _run("--base-repos", bases, valid / "coop", invalid, "--strict", code=2)
     _check(first, expected)
     _check(second, broken)
+    _comparison(home / "cross", bases, base, patches, rng)
     assert _git(bases / "sample_task", "rev-parse", "HEAD").strip() == base

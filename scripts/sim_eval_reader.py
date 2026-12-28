@@ -117,8 +117,9 @@ def _help(app: Path, work: Path) -> None:
     assert "partner-report" in out and "trace-report" in out and "--license" in out and "review-trace" not in out
     code, gauge, err = _reader(app, work, ["tidegauge", "--help"])
     assert code == 0 and not err and "reader.pyz tidegauge" in gauge
-    assert all(command in gauge for command in ("audit", "score", "compare", "rank", "stale", "repairs"))
-    assert not any(command in gauge for command in ("live", "process", "gate", "timeline", "plan"))
+    listed = {line.split()[0] for line in gauge.splitlines() if line.startswith("  ") and line.strip()}
+    assert {"audit", "score", "compare", "rank", "stale", "repairs", "overlap", "cooperbench", "attrition"} <= listed
+    assert not listed.intersection({"live", "process", "gate", "timeline", "plan"})
     assert _reader(app, work, ["help", "tidegauge"]) == (code, gauge, err)
     code, out, err = _reader(app, work, ["trace-report"])
     assert code == 2 and not out and "reader.pyz trace-report" in err and "python -m repo_suites" not in err
@@ -260,6 +261,16 @@ def _harbor(app: Path, work: Path, rng: random.Random) -> None:
         _same(app, work, ["tidegauge", *args], gauge_cli.main)
 
 
+def _paired(app: Path, work: Path, rng: random.Random) -> None:
+    count = rng.randint(1, 1000)
+    args = ["tidegauge", "overlap", str(2 * count), str(count), str(count), "--max-regressions", "0"]
+    assert _same(app, work, args, gauge_cli.main) == 2
+    for overlap, expected in ((count, 0), (count - 1, 1), (count + 1, 3)):
+        assert _same(app, work, [*args, "--both", str(overlap), "--json"], gauge_cli.main) == expected
+    for flag in ("--html", "--json"):
+        assert _same(app, work, ["tidegauge", "cooperbench", "--demo", flag], gauge_cli.main) == 0
+
+
 def _repairs(app: Path, work: Path, rng: random.Random) -> None:
     assert _same(app, work, ["tidegauge", "repairs", "--demo", "--json", "--strict"], gauge_cli.main) == 2
     assert _same(app, work, ["tidegauge", "repairs", "--demo", "--html", "--strict"], gauge_cli.main) == 2
@@ -287,6 +298,7 @@ def run(seed: int, root: Path) -> None:
     _saved_runs(app, work, rng)
     _harbor(app, work, rng)
     _repairs(app, work, rng)
+    _paired(app, work, rng)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

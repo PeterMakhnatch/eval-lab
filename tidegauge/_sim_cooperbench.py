@@ -10,7 +10,7 @@ from pathlib import Path
 from random import Random
 from typing import Any
 
-from tidegauge import _sim_cooper_checks, _sim_cooper_trees, _sim_cooper_witness
+from tidegauge import _sim_cooper_checks, _sim_cooper_impact, _sim_cooper_trees, _sim_cooper_witness
 from tidegauge.commands import cooperbench as cb
 
 Row = dict[str, Any]
@@ -299,6 +299,7 @@ def run_checks(seed: int, root: Path) -> None:
     _changes(left, right, copy, result, step)
     _invalid_options(rng, left, right)
     _demo()
+    _sim_cooper_impact.run_checks(seed)
     _sim_cooper_trees.run_checks(seed, root)
     _sim_cooper_witness.run_checks(seed, root)
     _sim_cooper_checks.run_checks(seed, root)

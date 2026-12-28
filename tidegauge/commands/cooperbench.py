@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from tidegauge import render
+from tidegauge import _cooper_impact, render
 
 HELP = "show which patches CooperBench tested and compare saved runs"
 DESCRIPTION = (
@@ -41,7 +41,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", metavar="PATH", nargs="?", type=Path, help="one CooperBench run folder or its coop directory")
     parser.add_argument("other", metavar="OTHER", nargs="?", type=Path, help="optional second saved run")
     parser.add_argument("--demo", action="store_true", help="compare two reduced public receipts offline")
-    parser.add_argument("--changes", action="store_true", help="list changes in patch method and, with --base-repos, which input matches the merge")
+    parser.add_argument("--changes", action="store_true", help="compare verdicts by group, flag disk errors and show changes in patch method")
     parser.add_argument("--base-repos", type=Path, metavar="DIR",
                         help="rebuild clean merges offline from agent patches and Git objects in DIR/REPO_task")
     parser.add_argument("--handoffs", action="store_true",
@@ -229,7 +229,7 @@ def _case(fd: int, repo: str, task: str, pair: str, budget: list[int]) -> Row:
     artifact = _artifact(row)
     outcome, reason = _outcome(row, artifact) if record else ("unmeasured", "missing_receipt")
     return {"case_id": f"{repo}/{task}/{pair}", "sha256": fingerprint, "identity": identity,
-            "both_passed": row.get("both_passed"),
+            "both_passed": row.get("both_passed"), "disk_full_slots": _cooper_impact.blocked(row, outcome),
             "outcome": outcome, "reason": reason or None,
             "method": artifact["method"] if outcome in OUTCOMES[:2] else "unknown",
             "merge_status": artifact["merge_status"], "strategy": artifact["strategy"], "patches": artifact["patches"]}
@@ -360,7 +360,7 @@ def changes(report: Row) -> None:
         elif a["method"] != b["method"]:
             rows.append({"case_id": case, "first": a, "second": b})
     assert len(rows) + unresolved <= len(shared)
-    report.update(changes=rows, unresolved=unresolved)
+    report.update(changes=rows, unresolved=unresolved, impact=_cooper_impact.build(report))
 
 
 def _explain(report: Row) -> str:
@@ -391,7 +391,7 @@ def _differences(report: Row) -> str:
 
     rows = report["changes"]
     total = report["comparison"]["pass_to_pass"]
-    lines = [paired_summary(report["comparison"]),
+    lines = [paired_summary(report["comparison"]), *_cooper_impact.brief(report["impact"]),
              f"{total} cases passed in both runs. The tested patch method changed in {len(rows)}.",
              f"In {report['unresolved']} cases at least one method is unknown."]
     for row in rows[:20]:

@@ -860,7 +860,16 @@ python3 -m tidegauge cooperbench --demo
 ```
 
 The demo reads reduced copies of two public evaluation records. Use `--json` for source links and hashes.
-For your own runs, `--changes` lists cases that passed in both runs but used different known patch methods.
+For your own runs, `--changes` lists cases that passed twice but used different known patch methods.
+It also groups verdict changes by repository and task. Open a group in the HTML report to find gains, regressions and excluded cases.
+A sign reversal means that leaving out one group turns a net gain on measured cases into a loss, or the reverse.
+Ties and empty remainders do not count as reversals. A task can contain several related feature pairs.
+
+If a failed case shows a disk error during dependency installation, the report shows the result with those pairs set aside.
+The saved verdict stays intact. Each failing feature must show successful patch application, a failed package download or installation,
+a disk write error during `uv` sync, cleanup, zero test counts and no recognized test start.
+This narrow check can miss other setup failures. Logs alone cannot tell you whether the code would pass a rerun.
+See `impact` in `--changes --json` for the full groups and flags. Feature positions 1 and 2 follow the order in the case ID.
 
 For a standalone report, redirect `--html` to a new file. Open it in a browser. It works offline without JavaScript.
 

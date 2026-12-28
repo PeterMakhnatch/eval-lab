@@ -5,6 +5,7 @@ from hashlib import sha256
 from html import escape
 from typing import Any
 
+from tidegauge import _cooper_impact
 from tidegauge._cooper_trees import exclusion
 from tidegauge.commands.overlap import paired_summary
 
@@ -192,13 +193,16 @@ def render(report: Row, status: int, handoffs: str, checks: str) -> str:
     else:
         pair = report["comparison"]
         lines.append(f'<p class="note">{escape(paired_summary(pair))}</p>')
+        lines.append(_cooper_impact.warning(report["impact"]))
         lines.append(f'<p>{pair["pass_to_pass"]} cases passed both runs. '
                      'Compare how the evaluator combined the submissions.</p><nav>')
         if "tree_changes" in report:
             lines.append('<a href="#trees">Merged trees</a>')
+        if pair["matched"]:
+            lines.append('<a href="#groups">Verdict changes</a>')
         lines.append('<a href="#methods">Patch methods</a><a href="#coverage">Coverage</a></nav>')
         if "tree_changes" in report:
             lines.append(_trees(report))
-        lines += [_methods(report), _coverage(report, handoffs, checks)]
+        lines += [_cooper_impact.html(report["impact"]), _methods(report), _coverage(report, handoffs, checks)]
     lines.append('<footer>This report reads saved evidence. It does not run submitted code, change scores or assign credit.</footer></main></body></html>')
     return "\n".join(lines)

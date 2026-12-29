@@ -55,6 +55,19 @@ The output omits participant code. Exit 0 means a complete comparison, 2 means i
 This is a single-turn comparison of functional correctness. It does not measure parallel speed, prove equal budgets, authenticate a model or evaluate the Git and communication rules of the full runner.
 For full runs with workspaces, messaging and ownership checks, see [a full Repo Suites run](#a-real-run).
 
+### Replay a failed handoff without a model
+
+A monitor sends the correct file hash and protocol fields to a gateway. The gateway records receipt.
+The sender omitted the task ID. The workflow check flags both an invalid contract and an unread message.
+
+```sh
+python3 -m repo_suites.contract_replay
+```
+
+The demo runs the circuit breaker task’s workflow check with and without the task ID and receipt.
+Adding just the ID clears both flags when the receipt exists. Remove the receipt and the unread flag returns.
+This uses a reconstructed event sequence and placeholder file bytes. It isolates the scoring rule without rerunning the agents.
+
 ## Parley · Can a team recover from a late update?
 
 **Run the benchmark with Python 3.12 or later.** The default runs two scripted controls. It uses no model, network, Docker or API key.

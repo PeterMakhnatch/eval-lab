@@ -122,6 +122,10 @@ def _reply(task: TaskContent, slot: str, message: str, reply: Row) -> Row:
                 model_sha256=None if model is None else _hash(model), tokens=cost)
 
 
+class CollectionError(Exception):
+    pass
+
+
 def collect(task: TaskContent, adapter: Path, dest: Path) -> None:
     path = adapter.resolve(strict=True)
     _require(path.suffix == ".py" and path.is_file(), "expected a trusted Python adapter")
@@ -130,9 +134,12 @@ def collect(task: TaskContent, adapter: Path, dest: Path) -> None:
     producer = None
     for slot in SLOTS:
         question = prompt(task, slot, producer)
-        reply = _invoke(path, question)
-        meta = _reply(task, slot, question, reply)
-        _write(dest / f"{slot}.json", {"metadata": meta, "reply": reply})
+        try:
+            reply = _invoke(path, question)
+            meta = _reply(task, slot, question, reply)
+            _write(dest / f"{slot}.json", {"metadata": meta, "reply": reply})
+        except (OSError, ValueError, subprocess.SubprocessError, RecursionError, OverflowError) as exc:
+            raise CollectionError(slot) from exc
         if slot == "left":
             producer = reply["files"]
 
@@ -153,6 +160,13 @@ def _panel(task: TaskContent, folder: Path) -> tuple[dict[str, Row], dict[str, R
     return records, files
 
 
+def _solo_pass(status: dict[str, str]) -> bool | None:
+    solo = {status["solo-a"], status["solo-b"]}
+    if "pass" in solo:
+        return True
+    return False if solo == {"fail"} else None
+
+
 def report(task: TaskContent, folder: Path) -> Row:
     records, files = _panel(task, folder)
     grades: dict[str, Row] = {}
@@ -167,7 +181,7 @@ def report(task: TaskContent, folder: Path) -> Row:
     costs = [v["tokens"] for v in records.values()]
     return dict(**_identity(task), arms=grades, receipts=records, measured=known,
                 total_tokens=None if None in costs else sum(costs),
-                any_solo_pass=any(status[k] == "pass" for k in ("solo-a", "solo-b")) if known else None,
+                any_solo_pass=_solo_pass(status),
                 note="Both split arms reuse the producer. Either solo passing is a ceiling, not a selection policy.")
 
 
@@ -213,6 +227,12 @@ def main(argv: list[str] | None = None) -> int:
             result = report(task, args.grade)
             print(_json(result) if args.json else text(result))
             return 0 if result["measured"] else 2
+    except FileExistsError:
+        print("Output exists. Use --grade for a complete panel. A fresh --out makes five new calls.", file=sys.stderr)
+        return 3
+    except CollectionError as exc:
+        print(f"Stopped at {exc}. Earlier replies are saved. Check provider usage before starting again.", file=sys.stderr)
+        return 3
     except (OSError, ValueError, subprocess.SubprocessError, RecursionError, OverflowError):
         print("Incomplete or invalid panel. Check the adapter, permissions, input fingerprints and Docker image.", file=sys.stderr)
         return 3

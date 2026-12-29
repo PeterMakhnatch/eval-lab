@@ -43,7 +43,29 @@ def _run(task: d.TaskContent, path: Path, rng: Random) -> None:
             pass
         else:
             raise AssertionError("reused a panel")
+    _partial(task, path, replies, rng)
     _faults(task, path, rng)
+
+
+def _partial(task: d.TaskContent, path: Path, replies: list[d.Row], rng: Random) -> None:
+    cases = [(("pass", "pass", "unmeasured", "pass"), True),
+             (("unmeasured", "pass", "pass", "pass"), True),
+             (("fail", "disagreement", "pass", "pass"), None),
+             (("fail", "fail", "pass", "unmeasured"), False)]
+    for states, expected in rng.sample(cases, len(cases)):
+        with patch.object(d._divide_grade, "measure", side_effect=[{"status": r} for r in states]):
+            panel = d.report(task, path)
+        assert not panel["measured"] and panel["any_solo_pass"] is expected
+    partial = path.with_name(path.name + "-partial")
+    with patch.object(d, "_invoke", side_effect=[*replies[:-1], ValueError("private")]):
+        try:
+            d.collect(task, Path(__file__), partial)
+        except d.CollectionError as exc:
+            assert str(exc) == "handoff"
+        else:
+            raise AssertionError("accepted a failed call")
+    assert not (partial / "handoff.json").exists()
+    assert all((path / f"{k}.json").read_bytes() == (partial / f"{k}.json").read_bytes() for k in d.SLOTS[:-1])
 
 
 def _faults(task: d.TaskContent, path: Path, rng: Random) -> None:

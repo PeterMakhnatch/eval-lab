@@ -1,8 +1,59 @@
 # Eval Lab
 
-Eval Lab is a flight recorder and referee for AI coding agents, single or multi-agent. It runs a harness on a real repository task in isolated Docker seats, records what happened from outside the agent (commands, messages, pushes, diffs, tokens), checks the result with graders the agent cannot see, and shows every seat side by side.
+**When should you split a coding task between agents?** Repo Suites tests the same change with one developer, separate component owners and a team that shares its work. It checks whether the finished system works and records what each approach costs.
 
-A team can earn full credit even when a seat times out or a verifier ignores a handoff. Start with the saved evidence. Then test which events the verifier actually requires.
+## Repo Suites · Split or retry?
+
+Start with a cache or a database migration. Both problems give two developers different files.
+For the cache, one developer writes a durable store and an event stream. The other must handle stale reads, deletion and out-of-order updates.
+In the ledger, a schema migration and a service update must agree on amounts and recover from partial migrations.
+
+Preview exactly what a participant gets. Python 3.12 or later is sufficient. This command uses no model, network or Docker.
+
+```sh
+python3 -m repo_suites.divide cache-invalidation-consistency --preview right
+```
+
+Make five calls for the same task through a trusted Python adapter. Each call starts a fresh process.
+The adapter receives one UTF-8 prompt on standard input. It prints one JSON object with a `files` object mapping every assigned path to its complete source text.
+Wrap the participant’s reply in that field. Optional `tokens` and `model` fields record the total number of tokens for that call and a consistent model identifier.
+
+```sh
+python3 -m repo_suites.divide cache-invalidation-consistency --agent my_agent.py --out cache-panel
+```
+
+| Candidate | Inputs | Calls |
+| --- | --- | ---: |
+| Solo A | One agent implements all four files | 1 |
+| Solo B | A second attempt on the same prompt | 1 |
+| Independent | Each owner sees only the initial files | 2 |
+| Handoff | The second owner sees the first owner’s frozen changes | 2 |
+
+Independent and handoff share the same first submission. Five calls produce four candidates.
+Use the same model and settings for each call. A second solo attempt can succeed by chance.
+Count the tokens for both attempts if you use both. Picking a winner with the hidden tests gives an optimistic bound.
+
+### Check the submissions
+
+The adapter runs on the host with your environment. Use a trusted adapter, disable its tools and keep the task tests out of its context.
+An adapter can incur model charges. Keep the output directory private. Collection saves code and does not execute it.
+
+Grade on a disposable Linux amd64 host with Docker. Review the inputs first.
+The grader needs the local `python:3.12.8-slim-bookworm` image with ID `sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0`.
+It does not download images. Check the reference first.
+
+```sh
+python3 -m repo_suites.divide cache-invalidation-consistency --reference
+python3 -m repo_suites.divide cache-invalidation-consistency --grade cache-panel --json
+```
+
+Use `sqlite-ledger-migration` and a new output directory to try the second task.
+The grader verifies prompt and file fingerprints, then runs each candidate twice in non-root containers with networking disabled.
+It checks test identities and exits. Missing tests, collection errors and conflicting repeats stay unresolved.
+The output omits participant code. Exit 0 means a complete comparison, 2 means incomplete evidence or a failed reference, and 3 means invalid input or adapter failure.
+
+This is a single-turn comparison of functional correctness. It does not measure parallel speed, prove equal budgets, authenticate a model or evaluate the Git and communication rules of the full runner.
+For full runs with workspaces, messaging and ownership checks, see [a full Repo Suites run](#a-real-run).
 
 ## Parley · Can a team recover from a late update?
 

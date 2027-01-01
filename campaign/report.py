@@ -5,7 +5,7 @@ import os
 import re
 import shlex
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,8 @@ from campaign.plan import DIRECT_COMMANDS, Plan, PlanError, arm_command, render_
 from campaign.runner import Funds, Stop
 
 ENV_SHORT_FLAGS = re.compile(r"-[iv]*(?:u(.*))?")
+DAYTONA_V0_ENVS = frozenset({"daytona", "daytona-v0"})
+DAYTONA_V0_END = datetime(2027, 1, 15, tzinfo=UTC)
 
 
 def _lane_lines(plan: Plan) -> list[str]:
@@ -94,6 +96,39 @@ def wrapper_problem(argv: tuple[str, ...]) -> str:
         return ""
     return ("command.argv must start uv, muster, python or python3 after optional keys run --, env or nohup; "
             "shells and unsupported wrappers can prevent TERM from reaching the arm")
+
+
+def harbor_env(run_args: tuple[str, ...]) -> str:
+    found = ""
+    for index, arg in enumerate(run_args):
+        if arg in ("--env", "-e"):
+            found = run_args[index + 1] if index + 1 < len(run_args) else ""
+        elif arg.startswith("--env="):
+            found = arg.removeprefix("--env=")
+        elif arg.startswith("-e") and not arg.startswith("--"):
+            found = arg[2:]
+    return found
+
+
+def backend_problem(run_args: tuple[str, ...], now: datetime) -> str:
+    assert now.tzinfo is not None
+    env = harbor_env(run_args)
+    if env not in DAYTONA_V0_ENVS or now < DAYTONA_V0_END:
+        return ""
+    return (f"harbor.run_args select Daytona v0 (--env {env}), which starts no container sandbox from "
+            f"{DAYTONA_V0_END:%Y-%m-%d} on; name the backend exactly, for example --env daytona-v2 with a "
+            "Harbor that has this environment")
+
+
+def _backend_lines(plan: Plan, problems: list[str], now: datetime) -> list[str]:
+    problem = backend_problem(plan.harbor_run_args, now)
+    if problem:
+        problems.append(problem)
+        return []
+    if harbor_env(plan.harbor_run_args) not in DAYTONA_V0_ENVS:
+        return []
+    return [f"backend: Daytona v0 starts no container sandbox from {DAYTONA_V0_END:%Y-%m-%d} on and stops the "
+            "sandboxes that run on that day; run and fill then refuse this plan"]
 
 
 def _place_problems(plan: Plan) -> list[str]:
@@ -208,6 +243,7 @@ def check(plan: Plan, now: datetime, funds: tuple[Funds | None, str]) -> tuple[l
            "that runs as the same user."] if plan.key_env else []),
         f"harbor wrapper {plan.wrapper_path()}: 'run ARGS' becomes "
         f"{shlex.join([str(plan.harbor_program), 'run', 'ARGS', *plan.harbor_run_args])}",
+        *_backend_lines(plan, problems, now),
         "order:",
         *(f"  {line}" for line in _lane_lines(plan)),
         *_arm_lines(plan, problems),

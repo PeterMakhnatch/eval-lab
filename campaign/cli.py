@@ -85,16 +85,17 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
-def _refuse_wrapper(plan: Plan) -> bool:
-    problem = report.wrapper_problem(plan.argv)
-    if problem:
+def _refused(plan: Plan, now: datetime) -> bool:
+    problems = [problem for problem in (report.wrapper_problem(plan.argv),
+                                        report.backend_problem(plan.harbor_run_args, now)) if problem]
+    for problem in problems:
         print(f"campaign: refused: {problem}", file=sys.stderr)
-    return bool(problem)
+    return bool(problems)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     plan = load(args.plan)
-    if _refuse_wrapper(plan):
+    if _refused(plan, datetime.now(UTC)):
         return 2
     return _drive(plan, args.lane, expand_first_run)
 
@@ -102,7 +103,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_fill(args: argparse.Namespace) -> int:
     plan = load(args.plan)
     if not args.dry_run:
-        if _refuse_wrapper(plan):
+        if _refused(plan, datetime.now(UTC)):
             return 2
         return _drive(plan, args.lane, fill.expand_rerun)
     try:

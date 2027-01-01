@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 from collections.abc import Callable
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from random import Random
 from typing import Any
 
-from campaign import report, sim_spend
-from campaign.plan import PlanError, load, parse
+from campaign import cli, report, sim_spend
+from campaign.plan import Plan, PlanError, load, parse
 from campaign.sim_base import Run
-from campaign.sim_fixture import Scenario, plan_data, toml_text
+from campaign.sim_fixture import BASE, Scenario, plan_data, toml_text
 
 _PLANS = Path(__file__).with_name("plans")
 
@@ -105,6 +109,47 @@ _WRAPPER_CASES = (
     (("env", "--unset", "X", "keys", "run", "--", "muster"), False),
     (("muster", "--out", "/runs/run (1)"), False),
 )
+
+
+_BACKEND_CASES = (
+    (("--env", "daytona"), True),
+    (("--env=daytona",), True),
+    (("-e", "daytona"), True),
+    (("-edaytona",), True),
+    (("--env", "daytona-v0", "--ek", "dind_snapshot=muster-dind-mirror-v1"), True),
+    (("--env", "docker", "--env", "daytona"), True),
+    (("--env", "daytona", "--env=docker"), False),
+    (("--env", "daytona-v2"), False),
+    (("--env", "docker", "--ek", "image=daytona"), False),
+    (("--ek", "env=daytona"), False),
+    (("--env",), False),
+    ((), False),
+)
+
+
+def check_backend(run: Run, plan: Plan) -> None:
+    run.step = "backend"
+    end = report.DAYTONA_V0_END
+    for run_args, flagged in _BACKEND_CASES:
+        run.check(bool(report.backend_problem(run_args, end)) == flagged, "backend-shape", repr(run_args))
+        run.check(not report.backend_problem(run_args, end - timedelta(microseconds=1)), "backend-open-before-end",
+                  repr(run_args))
+    assert end > BASE and not report.wrapper_problem(plan.argv)
+    old = replace(plan, harbor_run_args=(*plan.harbor_run_args, "--env", "daytona"))
+    for now, refused in ((BASE, False), (end, True)):
+        lines, problems = report.check(old, now, (None, "simulation"))
+        noted = sum(line.startswith("backend: ") for line in lines)
+        named = sum("Daytona v0" in problem for problem in problems)
+        run.check((noted, named) == (int(not refused), int(refused)), "backend-check",
+                  f"{now:%Y-%m-%d}: {noted} notes, {named} problems")
+        screen = io.StringIO()
+        with contextlib.redirect_stderr(screen):
+            stopped = cli._refused(old, now)
+        run.check(stopped == refused and ("Daytona v0" in screen.getvalue()) == refused, "backend-run-refusal",
+                  f"{now:%Y-%m-%d}: refused {stopped}")
+    lines, problems = report.check(plan, end, (None, "simulation"))
+    quiet = not any(line.startswith("backend: ") for line in lines) and not any("Daytona v0" in p for p in problems)
+    run.check(quiet and not cli._refused(plan, end), "backend-check-other", repr(plan.harbor_run_args))
 
 
 def check_examples(run: Run) -> None:

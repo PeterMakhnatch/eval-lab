@@ -1,5 +1,12 @@
 # Daytona admission-guard limits (HAR-144). Committed standing values.
 #
+# These values describe Daytona v0 (app.daytona.io). The provider's notice of
+# 2026-12-31 ends v0 container sandboxes for Tier 2 organizations on 2027-01-15
+# (no new sandbox, running sandboxes stopped) and deletes v0 data after
+# 2027-02-14. Daytona v2 (api.daytona.com) has other limits (GET
+# /orgs/{id}/limits: concurrent sandboxes, cores, MiB, timeout seconds). None is
+# recorded here, and the admission guard reads v0 only.
+#
 # Sourced from live provider reads on 2026-10-01, not estimates:
 # - Organization usage (quota + current use, us/container):
 #   GET https://app.daytona.io/api/organizations/75ae5c7a-cc37-40e9-8f96-9bd4e8798e7b/usage

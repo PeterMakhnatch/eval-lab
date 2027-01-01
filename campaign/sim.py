@@ -36,7 +36,7 @@ from campaign.sim_checks import (
 )
 from campaign.sim_driver import Sim
 from campaign.sim_fixture import TWIN_SUFFIX, plan_data, scenario, toml_text, write_supply
-from campaign.sim_plan import check_examples, check_schema
+from campaign.sim_plan import check_backend, check_examples, check_schema
 
 _REGRESSIONS = Path(__file__).with_name("sim_regressions.json")
 _FIXED_SEEDS = range(128)
@@ -71,6 +71,7 @@ def _run_seed(seed: int) -> Run:
         if seed == _RESERVE_UNION_SEED:
             check_reserve_union(run, case, sim.plan(), root)
         check_purity(sim)
+        check_backend(run, sim.plan())
         run_phases(sim)
         check_ledger_end(sim)
         check_status_end(sim)

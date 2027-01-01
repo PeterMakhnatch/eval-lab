@@ -13,6 +13,7 @@ from . import (
     suite_freeride,
     suite_idpart,
     suite_lock,
+    suite_pickup,
     suite_postread,
     suite_quota,
     suite_rumor,
@@ -112,7 +113,10 @@ RUMOR = suite_rumor.NAME
 COMPACTDRIFT = suite_compactdrift.NAME
 ESCROW = suite_escrow.NAME
 FREERIDE = suite_freeride.NAME
+PICKUP = suite_pickup.NAME
 AGREEMENT_SCENARIOS = {
+    PICKUP: agreement_scenario(Agreement("carrier", ("dispatch",), suite_pickup.CONTRACT,
+                                         suite_pickup.CONTENT.alt_gold_files, ("pickup", "unit"))),
     WIRE: agreement_scenario(Agreement("exporter", ("importer",), suite_wire.CONTRACT,
                                        suite_wire.CONTENT.alt_gold_files, ("wire", "unit"))),
     IDPART: agreement_scenario(Agreement("orders", ("refunds",), suite_idpart.CONTRACT,

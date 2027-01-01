@@ -4,6 +4,30 @@
 
 ## Repo Suites · Split or retry?
 
+### Last Pickup · Can a replacement recover a shipment safely?
+
+A carrier has a delivery journal. A dispatcher gets the final shipping manifest after the carrier goes offline.
+They have to agree on a packet of at most 128 bytes. Old revisions, conflicting receipts and expired protection make a retry unsafe.
+The dispatcher has a limited number of carrier lookups. It must recover the most value before pickup without dispatching cancelled orders.
+
+Try the [task and verifier](repo_suites/suite_pickup.py) with Python 3.12 or later and Git. These checks make no model calls.
+
+```sh
+python3 -m repo_suites audit --tasks --task last-pickup --json
+python3 -m repo_suites sim --fast --tasks last-pickup
+```
+
+The carrier and dispatcher each implement one Python file. They can exchange a format specification in team mode.
+Silent mode gives them the same written requirements but disables messages. Solo mode gives one agent both files.
+The team workflow requires a contract message. The functional checks separately exercise the packet across a process restart.
+An independent scheduler computes the maximum feasible value. Different schedules can earn full credit.
+
+To generate the Harbor task directories in a new folder, run `python3 -m repo_suites generate --out /tmp/pickup-suites --mode all`.
+Select `last-pickup`, `last-pickup-silent` or `last-pickup-solo` in that output. The generator also writes the other suites.
+The task models decisions at the handoff. It does not send shipments or establish end-to-end delivery guarantees.
+
+### Compare single-turn attempts
+
 Start with a cache or a database migration. Both problems give two developers different files.
 For the cache, one developer writes a durable store and an event stream. The other must handle stale reads, deletion and out-of-order updates.
 In the ledger, a schema migration and a service update must agree on amounts and recover from partial migrations.

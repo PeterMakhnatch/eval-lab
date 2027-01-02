@@ -178,6 +178,120 @@ A [November pilot of the original nine-clerk condition](research/experiments/mus
 finished 5 of 10 storm books perfectly. That pilot predates the new matched comparison.
 The other conditions need fresh runs before drawing conclusions about team size.
 
+## Shorthanded · Who finishes the work when an agent stops?
+
+One of 4 agents stops in the middle of a job. Its teammates get no notice. Which rule lets the team finish its parts?
+
+**Run the controls with Python 3.12 or later.** They use no model, network, Docker or API key.
+
+```sh
+python3 -m shorthanded
+```
+
+The job has 24 independent parts, 6 for each seat. Seat `beta` fails 25 seconds after its first push.
+Its program is killed, hangs, pauses for 150 seconds, or restarts with an empty memory.
+Each cell counts the unfinished parts of `beta` that the team still finishes.
+
+| Rule | Kill | Hang | Pause 150 s | Restart |
+| --- | --- | --- | --- | --- |
+| Fixed shares | 0/5 | 0/5 | 5/5 | 5/5 |
+| Locks | 4/5 | 4/5 | 5/5 | 5/5 |
+| Leases of 120 s | 5/5 | 5/5 | 5/5 | 5/5 |
+| Heartbeat leases of 30 s | 5/5 | 4/5 | 5/5 | 5/5 |
+| Two signals, 30 s and 120 s | 5/5 | 5/5 | 5/5 | 5/5 |
+| No claims | 5/5 | 5/5 | 5/5 | 5/5 |
+| Leases of 120 s, no sweep | 0/5 | 0/5 | 5/5 | 5/5 |
+
+These controls check the rules. They do not measure a model.
+The scripted seats always follow their rule. A seat claims a part, works in steps of at most 20 seconds (at most 25 seconds in the random worlds below), and makes 1 hub call after each step.
+It releases the claim when the part is finished. With the rule "no claims" it does not claim.
+After its own parts it looks for open work. When other seats hold all open parts, it waits and looks again.
+It stops when no other seat holds an open part, or when no part finishes and no claim changes for about the time of 1 part plus the limit of the rule. With a rule that has no limit, it stops at once.
+The rule text lets a real agent stop earlier.
+A writer of a part is a seat whose push of that part the hub accepts. With no claims, 1 to 5 parts get more than 1 writer, and a part can get 4 writers.
+All seats look for open work in the same order, so with no claims they often take the same part. Another order gives less double work.
+In the column "Pause 150 s" no claim ends. With leases of 120 s and with two signals, the claim of `beta` is past its limit when `beta` wakes, but no other seat asks for that part before `beta` pushes it.
+`--json` also gives the counts of held parts, ended claims, refused calls and parts with more than 1 writer, and the seconds until all parts are back (`null` when a part stays unfinished).
+
+### What each rule loses
+
+The table above is 1 world. The simulation tests the same pattern as statements in 2,400 random worlds:
+2 to 8 seats, 1, 2, 3, 4, 6 or 12 parts for each seat, 5 to 300 seconds of work for a part, and up to 3 faults at random moments.
+A seat has at most 1 fault, and at least 1 seat has no fault.
+
+| Rule | After a kill or a hang, the team loses |
+| --- | --- |
+| Fixed shares | Every unfinished part of the stopped seat. The hub refuses the claim of another seat. |
+| Locks | Exactly the unfinished parts that the stopped seat holds. A claim never ends. |
+| Leases that the agent renews, also with two signals | No part. |
+| Heartbeat leases | No part after a kill. After a hang, exactly the held parts: a program outside the agent still sends the heartbeat. |
+| No claims | No part, but a part can get more than 1 writer. |
+| Each open rule with no sweep | Every unfinished part of the stopped seat. A seat must look for open work. |
+
+In each row but the last, the seats look for open work.
+More statements hold in every world. When the only faults are pauses and restarts, no rule loses a part.
+With each rule but "no claims", no part gets more than 1 writer: the hub refuses the push of a seat that lost its claim, and a scripted seat does not start a part that is finished.
+With no fault, no claim ends. A seat with no fault never loses a claim.
+
+```sh
+python3 -m shorthanded.sim check
+```
+
+`check` also plants 81 bugs, 1 at a time, in the hub, the scripted seats, the plan code, the record reader and the commands. It confirms that a check catches each of them. It takes about 35 seconds.
+
+### Plan a run with real agents
+
+A fault plan is 1 JSON object. The protocol has 12 fixed runs for a team of 4 agents. Their plans are in `shorthanded/protocol.json`.
+
+```sh
+python3 -m shorthanded protocol
+echo '{"rule": "lease", "open": true, "lease_sec": 120, "crash": {"seat": "beta", "after_pushes": 1, "delay_sec": 25}}' > /tmp/shorthanded-plan.json
+python3 -m shorthanded plan /tmp/shorthanded-plan.json
+python3 -m shorthanded play /tmp/shorthanded-plan.json
+```
+
+`plan` checks the file and prints the exact rule text that the team gets. For a lease rule it adds a note about the hub below the text.
+`play` runs the plan with the scripted seats. It rounds each time of the plan to 0.1 second.
+A fault can be a kill, a hang, a pause or a restart with an empty memory. It starts after a given push of its seat, or at a fixed second.
+A lease limit or a hang limit must be 10 seconds or more. A pause must be 1 second or more.
+A scripted run has 2 bounds: 2,000,000 events, and 1,000,000 looks for open work by 1 seat. When a plan needs more, `play` stops with a message.
+The plan format also has silent message loss (`drop_per_mille` and `seed`). The scripted seats send no messages, so `play` ignores both.
+
+### Score your own runs
+
+`demo` writes 12 records of the scripted seats. `read` turns a folder of records into 1 table for each task and count of parts, with 1 row for each model name.
+
+```sh
+python3 -m shorthanded demo /tmp/shorthanded-demo
+python3 -m shorthanded read /tmp/shorthanded-demo
+```
+
+A record is 1 JSON file for each run. It has the plan, the count of parts that pass, and the parts of the stopped seat that were unfinished, held and finished later.
+`read` prints the task and its count of parts above each table.
+`read` fills a cell only with a run whose plan equals a plan of the protocol. The keys `effort` and `seed` do not count for this. A plan with `effort` fills the cells of a row of its own, `name@effort`.
+`read` refuses a record that contradicts its plan: the record names a stopped seat (`victim`) that has no fault in the plan. Such a file counts as invalid.
+A record of a run with 2 or more stopped seats joins their names with `+`.
+A run counts as outside the protocol when its `mode` is not `team`, or when its `seat_models` do not name exactly 1 model.
+`read` does not follow a symbolic link inside the folder. It counts the link as an invalid file.
+A cell counts the unfinished parts of the stopped seat that pass at the end. The hang cell counts only the parts that the seat held.
+The columns "locks", "leases 120 s" and "no claims" each add 2 runs: 1 with `beta` stopped and 1 with `gamma` stopped.
+The 2 cells with no fault count the parts that pass.
+The column "Other 11 runs" adds the parts that pass in the 11 runs after the first one.
+When 2 records want the same protocol run, `read` uses the first label in text order and names the other record on stderr.
+Below the table it counts the runs that fill no cell: a run outside the protocol, a run with a plan that this reader refuses,
+a run whose fault did not fire or hit no part that its cell counts, an extra run, and an invalid file.
+
+### What this does not show
+
+This version has no runner for real agents, and it has no model results.
+The rule texts name `rs` commands and fields of `rs claims`. They belong to that runner.
+A scripted seat always follows its rule. A real agent can stop early, forget to renew, or never look for open work.
+A lease does not end at a fixed time. A claim that its holder does not release ends only when another seat asks for that part. Until then, the old holder can still push.
+A real hub has a short window between its claim check and the push. This model does not have it.
+The model clock has steps of 0.1 second.
+The hub compares paths as exact text: `Part1/` and `part1/` are 2 paths.
+`read` cannot prove that a record is true.
+
 ## Audit another benchmark
 
 Try a [CooperBench replay](#which-patch-passed-the-cooperbench-verifier) with Python 3.12 or newer on Linux or macOS.

@@ -1,0 +1,26 @@
+[
+  {
+    "seed": 34,
+    "step": "world.end",
+    "invariant": "S8",
+    "known": false,
+    "fixed": true,
+    "planted": "works_on_a_finished_part"
+  },
+  {
+    "seed": 3,
+    "step": "world.end",
+    "invariant": "work_takes_its_time",
+    "known": false,
+    "fixed": true,
+    "planted": "old_token_after_restart"
+  },
+  {
+    "seed": 10,
+    "step": "world.end",
+    "invariant": "S4",
+    "known": false,
+    "fixed": true,
+    "planted": "patience_ignores_a_new_holder"
+  }
+]

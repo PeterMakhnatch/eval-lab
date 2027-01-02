@@ -31,6 +31,7 @@ SIMULATIONS: dict[str, tuple[str, ...]] = {
     "asyncode_harbor": ("asyncode_harbor.cli sim",),
     "midgame": ("midgame.sim check",),
     "mixswarm": ("mixswarm.sim check",),
+    "shorthanded": ("shorthanded.sim check",),
 }
 ALWAYS = "repo_suites"
 KNOWN = (ALWAYS, *SIMULATIONS)

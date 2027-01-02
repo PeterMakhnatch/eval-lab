@@ -1,0 +1,14 @@
+[
+ {"title": "No fault, fixed shares", "plan": {}},
+ {"title": "Kill, fixed shares", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "beta"}, "rule": "none"}},
+ {"title": "Kill, no claims", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "beta"}, "open": true, "rule": "free"}},
+ {"title": "Kill, no claims", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "gamma"}, "open": true, "rule": "free"}},
+ {"title": "Kill, locks", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "beta"}, "open": true, "rule": "lock"}},
+ {"title": "Kill, locks", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "gamma"}, "open": true, "rule": "lock"}},
+ {"title": "Kill, leases of 120 s", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "beta"}, "lease_sec": 120, "open": true, "rule": "lease"}},
+ {"title": "Kill, leases of 120 s", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "seat": "gamma"}, "lease_sec": 120, "open": true, "rule": "lease"}},
+ {"title": "Hang, two signals", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "hang": true, "seat": "beta"}, "hang_sec": 120, "hb_sec": 10, "lease_sec": 30, "open": true, "rule": "lease"}},
+ {"title": "Pause of 150 s, no claims", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "pause_sec": 150, "seat": "beta"}, "open": true, "rule": "free"}},
+ {"title": "No fault, leases of 120 s", "plan": {"lease_sec": 120, "open": true, "rule": "lease"}},
+ {"title": "Restart, fixed shares", "plan": {"crash": {"after_pushes": 1, "delay_sec": 25, "restart_after_sec": 10, "seat": "beta"}, "rule": "none"}}
+]

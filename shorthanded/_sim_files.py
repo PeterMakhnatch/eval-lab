@@ -11,14 +11,7 @@ from typing import Any
 from . import _sim_cli, records
 from ._sim_hub import Violation
 from ._sim_world import cases
-from .plan import (
-    Plan,
-    PlanError,
-    parse_plan,
-    plan_json,
-    protocol,
-    rule_text,
-)
+from .plan import Plan, PlanError, parse_plan, plan_json, protocol, rule_text
 from .play import DEFAULT_SHAPE, Outcome, Shape, World, play, record
 from .records import Record, RecordError
 
@@ -29,7 +22,8 @@ FILE_RULES = (
     "wrong_plan_fills_no_cell", "rows_split_by_task_and_effort", "first_label_wins",
     "hang_run_needs_a_held_part", "skipped_records_counted", "victim_outside_the_plan_refused",
     "seed_counts_only_with_loss", "not_counted_line_is_right", "joined_victims_are_read",
-    "hang_cell_counts_the_recovered_parts", *_sim_cli.CLI_RULES,
+    "hang_cell_counts_the_recovered_parts", "each_count_of_parts_has_a_table",
+    *_sim_cli.CLI_RULES,
 )
 CLI_SEED = 1
 PLANS_PER_SEED = 20
@@ -287,6 +281,19 @@ def check_hang_cell(tools: Tools) -> int:
     return 1
 
 
+def check_part_counts(tools: Tools) -> int:
+    clean = json.loads(_base_records())[str(NO_FAULT_RUN)]
+    half = {**clean, "label": "half", "parts": 12, "passed": 12}
+    found, skipped = tools.rows([tools.parse_record(raw) for raw in (clean, half)])
+    blocks = [block.splitlines() for block in tools.table(found, skipped).split("\n\n")]
+    require(len(blocks) == 3, "each_count_of_parts_has_a_table", blocks)
+    for lines, parts in zip(blocks, (12, clean["parts"]), strict=False):
+        title = f"Task {clean['task']}, {parts} parts:"
+        good = len(lines) == 3 and lines[0] == title and f" {parts}/{parts} " in lines[2]
+        require(good, "each_count_of_parts_has_a_table", lines)
+    return 2
+
+
 def _expected_texts(outcomes: Sequence[Outcome], counted: Sequence[bool]) -> list[str]:
     parts = outcomes[0].parts
     texts: list[str] = []
@@ -343,6 +350,8 @@ def check_protocol(seed: int, rng: random.Random, tools: Tools) -> object:
         got = tuple(cell[key] for key in keys)
         require(got == (numbers if used else (0, [], 0, 0, 0, 0)), "counts_of_the_worlds",
                 (cell["title"], got, numbers))
+    clean = found[0]["no_fault_parts"]
+    require(clean == len(outcomes[0].finished), "counts_of_the_worlds", ("no fault", clean))
     _check_table(tools.table(found, skipped), outcomes, counted)
     wrong = replace(plans[6], lease_sec=121)
     _, other = tools.rows([tools.parse_record(record("wrong", wrong, play(wrong), MODEL))])
@@ -358,7 +367,7 @@ def files(seed: int, tools: Tools = TOOLS) -> tuple[object, int]:
     found = check_protocol(seed, rng, tools)
     steps += check_mixed_records(rng, tools)
     steps += check_victims(tools) + check_seeds(rng, tools) + check_skip_line(rng, tools)
-    steps += check_hang_cell(tools)
+    steps += check_hang_cell(tools) + check_part_counts(tools)
     if seed == CLI_SEED and (tools is TOOLS or tools.command != _sim_cli.REAL):
         steps += _sim_cli.check_commands(tools.command)
     return found, steps + len(protocol())
@@ -524,6 +533,25 @@ def _counts_the_held_parts(found: list[dict[str, Any]], skipped: dict[str, int])
     return records.table(changed, skipped)
 
 
+def _ignores_the_part_count(found: list[dict[str, Any]], skipped: dict[str, int]) -> str:
+    least = {row["task"]: row["parts"] for row in sorted(found, key=lambda row: -row["parts"])}
+    return records.table([{**row, "parts": least[row["task"]]} for row in found], skipped)
+
+
+def _mixes_the_part_counts(found: list[dict[str, Any]], skipped: dict[str, int]) -> str:
+    blocks = [block.splitlines() for block in records.table(found, skipped).split("\n\n")]
+    rows = [line for lines in blocks[:-1] for line in lines[2:]]
+    mixed = [[*lines[:2], *rows] for lines in blocks[:-1]]
+    return "\n\n".join("\n".join(lines) for lines in [*mixed, blocks[-1]])
+
+
+def _drops_the_no_fault_parts(
+    found: Sequence[Record],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    rows, skipped = records.rows(found)
+    return [{**row, "no_fault_parts": None} for row in rows], skipped
+
+
 BUGS: tuple[tuple[str, Tools], ...] = (
     ("any_plan_is_accepted", replace(TOOLS, parse_plan=_accepts_any_plan)),
     ("plan_error_leaks", replace(TOOLS, parse_plan=_leaks_an_error)),
@@ -546,6 +574,9 @@ BUGS: tuple[tuple[str, Tools], ...] = (
     ("seed_counts_for_the_match", replace(TOOLS, rows=_counts_the_seed)),
     ("two_counters_are_exchanged", replace(TOOLS, table=_exchanges_two_counters)),
     ("hang_cell_counts_the_held_parts", replace(TOOLS, table=_counts_the_held_parts)),
+    ("table_ignores_the_part_count", replace(TOOLS, table=_ignores_the_part_count)),
+    ("table_mixes_the_part_counts", replace(TOOLS, table=_mixes_the_part_counts)),
+    ("no_fault_parts_is_missing", replace(TOOLS, rows=_drops_the_no_fault_parts)),
     *((name, replace(TOOLS, command=command)) for name, command in _sim_cli.BUGS),
 )
 
@@ -553,9 +584,14 @@ BUGS: tuple[tuple[str, Tools], ...] = (
 def caught(tools: Tools, seeds: Sequence[int]) -> set[str]:
     assert 0 < len(seeds) <= 1_000
     found: set[str] = set()
-    for seed in seeds:
+    command_bug = tools.command != _sim_cli.REAL
+    for seed in (CLI_SEED,) if command_bug else seeds:
         try:
-            files(seed, tools)
+            if command_bug:
+                _sim_cli.check_commands(tools.command)
+            else:
+                files(seed, tools)
         except Violation as problem:
             found.add(problem.invariant)
+            break
     return found

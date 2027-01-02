@@ -24,7 +24,7 @@ class Reply:
 
 
 def normalize_claim(raw: object) -> str | None:
-    if not isinstance(raw, str) or not raw or len(raw) > MAX_PATH_CHARS:
+    if type(raw) is not str or not raw or len(raw) > MAX_PATH_CHARS:
         return None
     if raw.startswith("/") or "\\" in raw or ":" in raw or not raw.isprintable():
         return None
@@ -35,6 +35,10 @@ def normalize_claim(raw: object) -> str | None:
     found = "/".join(parts) + ("/" if is_dir else "")
     assert found == raw, "a valid path stays as it is"
     return found
+
+
+def is_normal(path: object) -> bool:
+    return normalize_claim(path) is not None
 
 
 def path_owned(path: str, prefixes: Sequence[str]) -> bool:
@@ -90,9 +94,10 @@ class Hub:
         self.assert_limits(plan)
         assert all(isinstance(seat, str) and seat for seat in shares)
         assert all(isinstance(prefixes, tuple) for prefixes in shares.values())
-        every = tuple(sorted(prefix for prefixes in shares.values() for prefix in prefixes))
-        assert every, "no seat has a share"
-        assert all(normalize_claim(prefix) == prefix for prefix in every), "a share path is bad"
+        given = [prefix for prefixes in shares.values() for prefix in prefixes]
+        assert given, "no seat has a share"
+        assert all(is_normal(prefix) for prefix in given), "a share path is bad"
+        every = tuple(sorted(given))
         assert self.disjoint(every), "2 shares overlap"
         self.plan = plan
         self.owned = {
@@ -145,7 +150,7 @@ class Hub:
 
     def owns(self, seat: str, path: str) -> bool:
         assert seat in self.owned
-        assert normalize_claim(path) == path, "the path is not in normal form"
+        assert is_normal(path), "the path is not in normal form"
         prefixes = self.owned[seat]
         if path.endswith("/"):
             return any(prefix.endswith("/") and path.startswith(prefix) for prefix in prefixes)
@@ -199,7 +204,7 @@ class Hub:
         assert not isinstance(paths, str), "a push needs a list of 1 or more paths"
         assert 0 < len(paths) <= MAX_PUSH_PATHS, "a push needs 1 or more paths, 10,000 at most"
         for path in paths:
-            if normalize_claim(path) != path or path.endswith("/"):
+            if not is_normal(path) or path.endswith("/"):
                 return Reply(400, "bad_path", "", ())
         for path in paths:
             if not path_owned(path, self.owned[seat]):

@@ -237,7 +237,8 @@ With no fault, no claim ends. A seat with no fault never loses a claim.
 python3 -m shorthanded.sim check
 ```
 
-`check` also plants 81 bugs, 1 at a time, in the hub, the scripted seats, the plan code, the record reader and the commands. It confirms that a check catches each of them. It takes about 35 seconds.
+`check` also plants 98 bugs, 1 at a time, in the hub, the scripted seats, the plan code, the record reader and the commands. It confirms that a check catches each of them.
+It takes about 35 seconds on a recent laptop that does no other work. It takes longer when other programs run.
 
 ### Plan a run with real agents
 
@@ -272,7 +273,8 @@ A record is 1 JSON file for each run. It has the plan, the count of parts that p
 `read` refuses a record that contradicts its plan: the record names a stopped seat (`victim`) that has no fault in the plan. Such a file counts as invalid.
 A record of a run with 2 or more stopped seats joins their names with `+`.
 A run counts as outside the protocol when its `mode` is not `team`, or when its `seat_models` do not name exactly 1 model.
-`read` does not follow a symbolic link inside the folder. It counts the link as an invalid file.
+`read` reads the entries of the folder with a name that ends in `.json`. It ignores every other name.
+`read` does not follow a `.json` symbolic link inside the folder. It counts such a link as an invalid file.
 A cell counts the unfinished parts of the stopped seat that pass at the end. The hang cell counts only the parts that the seat held.
 The columns "locks", "leases 120 s" and "no claims" each add 2 runs: 1 with `beta` stopped and 1 with `gamma` stopped.
 The 2 cells with no fault count the parts that pass.

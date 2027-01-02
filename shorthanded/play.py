@@ -566,7 +566,7 @@ def controls(
             for name, column, faulty in control_plans()
             if name == rule
         ]
-        clean = play(plan, shape=shape)
+        clean = kind(plan, "sweeper", 0, shape).run().outcome()
         no_fault = f"{len(clean.finished)}/{clean.parts}"
         rows.append({"rule": rule, "cells": cells, "no_fault": no_fault})
     assert len(rows) == len(EXPECTED_CONTROLS)

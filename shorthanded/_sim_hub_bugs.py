@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from . import hub as hub_module
-from .hub import Hub, Reply, normalize_claim, path_owned
+from .hub import Hub, Reply, normalize_claim, path_owned, paths_disjoint
 from .plan import Plan
 
 
@@ -85,6 +85,35 @@ class _OwnsTakesAnyPath(Hub):
         if normalize_claim(path) == path:
             return super().owns(seat, path)
         return any(path.startswith(prefix) for prefix in self.owned[seat])
+
+
+class _NonePathPasses(Hub):
+    def push(self, seat: str, paths: Sequence[str]) -> Reply:
+        self.assert_touched(seat)
+        for path in () if isinstance(paths, str) else paths:
+            if normalize_claim(path) != path or path.endswith("/"):
+                return Reply(400, "bad_path", "", ())
+        return super().push(seat, paths)
+
+
+class _OwnsTakesNone(Hub):
+    def owns(self, seat: str, path: str) -> bool:
+        folder = normalize_claim(path) == path and path.endswith("/")
+        return super().owns(seat, path) and (folder or not path.endswith("/"))
+
+
+class _NoneShareSorted(Hub):
+    def __init__(self, plan: Plan, shares: Mapping[str, tuple[str, ...]]) -> None:
+        every = sorted(prefix for prefixes in shares.values() for prefix in prefixes)
+        assert all(normalize_claim(prefix) == prefix for prefix in every)
+        assert paths_disjoint(every)
+        super().__init__(plan, shares)
+
+
+class _SubclassPathPasses(Hub):
+    def push(self, seat: str, paths: Sequence[str]) -> Reply:
+        plain = isinstance(paths, str) or not all(isinstance(path, str) for path in paths)
+        return super().push(seat, paths if plain else [str(path) for path in paths])
 
 
 class _FileBesideFolder(Hub):
@@ -203,6 +232,10 @@ BUGS: tuple[tuple[str, type[Hub]], ...] = (
     ("push_takes_any_path", _PushTakesAnyPath),
     ("push_takes_a_string", _PushTakesString),
     ("owns_takes_any_path", _OwnsTakesAnyPath),
+    ("none_path_passes", _NonePathPasses),
+    ("owns_takes_none", _OwnsTakesNone),
+    ("none_share_passes", _NoneShareSorted),
+    ("subclass_path_passes", _SubclassPathPasses),
     ("file_beside_folder", _FileBesideFolder),
     ("file_above_path", _FileAbovePath),
     ("case_ignored", _CaseIgnored),

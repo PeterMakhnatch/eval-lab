@@ -24,6 +24,8 @@ from .play import (
     EXPECTED_CONTROLS,
     MAX_EVENTS,
     MAX_TURNS,
+    Script,
+    Shape,
     World,
     control_plans,
     controls,
@@ -44,6 +46,7 @@ ONCE_RULES = (
     "loss_rate", "expected_controls", "limit_is_a_refusal", "times_are_rounded",
     "control_fields_are_right", "control_sentences_hold",
 )
+OTHER_SHAPE = Shape(3, 2, 25.0)
 ALL_RULES = (
     *hub_sim.INVARIANTS, *world_sim.STATEMENTS, *world_sim.WORLD_RULES, *file_sim.FILE_RULES,
     *ONCE_RULES,
@@ -54,6 +57,7 @@ Failure = tuple[str, str, str]
 Scenario = Callable[[int], tuple[object, int]]
 Table = list[dict[str, Any]]
 Change = Callable[[dict[str, Any]], dict[str, object]]
+Maker = Callable[[Shape, type[World]], Table]
 
 
 def digest_of(value: object) -> str:
@@ -109,28 +113,37 @@ def control_sentences(found: Table) -> None:
         raise Violation("controls.sentences", "control_sentences_hold", detail)
 
 
-def control_fields(found: Table, kind: type[World]) -> None:
+def control_fields(found: Table, kind: type[World], shape: Shape) -> None:
     cells = {(row["rule"], cell["column"]): cell for row in found for cell in row["cells"]}
     plans = control_plans()
     assert len(cells) == len(plans) == sum(len(row["cells"]) for row in found)
     no_fault = {row["rule"]: row["no_fault"] for row in found}
     for rule, column, plan in plans:
-        world = kind(plan, "sweeper", 0, DEFAULT_SHAPE).run()
+        world = kind(plan, "sweeper", 0, shape).run()
         want = world_sim.expected_cell(column, world)
         if cells[rule, column] != want:
             detail = f"{rule}, {column}: {cells[rule, column]}, want {want}"
             raise Violation("controls.fields", "control_fields_are_right", detail)
-        clean = kind(replace(plan, faults=()), "sweeper", 0, DEFAULT_SHAPE).run()
+        if column != CONTROL_FAULTS[0]:
+            continue
+        clean = kind(replace(plan, faults=()), "sweeper", 0, shape).run()
         pushed = {entry[4] for entry in clean.trace if entry[3] == "push" and entry[5] == 200}
         if no_fault[rule] != f"{len(pushed)}/{len(clean.parts)}":
             detail = f"{rule}, no fault: {no_fault[rule]}, want {len(pushed)}/{len(clean.parts)}"
             raise Violation("controls.fields", "control_fields_are_right", detail)
 
 
+class IdleWithNoFault(World):
+    def script(self, seat: str, number: int) -> Script:
+        if self.plan.faults:
+            yield from super().script(seat, number)
+
+
 def control_table(
-    seed: int, kind: type[World] = World, change: Change | None = None
+    seed: int, kind: type[World] = World, change: Change | None = None, make: Maker = controls
 ) -> tuple[object, int]:
-    found: Table = controls(kind=kind)
+    assert OTHER_SHAPE != DEFAULT_SHAPE
+    found = make(DEFAULT_SHAPE, kind)
     if change is not None:
         for row in found:
             row["cells"] = [{**cell, **change(cell)} for cell in row["cells"]]
@@ -138,7 +151,9 @@ def control_table(
     if table != EXPECTED_CONTROLS:
         raise Violation("controls.table", "expected_controls", str(table))
     control_sentences(found)
-    control_fields(found, kind)
+    control_fields(found, kind, DEFAULT_SHAPE)
+    control_fields(make(OTHER_SHAPE, kind), kind, OTHER_SHAPE)
+    control_fields(make(DEFAULT_SHAPE, IdleWithNoFault), IdleWithNoFault, DEFAULT_SHAPE)
     plans = control_plans()
     for rule, column, plan in plans:
         for world_seed in (0, seed):
@@ -198,6 +213,20 @@ def claim_ends_in_a_pause(cell: dict[str, Any]) -> dict[str, object]:
     return {"expired": cell["expired"] + (cell["column"] == "Pause 150 s")}
 
 
+def controls_of_1_shape(shape: Shape, kind: type[World]) -> Table:
+    assert shape in (DEFAULT_SHAPE, OTHER_SHAPE)
+    return controls(DEFAULT_SHAPE, kind)
+
+
+def controls_of_1_work_time(shape: Shape, kind: type[World]) -> Table:
+    return controls(Shape(shape.seats, shape.parts_per_seat, DEFAULT_SHAPE.work_sec), kind)
+
+
+def no_fault_of_the_real_world(shape: Shape, kind: type[World]) -> Table:
+    real = {row["rule"]: row["no_fault"] for row in controls(shape, World)}
+    return [{**row, "no_fault": real[row["rule"]]} for row in controls(shape, kind)]
+
+
 SEEDED: tuple[tuple[str, Scenario], ...] = (
     ("hub_walk", hub_walk),
     ("world", worlds),
@@ -215,6 +244,9 @@ ONCE_BUGS: tuple[tuple[str, Callable[[], object]], ...] = (
     ("all_back_is_zero", lambda: control_table(1, change=all_back_is_zero)),
     ("held_count_is_the_open_count", lambda: control_table(1, change=held_is_open)),
     ("claim_ends_in_a_pause", lambda: control_table(1, change=claim_ends_in_a_pause)),
+    ("controls_ignore_the_shape", lambda: control_table(1, make=controls_of_1_shape)),
+    ("controls_ignore_the_work_time", lambda: control_table(1, make=controls_of_1_work_time)),
+    ("no_fault_ignores_the_kind", lambda: control_table(1, make=no_fault_of_the_real_world)),
     ("old_event_limit", lambda: long_worlds(1, world_sim.OldEventLimit)),
     ("times_are_cut_off", lambda: rounded_worlds(1, world_sim.TimesAreCutOff)),
     ("limit_is_an_assertion", lambda: long_worlds(1, world_sim.LimitIsAnAssertion)),

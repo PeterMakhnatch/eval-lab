@@ -403,7 +403,9 @@ def _exit_code(run: Callable[[], int]) -> int:
     try:
         return run()
     except SystemExit as stop:
-        return stop.code if isinstance(stop.code, int) else 2
+        if stop.code is None:
+            return 0
+        return stop.code if type(stop.code) is int else 2
 
 
 def guarded(run: Callable[[], int]) -> int:

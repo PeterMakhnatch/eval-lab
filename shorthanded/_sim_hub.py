@@ -57,6 +57,32 @@ NOT_NORMAL = (
     "", "/part1/a.py", "part1/../part2/a.py", "part1//a.py", "part1/./a.py", "part1/.git/config",
     "part1//", "part1/" + "x" * 251,
 )
+
+
+class PlainText(str):
+    __slots__ = ()
+
+
+class EqualsAll(str):
+    __slots__ = ()
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return True
+
+
+class EqualsNothing(str):
+    __slots__ = ()
+    __hash__ = str.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+
+WRONG_PATHS: tuple[Any, ...] = (
+    None, 123, b"part1/a.py", ("part1/a.py",), PlainText("part1/a.py"),
+    EqualsAll("part1/../part2/a.py"), EqualsAll(""), EqualsNothing("part1/a.py"),
+)
 WRONG_TIMES: tuple[Any, ...] = (True, "1", None)
 WRONG_BEATS: tuple[Any, ...] = ("no", 1, 0, None)
 GAPS = (0, 1, 5, 30, 90, 200, 299, 300, 301, 900, 1200, 1201)
@@ -308,7 +334,28 @@ class _Walk:
         except AssertionError as error:
             self.require(text in str(error), "bad_call", invariant, f"{name} got {error}")
             return
+        except Exception as error:  # noqa: BLE001
+            raise Violation("hub_walk.bad_call", invariant, f"{name} got {error!r}") from error
         raise Violation("hub_walk.bad_call", invariant, f"{name} was accepted")
+
+    def must_refuse(self, name: str, call: Callable[[], Reply]) -> None:
+        try:
+            reply = call()
+        except Exception as error:  # noqa: BLE001
+            raise Violation("hub_walk.bad_call", "H11", f"{name} got {error!r}") from error
+        good = reply == Reply(400, "bad_path", "", ())
+        self.require(good, "bad_call", "H11", f"{name} got {reply}")
+
+    def wrong_types(self, seat: str) -> None:
+        for path in WRONG_PATHS:
+            calls: tuple[Callable[[], Reply], ...] = (
+                lambda path=path: self.hub.claim(seat, path),
+                lambda path=path: self.hub.release(seat, path),
+                lambda path=path: self.hub.push(seat, (path,)),
+                lambda path=path: self.hub.push(seat, ("part1/a.py", path)),
+            )
+            for index, call in enumerate(calls):
+                self.must_refuse(f"call {index} with the path {path!r}", call)
 
     def bad_times(self, seat: str) -> None:
         hub = self.hub_class(self.plan, SHARES)
@@ -337,7 +384,8 @@ class _Walk:
         for paths in ((), text):
             self.must_assert(
                 f"a push of {paths!r}", lambda paths=paths: self.hub.push(seat, paths), "1 or more")
-        for path in NOT_NORMAL:
+        self.wrong_types(seat)
+        for path in (*NOT_NORMAL, *WRONG_PATHS):
             self.must_assert(
                 f"owns {path!r}", lambda path=path: self.hub.owns(seat, path), "normal form")
 
@@ -399,8 +447,10 @@ class _Walk:
         self.setup(False, "a team with no share", self.plan, {"alpha": (), "beta": ()})
         text: Any = "ab"
         self.setup(False, "a string as a share", self.plan, {"alpha": text})
-        for path in NOT_NORMAL:
+        for path in (*NOT_NORMAL, *WRONG_PATHS):
             self.setup(False, f"the share {path!r}", self.plan, {"alpha": (path,)})
+            mixed: dict[str, tuple[str, ...]] = {"alpha": (path, "part1/"), "beta": ("part2/",)}
+            self.setup(False, f"the share {path!r} beside part1/", self.plan, mixed)
         self.setup(True, "a seat with no share", self.plan, {"alpha": ("part1/",), "beta": ()})
 
     def step(self) -> None:

@@ -26,6 +26,21 @@ To generate the Harbor task directories in a new folder, run `python3 -m repo_su
 Select `last-pickup`, `last-pickup-silent` or `last-pickup-solo` in that output. The generator also writes the other suites.
 The task models decisions at the handoff. It does not send shipments or establish end-to-end delivery guarantees.
 
+### Replay a rolling upgrade
+
+Two carrier formats can emit the same packet, `V,99,0000,1`. One uses the last field for a delivery receipt. The other uses it for a retry deadline.
+A receiver that lacks the source must reconcile the two meanings before it acts.
+
+```sh
+python3 -m repo_suites.pickup_rollout
+python3 -m repo_suites.pickup_rollout --json
+```
+
+The [replay](repo_suites/pickup_rollout.py) also moves an old worker’s commit across an ownership transfer.
+Its reply gets lost in both runs. Count shipments, then compare the committing worker with the owner at that instant.
+Both schedules ship exactly once, even when the stale worker wins. The JSON includes a second control where the payload stays the same.
+These scripted controls run offline with the standard library. They illustrate the protocol and the race without running agent code.
+
 ### Compare single-turn attempts
 
 Start with a cache or a database migration. Both problems give two developers different files.
